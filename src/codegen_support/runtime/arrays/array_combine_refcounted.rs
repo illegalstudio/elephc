@@ -10,6 +10,7 @@
 
 use elephc_memoir::values::packed_slots;
 
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -79,9 +80,7 @@ pub fn emit_array_combine_refcounted(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #48]");                                   // preserve key length across incref
     emitter.instruction("ldr x5, [sp, #8]");                                    // reload values array pointer
     packed_slots::emit_load_indexed_word(emitter, "x5", "x4", "x3", "x6");
-    emitter.instruction("str x3, [sp, #56]");                                   // preserve borrowed value across incref
-    emitter.instruction("mov x0, x3");                                          // move borrowed value into incref argument register
-    emitter.instruction("bl __rt_incref");                                      // retain borrowed value before hash_set takes ownership
+    incref::emit_stage_retained_pointer(emitter, "x3", 56);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload result hash pointer
     emitter.instruction("ldr x1, [sp, #40]");                                   // restore key pointer
     emitter.instruction("ldr x2, [sp, #48]");                                   // restore key length
@@ -155,9 +154,7 @@ fn emit_array_combine_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the array-combine loop index after key normalization clobbered caller-saved registers
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the refcounted-values indexed array before reading the selected value payload
     packed_slots::emit_load_indexed_word(emitter, "r10", "rcx", "r11", "r8");
-    emitter.instruction("mov QWORD PTR [rbp - 64], r11");                       // preserve the selected borrowed refcounted value payload across the incref helper call
-    emitter.instruction("mov rax, r11");                                        // pass the selected borrowed refcounted value payload in the x86_64 heap-helper input register expected by __rt_incref
-    emitter.instruction("call __rt_incref");                                    // retain the borrowed refcounted value payload before the destination hash takes ownership of it
+    incref::emit_stage_retained_pointer(emitter, "r11", 64);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the destination hash pointer before inserting the retained key/value pair
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // reload the selected key pointer into the first key-argument register for hash insertion
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the selected key length into the second key-argument register for hash insertion

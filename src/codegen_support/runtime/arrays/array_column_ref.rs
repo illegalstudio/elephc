@@ -8,6 +8,7 @@
 //! Key details:
 //! - Array helpers operate on runtime array headers and element cells; mutations must respect capacity and COW contracts.
 
+use elephc_memoir::values::packed_slots;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -34,12 +35,12 @@ pub fn emit_array_column_ref(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp, #8]");                                // save column key ptr/len
 
     // -- load outer array length --
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = outer array length
+    packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = outer array length
     emitter.instruction("str x9, [sp, #24]");                                   // save outer length
 
     // -- create result array with elem_size=8 for heap pointers --
     emitter.instruction("mov x0, x9");                                          // capacity = outer length
-    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
+    packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create result array
     emitter.instruction("str x0, [sp, #32]");                                   // save result array pointer
 
@@ -54,7 +55,7 @@ pub fn emit_array_column_ref(emitter: &mut Emitter) {
 
     // -- load inner assoc array pointer at index --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload outer array
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+    packed_slots::emit_load_indexed_word(
         emitter, "x0", "x9", "x0", "x10",
     );
 
@@ -64,13 +65,7 @@ pub fn emit_array_column_ref(emitter: &mut Emitter) {
 
     // -- if found, retain and push heap value to result array --
     emitter.instruction("cbz x0, __rt_acr_skip");                               // skip if key not found
-    emitter.instruction("str x1, [sp, #-16]!");                                 // save borrowed heap pointer across retain and push calls
-    emitter.instruction("ldr x0, [sp]");                                        // reload borrowed heap pointer for incref
-    emitter.instruction("bl __rt_incref");                                      // retain copied heap value for the result array
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload result array pointer (sp+16+32)
-    emitter.instruction("ldr x1, [sp]");                                        // reload retained heap pointer
-    emitter.instruction("bl __rt_array_push_int");                              // push heap pointer into result array
-    emitter.instruction("add sp, sp, #16");                                     // drop saved heap pointer
+    packed_slots::emit_append_refcounted_lookup_value(emitter, 32);
 
     emitter.label("__rt_acr_skip");
     // -- increment index --
@@ -103,10 +98,10 @@ fn emit_array_column_ref_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the outer indexed-array pointer across hash lookups and refcounted append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested column key pointer across the associative-array lookup loop
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the requested column key length across the associative-array lookup loop
-    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the outer indexed-array logical length so the result array can be sized exactly once
+    packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the outer indexed-array logical length so the result array can be sized exactly once
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // preserve the outer indexed-array logical length for the loop termination check
     emitter.instruction("mov rdi, r10");                                        // pass the outer indexed-array logical length as the result-array capacity argument
-    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
+    packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array before walking the outer array of associative arrays
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the result indexed-array pointer across hash lookups and refcounted append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize the outer indexed-array loop cursor to the first row
@@ -116,17 +111,13 @@ fn emit_array_column_ref_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // compare the current outer indexed-array loop cursor against the saved logical length
     emitter.instruction("jae __rt_acr_done");                                   // stop once every outer row has been examined for the requested refcounted column
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the outer indexed-array pointer after prior helper calls clobbered caller-saved registers
-    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
+    packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the requested column key pointer for the inner associative-array lookup
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the requested column key length for the inner associative-array lookup
     emitter.instruction("call __rt_hash_get");                                  // look up the requested refcounted column key in the current inner associative-array row
     emitter.instruction("test rax, rax");                                       // check whether the current inner associative array contains the requested refcounted column key
     emitter.instruction("jz __rt_acr_next");                                    // skip append work when the requested refcounted column key is missing from the current row
-    emitter.instruction("mov r10, rdi");                                        // preserve the borrowed refcounted payload returned by the hash lookup before loading append arguments
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the result indexed-array pointer for the refcounted append helper
-    emitter.instruction("mov rsi, r10");                                        // move the borrowed refcounted payload into the indexed-array append helper value register
-    emitter.instruction("call __rt_array_push_refcounted");                     // retain and append the extracted refcounted column value to the result indexed array
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the possibly-reallocated result indexed-array pointer after the append helper returns
+    packed_slots::emit_append_refcounted_lookup_value(emitter, 40);
 
     emitter.label("__rt_acr_next");
     emitter.instruction("add QWORD PTR [rbp - 48], 1");                         // advance the outer indexed-array loop cursor to the next associative-array row

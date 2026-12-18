@@ -19,6 +19,43 @@ pub fn emit_retain_result(emitter: &mut impl TargetAbi) {
     emitter.emit_pop_reg(result);
 }
 
+/// Acquires an owner from a borrowed pointer without preserving caller scratch registers.
+pub fn emit_retain_pointer(emitter: &mut impl TargetAbi, source: &str) {
+    let result = emitter.int_result_reg();
+    if result != source {
+        emitter.emit_reg_move(result, source);
+    }
+    emitter.emit_call_label("__rt_incref");
+}
+
+/// Acquires the borrowed owner saved in the native runtime frame.
+pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
+    load_staged_pointer(emitter, slot);
+    let result = emitter.int_result_reg();
+    emit_retain_pointer(emitter, result);
+}
+
+/// Saves the borrowed pointer and acquires an owner while keeping the pointer available for storage.
+pub fn emit_stage_retained_pointer(emitter: &mut impl Emitter, pointer: &str, slot: usize) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.emit_store_to_sp(pointer, slot),
+        Arch::X86_64 => emitter.store_at_offset(pointer, slot),
+    }
+    emit_retain_pointer(emitter, pointer);
+}
+
+/// Reads a staged owner from the native runtime frame into the result register.
+pub(crate) fn load_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr x0, [sp, #{slot}]"));             // load the staged owner before acquiring a lease
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {slot}]")); // load the staged owner before acquiring a lease
+        }
+    }
+}
+
 /// Emits the `__rt_incref` runtime helper.
 ///
 /// Increments the refcount of a heap-allocated value passed in `x0`/`rax`.

@@ -23,6 +23,7 @@
 
 use elephc_memoir::hash_layout::{self, HeaderField};
 use elephc_memoir::values::hash_payload::HashPayloadSlots;
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -129,8 +130,7 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_slice_key_ready");                         // the renumbered integer key needs no ownership
 
     emitter.label("__rt_hash_slice_key_str");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // x0 = source string key pointer for incref
-    emitter.instruction("bl __rt_incref");                                      // retain the shared key for the destination table
+    incref::emit_retain_staged_pointer(emitter, 8);
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
@@ -270,8 +270,7 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_slice_key_ready");                       // the renumbered integer key needs no ownership
 
     emitter.label("__rt_hash_slice_key_str");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // load the shared source key pointer into the incref helper's input register
-    emitter.instruction("call __rt_incref");                                    // retain the shared key for the destination table
+    incref::emit_retain_staged_pointer(emitter, 24);
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
