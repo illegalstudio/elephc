@@ -16,7 +16,7 @@
 //! - Reuses `__rt_stream_socket_client` to connect and `__rt_tmpfile` to back
 //!   the returned descriptor.
 
-use elephc_memoir::buffers::io_scratch;
+use elephc_memoir::buffers::{io_scratch, native_fd_owner::NativeFdOwner};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -37,14 +37,17 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.comment("--- runtime: http_open ---");
     emitter.label_global("__rt_http_open");
 
-    // Frame (80 bytes): [0]=socket fd [8]=request ptr [16]=request len
+    // Frame: [0]=socket fd [8]=request ptr [16]=request len
     //                   [24]=response len [32]=body start [40]=temp fd
-    //                   [48]=saved addr_ptr [56]=saved addr_len.
+    //                   [48]=saved addr_ptr [56]=saved addr_len, then two owners.
     // The addr is saved so the follow_location loop below can re-connect
     // on each iteration without losing the original target address.
-    emitter.instruction("sub sp, sp, #80");                                     // allocate the helper frame
-    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
+    const SOCKET_OWNER: usize = 64;
+    const TEMP_OWNER: usize = SOCKET_OWNER + NativeFdOwner::BYTES;
+    const FRAME: usize = TEMP_OWNER + NativeFdOwner::BYTES + 16;
+    emitter.instruction(&format!("sub sp, sp, #{FRAME}"));                      // allocate the helper frame and descriptor owners
+    emitter.instruction(&format!("stp x29, x30, [sp, #{}]", FRAME - 16));       // save frame pointer and return address
+    emitter.instruction(&format!("add x29, sp, #{}", FRAME - 16));              // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #48]");                                   // save the addr pointer (for redirect re-connects)
     emitter.instruction("str x1, [sp, #56]");                                   // save the addr length
     emitter.instruction("str x2, [sp, #8]");                                    // save the HTTP request pointer
@@ -74,6 +77,7 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the connection fail?
     emitter.instruction("b.lt __rt_http_open_fail");                            // propagate the failure
     emitter.instruction("str x0, [sp, #0]");                                    // save the connected socket descriptor
+    NativeFdOwner::emit_adopt_at(emitter, SOCKET_OWNER);
 
     // -- fire STREAM_NOTIFY_CONNECT (code 2) for the context notification --
     emitter.instruction("mov x0, #2");                                          // notification code 2 = STREAM_NOTIFY_CONNECT
@@ -121,8 +125,7 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.label("__rt_http_open_read_done");
 
     // -- close the socket; the whole response is buffered --
-    emitter.instruction("ldr x0, [sp, #0]");                                    // the connected socket descriptor
-    emitter.syscall(6);
+    NativeFdOwner::emit_close_at(emitter, SOCKET_OWNER);
 
     // -- parse the HTTP status line ("HTTP/1.x SSS …\r\n"). --
     emitter.instruction("ldr x5, [sp, #24]");                                   // response length
@@ -392,8 +395,10 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did tmpfile fail?
     emitter.instruction("b.lt __rt_http_open_fail");                            // propagate the failure
     emitter.instruction("str x0, [sp, #40]");                                   // save the temp-file descriptor
+    NativeFdOwner::emit_adopt_at(emitter, TEMP_OWNER);
 
     // -- write(temp, body, body length) --
+    NativeFdOwner::emit_load_fd_at(emitter, TEMP_OWNER);
     io_scratch::HTTP_RESPONSE.emit_address(emitter, "x1");
     emitter.instruction("ldr x9, [sp, #32]");                                   // body start offset
     emitter.instruction("add x1, x1, x9");                                      // body pointer = buffer + body start
@@ -418,9 +423,9 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.instruction("mov x5, #0");                                          // bytes_max unknown for a close-framed body (0)
     emitter.instruction("bl __rt_http_fire_notification");                      // invoke the registered notification callback (no-op if none)
 
-    emitter.instruction("ldr x0, [sp, #40]");                                   // return the rewound body descriptor
-    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the helper frame
+    NativeFdOwner::emit_transfer_at(emitter, TEMP_OWNER);
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", FRAME - 16));       // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{FRAME}"));                      // release the helper frame
     emitter.instruction("ret");                                                 // return the http:// stream descriptor
 
     emitter.label("__rt_http_open_fail");
@@ -442,8 +447,8 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #56]");                                   // restore its diagnostic kind after nested operations
     abi::emit_store_reg_to_symbol(emitter, "x9", "_stream_error_tls", 0);
     emitter.instruction("mov x0, #-1");                                         // -1 signals a failed http:// open
-    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the helper frame
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", FRAME - 16));       // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{FRAME}"));                      // release the helper frame
     emitter.instruction("ret");                                                 // return the failure result
 }
 
@@ -453,7 +458,7 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: http_open ---");
     emitter.label_global("__rt_http_open");
 
-    // Frame (rbp-relative, 64 bytes used + 16 padding = 80):
+    // Frame (rbp-relative spill slots plus two descriptor owners):
     //   [rbp -  8] socket fd
     //   [rbp - 16] request ptr (updated by follow_location loop)
     //   [rbp - 24] request len (updated by follow_location loop)
@@ -462,9 +467,12 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     //   [rbp - 48] temp fd
     //   [rbp - 56] saved addr ptr (for follow_location re-connect)
     //   [rbp - 64] saved addr len
+    const SOCKET_OWNER: usize = 0;
+    const TEMP_OWNER: usize = NativeFdOwner::BYTES;
+    const FRAME: usize = TEMP_OWNER + NativeFdOwner::BYTES + 80;
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 80");                                         // reserve the helper spill slots
+    emitter.instruction(&format!("sub rsp, {FRAME}"));                          // reserve the helper spill slots and descriptor owners
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // save addr ptr for redirect re-connect
     emitter.instruction("mov QWORD PTR [rbp - 64], rsi");                       // save addr len
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the HTTP request pointer
@@ -487,6 +495,7 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did the connection fail?
     emitter.instruction("jl __rt_http_open_fail_x86");                          // propagate the failure
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the connected socket descriptor
+    NativeFdOwner::emit_adopt_at(emitter, SOCKET_OWNER);
 
     // -- fire STREAM_NOTIFY_CONNECT (code 2) for the context notification --
     emitter.instruction("mov edi, 2");                                          // notification code 2 = STREAM_NOTIFY_CONNECT
@@ -534,8 +543,7 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_http_open_read_done_x86");
 
     // -- close the socket; the whole response is buffered --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // the connected socket descriptor
-    emitter.instruction("call close");                                          // close the HTTP connection
+    NativeFdOwner::emit_close_at(emitter, SOCKET_OWNER);
 
     // -- HTTP status parse. --
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // response length
@@ -782,9 +790,10 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did tmpfile fail?
     emitter.instruction("jl __rt_http_open_fail_x86");                          // propagate the failure
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the temp-file descriptor
+    NativeFdOwner::emit_adopt_at(emitter, TEMP_OWNER);
 
     // -- write(temp, body, body length) --
-    emitter.instruction("mov rdi, rax");                                        // temp-file descriptor for the write
+    NativeFdOwner::emit_load_fd_at(emitter, TEMP_OWNER);
     io_scratch::HTTP_RESPONSE.emit_address(emitter, "rsi");                 // response buffer base
     emitter.instruction("add rsi, QWORD PTR [rbp - 40]");                       // body pointer = buffer + body start
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // response length
@@ -807,8 +816,8 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r9d, r9d");                                        // bytes_max unknown for a close-framed body (0)
     emitter.instruction("call __rt_http_fire_notification");                    // invoke the registered notification callback (no-op if none)
 
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the rewound body descriptor
-    emitter.instruction("add rsp, 80");                                         // release the helper frame (matches the prologue's sub rsp, 80)
+    NativeFdOwner::emit_transfer_at(emitter, TEMP_OWNER);
+    emitter.instruction(&format!("add rsp, {FRAME}"));                          // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the http:// stream descriptor
 
@@ -831,7 +840,7 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // restore its diagnostic kind after nested I/O
     abi::emit_store_reg_to_symbol(emitter, "r9", "_stream_error_tls", 0);
     emitter.instruction("mov rax, -1");                                         // -1 signals a failed http:// open
-    emitter.instruction("add rsp, 80");                                         // release the helper frame (matches the prologue's sub rsp, 80)
+    emitter.instruction(&format!("add rsp, {FRAME}"));                          // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
 }

@@ -1484,6 +1484,104 @@ int main(int argc, char **argv) {
     ftp_server.join().unwrap();
 }
 
+/// A throwing HTTP notification must retire the live socket or response file before returning to C.
+#[test]
+fn test_cdylib_http_notification_throw_closes_native_descriptors() {
+    let dir = make_test_dir("elephc_cdylib_http_notify_fd");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(
+        dir.join("http_notify.php"),
+        r#"<?php
+#[Export]
+function open_http_with_throw(int $milestone): int {
+    $context = stream_context_create([], ['notification' => function($code) use ($milestone) {
+        if ($code === $milestone) { throw new Exception('notification'); }
+    }]);
+    try {
+        $stream = fopen('http://127.0.0.1:HTTP_TEST_PORT/notify', 'r', false, $context);
+        if ($stream !== false) { fclose($stream); }
+    } catch (Exception $error) {
+        return 1;
+    }
+    return 0;
+}
+"#
+        .replace("HTTP_TEST_PORT", &port.to_string()),
+    )
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while socket.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            if request.ends_with(b"\r\n\r\n") {
+                socket.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            }
+        }
+    });
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "http_notify.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "HTTP notification cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libhttp_notify.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 1 || elephc_init() != ELEPHC_STATUS_OK) return 1;
+    for (int milestone = 2; milestone <= 8; milestone += 6) {
+        int next_fd = open("/dev/null", O_RDONLY);
+        if (next_fd < 0 || close(next_fd) != 0) return 2;
+        int caught = open_http_with_throw(milestone);
+        if (caught != 1) {
+            fprintf(stderr, "HTTP notification %d returned %d (status %d: %s)\n",
+                milestone, caught, elephc_last_status(), elephc_last_error());
+            return 3;
+        }
+        if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+            fprintf(stderr, "HTTP notification %d leaked descriptor %d\n", milestone, next_fd);
+            return 4;
+        }
+    }
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "http-notify-host",
+        "http_notify",
+    );
+    let run = Command::new(&host)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "HTTP notification C host failed (exit {:?}):\nstdout:\n{}\nstderr:\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    server.join().unwrap();
+}
+
 /// Constrains the host stack independently of runner defaults, arms the floor through
 /// `elephc_init()`, and proves deep recursion returns without killing the C host.
 #[test]
