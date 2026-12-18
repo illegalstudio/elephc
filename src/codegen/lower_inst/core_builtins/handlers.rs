@@ -215,10 +215,64 @@ pub(super) fn lower_trigger_error(
     // can change the published globals before that diagnostic is emitted.
     let caller_site = internal_category.is_none()
         && inst.span.is_some_and(|span| !span.is_from_source());
+    if internal_category.is_none() {
+        emit_validate_trigger_error_level(ctx, level)?;
+        emit_user_error_level_deprecation(ctx, inst, level, file, line, caller_site)?;
+    }
+    emit_trigger_dispatch(ctx, message, level, file, line, caller_site, internal_category)
+}
+
+/// Raises PHP 8.4's `E_DEPRECATED` notice before a `trigger_error()` with `E_USER_ERROR`.
+///
+/// php-src raises it after the level check and before the user diagnostic, through the
+/// ordinary handler and reporting path, so a throwing handler stops the call there. The
+/// message and `E_DEPRECATED` level are the instruction's two trailing operands.
+fn emit_user_error_level_deprecation(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    level: ValueId,
+    file: ValueId,
+    line: ValueId,
+    caller_site: bool,
+) -> Result<()> {
+    if crate::codegen::compile_php_version().version_id() < 80400 {
+        return Ok(());
+    }
+    let message = expect_operand(inst, 4)?;
+    let deprecated_level = expect_operand(inst, 5)?;
+    let skip = ctx.next_label("trigger_error_not_user_error");
+    load_integer_operand(ctx, level)?;
+    let level_reg = abi::int_result_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {level_reg}, #{E_USER_ERROR}"));     // only E_USER_ERROR carries the 8.4 deprecation
+            ctx.emitter.instruction(&format!("b.ne {skip}"));                   // other user levels report no deprecation
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {level_reg}, {E_USER_ERROR}"));      // only E_USER_ERROR carries the 8.4 deprecation
+            ctx.emitter.instruction(&format!("jne {skip}"));                    // other user levels report no deprecation
+        }
+    }
+    emit_trigger_dispatch(
+        ctx, message, deprecated_level, file, line, caller_site, Some(b"Deprecated: "),
+    )?;
+    ctx.emitter.label(&skip);
+    Ok(())
+}
+
+/// Dispatches one diagnostic to the user error handler, or reports it on PHP's default path.
+fn emit_trigger_dispatch(
+    ctx: &mut FunctionContext<'_>,
+    message: ValueId,
+    level: ValueId,
+    file: ValueId,
+    line: ValueId,
+    caller_site: bool,
+    internal_category: Option<&[u8]>,
+) -> Result<()> {
     let default_label = ctx.next_label("trigger_error_default");
     let done_label = ctx.next_label("trigger_error_done");
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    if internal_category.is_none() { emit_validate_trigger_error_level(ctx, level)?; }
     abi::emit_load_symbol_to_reg(
         ctx.emitter,
         descriptor_reg,

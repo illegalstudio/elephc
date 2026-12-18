@@ -148,7 +148,11 @@ pub fn lower_core_builtin(
         }
         CoreBuiltinOp::SetErrorHandler => lower_handler_operands(ctx, call, true)?,
         CoreBuiltinOp::SetExceptionHandler => lower_handler_operands(ctx, call, false)?,
-        CoreBuiltinOp::TriggerError => lower_trigger_operands(ctx, call, 1_024)?,
+        CoreBuiltinOp::TriggerError => {
+            let mut operands = lower_trigger_operands(ctx, call, 1_024)?;
+            operands.extend(user_error_deprecation_operands(ctx, call));
+            operands
+        }
         CoreBuiltinOp::BuiltinNotice => lower_trigger_operands(ctx, call, 8)?,
         CoreBuiltinOp::BuiltinWarning => lower_trigger_operands(ctx, call, 2)?,
         CoreBuiltinOp::BuiltinWarningAt => lower_trigger_operands_at_line(ctx, call, 2)?,
@@ -353,6 +357,36 @@ fn lower_trigger_operands_at_line(
         Some(call.span),
     );
     Ok(vec![call.operand(0)?, level.value, file.value, call.operand(1)?])
+}
+
+/// Builds the `[message, E_DEPRECATED]` operands of PHP 8.4's `E_USER_ERROR` deprecation.
+///
+/// The backend raises it only when the level is `E_USER_ERROR` at run time and the active
+/// profile is PHP 8.4 or newer.
+fn user_error_deprecation_operands(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+) -> [crate::ir::ValueId; 2] {
+    let message_data = ctx.intern_string(
+        "Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead",
+    );
+    let message = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(message_data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(call.span),
+    );
+    let level = ctx.emit_value(
+        Op::ConstI64,
+        Vec::new(),
+        Some(Immediate::I64(8_192)),
+        PhpType::Int,
+        Op::ConstI64.default_effects(),
+        Some(call.span),
+    );
+    [message.value, level.value]
 }
 
 /// Builds the `[message, level, file, line]` operands of one engine diagnostic.

@@ -339,6 +339,73 @@ fn test_core_trigger_error_aot_unhandled_user_error_is_fatal() {
     );
 }
 
+/// Verifies `E_USER_ERROR` raises PHP 8.4's deprecation before the fatal user error.
+#[test]
+fn test_core_trigger_error_aot_user_error_reports_deprecation_first() {
+    let out = compile_and_run_capture("<?php\ntrigger_error(\"boom\", E_USER_ERROR);\necho 'unreachable';");
+    assert!(!out.success, "E_USER_ERROR must terminate the process");
+    let deprecated = out.stderr.find(
+        "Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in ",
+    );
+    let fatal = out.stderr.find("Fatal error: boom in ");
+    assert!(
+        deprecated.is_some_and(|deprecated| fatal.is_some_and(|fatal| deprecated < fatal))
+            && out.stderr.matches(" on line 2\n").count() == 2,
+        "unexpected stderr: {:?}",
+        out.stderr
+    );
+}
+
+/// Verifies the `E_USER_ERROR` deprecation reaches the user handler as `E_DEPRECATED`, only for
+/// `E_USER_ERROR`, also when the level is known only at run time or comes through `user_error()`.
+#[test]
+fn test_core_trigger_error_aot_user_error_deprecation_reaches_handler() {
+    let out = compile_and_run(
+        r#"<?php
+        function report_level(int $level, string $message): bool {
+            echo $level, ":", $message, "|";
+            return true;
+        }
+        function raise(string $message, int $level): void {
+            trigger_error($message, $level);
+        }
+        set_error_handler("report_level");
+        raise("warn", E_USER_WARNING);
+        echo "\n";
+        raise("dynamic", E_USER_ERROR);
+        echo "\n";
+        user_error("alias", E_USER_ERROR);
+        "#,
+    );
+    let deprecation = "8192:Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead|";
+    assert_eq!(
+        out,
+        format!("512:warn|\n{deprecation}256:dynamic|\n{deprecation}256:alias|")
+    );
+}
+
+/// Verifies a handler that throws for the `E_USER_ERROR` deprecation stops `trigger_error()`.
+#[test]
+fn test_core_trigger_error_aot_throwing_deprecation_handler_skips_user_error() {
+    let out = compile_and_run(
+        r#"<?php
+        set_error_handler(function (int $level, string $message): bool {
+            if ($level === E_DEPRECATED) {
+                throw new Exception("deprecated");
+            }
+            echo "reached ", $level;
+            return true;
+        });
+        try {
+            trigger_error("boom", E_USER_ERROR);
+        } catch (Exception $e) {
+            echo "caught ", $e->getMessage();
+        }
+        "#,
+    );
+    assert_eq!(out, "caught deprecated");
+}
+
 /// Verifies an unhandled eval `E_USER_ERROR` uses the same fatal path as AOT code.
 #[test]
 fn test_core_trigger_error_eval_unhandled_user_error_is_fatal() {
@@ -357,6 +424,25 @@ fn test_core_trigger_error_eval_unhandled_user_error_is_fatal() {
             && !out.stderr.contains("eval() runtime failed"),
         "unexpected stderr: {:?}",
         out.stderr
+    );
+}
+
+/// Verifies eval passes the `E_USER_ERROR` deprecation to the handler before the user error.
+#[test]
+fn test_core_trigger_error_eval_user_error_deprecation_reaches_handler() {
+    let out = compile_and_run(
+        r#"<?php
+        function report_level(int $level, string $message): bool {
+            echo $level, ":", $message, "|";
+            return true;
+        }
+        set_error_handler("report_level");
+        eval('trigger_error("warn", E_USER_WARNING); trigger_error("boom", E_USER_ERROR);');
+        "#,
+    );
+    assert_eq!(
+        out,
+        "512:warn|8192:Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead|256:boom|"
     );
 }
 
