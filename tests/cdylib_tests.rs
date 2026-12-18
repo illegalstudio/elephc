@@ -1310,6 +1310,82 @@ fn test_cdylib_owned_string_boundary_is_binary_safe_and_recoverable() {
     );
 }
 
+/// An exhausted Memoir heap must close the open native file before returning to the C host.
+#[test]
+fn test_cdylib_file_get_contents_closes_fd_on_allocation_failure() {
+    let dir = make_test_dir("elephc_cdylib_file_read");
+    fs::write(
+        dir.join("file_read.php"),
+        r#"<?php
+#[Export]
+function read_local_file(string $path): string {
+    return (string) file_get_contents($path);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("small.bin"), b"abc").unwrap();
+    fs::File::create(dir.join("oversize.bin"))
+        .unwrap()
+        .set_len(131_072)
+        .unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--heap-size=65536", "file_read.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "file-read cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libfile_read.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    char *result = NULL;
+    size_t length = 0;
+    if (elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (read_local_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "abc", 3) != 0) return 2;
+    elephc_free(result);
+
+    int next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 3;
+    if (read_local_file("oversize.bin", 12, &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 4;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked descriptor %d after exhaustion\n", next_fd);
+        return 5;
+    }
+
+    if (read_local_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "abc", 3) != 0) return 6;
+    elephc_free(result);
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "file-read-host",
+        "file_read",
+    );
+    let run = Command::new(&host).current_dir(&dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "file-read C host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// Constrains the host stack independently of runner defaults, arms the floor through
 /// `elephc_init()`, and proves deep recursion returns without killing the C host.
 #[test]
