@@ -936,3 +936,69 @@ string(8) "replaced"
 "##
     );
 }
+
+/// The throwing error handler program shared by the two unwind tests: `$check` decides whether
+/// it compares the open descriptors before and after the loop.
+fn throwing_filter_handler_program(check_descriptors: bool) -> String {
+    let (before, after) = if check_descriptors {
+        ("$fds = count(scandir(\"/dev/fd\"));\n", "var_dump(count(scandir(\"/dev/fd\")) === $fds);\n")
+    } else {
+        ("", "")
+    };
+    format!(
+        r##"<?php
+$dir = __DIR__;
+file_put_contents("$dir/p.txt", "original");
+set_error_handler(function (int $level, string $message): bool {{
+    throw new Exception($message);
+}});
+{before}$seen = [];
+$caught = 0;
+for ($i = 0; $i < 40; $i++) {{
+    foreach ([
+        "php://filter/read=nosuch/resource=$dir/p.txt",
+        "php://filter/read=string.toupper/resource=php://filter/read=other/resource=$dir/p.txt",
+        "php://filter/read=string.toupper/resource=php://filter/read=zlib.inflate/resource=$dir/p.txt",
+        "compress.zlib://php://filter/read=nosuch/resource=$dir/p.txt",
+        "php://filter/read=string.toupper|nosuch/resource=data:,inline",
+        "php://filter/read=zlib.inflate/resource=data:,not-deflate",
+    ] as $url) {{
+        try {{
+            file_get_contents($url);
+        }} catch (Exception $e) {{
+            $caught++;
+            $seen[$e->getMessage()] = true;
+        }}
+    }}
+}}
+restore_error_handler();
+echo implode("\n", array_keys($seen)), "\n", $caught, "\n";
+{after}var_dump(file_get_contents("php://filter/read=string.toupper/resource=$dir/p.txt"));
+"##
+    )
+}
+
+/// What PHP 8.5.10 prints for `throwing_filter_handler_program`, without the descriptor line.
+const THROWING_FILTER_HANDLER_OUTPUT: &str = r##"file_get_contents(): Unable to locate filter "nosuch"
+file_get_contents(): Unable to locate filter "other"
+file_get_contents(): zlib: data error
+240
+"##;
+
+/// An error handler that throws from a `php://filter` warning or decoder notice unwinds the
+/// reader: the descriptor it kept open is closed, for direct and nested URLs and the
+/// compress-wrapper probe, as php closes the stream.
+#[test]
+fn test_runtime_php_filter_closes_its_stream_when_a_handler_throws() {
+    let (out, _dir) = compile_and_run_in_dir(&throwing_filter_handler_program(true));
+    assert_eq!(out, format!("{THROWING_FILTER_HANDLER_OUTPUT}bool(true)\nstring(8) \"ORIGINAL\"\n"));
+}
+
+/// The same unwinding frees every buffer the reader and its nested layers own.
+#[test]
+fn test_runtime_php_filter_frees_its_buffers_when_a_handler_throws() {
+    let output = compile_and_run_with_heap_debug(&throwing_filter_handler_program(false));
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(output.stdout, format!("{THROWING_FILTER_HANDLER_OUTPUT}string(8) \"ORIGINAL\"\n"));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

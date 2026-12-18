@@ -21,6 +21,11 @@
 //!   whether any was created, in this layer or a nested `php://filter` resource: php's filter
 //!   stream is its resource with the filters attached, and php's compress wrappers cannot cast
 //!   a filtered stream to a descriptor. `FLAG_MUST_SEEK` passes on to the resource open.
+//! - Warnings and notices run the PHP error handler, which can throw. While the frame owns the
+//!   resource (bytes or a kept descriptor) and the name buffer, a cleanup record in the
+//!   exception activation chain points `__rt_php_filter_unwind` at it, which then releases
+//!   both. Each owner slot is cleared before its normal release or hand-off, so a throw never
+//!   releases anything twice; bytes passed to a `FLAG_APPLY` call belong to that call.
 //! - The resource opens with `FLAG_KEEP_OPEN`: a plain file or `php://` descriptor stays open,
 //!   unread, until every layer has created its filters, as php reads its filter stream only
 //!   then. A nested layer hands that open marker on; the outermost layer reads the descriptor
@@ -101,7 +106,11 @@ const P_CHUNK_POS: usize = 184;
 const P_CHUNK_LEN: usize = 192;
 const P_RES: usize = 200;
 const P_RES_LEN: usize = 208;
-const P_FRAME: usize = 240;
+/// The frame's cleanup record in the exception activation chain: previous activation, cleanup
+/// callback (`__rt_php_filter_unwind`), its data (this frame's base), two unused words and the
+/// GC owner visitor, null because the record publishes no owner slot.
+const P_GUARD: usize = 224;
+const P_FRAME: usize = 288;
 
 /// Chain of the segment being read: 1 = read chain, 2 = write chain.
 const CHAIN_WRITE: i64 = 2;
@@ -117,6 +126,82 @@ pub fn emit_stream_php_filter(emitter: &mut Emitter) {
         emit_lookup_aarch64(emitter);
         emit_contents_aarch64(emitter);
     }
+    emit_unwind(emitter);
+}
+
+/// Links the frame's cleanup record (`P_GUARD`) at the head of the exception activation chain,
+/// so an error handler that throws from a warning or notice of this reader releases what the
+/// frame owns.
+fn emit_guard_link(emitter: &mut Emitter) {
+    let scratch = if emitter.target.arch == Arch::AArch64 { "x10" } else { "r10" };
+    abi::emit_load_symbol_to_reg(emitter, scratch, "_exc_call_frame_top", 0);
+    abi::emit_store_to_sp(emitter, scratch, P_GUARD);
+    abi::emit_symbol_address(emitter, scratch, "__rt_php_filter_unwind");
+    abi::emit_store_to_sp(emitter, scratch, P_GUARD + 8);
+    abi::emit_temporary_stack_address(emitter, scratch, 0);
+    abi::emit_store_to_sp(emitter, scratch, P_GUARD + 16);
+    abi::emit_load_int_immediate(emitter, scratch, 0);
+    for offset in [24, 32, 40] {
+        abi::emit_store_to_sp(emitter, scratch, P_GUARD + offset);
+    }
+    abi::emit_temporary_stack_address(emitter, scratch, P_GUARD);
+    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+}
+
+/// Unlinks the frame's cleanup record on return; keeps the return registers.
+fn emit_guard_unlink(emitter: &mut Emitter) {
+    let scratch = if emitter.target.arch == Arch::AArch64 { "x10" } else { "r10" };
+    abi::emit_load_temporary_stack_slot(emitter, scratch, P_GUARD);
+    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+}
+
+/// Emits `__rt_php_filter_unwind`, the cleanup callback the exception unwinder calls with the
+/// base of a `__rt_php_filter_contents` frame whose error handler threw: it frees the name
+/// buffer and releases the resource (closing a kept descriptor, freeing bytes), clearing each
+/// slot first. Input: AArch64 `x0`, x86_64 `rdi`.
+fn emit_unwind(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: php_filter unwind cleanup ---");
+    emitter.label_global("__rt_php_filter_unwind");
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction("stp x29, x30, [sp, #-32]!");                       // save frame pointer and return address
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("str x0, [sp, #16]");                               // the unwound reader frame
+        emitter.instruction(&format!("ldr x9, [x0, #{P_SCRATCH}]"));            // its name buffer
+        emitter.instruction(&format!("str xzr, [x0, #{P_SCRATCH}]"));           // released once
+        emitter.instruction("cbz x9, __rt_pfu_scratch_done");                   // not allocated yet
+        emitter.instruction("mov x0, x9");                                      // the name buffer
+        emitter.instruction("bl __rt_heap_free_safe");                          // release it
+        emitter.label("__rt_pfu_scratch_done");
+        emitter.instruction("ldr x9, [sp, #16]");                               // the unwound reader frame
+        emitter.instruction(&format!("ldp x1, x2, [x9, #{P_DATA}]"));           // the resource it holds
+        emitter.instruction(&format!("str xzr, [x9, #{P_DATA}]"));              // released once
+        emitter.instruction("cbz x1, __rt_pfu_done");                           // nothing opened yet
+        emitter.instruction("bl __rt_stream_opened_release");                   // close the descriptor or free the bytes
+        emitter.label("__rt_pfu_done");
+        emitter.instruction("ldp x29, x30, [sp], #32");                         // restore frame pointer and return address
+    } else {
+        emitter.instruction("push rbp");                                        // preserve the caller frame pointer
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("sub rsp, 16");                                     // one slot, keeping the stack 16-byte aligned
+        emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                    // the unwound reader frame
+        emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {P_SCRATCH}]")); // its name buffer
+        emitter.instruction(&format!("mov QWORD PTR [rdi + {P_SCRATCH}], 0"));  // released once
+        emitter.instruction("test rax, rax");                                   // allocated yet?
+        emitter.instruction("jz __rt_pfu_scratch_done_x86");                    // no
+        emitter.instruction("call __rt_heap_free_safe");                        // release it
+        emitter.label("__rt_pfu_scratch_done_x86");
+        emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // the unwound reader frame
+        emitter.instruction(&format!("mov rax, QWORD PTR [r9 + {P_DATA}]"));    // the resource it holds
+        emitter.instruction(&format!("mov rdx, QWORD PTR [r9 + {P_DATA_LEN}]")); // its length or descriptor
+        emitter.instruction(&format!("mov QWORD PTR [r9 + {P_DATA}], 0"));      // released once
+        emitter.instruction("test rax, rax");                                   // opened yet?
+        emitter.instruction("jz __rt_pfu_done_x86");                            // no
+        emitter.instruction("call __rt_stream_opened_release");                 // close the descriptor or free the bytes
+        emitter.label("__rt_pfu_done_x86");
+        emitter.instruction("leave");                                           // release the frame and restore the caller frame pointer
+    }
+    emitter.instruction("ret");                                                 // back to the unwinder
 }
 
 /// The diagnostic parts of the warnings and notices this reader prints.
@@ -369,7 +454,11 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_URL}]"));                // save the URL
     emitter.instruction(&format!("stp x3, x4, [sp, #{P_FN}]"));                 // save the calling function name
     emitter.instruction(&format!("str x5, [sp, #{P_FLAGS}]"));                  // save the open flags
-    emitter.instruction(&format!("stp x6, x7, [sp, #{P_DATA}]"));               // the bytes an applying call passes
+    emitter.instruction(&format!("tst x5, #{FLAG_APPLY}"));                     // does the caller pass bytes?
+    emitter.instruction("csel x6, x6, xzr, ne");                                // their pointer, or none
+    emitter.instruction("csel x7, x7, xzr, ne");                                // their length, or none
+    emitter.instruction(&format!("stp x6, x7, [sp, #{P_DATA}]"));               // the bytes this frame owns
+    emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // no name buffer yet
     emitter.instruction(&format!("str xzr, [sp, #{P_CREATED}]"));               // no filter created yet
     emitter.instruction(&format!("str xzr, [sp, #{P_PASS}]"));                  // the first pass creates the filters
 
@@ -414,6 +503,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
 
     // -- php opens the resource, quietly, before reading any filter name --
     emitter.label("__rt_pfc_open");
+    emit_guard_link(emitter);
     emitter.instruction(&format!("ldr x5, [sp, #{P_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("tst x5, #{FLAG_APPLY}"));                     // applying the chain to given bytes?
     emitter.instruction("b.ne __rt_pfc_scratch");                               // yes: the resource is already read
@@ -676,16 +766,19 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
     emitter.instruction(&format!("mov x5, #{}", FLAG_APPLY | FLAG_QUIET));      // apply its chains to these bytes
     emitter.instruction(&format!("ldp x6, x7, [sp, #{P_DATA}]"));               // the bytes, owned by the call
+    emitter.instruction(&format!("stp xzr, xzr, [sp, #{P_DATA}]"));             // no longer this frame's to release
     emitter.instruction("bl __rt_php_filter_contents");                         // x1/x2 = the bytes through the nested chains
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // they become the bytes
     emitter.instruction("b __rt_pfc_second_pass");                              // then this layer's chain
 
     emitter.label("__rt_pfc_take_failed");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
+    emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
     emitter.instruction("bl __rt_heap_free_safe");                              // release it
     emitter.instruction("b __rt_pfc_fail");                                     // the stream cannot be read
     emitter.label("__rt_pfc_opened");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
+    emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
     emitter.instruction("bl __rt_heap_free_safe");                              // release it
     emitter.instruction(&format!("ldr x0, [sp, #{P_CREATED}]"));                // created filters
     emitter.instruction("cmp x0, #0");                                          // was any created?
@@ -698,6 +791,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pfc_walk");                                     // walk the list again
     emitter.label("__rt_pfc_done");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
+    emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
     emitter.instruction("bl __rt_heap_free_safe");                              // release it
     emitter.instruction("mov x0, #0");                                          // not a cast failure
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // return the filtered bytes
@@ -717,6 +811,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #0");                                          // null string pointer = PHP false
     emitter.instruction("mov x2, #0");                                          // zero failure length
     emitter.label("__rt_pfc_return");
+    emit_guard_unlink(emitter);
     emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{P_FRAME}"));                    // release the filter reader frame
     emitter.instruction("ret");                                                 // return the filtered bytes
@@ -770,8 +865,14 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN}], rdi"));         // save the calling function name pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN_LEN}], rsi"));     // save the calling function name length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FLAGS}], rcx"));      // save the open flags
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], r8"));        // the bytes an applying call passes
+    emitter.instruction(&format!("test ecx, {FLAG_APPLY}"));                    // does the caller pass bytes?
+    emitter.instruction("jnz __rt_pfc_given_x86");                              // yes: keep them
+    emitter.instruction("xor r8d, r8d");                                        // no bytes
+    emitter.instruction("xor r9d, r9d");                                        // and no length
+    emitter.label("__rt_pfc_given_x86");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], r8"));        // the bytes this frame owns
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], r9"));    // and their length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // no name buffer yet
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_CREATED}], 0"));      // no filter created yet
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_PASS}], 0"));         // the first pass creates the filters
 
@@ -818,6 +919,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
 
     // -- php opens the resource, quietly, before reading any filter name --
     emitter.label("__rt_pfc_open_x86");
+    emit_guard_link(emitter);
     emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_APPLY}")); // applying the chain to given bytes?
     emitter.instruction("jnz __rt_pfc_scratch_x86");                            // yes: the resource is already read
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // resource path pointer
@@ -1086,6 +1188,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov ecx, {}", FLAG_APPLY | FLAG_QUIET));      // apply its chains to these bytes
     emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {P_DATA}]"));        // the bytes, owned by the call
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {P_DATA_LEN}]"));    // and their length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], 0"));         // no longer this frame's to release
     emitter.instruction("call __rt_php_filter_contents");                       // rax/rdx = the bytes through the nested chains
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // they become the bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // and their length
@@ -1093,10 +1196,12 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_pfc_take_failed_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
     emitter.instruction("call __rt_heap_free_safe");                            // release it
     emitter.instruction("jmp __rt_pfc_fail_x86");                               // the stream cannot be read
     emitter.label("__rt_pfc_opened_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
     emitter.instruction("call __rt_heap_free_safe");                            // release it
     emitter.instruction("xor ecx, ecx");                                        // assume no filter
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_CREATED}], 0"));      // was any created?
@@ -1109,6 +1214,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pfc_walk_x86");                               // walk the list again
     emitter.label("__rt_pfc_done_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
     emitter.instruction("call __rt_heap_free_safe");                            // release it
     emitter.instruction("xor ecx, ecx");                                        // not a cast failure
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // return the filtered bytes
@@ -1128,6 +1234,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // null string pointer = PHP false
     emitter.instruction("xor edx, edx");                                        // zero failure length
     emitter.label("__rt_pfc_return_x86");
+    emit_guard_unlink(emitter);
     emitter.instruction(&format!("add rsp, {locals}"));                         // release the filter reader frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the filtered bytes
