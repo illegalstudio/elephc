@@ -961,24 +961,68 @@ pub fn emit_handler_queries(emitter: &mut impl Emitter) {
     }
 }
 
-/// Persists a result pair before dropping its cell and restores the independent pair for output.
-/// The output mapper keeps the cell at offset zero from SP or eight bytes below RBP.
-pub fn emit_persist_result_and_release_cell(emitter: &mut impl Emitter) {
-    emitter.emit_call_label("__rt_str_persist");
-    crate::strings::owner_pair::emit_preserve_result_pair(
-        emitter, 8, 16, "rdi", emit_retire_result_cell,
-    );
-}
+/// Maps a handler cell to a replacement pair under guards for the cell and replacement bytes.
+/// The classifier branches to persist borrowed bytes or discard the cell, or falls through to cast.
+pub fn emit_handler_result_mapping<E: Emitter>(
+    emitter: &mut E,
+    classify: impl FnOnce(&mut E, &str, &str),
+) {
+    use crate::{FrameOffset, frame_owners, guarded_owners::GuardedFrameOwners, return_ownership};
 
-/// Retires the handler result in the mapper's private frame.
-pub fn emit_retire_result_cell(emitter: &mut impl Emitter) {
-    let slot = match emitter.arch() {
-        Arch::AArch64 => 0,
+    const FRAME: usize = 96;
+    const OWNERS: GuardedFrameOwners = GuardedFrameOwners::new(FrameOffset::new(0), 2, FRAME);
+    const CELL: usize = 0;
+    const REPLACEMENT: usize = 1;
+    const BORROWED: &str = "__rt_ob_res_persist";
+    const OWNED: &str = "__rt_ob_res_owned";
+    const DISCARD: &str = "__rt_ob_res_discard";
+    const NONE: &str = "__rt_ob_res_none";
+    const DONE: &str = "__rt_ob_res_done";
+
+    let result = emitter.int_result_reg();
+    let (pointer, _) = emitter.string_result_regs();
+    let spill = match emitter.arch() {
+        Arch::AArch64 => 64,
         Arch::X86_64 => 8,
     };
-    crate::frame_owners::emit_retire_runtime_slot(
-        emitter, slot, crate::cleanup::NativeOwnerRelease::Dynamic,
-    );
+
+    emitter.blank();
+    emitter.comment("--- runtime: ob_result_to_bytes ---");
+    emitter.label_global("__rt_ob_result_to_bytes");
+    emitter.emit_frame_prologue(FRAME);
+    emitter.emit_branch_if_int_result_zero(NONE);
+    frame_owners::emit_store_runtime_slot(emitter, result, spill);
+    OWNERS.emit_publish_empty(emitter);
+    frame_owners::emit_load_runtime_slot(emitter, result, spill);
+    OWNERS.emit_save(emitter, CELL);
+    emitter.emit_call_label("__rt_mixed_unbox");
+    classify(emitter, BORROWED, DISCARD);
+
+    frame_owners::emit_load_runtime_slot(emitter, result, spill);
+    emitter.emit_call_label("__rt_mixed_cast_string");
+    return_ownership::emit_branch_if_php_return_owned(emitter, OWNED);
+    emitter.label(BORROWED);
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.label(OWNED);
+    crate::strings::owner_pair::emit_preserve_result_pair(emitter, 64, 8, "rdi", |emitter| {
+        if result != pointer {
+            emitter.emit_reg_move(result, pointer);
+        }
+        OWNERS.emit_save(emitter, REPLACEMENT);
+        OWNERS.emit_release(emitter, CELL);
+        OWNERS.emit_detach(emitter);
+    });
+    emitter.emit_load_int_immediate(result, 1);
+    emitter.emit_jump(DONE);
+
+    emitter.label(DISCARD);
+    OWNERS.emit_release(emitter, CELL);
+    OWNERS.emit_detach(emitter);
+    emitter.label(NONE);
+    emitter.emit_load_int_immediate(result, 0);
+    emitter.label(DONE);
+    emitter.emit_frame_restore(FRAME);
+    emitter.emit_return();
 }
 
 /// Drops the replacement bytes after the parent's write returns or records a throw.

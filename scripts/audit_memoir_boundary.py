@@ -1210,13 +1210,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "output::emit_load_slot_field(",
             'output_callback::emit_invoke_descriptor(emitter, "__rt_ob_result_to_bytes")',
-            "output::emit_retire_result_cell(",
+            "output::emit_handler_result_mapping(",
         ),
         "forbidden": (
             "output::emit_slot_field_address(", "fn emit_ob_invoke_descriptor_x86_64(",
             "argument_storage::emit_box_arguments(",
         ),
-        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
+        "production_forbidden": (
+            '"__rt_str_persist"', '"__rt_mixed_cast_string"',
+            'instruction("bl __rt_decref', 'instruction("call __rt_decref',
+        ),
     },
     "crates/elephc-memoir/src/buffers/output_callback.rs": {
         "required": (
