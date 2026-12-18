@@ -5620,11 +5620,16 @@ RAW_HEAP_CALL_SYMBOLS = frozenset({
     "__rt_concat_reserve",
     "__rt_concat_publish",
 })
+RAW_ARRAY_OWNER_CALLS = re.compile(
+    r"__rt_(?:heap_(?:alloc|free)\w*|(?:incref|decref)\w*|str_persist|reference_cell_clone\w*)"
+)
 RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(")
 RAW_MEMORY_TEMPLATE_CALL = re.compile(
-    r"[ \t]*(?:bl|call|b|jmp)[ \t]+"
-    r"(?P<symbol>__rt_(?:mixed_from_value|concat_reserve|concat_publish))\b"
+    r"[ \t]*(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
 )
+PRIVATE_MEMORY_TEMPLATE_CALLS = frozenset({
+    "__rt_mixed_from_value", "__rt_concat_reserve", "__rt_concat_publish",
+})
 
 
 def audit_centralized_memory_access(
@@ -5636,6 +5641,7 @@ def audit_centralized_memory_access(
     findings = []
     source = without_cfg_test_items(source)
     symbols = centralized_symbols or LEGACY_CENTRALIZED_MEMORY_SYMBOLS
+    array_runtime = location.startswith("src/codegen_support/runtime/arrays/")
     try:
         literals = rust_string_literals(source)
     except ValueError as error:
@@ -5651,7 +5657,10 @@ def audit_centralized_memory_access(
                     f"hash lifetime operation {symbol} must use a Memoir transaction",
                 ))
                 continue
-            if symbol not in symbols and symbol not in RAW_HEAP_CALL_SYMBOLS:
+            owner_call = symbol in RAW_HEAP_CALL_SYMBOLS or (
+                array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol) is not None
+            )
+            if symbol not in symbols and not owner_call:
                 continue
             offset = body_offset + match.start()
             line_number = source.count("\n", 0, offset) + 1
@@ -5664,7 +5673,7 @@ def audit_centralized_memory_access(
             statement = source[statement_start:]
             if statement_end >= 0:
                 statement = source[statement_start:statement_end + 1]
-            if symbol in RAW_HEAP_CALL_SYMBOLS:
+            if owner_call:
                 # Inline assembly templates and direct call emitters bypass the buffer owner API.
                 inline_call = re.search(r"\b(?:bl|call|b|jmp)[ \t]+$", body[:match.start()])
                 if inline_call or any(primitive in statement for primitive in RAW_HEAP_EMITTERS):
@@ -5713,11 +5722,14 @@ def audit_mutable_storage_declarations(location: str, source: str) -> list[Findi
 
 def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
     """Keep private Memoir calls out of handwritten native assembly templates."""
+    array_runtime = location.startswith("src/codegen_support/runtime/arrays/")
     return [
         Finding("raw-heap-call", f"{location}:{number}",
-                f"{match.group('symbol')} in an assembly template must use a Memoir fragment")
+                f"{symbol} in an assembly template must use a Memoir fragment")
         for number, line in enumerate(source.splitlines(), start=1)
         if (match := RAW_MEMORY_TEMPLATE_CALL.match(line))
+        if (symbol := match.group("symbol")) in PRIVATE_MEMORY_TEMPLATE_CALLS
+        or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol) is not None)
     ]
 
 
