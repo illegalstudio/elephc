@@ -3801,10 +3801,12 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
             .static_methods
             .keys()
             .filter(|method_name| {
-                class_info
-                    .static_method_visibilities
-                    .get(*method_name)
-                    .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+                // php refuses an abstract method as a callable, so it gets no table entry.
+                !class_info.abstract_static_methods.contains(*method_name)
+                    && class_info
+                        .static_method_visibilities
+                        .get(*method_name)
+                        .is_some_and(|visibility| matches!(visibility, Visibility::Public))
             })
             .collect();
         public_static_methods.sort();
