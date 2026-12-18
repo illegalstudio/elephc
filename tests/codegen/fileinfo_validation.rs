@@ -228,20 +228,41 @@ echo extension_loaded("fileinfo") ? "|loaded" : "|missing";
     assert_eq!(out, "yes|loaded");
 }
 
-/// Compiler-generated `__elephc_*` helpers are implementation details and stay out of the
-/// PHP reflection surface; the four magic methods `finfo` needs remain visible.
+/// Compiler-generated `__elephc_*` helpers and the magic methods the prelude declares to
+/// reproduce PHP's clone/serialization errors stay out of the PHP reflection surface, also
+/// for a user subclass, while direct dispatch still reaches them.
 #[test]
 fn test_fileinfo_internal_methods_are_hidden_from_reflection() {
     if fileinfo_native::skip("test_fileinfo_internal_methods_are_hidden_from_reflection") { return; }
     let out = compile_and_run(r#"<?php
+class MyInfo extends finfo { public function extra(): void {} }
 $f = new finfo();
 $methods = get_class_methods($f);
 sort($methods);
 echo implode(",", $methods), "\n";
+$methods = get_class_methods("MyInfo");
+sort($methods);
+echo implode(",", $methods), "\n";
+$names = [];
+foreach ((new ReflectionClass("finfo"))->getMethods() as $method) { $names[] = $method->getName(); }
+sort($names);
+echo implode(",", $names), "\n";
+echo "__clone=", method_exists($f, "__clone") ? "yes" : "no", "\n";
+echo "__serialize=", method_exists($f, "__serialize") ? "yes" : "no", "\n";
+echo "__unserialize=", method_exists($f, "__unserialize") ? "yes" : "no", "\n";
+echo "__debugInfo=", method_exists($f, "__debugInfo") ? "yes" : "no", "\n";
+echo "buffer=", method_exists($f, "buffer") ? "yes" : "no", "\n";
+try { $g = clone $f; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { serialize($f); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
 "#);
     assert_eq!(
         out,
-        "__clone,__construct,__debugInfo,__serialize,__unserialize,buffer,file,set_flags\n"
+        "__construct,buffer,file,set_flags\n\
+         __construct,buffer,extra,file,set_flags\n\
+         __construct,buffer,file,set_flags\n\
+         __clone=no\n__serialize=no\n__unserialize=no\n__debugInfo=no\nbuffer=yes\n\
+         Trying to clone an uncloneable object of class finfo\n\
+         Serialization of 'finfo' is not allowed\n"
     );
 }
 
