@@ -149,6 +149,8 @@ pub(crate) fn emit_arm64(
     emitter.label(skip_label);
     emitter.instruction("sub sp, sp, #16");                                     // frame: [0]=fd [8]=z_stream pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor across the calls
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "x0", "x9");
     stream_state::emit_zeroed(emitter, Z_STREAM_SIZE, skip_label);
 
     // -- deflateInit2_(strm, level, Z_DEFLATED, -15, memLevel, strategy, ...) --
@@ -300,6 +302,8 @@ pub(crate) fn emit_x86_64(
     emitter.instruction("mov rbp, rsp");                                        // establish the initialization frame pointer
     emitter.instruction("sub rsp, 24");                                         // frame: [-8]=fd [-16]=z_stream ptr (24 keeps rsp 16-aligned)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the file descriptor across the calls
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::ZstreamHandles, "rax", "r9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "rax", "r9");
     stream_state::emit_zeroed(emitter, Z_STREAM_SIZE, skip_label);
 
     // -- deflateInit2_(strm, level, Z_DEFLATED, -15, memLevel, strategy, ...) --

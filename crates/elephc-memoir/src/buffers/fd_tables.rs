@@ -445,6 +445,17 @@ pub fn emit_reserve_fd_word(
     emit_fd_slot_grow_address(emitter, table, fd, address);
 }
 
+/// Reserves an fd-indexed byte before constructing a native owner that also needs it.
+pub fn emit_reserve_fd_byte(
+    emitter: &mut impl Emitter,
+    table: FdTable,
+    fd: &str,
+    address: &str,
+) {
+    assert_byte_table(table);
+    emit_fd_slot_grow_address(emitter, table, fd, address);
+}
+
 /// Clears one opaque word in an fd-indexed owner table without growing it.
 ///
 /// `fd`, `address` and `scratch` must be distinct registers.
