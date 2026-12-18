@@ -245,6 +245,11 @@ fn emit_mode_only_reads(emitter: &mut Emitter) {
 /// 3 = `php://filter/`. A scheme the program registered a user wrapper for is "other", so the
 /// generic open dispatches it to that wrapper. A leaf that keeps every argument register and
 /// clobbers only `x9`-`x15` (x86_64 `rcx`, `r9`-`r11`).
+///
+/// It also emits `__rt_stream_builtin_scheme`, a second entry sharing the registration scan:
+/// same registers in and clobbered, kind out = 0 when a user wrapper owns the path's scheme
+/// (the bytes before `://`, which is how the user-wrapper opener `__rt_fopen` finds it), 1
+/// otherwise. A wrapper's inner reader asks it before choosing a built-in source.
 fn emit_url_kind(emitter: &mut Emitter) {
     let arm = emitter.target.arch == Arch::AArch64;
     let suffix = if arm { "" } else { "_x86" };
@@ -263,6 +268,57 @@ fn emit_url_kind(emitter: &mut Emitter) {
     }
     abi::emit_load_int_immediate(emitter, out, 0);
     emitter.instruction("ret");                                                 // not a wrapper this layer reads
+
+    // -- __rt_stream_builtin_scheme: does a user wrapper own the scheme of any path? --
+    emitter.label_shared("__rt_stream_builtin_scheme");
+    if arm {
+        emitter.instruction("mov x10, #0");                                     // scheme length
+        emitter.label("__rt_sbs_scan");
+        emitter.instruction("cmp x10, x2");                                     // past the end of the path?
+        emitter.instruction("b.hs __rt_sbs_builtin");                           // no ':' at all: no scheme
+        emitter.instruction("ldrb w9, [x1, x10]");                              // next path byte
+        emitter.instruction("cmp w9, #58");                                     // ':'?
+        emitter.instruction("b.eq __rt_sbs_colon");                             // the scheme ends here
+        emitter.instruction("add x10, x10, #1");                                // one more scheme byte
+        emitter.instruction("b __rt_sbs_scan");                                 // keep scanning
+        emitter.label("__rt_sbs_colon");
+        emitter.instruction("cbz x10, __rt_sbs_builtin");                       // an empty scheme names no wrapper
+        emitter.instruction("add x11, x10, #3");                                // length of "scheme://"
+        emitter.instruction("cmp x11, x2");                                     // does "//" fit after the ':'?
+        emitter.instruction("b.hi __rt_sbs_builtin");                           // no: not a wrapper URL
+        emitter.instruction("add x11, x1, x10");                                // the ':'
+        emitter.instruction("ldrh w9, [x11, #1]");                              // the two bytes after it
+        emitter.instruction("mov w11, #0x2f2f");                                // "//"
+        emitter.instruction("cmp w9, w11");                                     // "scheme://"?
+        emitter.instruction("b.ne __rt_sbs_builtin");                           // no: not a wrapper URL
+        emitter.instruction("mov x0, #1");                                      // the built-in reads it unless a user wrapper owns it
+        emitter.instruction("b __rt_suk_user");                                 // scan the registrations
+        emitter.label("__rt_sbs_builtin");
+        emitter.instruction("mov x0, #1");                                      // no user wrapper owns this path
+        emitter.instruction("ret");                                             // return to the inner reader
+    } else {
+        emitter.instruction("xor ecx, ecx");                                    // scheme length
+        emitter.label("__rt_sbs_scan_x86");
+        emitter.instruction("cmp rcx, rdx");                                    // past the end of the path?
+        emitter.instruction("jae __rt_sbs_builtin_x86");                        // no ':' at all: no scheme
+        emitter.instruction("cmp BYTE PTR [rax + rcx], 58");                    // ':'?
+        emitter.instruction("je __rt_sbs_colon_x86");                           // the scheme ends here
+        emitter.instruction("inc rcx");                                         // one more scheme byte
+        emitter.instruction("jmp __rt_sbs_scan_x86");                           // keep scanning
+        emitter.label("__rt_sbs_colon_x86");
+        emitter.instruction("test rcx, rcx");                                   // an empty scheme?
+        emitter.instruction("jz __rt_sbs_builtin_x86");                         // names no wrapper
+        emitter.instruction("lea r11, [rcx + 3]");                              // length of "scheme://"
+        emitter.instruction("cmp r11, rdx");                                    // does "//" fit after the ':'?
+        emitter.instruction("ja __rt_sbs_builtin_x86");                         // no: not a wrapper URL
+        emitter.instruction("cmp WORD PTR [rax + rcx + 1], 0x2f2f");            // "scheme://"?
+        emitter.instruction("jne __rt_sbs_builtin_x86");                        // no: not a wrapper URL
+        emitter.instruction("mov r8d, 1");                                      // the built-in reads it unless a user wrapper owns it
+        emitter.instruction("jmp __rt_suk_user_x86");                           // scan the registrations
+        emitter.label("__rt_sbs_builtin_x86");
+        emitter.instruction("mov r8d, 1");                                      // no user wrapper owns this path
+        emitter.instruction("ret");                                             // return to the inner reader
+    }
 
     // -- a user wrapper registered for the scheme takes the URL --
     if arm {
@@ -792,6 +848,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_sir_other");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{I_PATH}]"));               // reload the inner path
+    emitter.instruction("bl __rt_stream_builtin_scheme");                       // x0 = 0 when a user wrapper owns the scheme
+    emitter.instruction("cbz x0, __rt_sir_scheme");                             // yes: it reads the resource, as in php
     emitter.instruction("cmp x2, #12");                                         // exactly strlen("php://memory")?
     emitter.instruction("b.ne __rt_sir_not_memory");                            // no: try php://temp
     emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://memory", "__rt_sir_not_memory");
@@ -886,6 +944,9 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
 
     emitter.label("__rt_sir_other_x86");
+    emitter.instruction("call __rt_stream_builtin_scheme");                     // r8 = 0 when a user wrapper owns the scheme
+    emitter.instruction("test r8, r8");                                         // a user wrapper's scheme?
+    emitter.instruction("jz __rt_sir_scheme_x86");                              // yes: it reads the resource, as in php
     emitter.instruction("cmp rdx, 12");                                         // exactly strlen("php://memory")?
     emitter.instruction("jne __rt_sir_not_memory_x86");                         // no: try php://temp
     emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://memory", "__rt_sir_not_memory_x86");

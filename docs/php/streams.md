@@ -312,6 +312,10 @@ Differences from PHP:
   the error, while elephc serves the bytes that decoded.
 - `zlib.deflate`, `bzip2.compress`, `convert.iconv.*` and user filters are not applied in
   a run-time read chain: they warn "Unable to create filter" and are skipped.
+- A compress wrapper over a user wrapper's stream (`compress.zlib://mine://x`) reads the
+  bytes through that wrapper. PHP cannot cast a user-space stream to a descriptor: it calls
+  `stream_cast()` and fails ("Cannot represent a stream of type user-space as a File
+  Descriptor"). A `php://filter` resource is read through a user wrapper in both.
 - Writing through `compress.zlib://` or `compress.bzip2://`, and a run-time
   `php://filter` URL opened for writing, fail to open. A literal `php://filter` URL
   opened for writing (or with `+`) still attaches its first filter at compile time; when

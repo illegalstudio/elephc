@@ -687,3 +687,37 @@ foreach ([$base64, $plain, "compress.zlib://" . substr($plain, 40)] as $url) {
     assert_eq!(output.stdout, "72008 same\n72008 same\n72008 same\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A user wrapper registered for `data` reads a `data://` inner resource, as php's wrapper
+/// table decides, and built-in `data:` text keeps invalid `%` escapes like php_url_decode().
+#[test]
+fn test_runtime_wrappers_inner_resources_follow_user_wrappers() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=data:,hello%zz%4+x%41"));
+class MemW {
+    public $context;
+    private int $done = 0;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        echo "open $path\n";
+        return true;
+    }
+    public function stream_read(int $count): string|false {
+        return $this->done++ ? "" : "user bytes";
+    }
+    public function stream_eof(): bool { return $this->done > 1; }
+    public function stream_stat(): array|false { return []; }
+}
+stream_wrapper_unregister("data");
+stream_wrapper_register("data", "MemW");
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=data://text/plain,hello"));
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"string(13) "HELLO%ZZ%4 XA"
+open data://text/plain,hello
+string(10) "USER BYTES"
+"##
+    );
+}
