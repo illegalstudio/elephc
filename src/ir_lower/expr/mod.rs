@@ -445,6 +445,39 @@ pub(super) fn lower_undefined_global_read(
     lower_null(ctx, expr)
 }
 
+/// Reads a main-scope name that only a function's `global` declaration may have created.
+///
+/// Main has no store of its own before this read, so the written marker decides at run time
+/// between the program-global value and PHP's Undefined variable warning.
+fn lower_main_global_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let written = ctx.global_written(name, expr.span);
+    let temp_name = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let written_block = ctx.builder.create_named_block("global.read.written", Vec::new());
+    let missing_block = ctx.builder.create_named_block("global.read.missing", Vec::new());
+    let merge = ctx.builder.create_named_block("global.read.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: written.value,
+        then_target: written_block,
+        then_args: Vec::new(),
+        else_target: missing_block,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(written_block);
+    let value = ctx.load_program_global(name, expr.span);
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, value, expr.span);
+    merge_temps::branch_to(ctx, merge);
+    ctx.builder.position_at_end(missing_block);
+    let value = lower_undefined_variable_read(ctx, name, expr);
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, value, expr.span);
+    merge_temps::branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    take_owned_temp(ctx, &temp_name, expr.span)
+}
+
 /// Dispatches one expression while its reference-call context remains distinct from nested operands.
 fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
     if let Some(value) = nullsafe_chain::lower(ctx, expr) {
@@ -489,6 +522,10 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
                     || checker_read.is_some_and(|ty| *ty != PhpType::Void)
                 {
                     lower_local_value(ctx, name, expr.span)
+                } else if ctx.in_main && ctx.all_global_var_names.contains(name) {
+                    // A `global $x;` in some function may have created the binding at run time,
+                    // so main reads the program-global symbol whenever its written marker is set.
+                    lower_main_global_read(ctx, name, expr)
                 } else {
                     lower_undefined_variable_read(ctx, name, expr)
                 }
