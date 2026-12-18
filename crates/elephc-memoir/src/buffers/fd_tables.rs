@@ -594,22 +594,22 @@ pub fn emit_detach_user_filter_instances(
         emitter.instruction(&match emitter.arch() {
             Arch::AArch64 => format!("cmp {selected}, #0"),
             Arch::X86_64 => format!("test {selected}, {selected}"),
-        });                                                                    // zero selects the ordinary close of every direction
+        });                                                                     // zero selects the ordinary close of every direction
         emitter.instruction(&format!(
             "{} {detach}",
             match emitter.arch() {
                 Arch::AArch64 => "b.eq",
                 Arch::X86_64 => "jz",
             }
-        ));                                                                    // a full close has no object selection filter
-        emitter.instruction(&format!("cmp {result}, {selected}"));             // a refused attach owns only matching provisional roots
+        ));                                                                     // a full close has no object selection filter
+        emitter.instruction(&format!("cmp {result}, {selected}"));              // a refused attach owns only matching provisional roots
         emitter.instruction(&format!(
             "{} {detach}",
             match emitter.arch() {
                 Arch::AArch64 => "b.eq",
                 Arch::X86_64 => "je",
             }
-        ));                                                                    // preserve unrelated direction instances
+        ));                                                                     // preserve unrelated direction instances
         emitter.emit_load_int_immediate(result, 0);
         emitter.emit_jump(&saved);
         emitter.label(&detach);
@@ -617,14 +617,14 @@ pub fn emit_detach_user_filter_instances(
         emitter.instruction(match emitter.arch() {
             Arch::AArch64 => "cmp x0, #0",
             Arch::X86_64 => "test rax, rax",
-        });                                                                    // preserve builtin filter IDs in slots without user objects
+        });                                                                     // preserve builtin filter IDs in slots without user objects
         emitter.instruction(&format!(
             "{} {saved}",
             match emitter.arch() {
                 Arch::AArch64 => "b.eq",
                 Arch::X86_64 => "jz",
             }
-        ));                                                                    // empty user slots have no filter ID to retire
+        ));                                                                     // empty user slots have no filter ID to retire
         emitter.emit_load_from_address(filter_fd, frame, fd_frame_offset);
         emit_clear_fd_byte(
             emitter,

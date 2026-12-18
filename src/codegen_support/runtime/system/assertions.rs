@@ -51,6 +51,8 @@
 //!   owned cell stays published in a cleanup record of the helper's frame meanwhile, so the
 //!   unwinder releases it.
 
+use elephc_memoir::exception_state::ACTIVE_EXCEPTION;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::runtime::exceptions::{emit_protected, UNCAUGHT_WARNING_MODE};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -747,7 +749,7 @@ fn unbind_current(a: &mut Asm<'_>, tag: &str) {
 /// `__rt_assert_callback_drop(which)` that answers 2 when a destructor it runs throws.
 fn unbind_body(emitter: &mut Emitter) {
     let which = abi::int_arg_reg_name(emitter.target, 0);
-    abi::emit_load_temporary_stack_slot(emitter, which, 224);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, which);
     abi::emit_call_label(emitter, "__rt_assert_callback_drop");
 }
 
@@ -904,12 +906,9 @@ fn mark_callback_pending(a: &mut Asm<'_>) {
 
 /// Moves the throwable the unwinder published in `_exc_value` into `A_PENDING`.
 fn take_exception(a: &mut Asm<'_>) {
-    let [t0, t1, ..] = a.t;
-    a.symbol(t1, "_exc_value");
-    a.load_word(t0, t1, 0);
+    let t0 = a.t[0];
+    ACTIVE_EXCEPTION.emit_take(a.e, t0);
     a.store(t0, A_PENDING);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
 }
 
 /// Appends the `Mixed` cell in the result register to the argument array in `A_ARGS`.
@@ -1326,8 +1325,7 @@ fn emit_assert(emitter: &mut Emitter) {
     a.load_word(t2, t1, 0);
     a.bri(Cond::Eq, t2, 0, "bail_hidden");
     a.note("-- zend_exception_error(E_WARNING) reports the callback's exception, then the exit --");
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     a.li(t0, UNCAUGHT_WARNING_MODE);
     a.symbol(t1, "_uncaught_report_mode");
     a.store_word(t0, t1, 0);
@@ -1345,8 +1343,7 @@ fn emit_assert(emitter: &mut Emitter) {
     a.load(t0, A_PENDING);
     a.bri(Cond::Eq, t0, 0, "answer_false");
     a.note("-- the callback's exception propagates once assert() returned --");
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     throw_current(&mut a, A_FRAME);
     a.label("answer_false");
     a.li(ret, 0);
@@ -1623,8 +1620,7 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     let zero = a.t[2];
     a.li(zero, 0);
     a.store_word(zero, t1, 0);
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     abi::emit_jump(a.e, "__rt_throw_current");
     a.label("none");
     abi::emit_return(a.e);
@@ -1641,22 +1637,12 @@ fn emit_callback_call(emitter: &mut Emitter) {
 
 /// Invokes the callback with the inputs `emit_protected` kept and releases its result.
 fn callback_call_body(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x0, [sp, #224]");                          // the retained descriptor, consumed by the call
-            emitter.instruction("ldr x1, [sp, #232]");                          // the boxed argument array, consumed by the call
-            emitter.instruction("ldr x2, [sp, #240]");                          // the scope word of the site that bound the callback
-            emitter.instruction("bl __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
-            emitter.instruction("bl __rt_decref_mixed");                        // php-src discards the callback's return value
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // the retained descriptor, consumed by the call
-            emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // the boxed argument array, consumed by the call
-            emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // the scope word of the site that bound the callback
-            emitter.instruction("call __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
-            emitter.instruction("call __rt_decref_mixed");                      // php-src discards the callback's return value
-        }
+    for index in 0..3 {
+        let reg = abi::int_arg_reg_name(emitter.target, index);
+        ProtectedCallbackFrame::emit_load_argument(emitter, index, reg);
     }
+    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_descriptor_args");
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
 }
 
 #[cfg(test)]
