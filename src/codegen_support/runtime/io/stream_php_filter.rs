@@ -346,8 +346,9 @@ fn emit_lookup_x86_64(emitter: &mut Emitter) {
 ///
 /// Input: `x1`/`x2` = `php://filter/` URL, `x3`/`x4` = calling function name, `x5` = flags.
 /// Output: `x1`/`x2` = owned filtered bytes, or `x1` = 0 when the resource did not open;
-/// under `FLAG_OPEN_ONLY`, what the resource open returned unfiltered (the caller releases it)
-/// and `x0` = 1 when a filter was created, else 0.
+/// under `FLAG_OPEN_ONLY`, what the resource open returned unfiltered (the caller reads it with
+/// `__rt_stream_opened_take` or releases it with `__rt_stream_opened_release`) and `x0` = 1
+/// when a filter was created, else 0.
 fn emit_contents_aarch64(emitter: &mut Emitter) {
     let record = P_FRAME - 16;
     emitter.blank();

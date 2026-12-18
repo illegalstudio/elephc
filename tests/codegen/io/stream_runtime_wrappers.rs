@@ -853,3 +853,46 @@ string(12) "hello-stdin
 "##
     );
 }
+
+/// php reads the castable resource of a `php://filter` layer from the stream it opened before
+/// the filter warnings, so an error handler that replaces the file meanwhile changes nothing.
+#[test]
+fn test_runtime_filter_resource_reads_the_stream_it_opened() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+$dir = __DIR__;
+set_error_handler(function (int $level, string $message) use ($dir): bool {
+    echo "warning: ", str_replace($dir, "DIR", $message), "\n";
+    @unlink("$dir/p.txt");
+    file_put_contents("$dir/p.txt", "replaced");
+    return true;
+});
+foreach (["compress.zlib://", "compress.bzip2://"] as $wrapper) {
+    foreach (["php://filter/read=nosuch/resource=", "php://filter/read=nosuch/resource=php://filter/read=other/resource="] as $filter) {
+        file_put_contents("$dir/p.txt", "original");
+        var_dump(file_get_contents("$wrapper$filter$dir/p.txt"));
+    }
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "original"
+warning: file_get_contents(): Unable to locate filter "other"
+warning: file_get_contents(): Unable to create filter (other)
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "original"
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(0) ""
+warning: file_get_contents(): Unable to locate filter "other"
+warning: file_get_contents(): Unable to create filter (other)
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(0) ""
+"##
+    );
+}

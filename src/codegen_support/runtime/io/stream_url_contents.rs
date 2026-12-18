@@ -21,6 +21,8 @@
 //!   `php://output` stream, a `compress.zlib://` or `phar://` stream, and (under bzip2) a
 //!   `compress.bzip2://` stream fail with php's cast warning. Such a stream is opened without
 //!   being read (`FLAG_OPEN_ONLY`), so a refused `php://stdin` keeps its bytes, as in php.
+//!   A castable stream opened that way (the resource of a `php://filter` probe) is read from the
+//!   descriptor that open kept, never by opening its path again after the filter warnings.
 //! - The zlib wrapper opens its inner stream with `STREAM_MUST_SEEK` (`FLAG_MUST_SEEK`), which
 //!   reaches the resource of `php://filter` layers: a `compress.bzip2://` stream is read whole
 //!   into php's seekable copy, which casts, and `php://output` cannot be copied and fails
@@ -82,8 +84,10 @@ const USER_WRAPPER_SLOTS: usize = 64;
 /// Flag bit: the caller opens this URL as an inner stream, so its own open failure is silent.
 pub(super) const FLAG_QUIET: u64 = 1;
 /// Flag bit: open the stream without reading it, as php opens the stream under a compress
-/// wrapper before a cast it may refuse. The open returns the `_stream_opened` marker, or the
-/// bytes of a source that cannot be opened without being read (a user wrapper, `data:`).
+/// wrapper before a cast it may refuse. The open returns the `_stream_opened` marker (with
+/// `fd + 1` as its length when it keeps a descriptor open), or the bytes of a source that cannot
+/// be opened without being read (a user wrapper, `data:`). `__rt_stream_opened_take` reads it,
+/// `__rt_stream_opened_release` closes or frees it.
 pub(super) const FLAG_OPEN_ONLY: u64 = 2;
 /// Flag bit: php opens this stream with `STREAM_MUST_SEEK`, as the zlib wrapper opens its inner
 /// stream: a `compress.bzip2://` stream is then read whole into php's seekable copy, and a
@@ -571,10 +575,8 @@ const C_DATA_LEN: usize = 72;
 const C_RESULT: usize = 80;
 const C_RESULT_LEN: usize = 88;
 const C_SUB: usize = 96;
-const C_RES: usize = 104;
-const C_RES_LEN: usize = 112;
-const C_TYPE: usize = 120;
-const C_FRAME: usize = 144;
+const C_TYPE: usize = 104;
+const C_FRAME: usize = 128;
 
 /// Emits the AArch64 `__rt_stream_url_contents`.
 ///
@@ -640,9 +642,8 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x9, [sp, #{C_SUB}]"));                    // save them
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
     emitter.instruction("mov x3, x9");                                          // its open flags
-    emitter.instruction("bl __rt_stream_cast_type");                            // x0 = cast class, x1/x2 = the stream php casts
+    emitter.instruction("bl __rt_stream_cast_type");                            // x0 = cast class of the stream php casts
     emitter.instruction(&format!("str x0, [sp, #{C_TYPE}]"));                   // save the cast class
-    emitter.instruction(&format!("stp x1, x2, [sp, #{C_RES}]"));                // save the resource php casts
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
     emitter.instruction("bl __rt_stream_url_kind");                             // x0 = wrapper kind of the inner path
     emitter.instruction("cmp x0, #3");                                          // an inner php://filter stream?
@@ -654,8 +655,7 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x1, __rt_suc_fail");                               // the resource did not open
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // keep what the open returned
     emitter.instruction("cbz x0, __rt_suc_cast");                               // no filter: the resource's own cast decides
-    emitter.instruction("mov x0, x1");                                          // the opened resource is not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction("bl __rt_stream_opened_release");                       // close or free the opened resource
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_filtered"),
@@ -682,8 +682,8 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_suc_cast");
     emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // the cast class
     emitter.instruction("cbz x9, __rt_suc_castable");                           // php casts this stream
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // the opened stream is not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // the opened stream is not needed
+    emitter.instruction("bl __rt_stream_opened_release");                       // close or free it unread
     emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // reload the cast class
     for (class, _) in CAST_REFUSALS {
         emitter.instruction(&format!("cmp x9, #{class}"));                      // this refused class?
@@ -699,21 +699,15 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
         emitter.instruction("b __rt_suc_fail");                                 // the wrapper does not open
     }
 
-    // -- a castable stream that the filter probe only opened is read now --
+    // -- a castable stream the filter probe only opened is read from the descriptor it opened --
     emitter.label("__rt_suc_castable");
     emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the wrapper?
     emitter.instruction("b.ne __rt_suc_decode");                                // then nothing is read
-    emitter.instruction(&format!("ldr x9, [sp, #{C_DATA}]"));                   // what the open returned
-    abi::emit_symbol_address(emitter, "x10", "_stream_opened");
-    emitter.instruction("cmp x9, x10");                                         // only the open marker?
-    emitter.instruction("b.ne __rt_suc_decode");                                // no: these are the bytes
-    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_RES}]"));                // the resource, with no filter on it
-    emitter.instruction(&format!("ldp x3, x4, [sp, #{C_FN}]"));                 // calling function name
-    emitter.instruction(&format!("ldr x5, [sp, #{C_SUB}]"));                    // the inner stream's open flags
-    emitter.instruction("bl __rt_stream_inner_read");                           // read it quietly
-    emitter.instruction("cbz x1, __rt_suc_fail");                               // it did not open again
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // what the open returned
+    emitter.instruction("bl __rt_stream_opened_take");                          // x1/x2 = its bytes; an open descriptor is read and closed
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save the compressed bytes
+    emitter.instruction("cbz x1, __rt_suc_fail");                               // nothing was open to read
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode");
@@ -751,8 +745,8 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the decoded string
 
     emitter.label("__rt_suc_opened");
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // whatever the inner open returned
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // whatever the inner open returned
+    emitter.instruction("bl __rt_stream_opened_release");                       // close or free it
     emitter.instruction("mov x0, #0");                                          // no filter to report
     abi::emit_symbol_address(emitter, "x1", "_stream_opened");
     emitter.instruction("mov x2, #0");                                          // the open marker has no bytes
@@ -761,8 +755,8 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // the wrapper opened
 
     emitter.label("__rt_suc_release_fail");
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // the inner stream is not needed
+    emitter.instruction("bl __rt_stream_opened_release");                       // close or free it
     emitter.label("__rt_suc_fail");
     emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("and x9, x9, #{FLAG_QUIET}"));                 // keep the quiet bit
@@ -857,10 +851,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_SUB}], rcx"));        // save the inner stream's open flags
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner path length
-    emitter.instruction("call __rt_stream_cast_type");                          // r8 = cast class, rax/rdx = the stream php casts
+    emitter.instruction("call __rt_stream_cast_type");                          // r8 = cast class of the stream php casts
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_TYPE}], r8"));        // save the cast class
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_RES}], rax"));        // save the resource pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_RES_LEN}], rdx"));    // save the resource length
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner path length
     emitter.instruction("call __rt_stream_url_kind");                           // r8 = wrapper kind of the inner path
@@ -877,7 +869,7 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // and its length
     emitter.instruction("test rcx, rcx");                                       // was a filter created?
     emitter.instruction("jz __rt_suc_cast_x86");                                // no: the resource's own cast decides
-    emitter.instruction("call __rt_heap_free_safe");                            // the opened resource is not needed
+    emitter.instruction("call __rt_stream_opened_release");                     // close or free the opened resource
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_filtered"),
@@ -908,7 +900,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_TYPE}], 0"));         // does php cast this stream?
     emitter.instruction("je __rt_suc_castable_x86");                            // yes
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // the opened stream is not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
+    emitter.instruction("call __rt_stream_opened_release");                     // close or free it unread
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {C_TYPE}]"));        // reload the cast class
     for (class, _) in CAST_REFUSALS {
         emitter.instruction(&format!("cmp r9, {class}"));                       // this refused class?
@@ -924,23 +917,17 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
         emitter.instruction("jmp __rt_suc_fail_x86");                           // the wrapper does not open
     }
 
-    // -- a castable stream that the filter probe only opened is read now --
+    // -- a castable stream the filter probe only opened is read from the descriptor it opened --
     emitter.label("__rt_suc_castable_x86");
     emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the wrapper?
     emitter.instruction("jnz __rt_suc_decode_x86");                             // then nothing is read
-    abi::emit_symbol_address(emitter, "r9", "_stream_opened");
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_DATA}], r9"));        // only the open marker?
-    emitter.instruction("jne __rt_suc_decode_x86");                             // no: these are the bytes
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_RES}]"));        // the resource, with no filter on it
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_RES_LEN}]"));    // its length
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {C_FN}]"));         // calling function name pointer
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {C_FN_LEN}]"));     // calling function name length
-    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_SUB}]"));        // the inner stream's open flags
-    emitter.instruction("call __rt_stream_inner_read");                         // read it quietly
-    emitter.instruction("test rax, rax");                                       // did it open again?
-    emitter.instruction("jz __rt_suc_fail_x86");                                // no: the wrapper does not open
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // what the open returned
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
+    emitter.instruction("call __rt_stream_opened_take");                        // rax/rdx = its bytes; an open descriptor is read and closed
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // save the compressed bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // save their length
+    emitter.instruction("test rax, rax");                                       // was anything open to read?
+    emitter.instruction("jz __rt_suc_fail_x86");                                // no: the wrapper does not open
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode_x86");
@@ -980,7 +967,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_suc_opened_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // whatever the inner open returned
-    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
+    emitter.instruction("call __rt_stream_opened_release");                     // close or free it
     emitter.instruction("xor ecx, ecx");                                        // no filter to report
     abi::emit_symbol_address(emitter, "rax", "_stream_opened");
     emitter.instruction("xor edx, edx");                                        // the open marker has no bytes
@@ -989,8 +977,9 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // the wrapper opened
 
     emitter.label("__rt_suc_release_fail_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // the inner stream is not needed
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
+    emitter.instruction("call __rt_stream_opened_release");                     // close or free it
     emitter.label("__rt_suc_fail_x86");
     emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_QUIET}")); // an inner open?
     emitter.instruction("jnz __rt_suc_fail_quiet_x86");                         // an inner open fails silently
@@ -1124,7 +1113,7 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_file_get_contents_quiet");                     // read the plain file without a warning
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
     emitter.label("__rt_sir_plain_open");
-    emitter.instruction("bl __rt_stream_file_opens");                           // open and close it
+    emitter.instruction("bl __rt_stream_file_opens");                           // open it and keep it open, unread
     emitter.instruction("b __rt_sir_return");                                   // return the open marker or null
     emitter.label("__rt_sir_empty");
     emitter.instruction("mov x0, #8");                                          // smallest owned block
@@ -1234,7 +1223,7 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_file_get_contents_quiet");                   // read the plain file without a warning
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
     emitter.label("__rt_sir_plain_open_x86");
-    emitter.instruction("call __rt_stream_file_opens");                         // open and close it
+    emitter.instruction("call __rt_stream_file_opens");                         // open it and keep it open, unread
     emitter.instruction("jmp __rt_sir_return_x86");                             // return the open marker or null
     emitter.label("__rt_sir_empty_x86");
     emitter.instruction("mov eax, 8");                                          // smallest owned block
