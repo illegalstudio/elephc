@@ -230,7 +230,9 @@ pub(super) fn lower_call_user_func_array_from_lowered_callback(
     let result_type = descriptor_invoker_result_type(signature);
     let callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
     let arg_array = lower_descriptor_invoker_arg_array(ctx, arg_array_expr, signature, &[]);
-    emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span)
+    emit_callable_descriptor_invoke_for_host(
+        ctx, callback, arg_array, crate::ir::CallableInvokeHost::CallUserFuncArray, expr.span,
+    )
 }
 
 /// Evaluates a `call_user_func_array()` argument array. An array literal is built through a
@@ -711,6 +713,25 @@ pub(super) fn emit_callable_descriptor_invoke(
     warn_by_ref: bool,
     span: Span,
 ) -> LoweredValue {
+    let host = if warn_by_ref {
+        crate::ir::CallableInvokeHost::CallUserFunc
+    } else {
+        crate::ir::CallableInvokeHost::Direct
+    };
+    emit_callable_descriptor_invoke_for_host(ctx, callback, arg_container, host, span)
+}
+
+/// Emits [`emit_callable_descriptor_invoke`] for an explicit calling surface.
+///
+/// The surface selects the `call_user_func*` by-value contract (any non-direct host) and the
+/// wording of the catchable error a runtime name that names nothing raises.
+pub(super) fn emit_callable_descriptor_invoke_for_host(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback: RootedDescriptorCallback,
+    arg_container: LoweredValue,
+    host: crate::ir::CallableInvokeHost,
+    span: Span,
+) -> LoweredValue {
     let RootedDescriptorCallback {
         value: callback,
         owner: callback_owner,
@@ -730,7 +751,7 @@ pub(super) fn emit_callable_descriptor_invoke(
         ctx,
         Op::CallableDescriptorInvoke,
         vec![callback.value, arg_container.value, strict_types],
-        callable_invoke_immediate(warn_by_ref),
+        callable_invoke_immediate(host),
         result_type,
         span,
     );

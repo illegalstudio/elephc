@@ -406,7 +406,10 @@ fn lower_mixed_callable_descriptor_invoke(
         super::instruction_strict_php_profile(inst),
     )?;
     if cases.is_empty() {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        let name_done = ctx.next_label("mixed_callable_string_eval_done");
+        emit_string_name_invoke_miss(ctx, inst, arg_mixed, op_name, &name_done)?;
+        ctx.emitter.label(&name_done);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
     } else {
         emit_string_name_descriptor_cases_loop(ctx, inst, arg_mixed, &cases, op_name)?;
     }
@@ -889,6 +892,11 @@ fn emit_inline_mixed_callable_descriptor_value(
     if let Some(message) = invalid_type_error {
         emit_callable_conversion_error(ctx, message);
     } else {
+        if eval_fallback_slot.is_some() {
+            // A boxed name eval did not resolve either is an undefined function, not a value
+            // of the wrong shape.
+            emit_runtime_callable_name_miss_from_mixed(ctx, callable)?;
+        }
         emit_mixed_callable_not_callable_fatal(ctx, op_name);
     }
     ctx.emitter.label(&done_label);
@@ -950,6 +958,45 @@ fn emit_eval_closure_descriptor_or_branch(
     context: EvalCallbackContext,
     miss: &str,
 ) -> Result<()> {
+    emit_eval_callback_descriptor_or_branch(ctx, EvalCallbackSource::Value(callable), context, miss)
+}
+
+/// Where the eval fallback reads the boxed callback it hands to Magician.
+#[derive(Clone, Copy)]
+enum EvalCallbackSource {
+    /// An EIR value holding the boxed Mixed callback.
+    Value(ValueId),
+    /// A boxed Mixed callback spilled on the temporary stack at this byte offset.
+    TempStack(usize),
+}
+
+/// Loads the boxed callback of an eval fallback into `reg`; `pushed` counts the bytes the
+/// fallback itself pushed since the callback was spilled.
+fn load_eval_callback(
+    ctx: &mut FunctionContext<'_>,
+    source: EvalCallbackSource,
+    reg: &str,
+    pushed: usize,
+) -> Result<()> {
+    match source {
+        EvalCallbackSource::Value(value) => {
+            ctx.load_value_to_reg(value, reg)?;
+            Ok(())
+        }
+        EvalCallbackSource::TempStack(offset) => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, reg, offset + pushed);
+            Ok(())
+        }
+    }
+}
+
+/// [`emit_eval_closure_descriptor_or_branch`] for a callback read from any [`EvalCallbackSource`].
+fn emit_eval_callback_descriptor_or_branch(
+    ctx: &mut FunctionContext<'_>,
+    callable: EvalCallbackSource,
+    context: EvalCallbackContext,
+    miss: &str,
+) -> Result<()> {
     let target = ctx.emitter.target;
     let result_reg = abi::int_result_reg(ctx.emitter);
     let (arg0, arg1) = (abi::int_arg_reg_name(target, 0), abi::int_arg_reg_name(target, 1));
@@ -960,7 +1007,7 @@ fn emit_eval_closure_descriptor_or_branch(
             abi::load_at_offset(ctx.emitter, result_reg, offset);
             abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
             abi::emit_reg_move(ctx.emitter, arg0, result_reg);
-            ctx.load_value_to_reg(callable, arg1)?;
+            load_eval_callback(ctx, callable, arg1, 0)?;
             abi::emit_call_label(ctx.emitter, &is_callable);
             abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
             abi::load_at_offset(ctx.emitter, arg0, offset);
@@ -968,13 +1015,13 @@ fn emit_eval_closure_descriptor_or_branch(
         EvalCallbackContext::FrameActive => {
             // -- find the eval context of the active native frame, then probe the value --
             abi::emit_load_int_immediate(ctx.emitter, arg0, 0);
-            ctx.load_value_to_reg(callable, arg1)?;
+            load_eval_callback(ctx, callable, arg1, 0)?;
             let object_context = target.extern_symbol("__elephc_eval_object_context");
             abi::emit_call_label(ctx.emitter, &object_context);
             abi::emit_branch_if_int_result_zero(ctx.emitter, miss);
             abi::emit_push_reg(ctx.emitter, result_reg);
             abi::emit_reg_move(ctx.emitter, arg0, result_reg);
-            ctx.load_value_to_reg(callable, arg1)?;
+            load_eval_callback(ctx, callable, arg1, 16)?;
             abi::emit_call_label(ctx.emitter, &is_callable);
             match target.arch {
                 Arch::AArch64 => {
@@ -991,7 +1038,7 @@ fn emit_eval_closure_descriptor_or_branch(
             }
         }
     }
-    ctx.load_value_to_reg(callable, arg1)?;
+    load_eval_callback(ctx, callable, arg1, 0)?;
     abi::emit_call_label(
         ctx.emitter,
         crate::codegen::eval_callable_helpers::EVAL_CALLBACK_WRAPPER_LABEL,
@@ -1095,10 +1142,68 @@ fn emit_string_name_descriptor_cases_loop(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
-    emit_undefined_runtime_string_call_fatal(ctx);
+    emit_string_name_invoke_miss(ctx, inst, arg_mixed, op_name, &done_label)?;
 
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
+    Ok(())
+}
+
+/// Handles a string callable name that no native case matched, at an invocation site.
+///
+/// The name of a function declared inside `eval()` matches no native case, so when the module
+/// links eval callable support the name is first handed to Magician (issue #2428). A name eval
+/// does not resolve either raises the catchable miss error. Expects the name on the temporary
+/// stack (pointer at 0, length at 8); a resolved call jumps to `done_label`, which releases it.
+fn emit_string_name_invoke_miss(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    arg_mixed: ValueId,
+    op_name: &str,
+    done_label: &str,
+) -> Result<()> {
+    if let Some(context) = eval_callback_context(ctx) {
+        emit_eval_string_name_fallback(ctx, inst, arg_mixed, op_name, context, done_label)?;
+    }
+    emit_runtime_callable_name_miss(ctx, super::instruction_callable_invoke_host(inst));
+    Ok(())
+}
+
+/// Invokes the eval function a spilled string callable name resolves to, or falls through.
+///
+/// The name is boxed into a Mixed string so Magician can probe it like any other eval
+/// callback. The adapter wrapper retains the box it captures, so the probe's own reference is
+/// released on both paths. Leaves the name spill untouched on the fall-through path.
+fn emit_eval_string_name_fallback(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    arg_mixed: ValueId,
+    op_name: &str,
+    context: EvalCallbackContext,
+    done_label: &str,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    // -- box the spilled callable name so eval can probe it like a boxed callback --
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, 8);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    let miss = ctx.next_label("runtime_string_eval_miss");
+    emit_eval_callback_descriptor_or_branch(ctx, EvalCallbackSource::TempStack(0), context, &miss)?;
+    // -- the adapter descriptor retained the box: drop the probe's reference, then invoke --
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
+    abi::emit_pop_reg(ctx.emitter, descriptor_reg);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    emit_descriptor_reg_invoker_call_with_mixed_arg(ctx, inst, descriptor_reg, arg_mixed, op_name, true)?;
+    abi::emit_jump(ctx.emitter, done_label);
+    // -- eval resolves nothing either: release the probe box and keep the name spilled --
+    ctx.emitter.label(&miss);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
     Ok(())
 }
 
@@ -1151,6 +1256,16 @@ fn runtime_string_descriptor_cases_at_arity(
             .into_iter()
             .filter(|case| case.php_name.as_deref().is_some_and(|name| !covered.contains(name))),
     );
+    // A finite name set links each builtin it can hold, wrapper contract or not (issue #1493).
+    if let Some(candidates) = candidate_names {
+        let covered: std::collections::HashSet<String> =
+            cases.iter().filter_map(|case| case.php_name.as_deref().map(php_symbol_key)).collect();
+        cases.extend(
+            super::callable_descriptors::candidate_builtin_name_cases(ctx, candidates, strict_php)?
+                .into_iter()
+                .filter(|case| case.php_name.as_deref().is_some_and(|name| !covered.contains(name))),
+        );
+    }
     cases.extend(
         runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, scoped)
             .into_iter()
@@ -1493,7 +1608,7 @@ fn emit_runtime_string_descriptor_value_impl(
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         emit_callable_conversion_error(ctx, message);
     } else {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        emit_runtime_callable_name_miss(ctx, crate::ir::CallableInvokeHost::Direct);
     }
 
     ctx.emitter.label(&done_label);
@@ -1561,18 +1676,19 @@ fn emit_runtime_string_descriptor_value_from_unboxed(
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         emit_callable_conversion_error(ctx, message);
     } else {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        emit_runtime_callable_name_miss(ctx, crate::ir::CallableInvokeHost::Direct);
     }
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
 }
 
-/// Throws a catchable `Error` naming a builtin that a declared `callable` cannot call.
+/// Throws a catchable `Error` naming a builtin that a runtime callable name cannot reach.
 ///
 /// A declared `callable` resolves runtime names among the program's own functions, its static
-/// methods and the builtins written as literals at `callable` arguments, so a binary does not
-/// carry a wrapper for every builtin. A name that misses that set but that `is_callable()`
+/// methods and the builtins written as literals at `callable` arguments, and an open runtime
+/// name only among the builtins with a generic runtime wrapper, so a binary does not carry a
+/// wrapper for every builtin. A name that misses that set but that `is_callable()`
 /// accepts (the native table covers every builtin, user function and static method) is
 /// therefore a builtin selected only at run time. Any other miss falls through to the
 /// caller's eval fallback or fatal. Expects the stripped name on the temporary stack
@@ -1596,12 +1712,14 @@ fn emit_unlinked_declared_callable_builtin_error(ctx: &mut FunctionContext<'_>) 
     }
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    super::call_argument_unpack::emit_dynamic_message(
-        ctx,
-        b"Cannot call ",
+    let suffix: &[u8] = if ctx.declared_callable_candidates.is_some() {
         b"() through a declared callable: a builtin named only at run time is not linked; \
-pass its name as a string literal or as a first-class callable",
-    );
+pass its name as a string literal or as a first-class callable"
+    } else {
+        b"() by a name known only at run time: the builtin is not linked into this program; \
+call it directly, or pass its name as a string literal or as a first-class callable"
+    };
+    super::call_argument_unpack::emit_dynamic_message(ctx, b"Cannot call ", suffix);
     super::exceptions::emit_error_from_string_result(ctx);
     ctx.emitter.label(&other_miss);
 }
@@ -1638,6 +1756,40 @@ fn emit_unlinked_declared_callable_builtin_error_from_mixed(
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
     emit_unlinked_declared_callable_builtin_error(ctx);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.label(&not_string);
+    Ok(())
+}
+
+/// Raises [`emit_runtime_callable_name_miss`] for a boxed string callable, or falls through.
+///
+/// Used after an eval fallback missed: a boxed name nothing resolved is reported as the
+/// undefined function it names, while any other boxed value keeps the caller's diagnostic.
+fn emit_runtime_callable_name_miss_from_mixed(
+    ctx: &mut FunctionContext<'_>,
+    callable: ValueId,
+) -> Result<()> {
+    let not_string = ctx.next_label("callable_name_miss_not_string");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(callable, "x0")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp x0, #{}", MIXED_TAG_STRING)); // only a boxed name can be an undefined function
+            ctx.emitter.instruction(&format!("b.ne {}", not_string));           // other boxed values keep the caller's diagnostic
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(callable, "rax")?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            ctx.emitter.instruction(&format!("cmp rax, {}", MIXED_TAG_STRING)); // only a boxed name can be an undefined function
+            ctx.emitter.instruction(&format!("jne {}", not_string));            // other boxed values keep the caller's diagnostic
+        }
+    }
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction(&format!("mov {}, rdi", ptr_reg));              // move the unboxed string pointer into the string result register
+    }
+    emit_strip_callable_name_separator(ctx, ptr_reg, len_reg);
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    emit_runtime_callable_name_miss(ctx, crate::ir::CallableInvokeHost::Direct);
     ctx.emitter.label(&not_string);
     Ok(())
 }
@@ -3937,8 +4089,7 @@ fn lower_runtime_string_call(
     }
 
     ctx.emitter.label(&miss_label);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    emit_undefined_runtime_string_call_fatal(ctx);
+    emit_runtime_callable_name_miss(ctx, crate::ir::CallableInvokeHost::Direct);
 
     ctx.emitter.label(&done_label);
     Ok(())
@@ -4135,28 +4286,37 @@ fn store_runtime_string_call_result(
     ctx.store_result_value(result)
 }
 
-/// Emits the fatal path for an unmatched runtime string callable name.
-fn emit_undefined_runtime_string_call_fatal(ctx: &mut FunctionContext<'_>) {
-    let message = b"Fatal error: Call to undefined function <dynamic>()\n";
-    let (message_label, message_len) = ctx.data.add_string(message);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // write the undefined dynamic-call diagnostic to stderr
-            ctx.emitter.adrp("x1", &message_label); // load the dynamic-call diagnostic string page
-            ctx.emitter.add_lo12("x1", "x1", &message_label); // resolve the dynamic-call diagnostic string address
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len)); // pass the dynamic-call diagnostic byte length to write
-            ctx.emitter.syscall(4);
-            abi::emit_exit(ctx.emitter, 1);
+/// Throws the catchable error for a runtime callable name that names nothing.
+///
+/// Expects the stripped name on the temporary stack (pointer at offset 0, length at 8) and never
+/// falls through. A name `is_callable()` accepts names a builtin this binary carries no wrapper
+/// for, which gets the "not linked" `Error`; any other name gets PHP's own wording for the
+/// surface that called it: `call_user_func*()` throws `TypeError` "must be a valid callback,
+/// function "X" not found or invalid function name", and a direct `$f()` throws `Error`
+/// "Call to undefined function X()". Every runtime string-name miss ends here.
+fn emit_runtime_callable_name_miss(ctx: &mut FunctionContext<'_>, host: crate::ir::CallableInvokeHost) {
+    emit_unlinked_declared_callable_builtin_error(ctx);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    match host.function_name() {
+        Some(function) => {
+            let prefix = format!(
+                "{function}(): Argument #1 ($callback) must be a valid callback, function \""
+            );
+            super::call_argument_unpack::emit_dynamic_message(
+                ctx,
+                prefix.as_bytes(),
+                b"\" not found or invalid function name",
+            );
+            super::exceptions::emit_type_error_from_string_result(ctx);
         }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // write the undefined dynamic-call diagnostic to Linux stderr
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len)); // pass the dynamic-call diagnostic byte length to write
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the fatal diagnostic before terminating
-            abi::emit_exit(ctx.emitter, 1);
+        None => {
+            super::call_argument_unpack::emit_dynamic_message(
+                ctx,
+                b"Call to undefined function ",
+                b"()",
+            );
+            super::exceptions::emit_error_from_string_result(ctx);
         }
     }
 }
