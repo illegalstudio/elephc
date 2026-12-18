@@ -7,6 +7,8 @@
 //! Key details:
 //! - Uses the shared modulo conversion and shortest float formatter on every target.
 //! - NaN emits both PHP diagnostics; out-of-range finite values and infinities emit one warning.
+//! - `__rt_float_to_int_warned` is the value form (`zval_get_long()` of a float): it shares the
+//!   range warning and modulo result but never reports fractional precision loss.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -18,6 +20,7 @@ const RANGE_SUFFIX: &str = " is not representable as an int, cast occurred\n";
 /// Emits the float-array-key conversion with PHP's warning and deprecation rules.
 ///
 /// Accepts a double in `d0` or `xmm0` and returns its PHP integer key in `x0` or `rax`.
+/// Also emits `__rt_float_to_int_warned`, the same conversion without the precision deprecation.
 pub fn emit_float_key_to_int(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_x86_64(emitter);
@@ -30,10 +33,19 @@ pub fn emit_float_key_to_int(emitter: &mut Emitter) {
 fn emit_aarch64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: float_key_to_int ---");
-    e.label_global("__rt_float_key_to_int");
-    e.instruction("sub sp, sp, #64");                                           // reserve input, converted key, concat cursor, and linkage
+    e.label_global("__rt_float_to_int_warned");
+    e.instruction("sub sp, sp, #64");                                           // reserve input, converted key, concat cursor, mode, and linkage
     e.instruction("stp x29, x30, [sp, #48]");                                   // preserve the caller frame and return address
     e.instruction("add x29, sp, #48");                                          // establish the helper frame
+    e.instruction("str xzr, [sp, #24]");                                        // value mode: only the range warning applies
+    e.instruction("b __rt_float_key_body");                                     // share the conversion and diagnostics
+    e.label_global("__rt_float_key_to_int");
+    e.instruction("sub sp, sp, #64");                                           // reserve input, converted key, concat cursor, mode, and linkage
+    e.instruction("stp x29, x30, [sp, #48]");                                   // preserve the caller frame and return address
+    e.instruction("add x29, sp, #48");                                          // establish the helper frame
+    e.instruction("mov x9, #1");                                                // key mode: fractional keys are deprecated too
+    e.instruction("str x9, [sp, #24]");                                         // remember the mode across diagnostic callbacks
+    e.label("__rt_float_key_body");
     e.instruction("str d0, [sp, #0]");                                          // retain the source float across diagnostic callbacks
     abi::emit_call_label(e, "__rt_php_float_to_int");
     e.instruction("str x9, [sp, #8]");                                          // save PHP's modulo-converted integer key
@@ -60,6 +72,8 @@ fn emit_aarch64(e: &mut Emitter) {
     e.label("__rt_float_key_nan");
     emit_diagnostic_aarch64(e, "_diag_float_key_range_prefix", RANGE_PREFIX.len(), "_diag_float_key_range_suffix", RANGE_SUFFIX.len());
     e.label("__rt_float_key_precision");
+    e.instruction("ldr x9, [sp, #24]");                                         // reload the conversion mode
+    e.instruction("cbz x9, __rt_float_key_done");                               // a value conversion never reports precision loss
     emit_diagnostic_aarch64(e, "_diag_float_key_precision_prefix", PRECISION_PREFIX.len(), "_diag_float_key_precision_suffix", PRECISION_SUFFIX.len());
     e.instruction("b __rt_float_key_done");                                     // finish after the precision deprecation
     e.label("__rt_float_key_range");
@@ -91,10 +105,18 @@ fn emit_diagnostic_aarch64(e: &mut Emitter, prefix: &str, prefix_len: usize, suf
 fn emit_x86_64(e: &mut Emitter) {
     e.blank();
     e.comment("--- runtime: float_key_to_int ---");
+    e.label_global("__rt_float_to_int_warned");
+    e.instruction("push rbp");                                                  // preserve the caller frame pointer
+    e.instruction("mov rbp, rsp");                                              // establish the helper frame
+    e.instruction("sub rsp, 48");                                               // reserve aligned input, key, concat, and mode slots
+    e.instruction("mov QWORD PTR [rbp - 32], 0");                               // value mode: only the range warning applies
+    e.instruction("jmp __rt_float_key_body");                                   // share the conversion and diagnostics
     e.label_global("__rt_float_key_to_int");
     e.instruction("push rbp");                                                  // preserve the caller frame pointer
     e.instruction("mov rbp, rsp");                                              // establish the helper frame
-    e.instruction("sub rsp, 48");                                               // reserve aligned input, key, and concat slots
+    e.instruction("sub rsp, 48");                                               // reserve aligned input, key, concat, and mode slots
+    e.instruction("mov QWORD PTR [rbp - 32], 1");                               // key mode: fractional keys are deprecated too
+    e.label("__rt_float_key_body");
     e.instruction("movsd QWORD PTR [rbp - 8], xmm0");                           // retain the source float across diagnostic callbacks
     abi::emit_call_label(e, "__rt_php_float_to_int");
     e.instruction("mov QWORD PTR [rbp - 16], r11");                             // save PHP's modulo-converted integer key
@@ -120,6 +142,8 @@ fn emit_x86_64(e: &mut Emitter) {
     e.label("__rt_float_key_nan");
     emit_diagnostic_x86_64(e, "_diag_float_key_range_prefix", RANGE_PREFIX.len(), "_diag_float_key_range_suffix", RANGE_SUFFIX.len());
     e.label("__rt_float_key_precision");
+    e.instruction("cmp QWORD PTR [rbp - 32], 0");                               // is this a value conversion?
+    e.instruction("je __rt_float_key_done");                                    // a value conversion never reports precision loss
     emit_diagnostic_x86_64(e, "_diag_float_key_precision_prefix", PRECISION_PREFIX.len(), "_diag_float_key_precision_suffix", PRECISION_SUFFIX.len());
     e.instruction("jmp __rt_float_key_done");                                   // finish after the precision deprecation
     e.label("__rt_float_key_range");

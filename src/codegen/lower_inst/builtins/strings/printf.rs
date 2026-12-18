@@ -380,6 +380,11 @@ pub(in crate::codegen::lower_inst::builtins) fn pack_sprintf_like_arg(
         return pack_static_sprintf_arg(ctx, value, owner);
     }
     match spec_cat {
+        // A float keeps its record so `__rt_sprintf` converts it in argument order, with the
+        // warning PHP's int cast raises for NAN, INF and out-of-range values.
+        Some(SprintfSpecCat::Int) if raw_ty.codegen_repr() == PhpType::Float => {
+            pack_static_sprintf_arg(ctx, value, owner)
+        }
         Some(SprintfSpecCat::Int) => {
             load_sprintf_arg_as_int(ctx, value, owner)?;
             pack_sprintf_int_arg(ctx)
