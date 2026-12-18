@@ -284,9 +284,12 @@ streams (`stdin`, `fd/N`, `input`, `output`, `memory`, `temp`). Like PHP, the co
 wrappers refuse an inner stream that cannot be cast to a descriptor (`phar://`,
 `php://memory`, `php://input`, a filtered stream).
 
-- `compress.zlib://` follows `gzread()`: gzip members decode one after another, trailing
-  bytes that are not gzip are ignored, and input without a gzip header passes through. A
-  truncated member keeps what decoded; a data error keeps only PHP's whole 8 KiB reads.
+- `compress.zlib://` follows `gzread()` as zlib 1.3.2 runs it (the zlib elephc links):
+  gzip members decode one after another, trailing bytes that fail before decoding anything
+  are ignored, and input whose first four bytes are not a gzip header passes through. A
+  truncated member keeps what decoded. On a data error, gzread() still returns the 8 KiB
+  read during which it began decoding the failing 16 KiB block, and PHP's next read fails,
+  so the output ends there. A PHP built against zlib 1.3.1 drops that read as well.
 - `compress.bzip2://` decodes the first bzip2 stream; plain, truncated or corrupt input
   keeps only PHP's whole 8 KiB reads. An empty path reads standard input.
 - `php://filter` applies its `read=` filters (or bare segments) in order and creates the

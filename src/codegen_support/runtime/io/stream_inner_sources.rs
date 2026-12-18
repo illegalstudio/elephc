@@ -23,7 +23,9 @@
 //!   the duplicate is read to its end, closed, and its fd table entries reset. `php://input`
 //!   reads `__rt_php_input` (the request body under `--web`, empty otherwise) and
 //!   `php://output` reads empty, like php's CLI.
-//! - Results are owned strings from `__rt_str_persist`.
+//! - Results are owned strings: `__rt_stream_inner_own` persists the decoder's or reader's
+//!   result and releases its source when persist copied it, since a result that outgrew the
+//!   concat scratch is a heap block of its own that nothing else would free.
 
 use super::stream_url_contents::{emit_ci_prefix_test, emit_diag, DiagPart};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -37,10 +39,57 @@ pub fn emit_stream_inner_sources(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_data_url_x86_64(emitter);
         emit_php_inner_x86_64(emitter);
+        emit_inner_own_x86_64(emitter);
     } else {
         emit_data_url_aarch64(emitter);
         emit_php_inner_aarch64(emitter);
+        emit_inner_own_aarch64(emitter);
     }
+}
+
+/// Emits the AArch64 `__rt_stream_inner_own`: `x1`/`x2` = a transient result (concat scratch, a
+/// concat temporary, or a heap block from `__rt_concat_reserve`); returns `x1`/`x2` = an owned
+/// string. When `__rt_str_persist` copied instead of adopting, the source is released
+/// (`__rt_heap_free_safe` skips scratch).
+fn emit_inner_own_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: stream_inner_own ---");
+    emitter.label_global("__rt_stream_inner_own");
+    emitter.instruction("stp x29, x30, [sp, #-32]!");                           // save frame pointer and return address
+    emitter.instruction("mov x29, sp");                                         // establish the frame pointer
+    emitter.instruction("str x1, [sp, #16]");                                   // remember the transient source
+    emitter.instruction("bl __rt_str_persist");                                 // x1/x2 = owned copy, or the source adopted in place
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the source
+    emitter.instruction("cmp x0, x1");                                          // was the source adopted?
+    emitter.instruction("b.eq __rt_sio_done");                                  // yes: it is the result now
+    emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the owned copy across the release
+    emitter.instruction("bl __rt_heap_free_safe");                              // release a heap-backed source; scratch is skipped
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the owned copy
+    emitter.label("__rt_sio_done");
+    emitter.instruction("ldp x29, x30, [sp], #32");                             // restore frame pointer and return address
+    emitter.instruction("ret");                                                 // return the owned string
+}
+
+/// Emits the x86_64 `__rt_stream_inner_own`: `rax`/`rdx` in and out, as on AArch64.
+fn emit_inner_own_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: stream_inner_own ---");
+    emitter.label_global("__rt_stream_inner_own");
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
+    emitter.instruction("sub rsp, 16");                                         // two slots, keeping the stack 16-byte aligned
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // remember the transient source
+    emitter.instruction("call __rt_str_persist");                               // rax/rdx = owned copy, or the source adopted in place
+    emitter.instruction("cmp rax, QWORD PTR [rbp - 8]");                        // was the source adopted?
+    emitter.instruction("je __rt_sio_done_x86");                                // yes: it is the result now
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // keep the owned length across the release
+    emitter.instruction("xchg rax, QWORD PTR [rbp - 8]");                       // keep the owned copy, load the source
+    emitter.instruction("call __rt_heap_free_safe");                            // release a heap-backed source; scratch is skipped
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the owned copy
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload its length
+    emitter.label("__rt_sio_done_x86");
+    emitter.instruction("leave");                                               // release the frame and restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the owned string
 }
 
 /// Emits the AArch64 `__rt_stream_data_url`: `x1`/`x2` = a URL that starts with `data:` in any
@@ -176,7 +225,7 @@ fn emit_data_url_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_sdu_url");
     emitter.instruction("bl __rt_urldecode");                                   // x1/x2 = url-decoded payload
     emitter.label("__rt_sdu_persist");
-    emitter.instruction("bl __rt_str_persist");                                 // x1/x2 = owned payload
+    emitter.instruction("bl __rt_stream_inner_own");                            // x1/x2 = owned payload
     emitter.instruction("b __rt_sdu_return");                                   // return it
     emitter.label("__rt_sdu_fail");
     emitter.instruction("mov x1, #0");                                          // null pointer: php refuses the URL
@@ -338,7 +387,7 @@ fn emit_data_url_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sdu_url_x86");
     emitter.instruction("call __rt_urldecode");                                 // rax/rdx = url-decoded payload
     emitter.label("__rt_sdu_persist_x86");
-    emitter.instruction("call __rt_str_persist");                               // rax/rdx = owned payload
+    emitter.instruction("call __rt_stream_inner_own");                          // rax/rdx = owned payload
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the payload
     emitter.label("__rt_sdu_fail_x86");
@@ -430,7 +479,7 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // nor with the php:// wrapper marker
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // the bytes read
-    emitter.instruction("bl __rt_str_persist");                                 // x1/x2 = owned bytes
+    emitter.instruction("bl __rt_stream_inner_own");                            // x1/x2 = owned bytes
     emitter.instruction("b __rt_spi_return");                                   // return them
     emitter.label("__rt_spi_fail");
     emitter.instruction("mov x1, #0");                                          // null pointer = open failure
@@ -522,7 +571,7 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r9], 0");                                // nor with the php:// wrapper marker
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // the bytes read
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // their length
-    emitter.instruction("call __rt_str_persist");                               // rax/rdx = owned bytes
+    emitter.instruction("call __rt_stream_inner_own");                          // rax/rdx = owned bytes
     emitter.instruction("jmp __rt_spi_return_x86");                             // return them
     emitter.label("__rt_spi_fail_x86");
     emitter.instruction("xor eax, eax");                                        // null pointer = open failure

@@ -59,8 +59,9 @@ gzip|4
     );
 }
 
-/// A truncated gzip member keeps what decoded, a data error keeps only php's whole 8 KiB reads, and
-/// the `zlib.inflate` filter drops the failing 8 KiB input chunk with php's notice.
+/// A truncated gzip member keeps what decoded, a data error keeps the 8 KiB php read during
+/// which gzread() began the failing fetch (zlib 1.3.2), and the `zlib.inflate` filter drops
+/// the failing 8 KiB input chunk with php's notice.
 #[test]
 fn test_runtime_zlib_errors_keep_php_read_granularity() {
     let (out, _dir) = compile_and_run_in_dir(
@@ -105,7 +106,7 @@ echo strlen($b64), " ", $b64 === base64_encode(file_get_contents("trunc.gz")) ? 
     assert_eq!(
         out,
         r##"69955 prefix
-98304 prefix
+100012 prefix
 [8] file_get_contents(): zlib: data error
 98254 prefix
 180000 same
@@ -588,4 +589,101 @@ bool(false)
 bool(false)
 "##
     );
+}
+
+/// gzread() as zlib 1.3.2 runs it under php's 8 KiB reads: bytes after a member that fail
+/// before producing output are ignored, a data error keeps everything up to the end of the
+/// php read during which the failing 16 KiB fetch began (fetches restart at each member), and
+/// input whose first four bytes are not a gzip header reads raw.
+#[test]
+fn test_runtime_compress_zlib_errors_follow_zlib_1_3_2_gzread() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+// gzip members built from stored deflate blocks, so every zlib build decodes the same bytes.
+function stored(string $data, int $block): string {
+    $out = "";
+    $count = max(1, intdiv(strlen($data) + $block - 1, $block));
+    for ($i = 0; $i < $count; $i++) {
+        $part = substr($data, $i * $block, $block);
+        $len = strlen($part);
+        $out .= chr($i === $count - 1 ? 1 : 0) . pack("v", $len) . pack("v", $len ^ 0xffff) . $part;
+    }
+    return $out;
+}
+function gz(string $data, int $crc_flip = 0): string {
+    return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . stored($data, 7000) . pack("V", crc32($data) ^ $crc_flip) . pack("V", strlen($data));
+}
+function text(int $n): string {
+    $s = "";
+    for ($i = 0; $i < $n; $i++) {
+        $s .= chr(97 + ($i * 11 + intdiv($i, 26)) % 26);
+    }
+    return $s;
+}
+function check(string $name, string $bytes, string $plain): void {
+    file_put_contents($name, $bytes);
+    $out = file_get_contents("compress.zlib://$name");
+    echo $name, ": ", strlen($out), " ", $out === substr($plain, 0, strlen($out)) ? "prefix" : "different", "\n";
+}
+$junk = "\x1f\x8b\xff\xff\xff";
+foreach ([100, 10000, 20000] as $n) {
+    check("junk_$n.gz", gz(text($n)) . $junk, text($n));
+}
+foreach ([100, 8193, 10000, 16384, 20000, 25000, 70000] as $n) {
+    check("crc_$n.gz", gz(text($n), 1), text($n));
+}
+check("second_crc.gz", gz(text(5000)) . gz(text(30000), 1), text(5000) . text(30000));
+check("late_crc.gz", gz(text(20000)) . gz(text(100), 1), text(20000) . text(100));
+check("early_crc.gz", gz(text(8000)) . gz(text(10000), 1), text(8000) . text(10000));
+check("zeros.gz", gz(text(300)) . str_repeat("\0", 64), text(300));
+foreach (["magic" => "\x1f\x8b", "method" => "\x1f\x8b\x09\x00abc", "flags" => "\x1f\x8b\x08\xe0abc"] as $name => $raw) {
+    file_put_contents("$name.gz", $raw);
+    echo $name, ": ", bin2hex(file_get_contents("compress.zlib://$name.gz")), "\n";
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"junk_100.gz: 100 prefix
+junk_10000.gz: 10000 prefix
+junk_20000.gz: 20000 prefix
+crc_100.gz: 100 prefix
+crc_8193.gz: 8192 prefix
+crc_10000.gz: 8192 prefix
+crc_16384.gz: 8192 prefix
+crc_20000.gz: 20000 prefix
+crc_25000.gz: 24576 prefix
+crc_70000.gz: 70000 prefix
+second_crc.gz: 24576 prefix
+late_crc.gz: 20100 prefix
+early_crc.gz: 8192 prefix
+zeros.gz: 300 prefix
+magic: 1f8b
+method: 1f8b0900616263
+flags: 1f8b08e0616263
+"##
+    );
+}
+
+/// A `data:` resource whose decoded payload no longer fits the concat scratch is decoded into a
+/// heap block of its own; the wrapper keeps an owned copy and releases that block.
+#[test]
+fn test_runtime_wrappers_release_large_data_url_payloads() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$payload = str_repeat("abcdefgh", 9000 + $argc);
+$base64 = "php://filter/read=string.rot13/resource=data://text/plain;base64," . base64_encode($payload);
+$plain = "php://filter/read=string.rot13/resource=data:," . $payload;
+foreach ([$base64, $plain, "compress.zlib://" . substr($plain, 40)] as $url) {
+    // crc32() keeps its 8 MB argument in the concat scratch (the size of this test's heap) for
+    // the whole statement, so the decoded payload has to take the heap path.
+    $out = crc32(str_repeat("x", 8350000 + $argc)) . "|" . file_get_contents($url);
+    $tail = substr($out, strpos($out, "|") + 1);
+    echo strlen($tail), " ", $tail === $payload || $tail === str_rot13($payload) ? "same" : "different", "\n";
+}
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(output.stdout, "72008 same\n72008 same\n72008 same\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

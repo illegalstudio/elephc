@@ -10,15 +10,20 @@
 //! - libz is reached only through the `_zlib_inflate_*_fn` slots that user code publishes when
 //!   a program can open these URLs, so the shared runtime never names a libz symbol. An
 //!   unpublished slot decodes nothing.
-//! - Mode 0 follows `gzread()`, which php's zlib wrapper reads through: input that does not
-//!   start with the gzip magic passes through raw, gzip members decode one after another until
-//!   bytes that are not a gzip header (ignored), a truncated member keeps everything decoded,
-//!   and a data error drops the failing member's partial 16 KiB output fetch, then the bytes
-//!   of php's own 8 KiB stream read that was in progress (gzread() returns nothing for it).
+//! - Mode 0 follows `gzread()` as zlib 1.3.2 implements it (the zlib elephc pins, and the one
+//!   php links in the reference build), read by php in 8 KiB calls: input whose first four
+//!   bytes are not a gzip header (`1f 8b 08`, then flags below 32) passes through raw, gzip
+//!   members decode one after another, a following member that fails before producing output
+//!   is trailing garbage (ignored), and a truncated member keeps everything decoded. gzread()
+//!   decodes into a 16 KiB buffer that restarts at each member; on a data error it still
+//!   returns the bytes of that 8 KiB read, and the read after it fails, so the output keeps
+//!   everything up to the end of the 8 KiB read during which the failing fetch began.
+//!   zlib 1.3.1 dropped the failing fetch and its read instead.
 //! - Mode 1 follows php's `zlib.inflate` filter: raw deflate (window bits -15), the first
 //!   stream only, a truncated stream keeps everything decoded, and a data error keeps only
 //!   the output of the 8 KiB input chunks before the failing one and reports the zlib code.
-//! - Input is fed in 8 KiB chunks in both modes; inflate's output does not depend on chunking.
+//! - Input is fed in 8 KiB chunks aligned to the start of the input in both modes, as gzread()
+//!   and php's stream reads load it, so an error lands in the same output fetch as in php.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -48,8 +53,8 @@ const CAP: usize = 152;
 const OUT_LEN: usize = 160;
 /// Frame slot: output length when the current input chunk started (filter mode).
 const COMMIT: usize = 168;
-/// Frame slot: output length when the current gzip member started (gzread mode).
-const MEMBER: usize = 176;
+/// Frame slot: output length when the current gzread output fetch started (gzread mode).
+const FETCH: usize = 176;
 /// Frame slot: returned status (0, or the zlib error code in filter mode).
 const STATUS: usize = 184;
 /// Frame slot: input offset where the current chunk ends.
@@ -60,8 +65,12 @@ const ROOM: usize = 200;
 const RC: usize = 208;
 /// AArch64 frame size; the frame record sits at `FRAME - 16`.
 const FRAME: usize = 240;
-/// Input chunk size, php's stream read chunk.
+/// Input chunk size: gzread()'s input buffer and php's stream read chunk.
 const CHUNK: usize = 8192;
+/// Output fetch size of gzread(): twice its input buffer.
+const GZ_FETCH: usize = 16384;
+/// Bytes php asks gzread() for per stream read.
+const PHP_READ: usize = 8192;
 /// Output room kept free before every `inflate()` call.
 const MIN_ROOM: usize = 1024;
 /// Largest output room offered at once (`avail_out` is a 32-bit field).
@@ -87,7 +96,7 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{record}"));                    // establish the decoder frame pointer
     emitter.instruction(&format!("stp x1, x2, [sp, #{IN_PTR}]"));               // save the compressed input
     emitter.instruction(&format!("str x3, [sp, #{MODE}]"));                     // save the decoding mode
-    for slot in [IN_POS, OUT_LEN, COMMIT, MEMBER, STATUS] {
+    for slot in [IN_POS, OUT_LEN, COMMIT, FETCH, STATUS] {
         emitter.instruction(&format!("str xzr, [sp, #{slot}]"));                // start the decoder counters at zero
     }
 
@@ -100,11 +109,11 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stream_out_alloc");                            // allocate the owned output block
     emitter.instruction(&format!("str x0, [sp, #{OUT}]"));                      // save the output block
 
-    // -- gzread transparency: mode 0 decodes only input that starts with the gzip magic --
+    // -- gzread transparency: mode 0 decodes only input that starts with a gzip header --
     emitter.instruction(&format!("ldr x9, [sp, #{MODE}]"));                     // reload the decoding mode
     emitter.instruction("cbnz x9, __rt_sinf_init");                             // the zlib.inflate filter always decodes
     emitter.instruction(&format!("ldr x10, [sp, #{IN_LEN}]"));                  // reload the input length
-    emitter.instruction("cmp x10, #2");                                         // is there room for the two magic bytes?
+    emitter.instruction("cmp x10, #4");                                         // are the four header bytes there?
     emitter.instruction("b.lo __rt_sinf_passthrough");                          // shorter input is read raw
     emitter.instruction(&format!("ldr x11, [sp, #{IN_PTR}]"));                  // reload the input pointer
     emitter.instruction("ldrb w12, [x11]");                                     // first input byte
@@ -113,6 +122,12 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction("ldrb w12, [x11, #1]");                                 // second input byte
     emitter.instruction("cmp w12, #0x8b");                                      // gzip magic byte 2?
     emitter.instruction("b.ne __rt_sinf_passthrough");                          // not gzip: gzread copies the bytes as they are
+    emitter.instruction("ldrb w12, [x11, #2]");                                 // compression method byte
+    emitter.instruction("cmp w12, #8");                                         // deflate?
+    emitter.instruction("b.ne __rt_sinf_passthrough");                          // another method is read raw
+    emitter.instruction("ldrb w12, [x11, #3]");                                 // header flags byte
+    emitter.instruction("cmp w12, #32");                                        // are the reserved flag bits clear?
+    emitter.instruction("b.hs __rt_sinf_passthrough");                          // no: zlib 1.3.2 reads the input raw
 
     // -- (re)start a zlib stream at IN_POS --
     emitter.label("__rt_sinf_init");
@@ -142,12 +157,13 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x9, [sp, #{COMMIT}]"));                   // a filter error keeps only this much
     emitter.instruction(&format!("ldr x9, [sp, #{IN_POS}]"));                   // input consumed so far
     emitter.instruction(&format!("ldr x10, [sp, #{IN_LEN}]"));                  // total input length
-    emitter.instruction("subs x11, x10, x9");                                   // remaining input
+    emitter.instruction("cmp x10, x9");                                         // any input left?
     emitter.instruction("b.eq __rt_sinf_finish");                               // input ended before the stream did: keep the decoded prefix
-    emitter.instruction(&format!("mov x12, #{CHUNK}"));                         // chunk limit
-    emitter.instruction("cmp x11, x12");                                        // more than one chunk left?
-    emitter.instruction("csel x11, x11, x12, lo");                              // feed at most one chunk
-    emitter.instruction("add x12, x9, x11");                                    // input offset where this chunk ends
+    emitter.instruction(&format!("add x12, x9, #{CHUNK}"));                     // one chunk further
+    emitter.instruction(&format!("and x12, x12, #{:#x}", !(CHUNK as u64 - 1))); // chunks are aligned to the input start
+    emitter.instruction("cmp x12, x10");                                        // past the end of the input?
+    emitter.instruction("csel x12, x12, x10, lo");                              // the last chunk ends with the input
+    emitter.instruction("sub x11, x12, x9");                                    // bytes in this chunk
     emitter.instruction(&format!("str x12, [sp, #{CHUNK_END}]"));               // save the chunk end
     emitter.instruction(&format!("ldr x13, [sp, #{IN_PTR}]"));                  // reload the input pointer
     emitter.instruction("add x13, x13, x9");                                    // chunk start
@@ -174,6 +190,20 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x12, #{MAX_ROOM}"));                      // avail_out is a 32-bit count
     emitter.instruction("cmp x11, x12");                                        // more room than one call can take?
     emitter.instruction("csel x11, x11, x12, lo");                              // offer at most MAX_ROOM bytes
+    emitter.instruction(&format!("ldr x12, [sp, #{MODE}]"));                    // reload the decoding mode
+    emitter.instruction("cbnz x12, __rt_sinf_offer");                           // the filter's output is not fetched in blocks
+    emitter.instruction(&format!("ldr x12, [sp, #{FETCH}]"));                   // output when the current fetch started
+    emitter.instruction("sub x13, x10, x12");                                   // output of the current fetch
+    emitter.instruction(&format!("mov x14, #{GZ_FETCH}"));                      // gzread's output buffer size
+    emitter.instruction("cmp x13, x14");                                        // is the fetch buffer full?
+    emitter.instruction("b.lo __rt_sinf_fetch_room");                           // no: keep filling it
+    emitter.instruction(&format!("str x10, [sp, #{FETCH}]"));                   // gzread starts its next fetch here
+    emitter.instruction("mov x13, #0");                                         // the new fetch is empty
+    emitter.label("__rt_sinf_fetch_room");
+    emitter.instruction("sub x13, x14, x13");                                   // room left in the fetch buffer
+    emitter.instruction("cmp x11, x13");                                        // more room than the fetch has left?
+    emitter.instruction("csel x11, x11, x13, lo");                              // inflate stops where gzread's buffer ends
+    emitter.label("__rt_sinf_offer");
     emitter.instruction(&format!("str x11, [sp, #{ROOM}]"));                    // remember the room offered
     emitter.instruction(&format!("ldr x13, [sp, #{OUT}]"));                     // output block
     emitter.instruction("add x13, x13, x10");                                   // first free output byte
@@ -212,33 +242,25 @@ pub fn emit_stream_inflate(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{MODE}]"));                     // reload the decoding mode
     emitter.instruction("cbnz x9, __rt_sinf_finish");                           // zlib.inflate decodes the first stream only
     emitter.instruction(&format!("ldr x9, [sp, #{OUT_LEN}]"));                  // output produced so far
-    emitter.instruction(&format!("str x9, [sp, #{MEMBER}]"));                   // the next member starts here
+    emitter.instruction(&format!("str x9, [sp, #{FETCH}]"));                    // the next member starts a fresh fetch
     emitter.instruction(&format!("ldr x9, [sp, #{IN_POS}]"));                   // input consumed so far
     emitter.instruction(&format!("ldr x10, [sp, #{IN_LEN}]"));                  // total input length
-    emitter.instruction("sub x11, x10, x9");                                    // remaining input
-    emitter.instruction("cmp x11, #2");                                         // room for another gzip magic?
-    emitter.instruction("b.lo __rt_sinf_finish");                               // no: the file ends here
-    emitter.instruction(&format!("ldr x12, [sp, #{IN_PTR}]"));                  // reload the input pointer
-    emitter.instruction("add x12, x12, x9");                                    // next unread input byte
-    emitter.instruction("ldrb w13, [x12]");                                     // first byte after the member
-    emitter.instruction("cmp w13, #0x1f");                                      // gzip magic byte 1?
-    emitter.instruction("b.ne __rt_sinf_finish");                               // trailing bytes that are not gzip are ignored
-    emitter.instruction("ldrb w13, [x12, #1]");                                 // second byte after the member
-    emitter.instruction("cmp w13, #0x8b");                                      // gzip magic byte 2?
-    emitter.instruction("b.ne __rt_sinf_finish");                               // trailing bytes that are not gzip are ignored
+    emitter.instruction("cmp x10, x9");                                         // any input left?
+    emitter.instruction("b.eq __rt_sinf_finish");                               // no: the file ends here
     emit_inflate_end_aarch64(emitter);
-    emitter.instruction("b __rt_sinf_init");                                    // decode the next gzip member
+    emitter.instruction("b __rt_sinf_init");                                    // decode what follows as a gzip member; garbage ends the read quietly
 
     // -- decoding error --
     emitter.label("__rt_sinf_error");
     emitter.instruction(&format!("ldr x9, [sp, #{MODE}]"));                     // reload the decoding mode
     emitter.instruction("cbnz x9, __rt_sinf_filter_error");                     // the filter drops the failing chunk instead
-    emitter.instruction(&format!("ldr x9, [sp, #{MEMBER}]"));                   // output before the failing member
-    emitter.instruction(&format!("ldr x10, [sp, #{OUT_LEN}]"));                 // output produced so far
-    emitter.instruction("sub x10, x10, x9");                                    // output of the failing member
-    emitter.instruction("and x10, x10, #0xffffffffffffc000");                   // gzread loses the partial 16 KiB fetch
-    emitter.instruction("add x10, x10, x9");                                    // add back the complete members
-    emitter.instruction("and x10, x10, #0xffffffffffffe000");                   // php's stream loses its partial 8 KiB read too
+    emitter.instruction(&format!("ldr x9, [sp, #{FETCH}]"));                    // output when the failing fetch started
+    emitter.instruction(&format!("lsr x9, x9, #{}", PHP_READ.trailing_zeros())); // the php read during which it started
+    emitter.instruction("add x9, x9, #1");                                      // that read still returns its bytes
+    emitter.instruction(&format!("lsl x9, x9, #{}", PHP_READ.trailing_zeros())); // output at the end of that read
+    emitter.instruction(&format!("ldr x10, [sp, #{OUT_LEN}]"));                 // output produced before the error
+    emitter.instruction("cmp x10, x9");                                         // did the fetch decode past that read?
+    emitter.instruction("csel x10, x10, x9, lo");                               // the next read fails, losing the rest
     emitter.instruction(&format!("str x10, [sp, #{OUT_LEN}]"));                 // save the surviving output length
     emitter.instruction("b __rt_sinf_finish");                                  // end the stream and return
     emitter.label("__rt_sinf_filter_error");
@@ -286,7 +308,7 @@ fn emit_stream_inflate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {IN_PTR}], rax"));       // save the compressed input pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {IN_LEN}], rdx"));       // save the compressed input length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {MODE}], rcx"));         // save the decoding mode
-    for slot in [IN_POS, OUT_LEN, COMMIT, MEMBER, STATUS] {
+    for slot in [IN_POS, OUT_LEN, COMMIT, FETCH, STATUS] {
         emitter.instruction(&format!("mov QWORD PTR [rsp + {slot}], 0"));       // start the decoder counters at zero
     }
 
@@ -300,16 +322,20 @@ fn emit_stream_inflate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stream_out_alloc");                          // allocate the owned output block
     emitter.instruction(&format!("mov QWORD PTR [rsp + {OUT}], rax"));          // save the output block
 
-    // -- gzread transparency: mode 0 decodes only input that starts with the gzip magic --
+    // -- gzread transparency: mode 0 decodes only input that starts with a gzip header --
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {MODE}], 0"));           // gzread mode?
     emitter.instruction("jne __rt_sinf_init_x86");                              // the zlib.inflate filter always decodes
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {IN_LEN}], 2"));         // is there room for the two magic bytes?
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {IN_LEN}], 4"));         // are the four header bytes there?
     emitter.instruction("jb __rt_sinf_passthrough_x86");                        // shorter input is read raw
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {IN_PTR}]"));       // reload the input pointer
     emitter.instruction("cmp BYTE PTR [r11], 0x1f");                            // gzip magic byte 1?
     emitter.instruction("jne __rt_sinf_passthrough_x86");                       // not gzip: gzread copies the bytes as they are
     emitter.instruction("cmp BYTE PTR [r11 + 1], 0x8b");                        // gzip magic byte 2?
     emitter.instruction("jne __rt_sinf_passthrough_x86");                       // not gzip: gzread copies the bytes as they are
+    emitter.instruction("cmp BYTE PTR [r11 + 2], 8");                           // deflate compression method?
+    emitter.instruction("jne __rt_sinf_passthrough_x86");                       // another method is read raw
+    emitter.instruction("cmp BYTE PTR [r11 + 3], 32");                          // are the reserved flag bits clear?
+    emitter.instruction("jae __rt_sinf_passthrough_x86");                       // no: zlib 1.3.2 reads the input raw
 
     // -- (re)start a zlib stream at IN_POS --
     emitter.label("__rt_sinf_init_x86");
@@ -340,13 +366,15 @@ fn emit_stream_inflate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {COMMIT}], r10"));       // a filter error keeps only this much
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {IN_POS}]"));        // input consumed so far
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {IN_LEN}]"));       // total input length
-    emitter.instruction("sub r11, r9");                                         // remaining input
-    emitter.instruction("jz __rt_sinf_finish_x86");                             // input ended before the stream did: keep the decoded prefix
-    emitter.instruction(&format!("mov r10, {CHUNK}"));                          // chunk limit
-    emitter.instruction("cmp r11, r10");                                        // more than one chunk left?
-    emitter.instruction("cmova r11, r10");                                      // feed at most one chunk
-    emitter.instruction("lea r10, [r9 + r11]");                                 // input offset where this chunk ends
+    emitter.instruction("cmp r11, r9");                                         // any input left?
+    emitter.instruction("je __rt_sinf_finish_x86");                             // input ended before the stream did: keep the decoded prefix
+    emitter.instruction(&format!("lea r10, [r9 + {CHUNK}]"));                   // one chunk further
+    emitter.instruction(&format!("and r10, -{CHUNK}"));                         // chunks are aligned to the input start
+    emitter.instruction("cmp r10, r11");                                        // past the end of the input?
+    emitter.instruction("cmova r10, r11");                                      // the last chunk ends with the input
     emitter.instruction(&format!("mov QWORD PTR [rsp + {CHUNK_END}], r10"));    // save the chunk end
+    emitter.instruction("mov r11, r10");                                        // chunk end
+    emitter.instruction("sub r11, r9");                                         // bytes in this chunk
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {IN_PTR}]"));       // reload the input pointer
     emitter.instruction("add r10, r9");                                         // chunk start
     emitter.instruction(&format!("mov QWORD PTR [rsp + {ZS_NEXT_IN}], r10"));   // z_stream.next_in
@@ -373,6 +401,20 @@ fn emit_stream_inflate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r9, {MAX_ROOM}"));                        // avail_out is a 32-bit count
     emitter.instruction("cmp r11, r9");                                         // more room than one call can take?
     emitter.instruction("cmova r11, r9");                                       // offer at most MAX_ROOM bytes
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {MODE}], 0"));           // gzread mode?
+    emitter.instruction("jne __rt_sinf_offer_x86");                             // the filter's output is not fetched in blocks
+    emitter.instruction("mov r9, r10");                                         // output produced
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {FETCH}]"));         // output of the current fetch
+    emitter.instruction(&format!("cmp r9, {GZ_FETCH}"));                        // is gzread's fetch buffer full?
+    emitter.instruction("jb __rt_sinf_fetch_room_x86");                         // no: keep filling it
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {FETCH}], r10"));        // gzread starts its next fetch here
+    emitter.instruction("xor r9d, r9d");                                        // the new fetch is empty
+    emitter.label("__rt_sinf_fetch_room_x86");
+    emitter.instruction("neg r9");                                              // minus the fetch output
+    emitter.instruction(&format!("add r9, {GZ_FETCH}"));                        // room left in the fetch buffer
+    emitter.instruction("cmp r11, r9");                                         // more room than the fetch has left?
+    emitter.instruction("cmova r11, r9");                                       // inflate stops where gzread's buffer ends
+    emitter.label("__rt_sinf_offer_x86");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {ROOM}], r11"));         // remember the room offered
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {OUT}]"));           // output block
     emitter.instruction("add r9, r10");                                         // first free output byte
@@ -408,31 +450,23 @@ fn emit_stream_inflate_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {MODE}], 0"));           // gzread mode?
     emitter.instruction("jne __rt_sinf_finish_x86");                            // zlib.inflate decodes the first stream only
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {OUT_LEN}]"));      // output produced so far
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {MEMBER}], r10"));       // the next member starts here
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {FETCH}], r10"));        // the next member starts a fresh fetch
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {IN_POS}]"));        // input consumed so far
-    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {IN_LEN}]"));       // total input length
-    emitter.instruction("sub r11, r9");                                         // remaining input
-    emitter.instruction("cmp r11, 2");                                          // room for another gzip magic?
-    emitter.instruction("jb __rt_sinf_finish_x86");                             // no: the file ends here
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {IN_PTR}]"));       // reload the input pointer
-    emitter.instruction("add r10, r9");                                         // next unread input byte
-    emitter.instruction("cmp BYTE PTR [r10], 0x1f");                            // gzip magic byte 1?
-    emitter.instruction("jne __rt_sinf_finish_x86");                            // trailing bytes that are not gzip are ignored
-    emitter.instruction("cmp BYTE PTR [r10 + 1], 0x8b");                        // gzip magic byte 2?
-    emitter.instruction("jne __rt_sinf_finish_x86");                            // trailing bytes that are not gzip are ignored
+    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {IN_LEN}]"));        // any input left?
+    emitter.instruction("je __rt_sinf_finish_x86");                             // no: the file ends here
     emit_inflate_end_x86_64(emitter);
-    emitter.instruction("jmp __rt_sinf_init_x86");                              // decode the next gzip member
+    emitter.instruction("jmp __rt_sinf_init_x86");                              // decode what follows as a gzip member; garbage ends the read quietly
 
     // -- decoding error --
     emitter.label("__rt_sinf_error_x86");
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {MODE}], 0"));           // gzread mode?
     emitter.instruction("jne __rt_sinf_filter_error_x86");                      // the filter drops the failing chunk instead
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {MEMBER}]"));        // output before the failing member
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {OUT_LEN}]"));      // output produced so far
-    emitter.instruction("sub r10, r9");                                         // output of the failing member
-    emitter.instruction("and r10, -16384");                                     // gzread loses the partial 16 KiB fetch
-    emitter.instruction("add r10, r9");                                         // add back the complete members
-    emitter.instruction("and r10, -8192");                                      // php's stream loses its partial 8 KiB read too
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {FETCH}]"));         // output when the failing fetch started
+    emitter.instruction(&format!("and r9, -{PHP_READ}"));                       // start of the php read during which it started
+    emitter.instruction(&format!("add r9, {PHP_READ}"));                        // that read still returns its bytes
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {OUT_LEN}]"));      // output produced before the error
+    emitter.instruction("cmp r10, r9");                                         // did the fetch decode past that read?
+    emitter.instruction("cmova r10, r9");                                       // the next read fails, losing the rest
     emitter.instruction(&format!("mov QWORD PTR [rsp + {OUT_LEN}], r10"));      // save the surviving output length
     emitter.instruction("jmp __rt_sinf_finish_x86");                            // end the stream and return
     emitter.label("__rt_sinf_filter_error_x86");
