@@ -399,7 +399,11 @@ pub(crate) fn lower_null_coalesce_update_stmt_to(
         Op::IsNull.default_effects(),
         Some(span),
     );
-    crate::ir_lower::ownership::release_if_owned(ctx, current, Some(span));
+    // A string element of a static property array is a borrowed view into the stored hash:
+    // only a probe that produced its own reference may be released here (#2153).
+    if ctx.value_needs_release_after_use(current) {
+        crate::ir_lower::ownership::release_if_owned(ctx, current, Some(span));
+    }
     let split_initialized = ctx.initialized_slots_snapshot();
     let insert_block = ctx.builder.create_named_block("coalesce_assign.default", Vec::new());
     let merge = ctx.builder.create_named_block("coalesce_assign.merge", Vec::new());
