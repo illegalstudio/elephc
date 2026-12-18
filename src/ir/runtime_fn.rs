@@ -3130,11 +3130,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
-            | RuntimeFnId::ParseIniString
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
-            // so a dynamically selected source of any type fits.
-            RuntimeFnId::SetTimeLimit => true,
+            // These wrappers take their arguments as `mixed` and bind them by php's parameter
+            // rules (`set_time_limit()`'s `int`, `parse_ini_string()`'s `string`, `bool` and
+            // `int`), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,

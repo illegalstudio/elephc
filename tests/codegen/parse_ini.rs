@@ -910,6 +910,69 @@ deprecated: parse_ini_string(): Passing null to parameter #3 ($scanner_mode) of 
     );
 }
 
+/// A `parse_ini_string` callable chosen at run time takes a value of any type and binds it by
+/// php's parameter rules, like PHP 8.5.10: `array_map()` invokes it coercively in either mode
+/// (an int, a float, a bool and a `Stringable` convert, `null` is deprecated, an array is
+/// refused), while `$f()`, `call_user_func()` and `call_user_func_array()` follow the calling
+/// file's `strict_types`. The callable filter used to admit only string elements, so
+/// `array_map($f, [42])` stopped the program.
+#[test]
+fn test_parse_ini_string_runtime_selected_callbacks_take_any_value() {
+    let coercive = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+class Text { public function __toString(): string { return "t = 1"; } }
+function pick(): string { $names = ["strlen", "parse_ini_string"]; return $names[random_int(1, 1)]; }
+function values(): array { return ["a = 1", 42, 1.5, true, null, new Text()]; }
+$f = pick();
+echo json_encode(array_map($f, [42])), "\n";
+echo json_encode(array_map($f, values())), "\n";
+try { array_map($f, ["b = 2", [1]]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo json_encode(call_user_func($f, 42)), "\n";
+echo json_encode(call_user_func_array($f, [new Text(), 0, "1"])), "\n";
+echo json_encode($f(7)), "\n";
+"##,
+    );
+    assert_eq!(
+        coercive,
+        r##"[[]]
+8192|parse_ini_string(): Passing null to parameter #1 ($ini_string) of type string is deprecated
+[{"a":"1"},[],[],[],[],{"t":"1"}]
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, array given
+[]
+{"t":"1"}
+[]
+"##
+    );
+    let strict = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+class Text { public function __toString(): string { return "t = 1"; } }
+function pick(): string { $names = ["strlen", "parse_ini_string"]; return $names[random_int(1, 1)]; }
+function values(): array { return ["a = 1", 42, 1.5, true, null, new Text()]; }
+$f = pick();
+echo json_encode(array_map($f, [42])), "\n";
+echo json_encode(array_map($f, values())), "\n";
+try { array_map($f, ["b = 2", [1]]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(call_user_func($f, 42)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(call_user_func_array($f, [new Text(), 0, "1"])), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode($f(7)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        strict,
+        r##"[[]]
+8192|parse_ini_string(): Passing null to parameter #1 ($ini_string) of type string is deprecated
+[{"a":"1"},[],[],[],[],{"t":"1"}]
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, array given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, int given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, Text given
+parse_ini_string(): Argument #1 ($ini_string) must be of type string, int given
+"##
+    );
+}
+
 /// The text a `Stringable` argument converts to is released when a later argument throws, when
 /// the invalid-mode warning's handler throws, and after a successful parse; diagnostics raised
 /// after `__toString()` still name the call's line.
