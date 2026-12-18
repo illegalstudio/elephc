@@ -99,6 +99,10 @@ use string_validation::*;
 pub(crate) use phar_read::{
     lower_file_get_contents, lower_hash_file, lower_readfile,
 };
+pub(in crate::codegen::lower_inst::builtins) use phar_read::{
+    publish_dynamic_phar_function_pointers, publish_literal_stream_decoders,
+};
+pub(in crate::codegen::lower_inst::builtins) use context_result_helpers::optional_const_string_operand;
 pub(crate) use fopen_core::{
     lower_fopen,
 };

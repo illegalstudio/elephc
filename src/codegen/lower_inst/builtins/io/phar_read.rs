@@ -387,7 +387,7 @@ const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
 
 /// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
 /// path reads through (`phar://`, `compress.*://`, `php://filter`).
-pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
+pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
     let mut entries = vec![("elephc_phar_extract_url", "_elephc_phar_extract_url_fn")];
     entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
     entries.extend_from_slice(BZ2_DECODER_ENTRIES);
@@ -397,7 +397,7 @@ pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'
 /// Publishes the decoder and phar entry points a literal stream URL reads through; the
 /// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
 /// program prologue publishes the TLS bridge whenever a requirement links it.
-pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
+pub(in crate::codegen::lower_inst::builtins) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
     let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
     let mut entries = Vec::new();
     if needs.zlib {

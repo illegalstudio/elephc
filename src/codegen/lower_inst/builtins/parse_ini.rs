@@ -42,7 +42,7 @@ use crate::codegen::lower_inst::scalar_param_guard::{
     emit_builtin_bool_argument, emit_builtin_int_argument, emit_builtin_string_argument,
     BuiltinScalarParam,
 };
-use crate::ir::{Immediate, Instruction, RuntimeCallTarget};
+use crate::ir::{Immediate, Instruction, Op, RuntimeCallTarget, ValueDef, ValueId};
 use crate::parser::ast::{Expr, ExprKind};
 
 use super::{expect_operand, store_if_result};
@@ -175,6 +175,11 @@ pub(crate) fn lower_parse_ini_file(ctx: &mut FunctionContext<'_>, inst: &Instruc
         )));
     }
     let env = environment_record(ctx);
+    // -- the decoders and the phar bridge a compress.*://, php://filter or phar:// name reads --
+    match literal_file_name(ctx, expect_operand(inst, 0)?)? {
+        Some(literal) => super::io::publish_literal_stream_decoders(ctx, &literal),
+        None => super::io::publish_dynamic_phar_function_pointers(ctx),
+    }
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let target = ctx.emitter.target;
     let result = abi::int_result_reg(ctx.emitter);
@@ -347,4 +352,21 @@ fn classify(ctx: &FunctionContext<'_>, value: &ExprKind, depth: usize) -> Option
             classify(ctx, &resolved, depth + 1)
         }
     }
+}
+
+/// Returns the name a `parse_ini_file()` call passes when it is a literal, looking through the
+/// path argument's NUL guard and the acquire `PreserveValues` lowering adds, or `None` for a
+/// name known only at run time.
+fn literal_file_name(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+    let mut value = crate::codegen::lower_inst::str_nul_guard::str_nul_guard_source(ctx, value);
+    while let Some(ValueDef::Instruction { inst, .. }) = ctx.function.value(value).map(|value| &value.def) {
+        match ctx.function.instruction(*inst) {
+            Some(def) if matches!(def.op, Op::Acquire | Op::Move | Op::Borrow) => {
+                let Some(source) = def.operands.first().copied() else { break };
+                value = source;
+            }
+            _ => break,
+        }
+    }
+    super::io::optional_const_string_operand(ctx, value)
 }

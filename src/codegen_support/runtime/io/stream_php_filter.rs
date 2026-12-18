@@ -20,7 +20,8 @@
 //! - `FLAG_OPEN_ONLY` opens the resource without reading it, creates the filters and reports
 //!   whether any was created, in this layer or a nested `php://filter` resource: php's filter
 //!   stream is its resource with the filters attached, and php's compress wrappers cannot cast
-//!   a filtered stream to a descriptor. `FLAG_MUST_SEEK` passes on to the resource open.
+//!   a filtered stream to a descriptor. `FLAG_MUST_SEEK` and `FLAG_INCLUDE` pass on to the
+//!   resource open.
 //! - Warnings and notices run the PHP error handler, which can throw. While the frame owns the
 //!   resource (bytes or a kept descriptor) and the name buffer, a cleanup record in the
 //!   exception activation chain points `__rt_php_filter_unwind` at it, which then releases
@@ -35,7 +36,7 @@
 
 use super::stream_url_contents::{
     emit_ci_prefix_test, emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_APPLY,
-    FLAG_KEEP_OPEN, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
+    FLAG_INCLUDE, FLAG_KEEP_OPEN, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
 };
 use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_static_message_aarch64, emit_throw_static_message_x86_64,
@@ -517,7 +518,8 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x5, [sp, #{P_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("tst x5, #{FLAG_APPLY}"));                     // applying the chain to given bytes?
     emitter.instruction("b.ne __rt_pfc_scratch");                               // yes: the resource is already read
-    emitter.instruction(&format!("and x5, x5, #{}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
+    emitter.instruction(&format!("mov x9, #{}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK | FLAG_INCLUDE)); // the flags the resource inherits
+    emitter.instruction("and x5, x5, x9");                                      // the resource opens the same way
     emitter.instruction(&format!("orr x5, x5, #{FLAG_KEEP_OPEN}"));             // and stays unread until the filters exist
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // resource path
     emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
@@ -935,7 +937,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {P_FN_LEN}]"));     // calling function name length
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {P_FLAGS}]"));      // reload the open flags
-    emitter.instruction(&format!("and ecx, {}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
+    emitter.instruction(&format!("and ecx, {}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK | FLAG_INCLUDE)); // the resource opens the same way
     emitter.instruction(&format!("or ecx, {FLAG_KEEP_OPEN}"));                  // and stays unread until the filters exist
     emitter.instruction("call __rt_stream_inner_read");                         // open the resource, rcx = 1 when it carries a filter
     emitter.instruction("test rax, rax");                                       // did it open?

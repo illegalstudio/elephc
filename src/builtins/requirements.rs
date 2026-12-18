@@ -83,6 +83,24 @@ pub fn file_get_contents_requirements(
     }
 }
 
+/// Resolves the libraries `parse_ini_file()` may read through. php opens the name as an include,
+/// which refuses every URL wrapper (`allow_url_include=0`), so only a `compress.*://`,
+/// `php://filter` or `phar://` name needs a decoder or the phar bridge: a literal links what it
+/// names, any other name all three.
+pub fn parse_ini_file_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    match first_path_kind(input) {
+        Some(ExprKind::StringLiteral(url)) => stream_decoder_requirements(url)
+            .into_iter()
+            .filter(|requirement| !matches!(requirement, BuiltinRequirement::Bridge("elephc_tls")))
+            .collect(),
+        _ => vec![
+            BuiltinRequirement::Bridge("elephc_phar"),
+            BuiltinRequirement::SystemLibrary("z"),
+            BuiltinRequirement::SystemLibrary("bz2"),
+        ],
+    }
+}
+
 /// Resolves the decoder libraries and bridges a literal `compress.*://` or `php://filter` URL
 /// reads through, its inner resource included.
 fn stream_decoder_requirements(url: &str) -> Vec<BuiltinRequirement> {

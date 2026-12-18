@@ -58,7 +58,7 @@ pub fn emit_stream_inner_sources(emitter: &mut Emitter) {
 
 /// Emits the stores that clear a descriptor's EOF, php:// wrapper and origin state, as
 /// `__rt_fopen` does for a new descriptor. The descriptor is in `fd` (kept).
-fn emit_fd_state_reset(emitter: &mut Emitter, fd: &str) {
+pub(super) fn emit_fd_state_reset(emitter: &mut Emitter, fd: &str) {
     let arm = emitter.target.arch == Arch::AArch64;
     let (slot, a, b) = if arm { ("x9", "x9", "x10") } else { ("r9", "r9", "r10") };
     for table in [FdTable::EofFlags, FdTable::PhpWrapperFds, FdTable::StreamOrigin] {

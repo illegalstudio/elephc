@@ -6,10 +6,12 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `__rt_ini_file_read` opens the file as php's include does (`include_path`, the executing
+//! - `__rt_parse_ini_file` opens the file as php's include does (`include_path`, the executing
 //!   script's directory, the local stream wrappers) and hands its bytes to
 //!   `__rt_parse_ini_core`, which boxes the array it builds, or `false` after an open failure,
 //!   a syntax error or an invalid scanner mode, so the result is a fresh `Mixed`.
+//! - An include refuses every URL wrapper, so the call links only what a `compress.*://`,
+//!   `php://filter` or `phar://` name reads through (`parse_ini_file_requirements`).
 //! - `check` refuses an array at the `bool` and `int` parameters, as `parse_ini_string`'s does
 //!   (#2884).
 //! - The arguments reach the lowering unconverted (`PreserveValues`): it binds all three by
@@ -27,6 +29,7 @@ builtin! {
         argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
         ..crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ParseIniFile)
     },
+    requirements: crate::builtins::semantics::parse_ini_file_requirements,
 }
 
 /// Refuses what php's `string $filename`, `bool $process_sections` and `int $scanner_mode`

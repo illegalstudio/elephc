@@ -1,0 +1,440 @@
+//! Purpose:
+//! Codegen tests for `parse_ini_file()`: php's include-style open of the name (`include_path`,
+//! the executing file's directory, the stream wrappers an include accepts) and its read.
+//!
+//! Called from:
+//! - `tests/codegen_tests_ext.rs`.
+//!
+//! Key details:
+//! - Every expected output was produced by the PHP 8.5.10 CLI (`php -n -d include_path=.`)
+//!   running the same files from the fixture root, with the script in `app/`, so the working
+//!   directory and the executing file's directory differ. The error handler names the fixture
+//!   root `D` and `show()` names the script directory `S`.
+//! - A directory refused after `fstat()` reports the `errno` php has then. The fixture reaches
+//!   it after an `ENOENT`, and the handler's `realpath()` must leave that `errno` alone, as
+//!   php's does (glibc's `realpath()` sets `EINVAL`).
+
+use crate::support::*;
+
+/// The handler and printer every fixture but the throwing one starts with.
+const PRELUDE: &str = r##"<?php
+function clean($message) {
+    $root = dirname(__DIR__);
+    return str_replace($root, "D", str_replace(realpath($root), "D", $message));
+}
+set_error_handler(function ($level, $message) { echo "[$level] ", clean($message), "\n"; return true; });
+function show($name) {
+    echo "-- ", addcslashes(str_replace(__DIR__, "S", $name), "\0"), ": ";
+    try {
+        echo json_encode(parse_ini_file($name)), "\n";
+    } catch (\Throwable $e) {
+        echo get_class($e), ": ", clean($e->getMessage()), "\n";
+    }
+}
+"##;
+
+/// Compiles `app/main.php` (the prelude, then `body`) with the CLI, beside the other `files`,
+/// runs it from the fixture root and returns its output. The CLI pipeline injects the preludes
+/// the fixtures use (`pack()`, `ErrorException`).
+fn run_fixture(body: &str, files: &[(&str, &str)]) -> String {
+    let main = format!("{PRELUDE}{body}");
+    let mut all = vec![("app/main.php", main.as_str())];
+    all.extend_from_slice(files);
+    compile_cli_files_and_run(&all, "app/main.php")
+}
+
+/// Names resolve as php's `php_resolve_path()` resolves an include: each `include_path` entry
+/// (the working directory for `.`, the root for an empty one), then the executing file's
+/// directory, while `./`, `../`, absolute and `file://` names and an empty `include_path` use
+/// `realpath()` alone; an unresolved name folds onto the working directory lexically. The
+/// `eval()` route, the sections flag and the scanner modes are checked too.
+#[test]
+fn test_parse_ini_file_resolves_names_like_an_include() {
+    let out = run_fixture(
+        r##"$root = dirname(__DIR__);
+foreach (["s.ini", "c.ini", "both.ini", "./s.ini", "./c.ini", "../app/s.ini", "app/../c.ini", "nosuch.ini", "i.ini",
+    __DIR__ . "/s.ini", "file://" . __DIR__ . "/s.ini", "file://localhost" . __DIR__ . "/s.ini", "FILE://" . __DIR__ . "/s.ini"] as $name) {
+    show($name);
+}
+eval('echo "-- eval: ", json_encode(parse_ini_file("s.ini")), "\n";');
+set_include_path($root . "/inc" . PATH_SEPARATOR . ".");
+foreach (["both.ini", "i.ini", "c.ini", "s.ini", "./i.ini", "nosuch.ini"] as $name) {
+    show($name);
+}
+set_include_path("");
+foreach (["c.ini", "s.ini"] as $name) {
+    show($name);
+}
+set_include_path(PATH_SEPARATOR . $root . "/inc");
+foreach (["c.ini", "i.ini", "sub/../c.ini"] as $name) {
+    show($name);
+}
+var_dump(parse_ini_file("sec.ini", true));
+var_dump(parse_ini_file("sec.ini", false, INI_SCANNER_TYPED));
+var_dump(parse_ini_file("sec.ini", true, INI_SCANNER_RAW));
+"##,
+        &[
+            ("app/s.ini", r##"a=script
+"##),
+            ("app/both.ini", r##"w=script
+"##),
+            ("app/sec.ini", r##"[one]
+a=1
+n=2.5
+[two]
+b=on
+c="${HOME_NOT_SET}x"
+"##),
+            ("both.ini", r##"w=cwd
+"##),
+            ("c.ini", r##"a=cwd
+"##),
+            ("inc/i.ini", r##"a=inc
+"##),
+            ("inc/both.ini", r##"w=inc
+"##),
+        ],
+    );
+    assert_eq!(
+        out,
+        r##"-- s.ini: {"a":"script"}
+-- c.ini: {"a":"cwd"}
+-- both.ini: {"w":"cwd"}
+-- ./s.ini: [2] parse_ini_file(./s.ini): Failed to open stream: No such file or directory
+false
+-- ./c.ini: {"a":"cwd"}
+-- ../app/s.ini: [2] parse_ini_file(../app/s.ini): Failed to open stream: No such file or directory
+false
+-- app/../c.ini: {"a":"cwd"}
+-- nosuch.ini: [2] parse_ini_file(nosuch.ini): Failed to open stream: No such file or directory
+false
+-- i.ini: [2] parse_ini_file(i.ini): Failed to open stream: No such file or directory
+false
+-- S/s.ini: {"a":"script"}
+-- file://S/s.ini: {"a":"script"}
+-- file://localhostS/s.ini: {"a":"script"}
+-- FILE://S/s.ini: {"a":"script"}
+-- eval: {"a":"script"}
+-- both.ini: {"w":"inc"}
+-- i.ini: {"a":"inc"}
+-- c.ini: {"a":"cwd"}
+-- s.ini: {"a":"script"}
+-- ./i.ini: [2] parse_ini_file(./i.ini): Failed to open stream: No such file or directory
+false
+-- nosuch.ini: [2] parse_ini_file(nosuch.ini): Failed to open stream: No such file or directory
+false
+-- c.ini: {"a":"cwd"}
+-- s.ini: {"a":"script"}
+-- c.ini: {"a":"cwd"}
+-- i.ini: {"a":"inc"}
+-- sub/../c.ini: {"a":"cwd"}
+array(2) {
+  ["one"]=>
+  array(2) {
+    ["a"]=>
+    string(1) "1"
+    ["n"]=>
+    string(3) "2.5"
+  }
+  ["two"]=>
+  array(2) {
+    ["b"]=>
+    string(1) "1"
+    ["c"]=>
+    string(1) "x"
+  }
+}
+array(4) {
+  ["a"]=>
+  int(1)
+  ["n"]=>
+  float(2.5)
+  ["b"]=>
+  bool(true)
+  ["c"]=>
+  string(1) "x"
+}
+array(2) {
+  ["one"]=>
+  array(2) {
+    ["a"]=>
+    string(1) "1"
+    ["n"]=>
+    string(3) "2.5"
+  }
+  ["two"]=>
+  array(2) {
+    ["b"]=>
+    string(2) "on"
+    ["c"]=>
+    string(16) "${HOME_NOT_SET}x"
+  }
+}
+"##
+    );
+}
+
+/// The `php://` streams an include may open, and the refusals with php's warnings: the URL
+/// wrappers (`allow_url_include=0`), `glob://`, an unknown or remote wrapper, `php://stdin`,
+/// `php://input` and `php://fd/`, anything but a regular file (with the `errno` php has then),
+/// the `ValueError`s for an empty name, a NUL byte and a negative `/maxmemory:`, and an
+/// invalid scanner mode after the open.
+#[test]
+fn test_parse_ini_file_refuses_what_an_include_refuses() {
+    let out = run_fixture(
+        r##"$d = __DIR__;
+foreach ([
+    "php://memory", "php://temp", "php://temp/maxmemory:10", "php://tempXYZ", "PHP://Temp/MaxMemory:5", "PHP://memory",
+    "php://stdin", "php://input", "php://fd/0", "php://FD/0", "php://output", "php://nosuch",
+    "data:,a=1", "data://text/plain,a=1", "http://localhost/x.ini", "ftp://x/y", "https://x", "ftps://x",
+    "glob://$d/*.ini", "file:///nonexistent", "file://rel/k.ini", "foo://bar", "w://x",
+    "nosuch.ini", "dir.ini", "$d/dir.ini", "/nonexistent/x.ini", "empty.ini", "/dev/null", $d, "",
+    "php://temp/maxmemory:-1", "a\0b",
+] as $name) {
+    show($name);
+}
+var_dump(parse_ini_file("empty.ini", false, 99));
+var_dump(parse_ini_file("nosuch.ini", false, 99));
+"##,
+        &[
+            ("app/k.ini", r##"a=1
+b=two
+"##),
+            ("app/empty.ini", ""),
+            ("app/dir.ini/keep.txt", ""),
+        ],
+    );
+    assert_eq!(
+        out,
+        r##"-- php://memory: []
+-- php://temp: []
+-- php://temp/maxmemory:10: []
+-- php://tempXYZ: []
+-- PHP://Temp/MaxMemory:5: []
+-- PHP://memory: []
+-- php://stdin: [2] parse_ini_file(php://stdin): Failed to open stream: operation failed
+false
+-- php://input: [2] parse_ini_file(php://input): Failed to open stream: operation failed
+false
+-- php://fd/0: [2] parse_ini_file(php://fd/0): Failed to open stream: operation failed
+false
+-- php://FD/0: [2] parse_ini_file(php://FD/0): Failed to open stream: operation failed
+false
+-- php://output: false
+-- php://nosuch: [2] parse_ini_file(): Invalid php:// URL specified
+[2] parse_ini_file(php://nosuch): Failed to open stream: operation failed
+false
+-- data:,a=1: [2] parse_ini_file(): data:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(data:,a=1): Failed to open stream: no suitable wrapper could be found
+false
+-- data://text/plain,a=1: [2] parse_ini_file(): data:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(data://text/plain,a=1): Failed to open stream: no suitable wrapper could be found
+false
+-- http://localhost/x.ini: [2] parse_ini_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(http://localhost/x.ini): Failed to open stream: no suitable wrapper could be found
+false
+-- ftp://x/y: [2] parse_ini_file(): ftp:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(ftp://x/y): Failed to open stream: no suitable wrapper could be found
+false
+-- https://x: [2] parse_ini_file(): https:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(https://x): Failed to open stream: no suitable wrapper could be found
+false
+-- ftps://x: [2] parse_ini_file(): ftps:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] parse_ini_file(ftps://x): Failed to open stream: no suitable wrapper could be found
+false
+-- glob://S/*.ini: [2] parse_ini_file(glob://D/app/*.ini): Failed to open stream: wrapper does not support stream open
+false
+-- file:///nonexistent: [2] parse_ini_file(file:///nonexistent): Failed to open stream: No such file or directory
+false
+-- file://rel/k.ini: [2] parse_ini_file(): Remote host file access not supported, file://rel/k.ini
+[2] parse_ini_file(file://rel/k.ini): Failed to open stream: no suitable wrapper could be found
+false
+-- foo://bar: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+[2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+[2] parse_ini_file(foo://bar): Failed to open stream: No such file or directory
+false
+-- w://x: [2] parse_ini_file(w://x): Failed to open stream: No such file or directory
+false
+-- nosuch.ini: [2] parse_ini_file(nosuch.ini): Failed to open stream: No such file or directory
+false
+-- dir.ini: [2] parse_ini_file(D/app/dir.ini): Failed to open stream: No such file or directory
+false
+-- S/dir.ini: [2] parse_ini_file(D/app/dir.ini): Failed to open stream: No such file or directory
+false
+-- /nonexistent/x.ini: [2] parse_ini_file(/nonexistent/x.ini): Failed to open stream: No such file or directory
+false
+-- empty.ini: []
+-- /dev/null: [2] parse_ini_file(/dev/null): Failed to open stream: No such file or directory
+false
+-- S: [2] parse_ini_file(D/app): Failed to open stream: No such file or directory
+false
+-- : ValueError: parse_ini_file(): Argument #1 ($filename) must not be empty
+-- php://temp/maxmemory:-1: ValueError: parse_ini_file(): Argument #2 ($process_sections) must be greater than or equal to 0
+-- a\000b: ValueError: parse_ini_file(): Argument #1 ($filename) must not contain any null bytes
+[2] Invalid scanner mode
+bool(false)
+[2] parse_ini_file(nosuch.ini): Failed to open stream: No such file or directory
+bool(false)
+"##
+    );
+}
+
+/// `compress.zlib://` and `php://filter/` open their inner resource as an include opens it:
+/// through `include_path` and the executing file's directory, refusing `data:`, `php://stdin`
+/// and directories, and warning twice about an unknown wrapper; php's filter parser reads a
+/// `resource=` right after `filter/` as a filter name too.
+#[test]
+fn test_parse_ini_file_opens_inner_streams_as_includes() {
+    let out = run_fixture(
+        r##"$d = __DIR__;
+$data = "a=1\nb=two\n";
+file_put_contents("$d/k.ini.gz", "\x1f\x8b\x08\0\0\0\0\0\0\x03\x01" . pack("vv", strlen($data), ~strlen($data) & 0xffff)
+    . $data . pack("VV", crc32($data), strlen($data)));
+foreach ([
+    "php://filter/read=string.toupper/resource=k.ini", "php://filter/read=string.toupper/resource=$d/k.ini",
+    "php://filter/read=nosuch/resource=$d/k.ini", "php://filter/resource=nosuch.ini", "php://filter/resource=c.ini",
+    "compress.zlib://k.ini.gz", "compress.zlib://$d/k.ini.gz", "Compress.Zlib://$d/k.ini.gz", "compress.zlib://nosuch.gz",
+    "compress.zlib://data:,a=1", "php://filter/resource=data:,a=1", "php://filter/resource=php://stdin",
+    "php://filter/resource=php://memory", "php://filter/resource=kdir.ini", "compress.zlib://kdir.ini",
+    "php://filter/resource=foo://x", "compress.zlib://php://stdin",
+    "php://filter/read=string.toupper/resource=php://filter/resource=k.ini",
+    "file://$d/kdir.ini", "kdir.ini",
+] as $name) {
+    show($name);
+}
+"##,
+        &[
+            ("app/k.ini", r##"a=1
+b=two
+"##),
+            ("app/kdir.ini/keep.txt", ""),
+            ("c.ini", r##"a=cwd
+"##),
+        ],
+    );
+    assert_eq!(
+        out,
+        r##"-- php://filter/read=string.toupper/resource=k.ini: {"A":"1","B":"TWO"}
+-- php://filter/read=string.toupper/resource=S/k.ini: {"A":"1","B":"TWO"}
+-- php://filter/read=nosuch/resource=S/k.ini: [2] parse_ini_file(): Unable to locate filter "nosuch"
+[2] parse_ini_file(): Unable to create filter (nosuch)
+{"a":"1","b":"two"}
+-- php://filter/resource=nosuch.ini: [2] parse_ini_file(php://filter/resource=nosuch.ini): Failed to open stream: operation failed
+false
+-- php://filter/resource=c.ini: [2] parse_ini_file(): Unable to locate filter "resource=c.ini"
+[2] parse_ini_file(): Unable to create filter (resource=c.ini)
+{"a":"cwd"}
+-- compress.zlib://k.ini.gz: {"a":"1","b":"two"}
+-- compress.zlib://S/k.ini.gz: {"a":"1","b":"two"}
+-- Compress.Zlib://S/k.ini.gz: {"a":"1","b":"two"}
+-- compress.zlib://nosuch.gz: [2] parse_ini_file(compress.zlib://nosuch.gz): Failed to open stream: operation failed
+false
+-- compress.zlib://data:,a=1: [2] parse_ini_file(compress.zlib://data:,a=1): Failed to open stream: operation failed
+false
+-- php://filter/resource=data:,a=1: [2] parse_ini_file(php://filter/resource=data:,a=1): Failed to open stream: operation failed
+false
+-- php://filter/resource=php://stdin: [2] parse_ini_file(php://filter/resource=php://stdin): Failed to open stream: operation failed
+false
+-- php://filter/resource=php://memory: [2] parse_ini_file(): Unable to locate filter "resource=php:"
+[2] parse_ini_file(): Unable to create filter (resource=php:)
+[2] parse_ini_file(): Unable to locate filter "memory"
+[2] parse_ini_file(): Unable to create filter (memory)
+[]
+-- php://filter/resource=kdir.ini: [2] parse_ini_file(php://filter/resource=kdir.ini): Failed to open stream: operation failed
+false
+-- compress.zlib://kdir.ini: [2] parse_ini_file(compress.zlib://kdir.ini): Failed to open stream: operation failed
+false
+-- php://filter/resource=foo://x: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+[2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+[2] parse_ini_file(php://filter/resource=foo://x): Failed to open stream: operation failed
+false
+-- compress.zlib://php://stdin: [2] parse_ini_file(compress.zlib://php://stdin): Failed to open stream: operation failed
+false
+-- php://filter/read=string.toupper/resource=php://filter/resource=k.ini: [2] parse_ini_file(): Unable to locate filter "resource=k.ini"
+[2] parse_ini_file(): Unable to create filter (resource=k.ini)
+{"A":"1","B":"TWO"}
+-- file://S/kdir.ini: [2] parse_ini_file(D/app/kdir.ini): Failed to open stream: No such file or directory
+false
+-- kdir.ini: [2] parse_ini_file(D/app/kdir.ini): Failed to open stream: No such file or directory
+false
+"##
+    );
+}
+
+/// A read that fails warns with php's `E_NOTICE`, naming the chunk it asked for; a handler that
+/// throws from it leaves the reader without a leak. Linux only: there `fstat()` of a pipe has
+/// no size, while on macOS it counts the bytes still unread, which the test harness drains.
+#[test]
+fn test_parse_ini_file_reports_failed_reads_like_php() {
+    if target().platform != Platform::Linux {
+        return;
+    }
+    let out = run_fixture(
+        r##"foreach (["php://stdout", "php://stderr"] as $name) {
+    show($name);
+}
+set_error_handler(function ($level, $message) { throw new ErrorException($message); });
+try {
+    parse_ini_file("php://stdout");
+} catch (ErrorException $e) {
+    echo "caught: ", $e->getMessage(), "\n";
+}
+show("k.ini");
+"##,
+        &[
+            ("app/k.ini", r##"a=1
+b=two
+"##),
+        ],
+    );
+    assert_eq!(
+        out,
+        r##"-- php://stdout: [8] parse_ini_file(): Read of 4096 bytes failed with errno=9 Bad file descriptor
+false
+-- php://stderr: [8] parse_ini_file(): Read of 4096 bytes failed with errno=9 Bad file descriptor
+false
+caught: parse_ini_file(): Read of 4096 bytes failed with errno=9 Bad file descriptor
+-- k.ini: {"a":"1","b":"two"}
+"##
+    );
+}
+
+/// An error handler that throws from any of the warnings unwinds through the reader's cleanup
+/// record, and the next call still works.
+#[test]
+fn test_parse_ini_file_survives_a_throwing_warning_handler() {
+    let out = compile_cli_files_and_run(
+        &[
+            ("app/main.php", r##"<?php
+function clean($message) {
+    $root = dirname(__DIR__);
+    return str_replace($root, "D", str_replace(realpath($root), "D", $message));
+}
+set_error_handler(function ($level, $message) { throw new ErrorException(clean($message)); });
+foreach (["nosuch.ini", "foo://x", "php://nosuch", "php://filter/read=nosuch/resource=k.ini", "http://x/y"] as $name) {
+    try {
+        parse_ini_file($name);
+        echo "no exception\n";
+    } catch (ErrorException $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+echo json_encode(parse_ini_file("k.ini")), "\n";
+"##),
+            ("app/k.ini", r##"a=1
+b=two
+"##),
+        ],
+        "app/main.php",
+    );
+    assert_eq!(
+        out,
+        r##"parse_ini_file(nosuch.ini): Failed to open stream: No such file or directory
+parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+parse_ini_file(): Invalid php:// URL specified
+parse_ini_file(): Unable to locate filter "nosuch"
+parse_ini_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0
+{"a":"1","b":"two"}
+"##
+    );
+}
