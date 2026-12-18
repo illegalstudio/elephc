@@ -292,13 +292,12 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.label("__rt_fopen_php_url_dup_ok");
     emitter.instruction("cmp x0, #0");                                          // did the duplicate open?
     emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
+    NativeFdOwner::emit_adopt_at(emitter, 80);
     // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
     //    greedy fread(), so a short read must not set EOF --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "x0", "x9");
-    emitter.instruction("mov w10, #1");                                         // php:// wrapper marker value
-    emitter.instruction("strb w10, [x9]");                                      // _php_wrapper_fds[fd] = 1
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // a reused descriptor number must not inherit MEMORY/TEMP
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::PhpWrapperFds, "x0", 1, "x9", "w10");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+    NativeFdOwner::emit_transfer_at(emitter, 80);
     emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
@@ -593,12 +592,12 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fopen_php_url_dup_ok_x86");
     emitter.instruction("test rax, rax");                                       // did the duplicate open?
     emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
+    NativeFdOwner::emit_adopt_at(emitter, 0);
     // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
     //    greedy fread(), so a short read must not set EOF --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PhpWrapperFds, "rax", "r9");
-    emitter.instruction("mov BYTE PTR [r9], 1");                                // _php_wrapper_fds[fd] = 1
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
-    emitter.instruction("mov BYTE PTR [r10], 0");                               // a reused descriptor number must not inherit MEMORY/TEMP
+    fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::PhpWrapperFds, "rax", 1, "r9", "w10");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
+    NativeFdOwner::emit_transfer_at(emitter, 0);
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
