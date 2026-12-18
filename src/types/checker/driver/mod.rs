@@ -636,6 +636,15 @@ fn check_types_pass(
         if let Err(error) = checker.promote_eval_native_variadic_containers() {
             errors.extend(error.flatten());
         }
+    } else {
+        let usage = crate::prelude_prune::usage::collect(program);
+        if usage.dynamic_function_call {
+            if let Err(error) =
+                checker.promote_untyped_variadic_containers_for_runtime_callables(&usage.literals)
+            {
+                errors.extend(error.flatten());
+            }
+        }
     }
     // After every function has a signature and every direct call has been seen, so the pass can
     // tell a function the program only ever reaches dynamically from one a call site taught real
