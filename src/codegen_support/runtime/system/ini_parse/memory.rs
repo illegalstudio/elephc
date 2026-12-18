@@ -20,7 +20,7 @@ pub(super) const ALLOC: &str = "__rt_ini_alloc";
 pub(super) const RELEASE: &str = "__rt_ini_release";
 
 /// Selects the parser context words that Memoir owns.
-fn layout() -> IniArenaLayout {
+pub(super) fn layout() -> IniArenaLayout {
     IniArenaLayout {
         arena: C_ARENA,
         atop: C_ATOP,
@@ -60,6 +60,8 @@ fn condition(condition: IniArenaCond) -> Cond {
         IniArenaCond::Eq => Cond::Eq,
         IniArenaCond::Hi => Cond::Hi,
         IniArenaCond::Hs => Cond::Hs,
+        IniArenaCond::Lo => Cond::Lo,
+        IniArenaCond::Ls => Cond::Ls,
     }
 }
 
@@ -90,8 +92,16 @@ impl IniArenaAsm for Asm<'_> {
     fn add(&mut self, dst: &str, src: &str) { Asm::add(self, dst, src); }
     /// Adds an immediate.
     fn addi(&mut self, dst: &str, amount: u32) { Asm::addi(self, dst, amount); }
+    /// Shifts a register left by a constant width.
+    fn shl(&mut self, dst: &str, bits: u32) { Asm::shl(self, dst, bits); }
     /// Applies a bit mask.
     fn and(&mut self, dst: &str, src: &str) { ops::and(self, dst, src); }
+    /// Copies source bytes into an owned buffer.
+    fn append_bytes(&mut self, dst: &str, index: &str, src: &str, count: &str, scratch: [&str; 2]) {
+        Asm::append_bytes(self, dst, index, src, count, scratch);
+    }
+    /// Writes a padding byte.
+    fn strb(&mut self, src: &str, base: &str, index: &str) { Asm::strb(self, src, base, index); }
     /// Branches after comparing registers.
     fn br(&mut self, pred: IniArenaCond, left: &str, right: &str, label: &str) {
         Asm::br(self, condition(pred), left, right, label);
