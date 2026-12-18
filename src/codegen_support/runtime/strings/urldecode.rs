@@ -37,7 +37,7 @@ pub fn emit_urldecode(emitter: &mut Emitter) {
     emitter.instruction("b __rt_urldecode_entry");                              // share the urldecode() loop
     emitter.label_global("__rt_urldecode");
     emitter.instruction("mov x3, #1");                                          // urldecode() maps '+' to a space
-    emitter.label("__rt_urldecode_entry");
+    emitter.label_shared("__rt_urldecode_entry");
 
     // -- reserve the worst-case (unchanged-length) decoded result before writing anything --
     emitter.instruction("sub sp, sp, #48");                                     // allocate spill space for the borrowed source string and the '+' flag
@@ -140,7 +140,7 @@ fn emit_urldecode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_urldecode_entry_linux_x86_64");               // share the urldecode() loop
     emitter.label_global("__rt_urldecode");
     emitter.instruction("mov r9d, 1");                                          // urldecode() maps '+' to a space
-    emitter.label("__rt_urldecode_entry_linux_x86_64");
+    emitter.label_shared("__rt_urldecode_entry_linux_x86_64");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer across the reservation and publish calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the borrowed source string
