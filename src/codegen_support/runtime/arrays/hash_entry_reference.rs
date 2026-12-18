@@ -358,7 +358,9 @@ pub(super) fn emit_inline_entry_deref(
 /// the referenced value instead of the reference cell. Value walkers (output, serialization,
 /// comparison, set operations) must use this entry point. Ownership-moving walkers such as
 /// `__rt_hash_grow`, `__rt_hash_clone_shallow` and `__rt_hash_to_mixed` must keep using the raw
-/// `__rt_hash_iter_next` so the cell itself is what they relocate or retain.
+/// `__rt_hash_iter_next` so the cell itself is what they relocate or retain. So must helpers
+/// that copy kept elements into a result, like `__rt_array_diff_key` and
+/// `__rt_array_intersect_key`: PHP keeps a shared reference in the result.
 fn emit_iter_next_value(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_iter_next_value ---");
