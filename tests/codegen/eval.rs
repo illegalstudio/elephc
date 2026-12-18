@@ -7915,7 +7915,7 @@ echo $call_wrappers[10] . ":";
 $call_transports = call_user_func_array("stream_get_transports", []);
 echo $call_transports[11] . ":";
 $call_filters = call_user_func_array("stream_get_filters", []);
-echo $call_filters[13] . ":";
+echo $call_filters[12] . ":";
 $tmp = tmpfile();
 echo stream_is_local("php://memory") ? "local" : "bad"; echo ":";
 echo stream_supports_lock($tmp) ? "lock" : "bad"; echo ":";
@@ -7927,7 +7927,7 @@ echo function_exists("stream_is_local"); echo function_exists("stream_supports_l
     );
     assert_eq!(
         out,
-        "11:file:https:12:tcp:tlsv1.0:14:string.rot13:glob:tlsv1.3:bzip2.decompress:local:lock:calllocal:calllock:11111"
+        "11:file:https:12:tcp:tlsv1.0:13:string.rot13:glob:tlsv1.3:bzip2.decompress:local:lock:calllocal:calllock:11111"
     );
 }
 

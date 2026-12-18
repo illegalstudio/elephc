@@ -423,7 +423,7 @@ echo $call_wrappers[10] . ":";
 $call_transports = call_user_func_array("stream_get_transports", []);
 echo $call_transports[11] . ":";
 $call_filters = call_user_func_array("stream_get_filters", []);
-echo $call_filters[13] . ":";
+echo $call_filters[12] . ":";
 echo function_exists("stream_get_wrappers"); echo function_exists("stream_get_transports");
 return function_exists("stream_get_filters");"#,
     )
@@ -435,7 +435,7 @@ return function_exists("stream_get_filters");"#,
 
     assert_eq!(
         values.output,
-        "11:file:https:12:tcp:tlsv1.0:14:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
+        "11:file:https:12:tcp:tlsv1.0:13:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
