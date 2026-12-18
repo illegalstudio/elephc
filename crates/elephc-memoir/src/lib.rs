@@ -91,6 +91,8 @@ pub mod output_handlers;
 #[cfg(feature = "runtime")]
 pub mod runtime_argument_owner;
 #[cfg(feature = "runtime")]
+pub mod runtime_shared_storage;
+#[cfg(feature = "runtime")]
 pub mod runtime_bytes;
 #[cfg(feature = "runtime")]
 #[allow(unsafe_code)]

@@ -329,6 +329,33 @@ MIGRATED_SOURCE_CONTRACTS = {
             '"_elephc_eval_inventory_context"',
         ),
     },
+    "src/codegen_support/emit/row_capture.rs": {
+        "required": (
+            "elephc_memoir::eval_registration_rows::",
+            "words: [DataWord; OPERANDS]",
+        ),
+        "production_forbidden": (
+            '"__rt_eval_register_rows"',
+            "words: [DataWord; 5]",
+        ),
+    },
+    "src/codegen_support/runtime/eval_bridge.rs": {
+        "required": ("elephc_memoir::eval_registration_rows::emit(emitter)",),
+    },
+    "crates/elephc-magician/src/context/native_catalog.rs": {
+        "required": (
+            "elephc_memoir::runtime_shared_storage::",
+            "GenerationCache<NativeCatalog, CATALOG_CACHE_LIMIT>",
+        ),
+        "production_forbidden": ("VecDeque", "Rc::make_mut"),
+    },
+    "crates/elephc-magician/src/interpreter/dynamic_functions/native_execution.rs": {
+        "required": (
+            "finish_eval_argument_slots(",
+            "release_expr_result(owner.take(), context, values)",
+        ),
+        "production_forbidden": ("finish_eval_argument_values(result, bound_args.values,",),
+    },
     "crates/elephc-magician/src/ffi/native_catalog.rs": {
         "required": ("load_or_initialize_atomic_u64(token, ||",),
         "forbidden": ("token.cast::<AtomicU64>()",),
@@ -2607,8 +2634,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "impl RuntimeOwners for EvaluatedCallArg",
             "slot: PinnedInvokerSlot",
             "tag: ValueTag",
+            "values: Vec<RuntimeOwnerSlot>",
         ),
         "forbidden": ("RawWord {\n        tag: u64", "Pin<Box<InvokerSlot>>"),
+        "production_forbidden": ("values: Vec<RuntimeCellHandle>",),
     },
     "crates/elephc-magician/src/context/reference_metadata.rs": {
         "required": (

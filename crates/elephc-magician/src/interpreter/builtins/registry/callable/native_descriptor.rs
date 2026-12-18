@@ -13,7 +13,7 @@ use super::*;
 use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, with_mutable_runtime_owners, with_runtime_owners,
 };
-use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch};
+use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
 
 /// Invokes one boxed descriptor through its protected uniform adapter.
 pub(super) fn eval_native_descriptor_with_call_args(
@@ -25,7 +25,7 @@ pub(super) fn eval_native_descriptor_with_call_args(
     let signature = values
         .native_callable_signature(callback)?
         .ok_or(EvalStatus::UnsupportedConstruct)?;
-    let mut staged = stage_native_descriptor_args(&signature, evaluated_args, context, values)?;
+    let staged = stage_native_descriptor_args(&signature, evaluated_args, context, values)?;
     let _native_context = crate::context::push_native_frame_context(context);
     let result = with_runtime_owners(&(&staged.values, &staged.ref_slots), || {
         let arg_array = match build_native_function_arg_array(&staged, values) {
@@ -47,7 +47,7 @@ pub(super) fn eval_native_descriptor_with_call_args(
             finish_native_invocation(result, &staged, &arg_array, context, values)
         })
     });
-    finish_eval_argument_values(result, staged.values.drain(..), context, values)
+    finish_staged_native_arguments(result, &staged, context, values)
 }
 
 /// Transfers by-value inputs and replaces by-reference inputs with invoker marker cells.
@@ -72,7 +72,7 @@ fn stage_native_descriptor_args(
             if !parameter.is_some_and(|parameter| parameter.by_ref) {
                 let argument = pending.pop_front().expect("the staged argument is still pending");
                 staged.named_keys.push(argument.name);
-                staged.values.push(argument.value);
+                staged.values.push(RuntimeOwnerSlot::new(argument.value));
                 continue;
             }
 
@@ -138,7 +138,7 @@ fn stage_native_descriptor_args(
             }
             let argument = pending.pop_front().expect("the staged argument is still pending");
             staged.named_keys.push(argument.name);
-            staged.values.push(marker);
+            staged.values.push(RuntimeOwnerSlot::new(marker));
             if let Some(slot) = slot { staged.ref_slots.push(slot); }
             if coerced_is_temporary {
                 release_expr_result(coerced_owner.take(), context, values)?;
@@ -156,22 +156,13 @@ fn stage_native_descriptor_args(
 /// Releases partial marker state and every caller argument whose ownership was not transferred.
 fn abort_native_descriptor_staging(
     status: EvalStatus,
-    mut staged: BoundNativeFunctionArgs,
+    staged: BoundNativeFunctionArgs,
     pending: std::collections::VecDeque<EvaluatedCallArg>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundNativeFunctionArgs, EvalStatus> {
-    let owners = RuntimeOwnerBatch::new(
-        staged
-            .values
-            .drain(..)
-            .chain(pending.into_iter().map(|argument| argument.value)),
-    );
-    with_runtime_owners(&(&owners, &staged.ref_slots), || {
-        let _ = cleanup_native_function_ref_args(&staged, values);
-        let _ = owners.release(ReleaseOrder::Forward, CleanupErrorPolicy::Ignore,
-            |value| release_expr_result(value, context, values));
-    });
+    let pending = RuntimeOwnerBatch::new(pending.into_iter().map(|argument| argument.value));
+    retire_failed_native_staging(&staged, &pending, context, values);
     Err(status)
 }
 
