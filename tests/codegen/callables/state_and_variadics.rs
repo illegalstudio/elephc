@@ -942,6 +942,40 @@ show(...[1, 2, 3]);
     assert_eq!(out, "head=1;2;3;");
 }
 
+/// Regression for #2807: a mixed-type list unpacked into an untyped variadic fills its tail with
+/// the remaining mixed elements, whether the spread starts at the first regular parameter or
+/// at the tail.
+#[test]
+fn test_spread_mixed_list_into_untyped_variadic_tail() {
+    let out = compile_and_run(
+        r#"<?php
+function f($v, ...$rest) { echo json_encode([$v, $rest]), "\n"; }
+$a = [1, "x"];
+f(...$a);
+f(0, ...$a);
+$s = ["y", "z"];
+f(...$s);
+"#,
+    );
+    assert_eq!(out, "[1,[\"x\"]]\n[0,[1,\"x\"]]\n[\"y\",[\"z\"]]\n");
+}
+
+/// Regression for #2807: an untyped variadic first called with int arguments is widened by a
+/// later mixed-type spread instead of slicing it into an int tail.
+#[test]
+fn test_spread_mixed_list_widens_int_variadic_tail_from_earlier_call() {
+    let out = compile_and_run(
+        r#"<?php
+function g($v, $w = 9, ...$rest) { echo json_encode([$v, $w, $rest]), "\n"; }
+g(2, 3, 4);
+$a = [1, "x", 2.5, true];
+g(...$a);
+g(...[5]);
+"#,
+    );
+    assert_eq!(out, "[2,3,[4]]\n[1,\"x\",[2.5,true]]\n[5,9,[]]\n");
+}
+
 /// Verifies that two spread arrays in an array literal `[...$a, ...$b]` produce a flattened array of four elements.
 #[test]
 fn test_spread_in_array_literal() {

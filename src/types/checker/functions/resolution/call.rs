@@ -875,8 +875,13 @@ impl Checker {
             } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
-                let variadic_elem_ty = if args.len() > decl.params.len() {
-                    let first = &args[decl.params.len()];
+                // A spread bound at or before the tail (`f(...$a)` beside a regular `$v`) fills
+                // the tail with its remaining elements, so it types the tail like a collected
+                // argument would.
+                let tail_source = args.get(decl.params.len()).or_else(|| {
+                    args.iter().rev().find(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+                });
+                let variadic_elem_ty = if let Some(first) = tail_source {
                     if self.spreads_reference_entry_hash(first, caller_env) {
                         PhpType::Mixed
                     } else {

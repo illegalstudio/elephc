@@ -249,6 +249,7 @@ impl Checker {
         let mut param_types = stored_sig.params.clone();
         let mut changed = false;
         let mut seen_idx = 0usize;
+        let mut spread_elem_tys = Vec::new();
 
         for arg in args {
             let supplied_reference = seen_idx < regular_param_count
@@ -269,6 +270,11 @@ impl Checker {
                 Err(error) => return Err(error),
             };
             if matches!(arg.kind, ExprKind::Spread(_)) {
+                if self.spreads_reference_entry_hash(arg, caller_env) {
+                    spread_elem_tys.push(PhpType::Mixed);
+                } else {
+                    spread_elem_tys.push(actual_ty);
+                }
                 continue;
             }
             if seen_idx < regular_param_count && actual_ty == PhpType::Callable {
@@ -391,6 +397,26 @@ impl Checker {
                 }
             }
             seen_idx += 1;
+        }
+
+        // A spread fills an untyped variadic tail with the elements left after the regular
+        // parameters, so its element type widens the tail like a collected argument would.
+        if !variadic_param_is_by_ref(stored_sig)
+            && crate::types::signatures::variadic_source_element_type_expr(stored_sig).is_none()
+        {
+            if let Some(index) = crate::types::signatures::variadic_param_index(stored_sig) {
+                for elem_ty in spread_elem_tys {
+                    let PhpType::Array(_) = &param_types[index].1 else {
+                        break;
+                    };
+                    let incoming = PhpType::Array(Box::new(Self::variadic_container_elem_ty(elem_ty)));
+                    let widened = Self::union_param_type(&param_types[index].1, &incoming);
+                    if param_types[index].1 != widened {
+                        param_types[index].1 = widened;
+                        changed = true;
+                    }
+                }
+            }
         }
 
         if !variadic_param_is_by_ref(stored_sig)
