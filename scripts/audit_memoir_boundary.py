@@ -1253,6 +1253,15 @@ MIGRATED_SOURCE_CONTRACTS = {
             ("fd_tables::emit_reserve_fd_word(emitter, FdTable::GlobHandles", "glob_storage::emit_allocate("),
         ),
     },
+    "src/codegen_support/runtime/io/fopen_php_url.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt_at(",
+            "NativeFdOwner::emit_transfer_at(",
+        ),
+        "required_before_each": (
+            ("NativeFdOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_byte(emitter, FdTable::StreamOrigin"),
+        ),
+    },
     "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
         "required": ("fd_tables::emit_reserve_fd_word(",),
         "required_before_each": (
@@ -4316,6 +4325,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "user_filter_owners::emit_guard_receiver(",
             "user_filter_owners::emit_publish_params_property(",
             "user_filter_owners::emit_prepare_direction_owners(",
+        ),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_user_filter_instance(", "user_filter_owners::emit_prepare_direction_owners("),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::ReadFilters", "user_filter_owners::emit_prepare_direction_owners("),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters", "user_filter_owners::emit_prepare_direction_owners("),
         ),
         "forbidden": (
             "emit_store_filter_instance(",

@@ -540,6 +540,11 @@ pub fn emit_publish_user_filter_instance(
     emitter.emit_store_to_address(source, address, direction.offset());
 }
 
+/// Reserves an fd's owner pair before the new filter receiver loses its unwind guard.
+pub fn emit_reserve_user_filter_instance(emitter: &mut impl Emitter, fd: &str, address: &str) {
+    emit_fd_slot_grow_address(emitter, FdTable::UserFilterInstances, fd, address);
+}
+
 /// Addresses one fd's adjacent read/write user-filter owner pair without growing it.
 fn emit_user_filter_instance_pair_address(
     emitter: &mut impl Emitter,
