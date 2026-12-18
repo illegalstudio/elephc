@@ -13,6 +13,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::buffers::native_fd_owner::{NativeHandleKind, NativeHandleOwner};
 
 /// popen: open a process pipe and return its descriptor.
 /// Input:  AArch64 x1/x2 = command string, x3/x4 = mode string
@@ -29,8 +30,8 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_popen");
 
     // Frame: [0..16) saved regs, [16) cmd cstr, [24) FILE*, [32..40) mode cstr,
-    //        [40) mode ptr, [48) mode len.
-    emitter.instruction("sub sp, sp, #64");                                     // frame for the popen state
+    //        [40) mode ptr, [48) mode len, [56) fd, [64..128) FILE* owner.
+    emitter.instruction("sub sp, sp, #128");                                    // frame for the popen state and native handle owner
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x3, [sp, #40]");                                   // save the mode string pointer
@@ -63,24 +64,33 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
     emitter.instruction("cbz x0, __rt_popen_fail");                             // a NULL FILE* means popen failed
     emitter.instruction("str x0, [sp, #24]");                                   // save the FILE* across the fileno call
+    NativeHandleOwner::emit_adopt_at(emitter, 64, NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the guarded FILE* for fileno
     emitter.bl_c("fileno");
-    emitter.instruction("mov w9, w0");                                          // x9 = the pipe descriptor
+    emitter.instruction("sxtw x9, w0");                                         // x9 = the signed pipe descriptor
+    emitter.instruction("cmp x9, #0");                                          // fileno can fail after popen succeeds
+    emitter.instruction("b.lt __rt_popen_bad_fd");                              // retire the unpublished FILE* on failure
+    emitter.instruction("str x9, [sp, #56]");                                   // preserve the descriptor through table growth
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
     fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "x9", "x11", "x10");
-    emitter.instruction("mov x0, x9");                                          // return the pipe descriptor
+    NativeHandleOwner::emit_transfer_at(emitter, 64);
+    emitter.instruction("ldr x0, [sp, #56]");                                   // return the published pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the frame
+    emitter.instruction("add sp, sp, #128");                                    // release the frame
     emitter.instruction("ret");                                                 // return the descriptor
 
+    emitter.label("__rt_popen_bad_fd");
+    NativeHandleOwner::emit_close_at(emitter, 64, NativeHandleKind::PopenFile);
     emitter.label("__rt_popen_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 reports a popen failure
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the frame
+    emitter.instruction("add sp, sp, #128");                                    // release the frame
     emitter.instruction("ret");                                                 // return the failure result
+    NativeHandleOwner::emit_cleanup(emitter, NativeHandleKind::PopenFile);
 }
 
 /// Emits the Linux x86_64 stream runtime helper for popen.
@@ -90,10 +100,11 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_popen");
 
     // Frame: [rbp-8) mode ptr, [rbp-16) mode len, [rbp-24) cmd cstr,
-    //        [rbp-32) FILE*, [rbp-40..rbp-32) mode cstr buffer.
+    //        [rbp-32) FILE*, [rbp-40..rbp-32) mode cstr buffer,
+    //        [rbp-48) fd, [rsp..rsp+64) FILE* owner.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // frame for the popen state
+    emitter.instruction("sub rsp, 112");                                        // frame for the popen state and native handle owner
     emitter.instruction("mov QWORD PTR [rbp - 8], rdx");                        // save the mode string pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save the mode string length
     emitter.instruction("mov rax, rdi");                                        // command pointer into the cstr input register
@@ -127,23 +138,31 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("test rax, rax");                                       // a NULL FILE* means popen failed
     emitter.instruction("jz __rt_popen_fail_x86");                              // bail out on a popen failure
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the FILE* across the fileno call
+    NativeHandleOwner::emit_adopt_at(emitter, 0, NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
     emitter.instruction("mov rdi, rax");                                        // FILE* argument for fileno
     emitter.bl_c("fileno");
-    emitter.instruction("mov r9d, eax");                                        // r9 = the pipe descriptor
+    emitter.instruction("movsxd r9, eax");                                      // r9 = the signed pipe descriptor
+    emitter.instruction("test r9, r9");                                         // fileno can fail after popen succeeds
+    emitter.instruction("js __rt_popen_bad_fd_x86");                            // retire the unpublished FILE* on failure
+    emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // preserve the descriptor through table growth
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
     fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "r9", "r11", "r10");
-    emitter.instruction("mov rax, r9");                                         // return the pipe descriptor
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    NativeHandleOwner::emit_transfer_at(emitter, 0);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the published pipe descriptor
+    emitter.instruction("add rsp, 112");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the descriptor
 
+    emitter.label("__rt_popen_bad_fd_x86");
+    NativeHandleOwner::emit_close_at(emitter, 0, NativeHandleKind::PopenFile);
     emitter.label("__rt_popen_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 reports a popen failure
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    emitter.instruction("add rsp, 112");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
+    NativeHandleOwner::emit_cleanup(emitter, NativeHandleKind::PopenFile);
 }
