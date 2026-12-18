@@ -2275,6 +2275,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
     for (symbol, text) in [
         ("_meta_mode_wpb", "w+b"),
+        ("_meta_mode_wb", "wb"),
         ("_meta_mode_apb", "a+b"),
         ("_meta_wrapper_php", "PHP"),
         ("_meta_stype_memory", "MEMORY"),
