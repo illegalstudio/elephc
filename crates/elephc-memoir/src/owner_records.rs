@@ -151,6 +151,21 @@ pub fn publish_stack<E: AssemblyEmitter + TargetAbi>(
     publish_stack_head(emitter, record_offset, context.head);
 }
 
+/// Publishes a full unwind record for a resource with no PHP heap slots to visit.
+pub(crate) fn publish_cleanup_stack(
+    emitter: &mut impl TargetAbi,
+    owner_address: &str,
+    record_offset: usize,
+    head: &str,
+    cleanup: &str,
+) {
+    write_stack_prefix(emitter, owner_address, record_offset, head, cleanup);
+    let zero = emitter.secondary_scratch_reg();
+    emitter.emit_store_to_sp(zero, record_offset + OPERAND_STACK_BASE);
+    emitter.emit_store_to_sp(zero, record_offset + OWNER_VISITOR);
+    publish_stack_head(emitter, record_offset, head);
+}
+
 /// Publishes a compact native frame whose collector dispatch uses its cleanup entry.
 pub fn publish_compact_stack(
     emitter: &mut impl TargetAbi,
