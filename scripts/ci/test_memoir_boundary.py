@@ -754,6 +754,30 @@ class MigratedSourceContractTests(unittest.TestCase):
                 self.assertEqual([finding.code for finding in findings],
                                  ["physical-memory-access"])
 
+    def test_array_runtime_requires_memoir_for_calls_and_tail_transfers(self):
+        """Catch physical refcount operations even when a leaf returns by tail transfer."""
+        location = "src/codegen_support/runtime/arrays/example.rs"
+        for source in (
+            'emitter.instruction("b __rt_incref");',
+            'emitter.instruction("jmp __rt_incref");',
+            'abi::emit_call_label(emitter, "__rt_decref_hash");',
+            'emitter.emit_call_label("__rt_str_persist");',
+        ):
+            with self.subTest(source=source):
+                findings = audit_centralized_memory_access(location, source)
+                self.assertEqual([finding.code for finding in findings], ["raw-heap-call"])
+        self.assertEqual(
+            audit_centralized_memory_access(
+                location, 'incref::emit_tail_retain_pointer(emitter, "x9");',
+            ),
+            [],
+        )
+        findings = audit_memory_assembly_template(
+            "src/codegen_support/runtime/arrays/example.s",
+            "    jmp __rt_incref\n",
+        )
+        self.assertEqual([finding.code for finding in findings], ["raw-heap-call"])
+
     def test_new_static_storage_symbols_are_discovered_without_a_gate_list_edit(self):
         """Reject direct access to a symbol derived from a new typed Memoir declaration."""
         memoir = 'pub const SLOT: StaticStorage = StaticStorage { symbol: "_new_owner_slot", bytes: 8 };'
