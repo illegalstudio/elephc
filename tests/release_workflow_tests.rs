@@ -27,6 +27,11 @@ const TAG_ONLY_JOBS: &[&str] = &["verify-ci", "prepare", "release", "publish-cra
 /// The job that resolves the commit, version and asset name for a tag or a dry run.
 const SOURCE_JOB: &str = "source";
 
+/// The condition of every job a dry run reaches after `source`. The status functions replace
+/// GitHub's implicit `success()`, which a skipped `prepare` up the `needs:` chain makes false.
+const DRY_RUN_JOB_CONDITION: &str =
+    "    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}\n";
+
 /// Reads the release workflow.
 fn workflow() -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(WORKFLOW))
@@ -70,6 +75,44 @@ fn steps(job: &str) -> Vec<String> {
         }
     }
     steps
+}
+
+/// The ids a job lists under `needs:`, in the block form or the inline `needs: id` and
+/// `needs: [a, b]` forms.
+fn needs(job: &str) -> Vec<String> {
+    let mut needed: Vec<String> = Vec::new();
+    let mut in_block = false;
+    for line in job.lines() {
+        if let Some(inline) = line.strip_prefix("    needs:") {
+            let inline = inline.trim().trim_start_matches('[').trim_end_matches(']');
+            needed.extend(inline.split(',').map(str::trim).filter(|id| !id.is_empty()).map(String::from));
+            in_block = inline.is_empty();
+        } else if in_block {
+            match line.strip_prefix("      - ") {
+                Some(id) => needed.push(id.trim().to_string()),
+                None => in_block = false,
+            }
+        }
+    }
+    needed
+}
+
+/// Every job up the `needs:` chain of `id`, direct or not.
+fn ancestors(all: &[(String, String)], id: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut pending = vec![id.to_string()];
+    while let Some(current) = pending.pop() {
+        let Some((_, text)) = all.iter().find(|(job, _)| *job == current) else {
+            panic!("{WORKFLOW} needs an unknown job `{current}`");
+        };
+        for needed in needs(text) {
+            if !found.contains(&needed) {
+                found.push(needed.clone());
+                pending.push(needed);
+            }
+        }
+    }
+    found
 }
 
 /// The jobs a dry run reaches: every job that is not tag-only.
@@ -140,8 +183,8 @@ fn dry_run_jobs_take_their_source_from_the_source_job() {
             "`{id}` runs in a dry run but does not need `{SOURCE_JOB}`"
         );
         assert!(
-            text.contains("    if: needs.source.outputs.sha != ''\n"),
-            "`{id}` must run exactly when `{SOURCE_JOB}` resolved a commit"
+            text.contains(DRY_RUN_JOB_CONDITION),
+            "`{id}` must run exactly when `{SOURCE_JOB}` resolved a commit and nothing before it failed"
         );
         for tag_reference in ["GITHUB_REF_NAME", "github.ref_name", "needs.prepare"] {
             assert!(
@@ -150,6 +193,36 @@ fn dry_run_jobs_take_their_source_from_the_source_job() {
             );
         }
     }
+}
+
+/// A job a dry run reaches whose `needs:` chain holds a tag-only job checks its status itself.
+/// GitHub otherwise adds an implicit `success()`, false once any job up that chain was skipped,
+/// so the job is skipped in every dry run even when its direct dependencies succeed: the first
+/// dry run on main built nothing for that reason.
+#[test]
+fn dry_run_jobs_after_a_tag_only_job_check_their_status_explicitly() {
+    let body = workflow();
+    let all = jobs(&body);
+    let mut checked = 0;
+    for (id, text) in dry_run_jobs(&body) {
+        let tag_only: Vec<String> = ancestors(&all, &id)
+            .into_iter()
+            .filter(|ancestor| TAG_ONLY_JOBS.contains(&ancestor.as_str()))
+            .collect();
+        if tag_only.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let condition = text
+            .lines()
+            .find(|line| line.starts_with("    if: "))
+            .unwrap_or_else(|| panic!("`{id}` follows the tag-only {tag_only:?} but has no `if:`, so a dry run skips it"));
+        assert!(
+            condition.contains("!cancelled()"),
+            "`{id}` follows the tag-only {tag_only:?}, skipped in a dry run, so its `if:` must start from `!cancelled()`: {condition}"
+        );
+    }
+    assert_eq!(checked, 6, "expected `{SOURCE_JOB}` and the five jobs after it to follow a tag-only job");
 }
 
 /// `source` runs after a successful `prepare` (a tag) or for a manual run, and nowhere else,
