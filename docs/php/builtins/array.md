@@ -75,6 +75,8 @@ sidebar:
 | [`count()`](./array/count.md) | `(array $value, int $mode = 0): int` | `int` | ✓ | ✓ |
 | [`current()`](./array/current.md) | `(array $array): mixed` | `mixed` | ✓ | ✓ |
 | [`end()`](./array/end.md) | `(array &$array): mixed` | `mixed` | ✓ | ✓ |
+| [`forward_static_call()`](./array/forward_static_call.md) | `(callable $callback, ...$args): mixed` | `mixed` | ✓ | ✓ |
+| [`forward_static_call_array()`](./array/forward_static_call_array.md) | `(callable $callback, array $args): mixed` | `mixed` | ✓ | ✓ |
 | [`in_array()`](./array/in_array.md) | `(mixed $needle, array $haystack, bool $strict = false): bool` | `bool` | ✓ | ✓ |
 | [`key()`](./array/key.md) | `(array $array): mixed` | `mixed` | ✓ | ✓ |
 | [`key_exists()`](./array/key_exists.md) | `(mixed $key, mixed $array): bool` | `bool` | ✓ | ✓ |
