@@ -249,12 +249,17 @@ impl FrameOwnerGuard {
         emit_publish_in_frame(emitter, self.arm_stack, self.x86_frame);
     }
 
+    /// Locates the guarded owner relative to the architecture's native frame base.
+    fn owner_offset(&self, arch: Arch) -> FrameOffset {
+        FrameOffset::new(match arch {
+            Arch::AArch64 => self.arm_stack + GUARD_OWNER,
+            Arch::X86_64 => self.x86_frame - GUARD_OWNER,
+        })
+    }
+
     /// Borrows the receiver from its live guard for callback dispatch.
     pub fn emit_load(&self, emitter: &mut impl Emitter, destination: &str) {
-        match emitter.arch() {
-            Arch::AArch64 => emitter.emit_load_from_address(destination, "sp", self.arm_stack + GUARD_OWNER),
-            Arch::X86_64 => emitter.load_at_offset(destination, self.x86_frame - GUARD_OWNER),
-        }
+        emitter.load_at_offset(destination, self.owner_offset(emitter.arch()).bytes());
     }
 
     /// Returns cleanup responsibility to the caller after a callback completes.
@@ -262,11 +267,14 @@ impl FrameOwnerGuard {
         emit_detach_in_frame(emitter, self.arm_stack, self.x86_frame);
     }
 
-    /// Detaches the guard before releasing the receiver, whose destructor can reenter PHP.
+    /// Takes the owner before releasing it, leaving the vacant guard available during a throw.
     pub fn emit_retire(&self, emitter: &mut impl Emitter) {
+        crate::frame_owners::emit_retire_local(
+            emitter,
+            self.owner_offset(emitter.arch()),
+            crate::cleanup::NativeOwnerRelease::Dynamic,
+        );
         self.emit_detach(emitter);
-        self.emit_load(emitter, emitter.int_result_reg());
-        emitter.emit_call_label("__rt_decref_any");
     }
 }
 
