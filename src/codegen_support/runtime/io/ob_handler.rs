@@ -183,8 +183,7 @@ pub fn emit_ob_result_to_bytes(emitter: &mut Emitter) {
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the result a boolean cell?
     emitter.instruction("b.ne __rt_ob_res_cast");                               // non-bool results are stringified
     emitter.instruction("cbnz x1, __rt_ob_res_cast");                           // boolean true is stringified like PHP ("1")
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the result cell for release
-    emitter.instruction("bl __rt_decref_any");                                  // release the boolean false result cell
+    elephc_memoir::buffers::output::emit_retire_result_cell(emitter);
     emitter.instruction("b __rt_ob_res_none");                                  // report pass-through
     emitter.label("__rt_ob_res_cast");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the result cell for the string cast
@@ -223,8 +222,7 @@ fn emit_ob_result_to_bytes_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_ob_res_cast_x86");                            // non-bool results are stringified
     emitter.instruction("test rdi, rdi");                                       // boolean payload: false = 0
     emitter.instruction("jnz __rt_ob_res_cast_x86");                            // boolean true is stringified like PHP ("1")
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the result cell for release
-    emitter.instruction("call __rt_decref_any");                                // release the boolean false result cell
+    elephc_memoir::buffers::output::emit_retire_result_cell(emitter);
     emitter.instruction("jmp __rt_ob_res_none_x86");                            // report pass-through
     emitter.label("__rt_ob_res_cast_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the result cell for the string cast

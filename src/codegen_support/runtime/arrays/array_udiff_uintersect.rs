@@ -18,6 +18,7 @@
 //! - The O(n*m) scan preserves first-array keys, duplicate values and value ownership.
 //! - A resumable native exception boundary owns all intermediate cells.
 
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners};
 use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, value_boxing};
@@ -165,8 +166,8 @@ pub fn emit_array_udiff_uintersect(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_array_set");
 
     emitter.label("__rt_array_udiff_uintersect_advance");
-    release_slot(emitter, INPUT, "__rt_decref_mixed");
-    release_slot(emitter, KEY, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(INPUT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(KEY), NativeOwnerRelease::Boxed);
     abi::emit_jump(emitter, "__rt_array_udiff_uintersect_outer");
     emit_cleanup(emitter);
 }
@@ -268,7 +269,7 @@ fn invoke(emitter: &mut Emitter, descriptor: usize, left: usize, right: usize) {
     abi::store_at_offset(emitter, result, NEXT);
     abi::emit_call_label(emitter, "__rt_mixed_cast_int");
     abi::store_at_offset(emitter, result, COMPARISON);
-    release_slot(emitter, NEXT, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(NEXT), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, COMPARISON);
 }
 
@@ -305,42 +306,32 @@ fn box_key(emitter: &mut Emitter, key: [usize; 2], string_key: &str) {
 
 /// Clears owner slots before release and resumes cleanup if a callback or destructor throws.
 fn emit_cleanup(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
     emitter.label("__rt_array_udiff_uintersect_cleanup");
     for (offset, helper) in [
-        (INPUT, "__rt_decref_mixed"), (OTHER, "__rt_decref_mixed"), (KEY, "__rt_decref_mixed"),
-        (OTHER_KEY, "__rt_decref_mixed"), (ARGUMENTS, "__rt_decref_any"), (NEXT, "__rt_decref_mixed"),
-    ] { release_slot(emitter, offset, helper); }
+        (INPUT, NativeOwnerRelease::Boxed), (OTHER, NativeOwnerRelease::Boxed), (KEY, NativeOwnerRelease::Boxed),
+        (OTHER_KEY, NativeOwnerRelease::Boxed), (ARGUMENTS, NativeOwnerRelease::Dynamic), (NEXT, NativeOwnerRelease::Boxed),
+    ] { frame_owners::emit_retire_local(emitter, FrameOffset::new(offset), helper); }
     TEXTS.emit_release(emitter);
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_release_sources");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
-    emitter.label("__rt_array_udiff_uintersect_release_sources");
-    release_slot(emitter, FIRST, "__rt_decref_mixed");
-    release_slot(emitter, SECOND, "__rt_decref_mixed");
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(ANSWER),
+        NativeOwnerRelease::Boxed, "__rt_array_udiff_uintersect_release_sources",
+    );
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(FIRST), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SECOND), NativeOwnerRelease::Boxed);
     for (descriptor, absent) in [
         (CALLBACK, "__rt_array_udiff_uintersect_no_value_comparator"),
         (KEY_CALLBACK, "__rt_array_udiff_uintersect_no_key_comparator"),
     ] {
         // A form without that comparator passes zero, which is not a descriptor to release.
-        abi::load_at_offset(emitter, result, descriptor);
-        abi::emit_branch_if_int_result_zero(emitter, absent);
-        release_slot(emitter, descriptor, "__rt_callable_descriptor_release");
-        emitter.label(absent);
+        frame_owners::emit_retire_local_if_nonzero(
+            emitter, FrameOffset::new(descriptor), FrameOffset::new(descriptor),
+            NativeOwnerRelease::Callable, absent,
+        );
     }
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_udiff_uintersect_return");
-    exception_state::emit_resume_with_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore_or_throw(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(PREVIOUS), FRAME, "__rt_array_udiff_uintersect_return",
     );
-    restore_boundary(emitter);
-    abi::emit_frame_restore(emitter, FRAME);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label("__rt_array_udiff_uintersect_return");
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    restore_boundary(emitter);
-    abi::load_at_offset(emitter, result, ANSWER);
+    abi::load_at_offset(emitter, abi::int_result_reg(emitter), ANSWER);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
@@ -358,20 +349,11 @@ fn install_boundary(emitter: &mut Emitter) {
     );
 }
 
-/// Restores the enclosing handler and warning-suppression depth after all temporary owners retire.
-fn restore_boundary(emitter: &mut Emitter) {
-    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
-}
-
 /// Clears a frame slot without clobbering the current owner or any of the first four C arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Retires a previously published owner exactly once, including resumable exceptional cleanup.
-fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
 
 /// Emits equivalent storage-neutral comparator control flow for each native architecture.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {

@@ -19,6 +19,7 @@
 //! - The mode is the shared single-byte `_meta_mode_r` ("r") read-only string.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::strings::owner_pair;
 
 /// Emits `__rt_readfile_wrapper(path_ptr, path_len) -> byte_count | -2`.
 ///
@@ -61,18 +62,16 @@ pub fn emit_readfile_wrapper(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #4096");                                       // request up to 4096 bytes
     emitter.instruction("bl __rt_fread");                                       // x1 = chunk ptr, x2 = len
     emitter.instruction("cbz x2, __rt_rfw_release_eof");                        // defensive: empty read also stops
-    emitter.instruction("str x1, [sp, #32]");                                   // save the chunk ptr for the later release
-    emitter.instruction("ldr x9, [sp, #24]");                                   // current byte total
-    emitter.instruction("add x9, x9, x2");                                      // add this chunk's length
-    emitter.instruction("str x9, [sp, #24]");                                   // store the updated total
-    emitter.instruction("bl __rt_vd_write");                                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the chunk ptr
-    emitter.instruction("bl __rt_decref_any");                                  // release the owned chunk, then loop
+    owner_pair::emit_consume_owned_result(emitter, 32, |emitter| {
+        emitter.instruction("ldr x9, [sp, #24]");                               // current byte total
+        emitter.instruction("add x9, x9, x2");                                  // add this chunk's length
+        emitter.instruction("str x9, [sp, #24]");                               // store the updated total
+        emitter.instruction("bl __rt_vd_write");                                // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
+    });
     emitter.instruction("b __rt_rfw_loop");                                     // stream the next chunk
 
     emitter.label("__rt_rfw_release_eof");
-    emitter.instruction("mov x0, x1");                                          // the final (empty/uncopied) owned chunk
-    emitter.instruction("bl __rt_decref_any");                                  // release it (heap freed; non-heap skipped)
+    owner_pair::emit_retire_owned_result(emitter);
 
     emitter.label("__rt_rfw_done");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the synthetic fd
@@ -121,18 +120,17 @@ fn emit_readfile_wrapper_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fread");                                     // rax = chunk ptr, rdx = len
     emitter.instruction("test rdx, rdx");                                       // zero-length read?
     emitter.instruction("jz __rt_rfw_release_eof_x86");                         // defensive: empty read also stops
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the chunk ptr for the later release
-    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // current byte total
-    emitter.instruction("add r8, rdx");                                         // add this chunk's length
-    emitter.instruction("mov QWORD PTR [rbp - 16], r8");                        // store the updated total
-    emitter.instruction("mov rsi, rax");                                        // buffer = chunk ptr
-    emitter.instruction("call __rt_vd_write");                                  // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the chunk ptr
-    emitter.instruction("call __rt_decref_any");                                // release the owned chunk, then loop
+    owner_pair::emit_consume_owned_result(emitter, 24, |emitter| {
+        emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                    // current byte total
+        emitter.instruction("add r8, rdx");                                     // add this chunk's length
+        emitter.instruction("mov QWORD PTR [rbp - 16], r8");                    // store the updated total
+        emitter.instruction("mov rsi, rax");                                    // buffer = chunk ptr
+        emitter.instruction("call __rt_vd_write");                              // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
+    });
     emitter.instruction("jmp __rt_rfw_loop_x86");                               // stream the next chunk
 
     emitter.label("__rt_rfw_release_eof_x86");
-    emitter.instruction("call __rt_decref_any");                                // release the final (empty/uncopied) chunk (rax=ptr)
+    owner_pair::emit_retire_owned_result(emitter);
 
     emitter.label("__rt_rfw_done_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the synthetic fd

@@ -21,6 +21,8 @@ use elephc_memoir::buffers::io_scratch;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
+use elephc_memoir::strings::str_persist;
+
 /// Emits `__rt_file_get_contents_maybe_url`.
 ///
 /// Inputs use elephc's string ABI (`x1`/`x2` on AArch64, `rax`/`rdx` on
@@ -172,11 +174,10 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("b.lt __rt_fgc_url_http_fail");                         // failed open returns PHP false
     emitter.instruction("str x0, [sp, #56]");                                   // save response-body fd
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
-    emitter.instruction("stp x1, x2, [sp, #64]");                               // preserve response ptr/len across close
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload response-body fd
-    emitter.syscall(6);                                                         // close the temporary response stream
-    emitter.instruction("ldp x1, x2, [sp, #64]");                               // restore response ptr/len
-    emitter.instruction("bl __rt_str_persist");                                 // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
+        emitter.instruction("ldr x0, [sp, #56]");                               // reload response-body fd
+        emitter.syscall(6);                                                         // close the temporary response stream
+    });
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release helper frame
     emitter.instruction("ret");                                                 // return owned response string
@@ -324,11 +325,10 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("b.lt __rt_fgc_url_https_fail");                        // failed open returns PHP false
     emitter.instruction("str x0, [sp, #72]");                                   // save response-body fd
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the response fd into concat buffer
-    emitter.instruction("stp x1, x2, [sp, #80]");                               // preserve response ptr/len across close
-    emitter.instruction("ldr x0, [sp, #72]");                                   // reload response-body fd
-    emitter.syscall(6);                                                         // close the temporary response stream
-    emitter.instruction("ldp x1, x2, [sp, #80]");                               // restore response ptr/len
-    emitter.instruction("bl __rt_str_persist");                                 // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 80, 88, |emitter| {
+        emitter.instruction("ldr x0, [sp, #72]");                               // reload response-body fd
+        emitter.syscall(6);                                                         // close the temporary response stream
+    });
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #112");                                    // release helper frame
     emitter.instruction("ret");                                                 // return owned HTTPS response string
@@ -519,20 +519,19 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("b.lt __rt_fgc_url_ftp_fail");                          // failed open returns PHP false
     emitter.instruction("str x0, [sp, #56]");                                   // save FTP data fd
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the FTP data fd into concat buffer
-    emitter.instruction("stp x1, x2, [sp, #64]");                               // preserve response ptr/len across close
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload FTP data fd
-    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x10", "x9", "x10");
-    emitter.instruction("cbz x10, __rt_fgc_url_ftp_close_plain");               // plain FTP data fd: close directly
-    emitter.instruction("mov x0, x10");                                         // TLS handle as close helper argument
-    abi::emit_symbol_address(emitter, "x9", "_elephc_tls_close_fn");
-    emitter.instruction("ldr x9, [x9]");                                        // load elephc_tls_close entry pointer
-    emitter.instruction("blr x9");                                              // send close_notify and drop the TLS session
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload FTP data fd after TLS close
-    fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "x0", "x9", "x10");
-    emitter.label("__rt_fgc_url_ftp_close_plain");
-    emitter.syscall(6);                                                         // close the data connection
-    emitter.instruction("ldp x1, x2, [sp, #64]");                               // restore response ptr/len
-    emitter.instruction("bl __rt_str_persist");                                 // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
+        emitter.instruction("ldr x0, [sp, #56]");                               // reload FTP data fd
+        fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x10", "x9", "x10");
+        emitter.instruction("cbz x10, __rt_fgc_url_ftp_close_plain");           // plain FTP data fd: close directly
+        emitter.instruction("mov x0, x10");                                     // TLS handle as close helper argument
+        abi::emit_symbol_address(emitter, "x9", "_elephc_tls_close_fn");
+        emitter.instruction("ldr x9, [x9]");                                    // load elephc_tls_close entry pointer
+        emitter.instruction("blr x9");                                          // send close_notify and drop the TLS session
+        emitter.instruction("ldr x0, [sp, #56]");                               // reload FTP data fd after TLS close
+        fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "x0", "x9", "x10");
+        emitter.label("__rt_fgc_url_ftp_close_plain");
+        emitter.syscall(6);                                                         // close the data connection
+    });
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release helper frame
     emitter.instruction("ret");                                                 // return owned FTP response string
@@ -698,13 +697,10 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save response-body fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
-    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save response ptr across close
-    emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save response length across close
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // reload response-body fd
-    emitter.instruction("call close");                                          // close the temporary response stream
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // restore response ptr
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // restore response length
-    emitter.instruction("call __rt_str_persist");                               // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload response-body fd
+        emitter.instruction("call close");                                      // close the temporary response stream
+    });
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned response string
@@ -842,13 +838,10 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save response-body fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the response fd into concat buffer
-    emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // save response ptr across close
-    emitter.instruction("mov QWORD PTR [rbp - 96], rdx");                       // save response length across close
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // reload response-body fd
-    emitter.instruction("call close");                                          // close the temporary response stream
-    emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // restore response ptr
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 96]");                       // restore response length
-    emitter.instruction("call __rt_str_persist");                               // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 80, 88, |emitter| {
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                   // reload response-body fd
+        emitter.instruction("call close");                                      // close the temporary response stream
+    });
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned HTTPS response string
@@ -1014,22 +1007,19 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save FTP data fd
     emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the FTP data fd into concat buffer
-    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save response ptr across close
-    emitter.instruction("mov QWORD PTR [rbp - 80], rdx");                       // save response length across close
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // reload FTP data fd
-    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r10", "r9", "r10");
-    emitter.instruction("test r10, r10");                                       // is the data fd plain?
-    emitter.instruction("je __rt_fgc_url_ftp_close_plain_x86");                 // plain FTP data fd: close directly
-    emitter.instruction("mov rdi, r10");                                        // TLS handle as close helper argument
-    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_close_fn", 0);     // elephc_tls_close entry pointer
-    emitter.instruction("call r9");                                             // send close_notify and drop the TLS session
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // reload FTP data fd after TLS close
-    fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "rdi", "r9", "r10");
-    emitter.label("__rt_fgc_url_ftp_close_plain_x86");
-    emitter.instruction("call close");                                          // close the data connection
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // restore response ptr
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // restore response length
-    emitter.instruction("call __rt_str_persist");                               // persist the response string for file_get_contents ownership
+    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload FTP data fd
+        fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r10", "r9", "r10");
+        emitter.instruction("test r10, r10");                                   // is the data fd plain?
+        emitter.instruction("je __rt_fgc_url_ftp_close_plain_x86");             // plain FTP data fd: close directly
+        emitter.instruction("mov rdi, r10");                                    // TLS handle as close helper argument
+        abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_close_fn", 0);     // elephc_tls_close entry pointer
+        emitter.instruction("call r9");                                         // send close_notify and drop the TLS session
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload FTP data fd after TLS close
+        fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "rdi", "r9", "r10");
+        emitter.label("__rt_fgc_url_ftp_close_plain_x86");
+        emitter.instruction("call close");                                      // close the data connection
+    });
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned FTP response string

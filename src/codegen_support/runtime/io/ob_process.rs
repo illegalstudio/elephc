@@ -74,10 +74,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x10, x10, #1");                                    // restore depth before retiring child ownership
     output::emit_store_depth(emitter, "x10");
     emitter.label("__rt_ob_process_release");
-    output::emit_load_process_field(emitter, "x9", "sp", ProcessField::Replaced);
-    emitter.instruction("cbz x9, __rt_ob_process_truncate");                    // pass-through results own no replacement
-    output::emit_load_process_field(emitter, "x0", "sp", ProcessField::ReplacementPointer);
-    emitter.instruction("bl __rt_decref_any");                                  // release byte storage after every parent-write outcome
+    output::emit_retire_process_replacement(emitter, "__rt_ob_process_truncate");
     emitter.label("__rt_ob_process_truncate");
     output::emit_load_process_field(emitter, "x10", "sp", ProcessField::Slot);
     elephc_memoir::buffers::output::emit_truncate_slot(emitter);
@@ -148,11 +145,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r10, 1");                                          // include the still-owned child slot
     output::emit_store_depth(emitter, "r10");
     emitter.label("__rt_ob_process_release");
-    output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::Replaced);
-    emitter.instruction("test r9, r9");                                         // inspect replacement ownership
-    emitter.instruction("je __rt_ob_process_truncate");                         // raw pass-through bytes remain buffer-owned
-    output::emit_load_process_field(emitter, "rax", "rsp", ProcessField::ReplacementPointer);
-    emitter.instruction("call __rt_decref_any");                                // free replacement storage after the parent returns or throws
+    output::emit_retire_process_replacement(emitter, "__rt_ob_process_truncate");
     emitter.label("__rt_ob_process_truncate");
     output::emit_load_process_field(emitter, "r10", "rsp", ProcessField::Slot);
     elephc_memoir::buffers::output::emit_truncate_slot(emitter);

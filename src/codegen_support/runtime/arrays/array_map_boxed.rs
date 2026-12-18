@@ -9,6 +9,7 @@
 //! - Keys retain insertion order and mapped values belong to a fresh Mixed-value hash.
 //! - A native exception boundary releases the current input and partial result on throw.
 
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners};
 use elephc_memoir::values::array_map_owners;
 use elephc_memoir::exception_state;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -84,7 +85,7 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
         boxed: FrameOffset::new(OUTPUT),
     });
     abi::store_at_offset(emitter, result, OUTPUT);
-    release_slot(emitter, INPUT, "__rt_decref_mixed");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(INPUT), NativeOwnerRelease::Boxed);
     array_map_owners::emit_insert_result(
         emitter, FrameOffset::new(RESULT), [FrameOffset::new(KEY_LO), FrameOffset::new(KEY_HI)], FrameOffset::new(OUTPUT),
     );
@@ -92,25 +93,16 @@ pub fn emit_array_map_boxed(emitter: &mut Emitter) {
 
     // -- release every helper-owned value before returning or escaping to the caller's catch --
     emitter.label("__rt_array_map_boxed_cleanup");
-    release_slot(emitter, INPUT, "__rt_decref_mixed");
-    release_slot(emitter, OUTPUT, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_map_boxed_release_source");
-    release_slot(emitter, RESULT, "__rt_decref_hash");
-    emitter.label("__rt_array_map_boxed_release_source");
-    release_slot(emitter, SOURCE, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_map_boxed_return");
-    exception_state::emit_resume_with_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(INPUT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(OUTPUT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(RESULT),
+        NativeOwnerRelease::Hash, "__rt_array_map_boxed_release_source",
     );
-    restore_boundary(emitter);
-    abi::emit_frame_restore(emitter, FRAME_SIZE);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label("__rt_array_map_boxed_return");
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    restore_boundary(emitter);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore_or_throw(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(PREVIOUS), FRAME_SIZE, "__rt_array_map_boxed_return",
+    );
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_frame_restore(emitter, FRAME_SIZE);
     abi::emit_return(emitter);
@@ -237,20 +229,11 @@ fn install_boundary(emitter: &mut Emitter) {
     );
 }
 
-/// Restores the caller's handler chain and diagnostic depth after successful or failed mapping.
-fn restore_boundary(emitter: &mut Emitter) {
-    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
-}
-
 /// Clears a helper-owned slot without destroying a loaded value or outgoing hash arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Releases an owner only after clearing its slot, making subsequent cleanup safe to resume.
-fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
 
 
 #[cfg(test)]

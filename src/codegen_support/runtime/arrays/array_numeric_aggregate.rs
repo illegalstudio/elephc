@@ -10,7 +10,7 @@
 //! - PHP 8.3 warnings do not change the legacy fallback for strings and resources.
 
 use elephc_memoir::values::{mixed_boxing, mixed_transfer, mixed_unbox};
-use elephc_memoir::exception_state;
+use elephc_memoir::{cleanup::NativeOwnerRelease, exception_state, frame_owners};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
@@ -169,7 +169,7 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     abi::emit_frame_slot_address(emitter, low, ENTRY);
     abi::emit_call_label(emitter, if product { "__rt_mixed_numeric_mul" } else { "__rt_mixed_numeric_add" });
     abi::store_at_offset(emitter, result, NEXT);
-    release_slot(emitter, CARRY);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CARRY), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, NEXT);
     clear_slot(emitter, NEXT);
     abi::store_at_offset(emitter, result, CARRY);
@@ -302,12 +302,12 @@ fn emit_message(emitter: &mut Emitter, index: usize, complete: bool) {
 fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     let result = abi::int_result_reg(emitter);
     emitter.label(&format!("{prefix}_cleanup"));
-    release_slot(emitter, NEXT);
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_release_source"));
-    release_slot(emitter, CARRY);
-    emitter.label(&format!("{prefix}_release_source"));
-    release_slot(emitter, SOURCE);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(NEXT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(CARRY),
+        NativeOwnerRelease::Boxed, &format!("{prefix}_release_source"),
+    );
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_maybe_escape"));
     exception_state::emit_resume_with_previous(
@@ -319,7 +319,7 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     emitter.label(&format!("{prefix}_maybe_escape"));
     abi::load_at_offset(emitter, result, ESCAPED);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_return"));
-    release_slot(emitter, CARRY);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CARRY), NativeOwnerRelease::Boxed);
     exception_state::emit_chain_host_escape(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
@@ -363,11 +363,6 @@ fn restore_boundary(emitter: &mut Emitter) {
 /// Clears one root without clobbering a loaded owner or exception-chain argument.
 fn clear_slot(emitter: &mut Emitter, slot: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(slot));
-}
-
-/// Retires a boxed owner after clearing its root, including when cleanup later resumes.
-fn release_slot(emitter: &mut Emitter, slot: usize) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(slot), "__rt_decref_mixed");
 }
 
 /// Returns the borrowed byte-pair arguments used by diagnostic dispatch.

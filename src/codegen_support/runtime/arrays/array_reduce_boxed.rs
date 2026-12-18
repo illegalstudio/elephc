@@ -10,6 +10,7 @@
 //! - A payload snapshot protects iteration against callback writes through COW.
 //! - A native exception boundary owns every intermediate, including a pending callback result.
 
+use elephc_memoir::{cleanup::NativeOwnerRelease, frame_owners};
 use elephc_memoir::{callables::argument_storage::FramedArguments, exception_state};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
@@ -82,33 +83,24 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     );
     abi::store_at_offset(emitter, result, NEXT);
     elephc_memoir::frame_owners::emit_promote_after_release(
-        emitter, FrameOffset::new(CARRY), FrameOffset::new(NEXT), "__rt_decref_mixed",
+        emitter, FrameOffset::new(CARRY), FrameOffset::new(NEXT), NativeOwnerRelease::Boxed,
     );
     abi::emit_jump(emitter, "__rt_array_reduce_boxed_loop");
 
     // -- clear each owner before release so a destructor throw can resume this cleanup --
     emitter.label("__rt_array_reduce_boxed_cleanup");
-    release_slot(emitter, INPUT, "__rt_decref_mixed");
-    release_slot(emitter, ARGUMENTS, "__rt_decref_any");
-    release_slot(emitter, NEXT, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_reduce_boxed_release_sources");
-    release_slot(emitter, CARRY, "__rt_decref_mixed");
-    emitter.label("__rt_array_reduce_boxed_release_sources");
-    release_slot(emitter, SOURCE, "__rt_decref_mixed");
-    release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_reduce_boxed_return");
-    exception_state::emit_resume_with_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(INPUT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(ARGUMENTS), NativeOwnerRelease::Dynamic);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(NEXT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(CARRY),
+        NativeOwnerRelease::Boxed, "__rt_array_reduce_boxed_release_sources",
     );
-    restore_boundary(emitter);
-    abi::emit_frame_restore(emitter, FRAME);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label("__rt_array_reduce_boxed_return");
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    restore_boundary(emitter);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CALLBACK), NativeOwnerRelease::Callable);
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore_or_throw(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(PREVIOUS), FRAME, "__rt_array_reduce_boxed_return",
+    );
     abi::load_at_offset(emitter, result, CARRY);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
@@ -127,20 +119,11 @@ fn install_boundary(emitter: &mut Emitter) {
     );
 }
 
-/// Restores the caller's handler and diagnostic depth after all reduction owners are retired.
-fn restore_boundary(emitter: &mut Emitter) {
-    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
-}
-
 /// Clears an owner without clobbering either exception-chain or outgoing callback arguments.
 fn clear_slot(emitter: &mut Emitter, offset: usize) {
     elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
 }
 
-/// Retires an owner with zero-before-release ordering for resumable destructor cleanup.
-fn release_slot(emitter: &mut Emitter, offset: usize, helper: &str) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), helper);
-}
 
 /// Emits the equivalent instruction for each supported architecture.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {
