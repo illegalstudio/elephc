@@ -1285,3 +1285,71 @@ echo "n=$n\n";
          n=3\n"
     );
 }
+
+/// A local the try body and a catch assign different scalar types reads back with the type of
+/// the path that reached the code after the statement, with or without `finally` (issue #2383).
+#[test]
+fn test_try_and_catch_scalar_assignments_keep_each_path_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function plain(bool $t) {
+    try {
+        if ($t) { throw new Exception("x"); }
+        $x = 20;
+    } catch (Exception $e) {
+        $x = 1.5;
+    }
+    var_dump($x);
+}
+function assigned_first(bool $t) {
+    try {
+        $x = 7;
+        if ($t) { throw new Exception("x"); }
+    } catch (Exception $e) {
+        $x = 2.5;
+    }
+    var_dump($x);
+}
+function with_finally(bool $t) {
+    try {
+        if ($t) { throw new Exception("x"); }
+        $x = 30;
+    } catch (Exception $e) {
+        $x = 0.5;
+    } finally {
+        echo "F ";
+    }
+    var_dump($x);
+}
+function two_catches(int $k) {
+    try {
+        if ($k === 1) { throw new RuntimeException("r"); }
+        if ($k === 2) { throw new LogicException("l"); }
+        $x = 40;
+    } catch (RuntimeException $e) {
+        $x = 4.5;
+    } catch (LogicException $e) {
+        $x = "s" . $k;
+    }
+    var_dump($x);
+}
+plain(false);
+plain(true);
+assigned_first(false);
+assigned_first(true);
+with_finally(false);
+with_finally(true);
+two_catches(0);
+two_catches(1);
+two_catches(2);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "int(20)\nfloat(1.5)\nint(7)\nfloat(2.5)\nF int(30)\nF float(0.5)\nint(40)\nfloat(4.5)\nstring(2) \"s2\"\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
