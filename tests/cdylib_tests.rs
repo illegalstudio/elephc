@@ -1321,6 +1321,11 @@ fn test_cdylib_file_get_contents_closes_fd_on_allocation_failure() {
 function read_local_file(string $path): string {
     return (string) file_get_contents($path);
 }
+
+#[Export]
+function read_remote_file(string $url): string {
+    return (string) file_get_contents($url);
+}
 "#,
     )
     .unwrap();
@@ -1329,6 +1334,24 @@ function read_local_file(string $path): string {
         .unwrap()
         .set_len(131_072)
         .unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        while socket.read(&mut byte).unwrap_or(0) == 1 {
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 131072\r\n\r\n")
+            .unwrap();
+        socket.write_all(&vec![b'x'; 131_072]).unwrap();
+    });
 
     let output = elephc_command(&dir)
         .args(["--emit", "cdylib", "--heap-size=65536", "file_read.php"])
@@ -1350,7 +1373,8 @@ function read_local_file(string $path): string {
 #include <string.h>
 #include <unistd.h>
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
     char *result = NULL;
     size_t length = 0;
     if (elephc_init() != ELEPHC_STATUS_OK) return 1;
@@ -1370,6 +1394,16 @@ int main(void) {
     if (read_local_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
         length != 3 || memcmp(result, "abc", 3) != 0) return 6;
     elephc_free(result);
+
+    next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 7;
+    if (read_remote_file(argv[1], strlen(argv[1]), &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 8;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked HTTP descriptor %d after exhaustion\n", next_fd);
+        return 9;
+    }
+
     elephc_shutdown();
     return 0;
 }
@@ -1377,13 +1411,18 @@ int main(void) {
         "file-read-host",
         "file_read",
     );
-    let run = Command::new(&host).current_dir(&dir).output().unwrap();
+    let run = Command::new(&host)
+        .arg(format!("http://127.0.0.1:{port}/oversize"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
     assert!(
         run.status.success(),
         "file-read C host failed (exit {:?}):\n{}",
         run.status.code(),
         String::from_utf8_lossy(&run.stderr)
     );
+    server.join().unwrap();
 }
 
 /// Constrains the host stack independently of runner defaults, arms the floor through
