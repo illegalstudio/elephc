@@ -19,9 +19,10 @@
 use elephc_memoir::buffers::io_scratch;
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
-
-use elephc_memoir::{buffers::native_fd_owner::NativeFdOwner, strings::str_persist};
+use elephc_memoir::{
+    buffers::native_fd_owner::{NativeFdOwner, NativeTlsFdOwner},
+    strings::str_persist,
+};
 
 /// Emits `__rt_file_get_contents_maybe_url`.
 ///
@@ -517,21 +518,14 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("bl __rt_ftp_open");                                    // open FTP data fd
     emitter.instruction("cmp x0, #0");                                          // did the FTP open fail?
     emitter.instruction("b.lt __rt_fgc_url_ftp_fail");                          // failed open returns PHP false
-    emitter.instruction("str x0, [sp, #56]");                                   // save FTP data fd
+    abi::emit_reserve_temporary_stack(emitter, NativeTlsFdOwner::BYTES);
+    NativeTlsFdOwner::emit_adopt(emitter);
+    NativeTlsFdOwner::emit_load_fd(emitter);
     emitter.instruction("bl __rt_stream_get_contents");                         // slurp the FTP data fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
-        emitter.instruction("ldr x0, [sp, #56]");                               // reload FTP data fd
-        fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x10", "x9", "x10");
-        emitter.instruction("cbz x10, __rt_fgc_url_ftp_close_plain");           // plain FTP data fd: close directly
-        emitter.instruction("mov x0, x10");                                     // TLS handle as close helper argument
-        abi::emit_symbol_address(emitter, "x9", "_elephc_tls_close_fn");
-        emitter.instruction("ldr x9, [x9]");                                    // load elephc_tls_close entry pointer
-        emitter.instruction("blr x9");                                          // send close_notify and drop the TLS session
-        emitter.instruction("ldr x0, [sp, #56]");                               // reload FTP data fd after TLS close
-        fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "x0", "x9", "x10");
-        emitter.label("__rt_fgc_url_ftp_close_plain");
-        emitter.syscall(6);                                                         // close the data connection
-    });
+    str_persist::emit_persist_result_after(
+        emitter, 64 + NativeTlsFdOwner::BYTES, 72, NativeTlsFdOwner::emit_close,
+    );
+    abi::emit_release_temporary_stack(emitter, NativeTlsFdOwner::BYTES);
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release helper frame
     emitter.instruction("ret");                                                 // return owned FTP response string
@@ -1002,22 +996,12 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.instruction("call __rt_ftp_open");                                  // open FTP data fd (rcx already holds command length)
     emitter.instruction("cmp rax, 0");                                          // did the FTP open fail?
     emitter.instruction("jl __rt_fgc_url_ftp_fail_x86");                        // failed open returns PHP false
-    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save FTP data fd
-    emitter.instruction("mov rdi, rax");                                        // fd for stream_get_contents
+    abi::emit_reserve_temporary_stack(emitter, NativeTlsFdOwner::BYTES);
+    NativeTlsFdOwner::emit_adopt(emitter);
+    NativeTlsFdOwner::emit_load_fd(emitter);
     emitter.instruction("call __rt_stream_get_contents");                       // slurp the FTP data fd into concat buffer
-    str_persist::emit_persist_result_after(emitter, 64, 72, |emitter| {
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload FTP data fd
-        fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r10", "r9", "r10");
-        emitter.instruction("test r10, r10");                                   // is the data fd plain?
-        emitter.instruction("je __rt_fgc_url_ftp_close_plain_x86");             // plain FTP data fd: close directly
-        emitter.instruction("mov rdi, r10");                                    // TLS handle as close helper argument
-        abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_close_fn", 0);     // elephc_tls_close entry pointer
-        emitter.instruction("call r9");                                         // send close_notify and drop the TLS session
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                   // reload FTP data fd after TLS close
-        fd_tables::emit_clear_fd_word(emitter, FdTable::TlsSessions, "rdi", "r9", "r10");
-        emitter.label("__rt_fgc_url_ftp_close_plain_x86");
-        emitter.instruction("call close");                                      // close the data connection
-    });
+    str_persist::emit_persist_result_after(emitter, 64, 72, NativeTlsFdOwner::emit_close);
+    abi::emit_release_temporary_stack(emitter, NativeTlsFdOwner::BYTES);
     emitter.instruction("add rsp, 112");                                        // release helper locals
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return owned FTP response string

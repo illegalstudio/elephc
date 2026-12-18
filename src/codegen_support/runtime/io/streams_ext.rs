@@ -23,7 +23,7 @@ use crate::codegen_support::{
     platform::{Arch, Platform},
 };
 use crate::codegen_support::fd_tables::{self, FdTable};
-use elephc_memoir::buffers::native_fd_owner::NativeFdOwner;
+use elephc_memoir::buffers::native_fd_owner::{NativeFdOwner, NativeTlsFdOwner};
 
 /// Opens a local file, streams it to stdout and retires its descriptor on every exit.
 fn emit_native_readfile(emitter: &mut Emitter) {
@@ -128,6 +128,7 @@ fn emit_native_readfile(emitter: &mut Emitter) {
     abi::emit_frame_restore(emitter, frame);
     abi::emit_return(emitter);
     NativeFdOwner::emit_cleanup(emitter);
+    NativeTlsFdOwner::emit_cleanup(emitter);
 }
 
 /// Emits stream-extension runtime helpers for the current target.
