@@ -7189,6 +7189,68 @@ echo chmod("nm://f", 0644) ? "1" : "0";
     assert_eq!(out, "100");
 }
 
+/// Verifies untyped stream-wrapper method parameters receive the strings (and the boxed
+/// `stream_metadata()` value) the runtime passes, as PHP's `streamWrapper` prototype
+/// declares them, instead of the pointer read through the untyped `int` placeholder
+/// (issue #2669).
+#[test]
+fn test_user_wrapper_untyped_params_follow_prototype() {
+    let out = compile_and_run(
+        r#"<?php
+class UntypedW {
+    public $context;
+    function stream_open($path, $mode, $options, &$opened) { echo "open:", gettype($path), ":$path:$mode\n"; return true; }
+    function stream_write($d) { echo "write:", gettype($d), ":$d\n"; return strlen($d); }
+    function url_stat($path, $flags) { echo "stat:$path\n"; return false; }
+    function unlink($path) { echo "unlink:$path\n"; return true; }
+    function rename($from, $to) { echo "rename:$from:$to\n"; return true; }
+    function mkdir($path, $mode, $options) { echo "mkdir:$path:", decoct($mode), "\n"; return true; }
+    function rmdir($path, $options) { echo "rmdir:$path\n"; return true; }
+    function dir_opendir($path, $options) { echo "opendir:$path\n"; return true; }
+    function dir_closedir() { return true; }
+    function stream_metadata($path, $option, $value) { echo "meta:$path:$option:", json_encode($value), "\n"; return true; }
+}
+stream_wrapper_register("uw", "UntypedW");
+$f = fopen("uw://x", "w");
+echo fwrite($f, "hello"), "\n";
+fclose($f);
+var_dump(file_exists("uw://s"));
+unlink("uw://u");
+rename("uw://a", "uw://b");
+mkdir("uw://d", 0755);
+rmdir("uw://d");
+closedir(opendir("uw://dir"));
+touch("uw://t", 10, 20);
+"#,
+    );
+    assert_eq!(
+        out,
+        "open:string:uw://x:w\nwrite:string:hello\n5\nstat:uw://s\nbool(false)\nunlink:uw://u\nrename:uw://a:uw://b\nmkdir:uw://d:755\nrmdir:uw://d\nopendir:uw://dir\nmeta:uw://t:1:[10,20]\n"
+    );
+}
+
+/// Verifies an untyped method that merely shares a wrapper method name still takes the
+/// types its direct call sites pass.
+#[test]
+fn test_wrapper_named_untyped_method_keeps_call_site_types() {
+    let out = compile_and_run(
+        r#"<?php
+class Repo {
+    function rename($from, $to) { var_dump($from, $to); }
+    function unlink($p) { return $p + 1; }
+}
+$r = new Repo();
+$r->rename(1, 2.5);
+$r->rename("a", "b");
+var_dump($r->unlink(4));
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nfloat(2.5)\nstring(1) \"a\"\nstring(1) \"b\"\nint(5)\n"
+    );
+}
+
 /// Verifies unlink()/mkdir()/rmdir() on a registered userspace-wrapper scheme
 /// dispatch into the wrapper's matching path method, and that a wrapper without
 /// the method (or a non-wrapper path) does not take the wrapper branch.

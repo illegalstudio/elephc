@@ -400,6 +400,9 @@ per-builtin semantics.
 Wrapper methods should declare return types that match their PHP contracts.
 `stream_stat()` and `url_stat()` are exceptions: declare them without a return
 type, or as `mixed`, when returning associative stat arrays with string keys.
+Parameters may be left untyped: an untyped path, mode, or data parameter
+receives the string PHP's `streamWrapper` prototype declares, and
+`stream_metadata()`'s `$value` receives the boxed value.
 
 ## Sockets and process streams
 
