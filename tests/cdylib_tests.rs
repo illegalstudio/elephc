@@ -1352,6 +1352,50 @@ function read_remote_file(string $url): string {
             .unwrap();
         socket.write_all(&vec![b'x'; 131_072]).unwrap();
     });
+    let ftp_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let ftp_port = ftp_listener.local_addr().unwrap().port();
+    let ftp_server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut control, _) = ftp_listener.accept().unwrap();
+        control.write_all(b"220 ready\r\n").unwrap();
+        let mut data_listener = None;
+        loop {
+            let mut command = Vec::new();
+            let mut byte = [0u8; 1];
+            while control.read(&mut byte).unwrap_or(0) == 1 {
+                command.push(byte[0]);
+                if command.ends_with(b"\r\n") {
+                    break;
+                }
+            }
+            if command.is_empty() {
+                break;
+            }
+            match command.split(|&byte| byte == b' ' || byte == b'\r').next().unwrap() {
+                b"USER" => control.write_all(b"331 password required\r\n").unwrap(),
+                b"PASS" => control.write_all(b"230 logged in\r\n").unwrap(),
+                b"TYPE" => control.write_all(b"200 type set\r\n").unwrap(),
+                b"PASV" => {
+                    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    control
+                        .write_all(format!("227 Entering Passive Mode (127,0,0,1,{},{})\r\n", port >> 8, port & 255).as_bytes())
+                        .unwrap();
+                    data_listener = Some(listener);
+                }
+                b"RETR" => {
+                    control.write_all(b"150 opening data connection\r\n").unwrap();
+                    let (mut data, _) = data_listener.take().unwrap().accept().unwrap();
+                    let _ = data.write_all(&vec![b'x'; 131_072]);
+                    drop(data);
+                    let _ = control.write_all(b"226 transfer complete\r\n");
+                    break;
+                }
+                b"QUIT" => break,
+                _ => control.write_all(b"200 ok\r\n").unwrap(),
+            }
+        }
+    });
 
     let output = elephc_command(&dir)
         .args(["--emit", "cdylib", "--heap-size=65536", "file_read.php"])
@@ -1374,7 +1418,7 @@ function read_remote_file(string $url): string {
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    if (argc != 3) return 1;
     char *result = NULL;
     size_t length = 0;
     if (elephc_init() != ELEPHC_STATUS_OK) return 1;
@@ -1404,6 +1448,19 @@ int main(int argc, char **argv) {
         return 9;
     }
 
+    next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 10;
+    if (read_remote_file(argv[2], strlen(argv[2]), &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 11;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked FTP descriptor %d after exhaustion\n", next_fd);
+        return 12;
+    }
+    if (fcntl(next_fd + 1, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked FTP descriptor %d after exhaustion\n", next_fd + 1);
+        return 13;
+    }
+
     elephc_shutdown();
     return 0;
 }
@@ -1413,6 +1470,7 @@ int main(int argc, char **argv) {
     );
     let run = Command::new(&host)
         .arg(format!("http://127.0.0.1:{port}/oversize"))
+        .arg(format!("ftp://127.0.0.1:{ftp_port}/pub/oversize"))
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -1423,6 +1481,7 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&run.stderr)
     );
     server.join().unwrap();
+    ftp_server.join().unwrap();
 }
 
 /// Constrains the host stack independently of runner defaults, arms the floor through

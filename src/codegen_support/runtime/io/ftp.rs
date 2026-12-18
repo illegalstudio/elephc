@@ -16,7 +16,7 @@
 //! - Reuses `__rt_stream_socket_client` for both connections and `__rt_itoa` for
 //!   the passive-mode port.
 
-use elephc_memoir::buffers::io_scratch;
+use elephc_memoir::buffers::{io_scratch, native_fd_owner::NativeTlsFdOwner};
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -203,9 +203,15 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ftp_open ---");
     emitter.label_global("__rt_ftp_open");
-    emitter.instruction("sub sp, sp, #48");                                     // frame: [0]ctrl fd [8]retr ptr [16]retr len [24]data fd
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish the helper frame pointer
+    const CONTROL_OWNER: usize = 32;
+    const DATA_OWNER: usize = CONTROL_OWNER + NativeTlsFdOwner::BYTES;
+    const FRAME: usize = DATA_OWNER + NativeTlsFdOwner::BYTES + 16;
+    emitter.instruction(&format!("sub sp, sp, #{FRAME}"));                      // reserve handshake state and both descriptor activations
+    emitter.instruction(&format!("stp x29, x30, [sp, #{}]", FRAME - 16));       // save frame pointer and return address
+    emitter.instruction(&format!("add x29, sp, #{}", FRAME - 16));              // establish the helper frame pointer
+    emitter.instruction("mov x9, #-1");                                         // mark both descriptor owner slots as vacant
+    emitter.instruction(&format!("str x9, [sp, #{CONTROL_OWNER}]"));            // no control descriptor has been acquired yet
+    emitter.instruction(&format!("str x9, [sp, #{DATA_OWNER}]"));               // no data descriptor has been acquired yet
     emitter.instruction("str x2, [sp, #8]");                                    // save the RETR command pointer
     emitter.instruction("str x3, [sp, #16]");                                   // save the RETR command length
 
@@ -213,6 +219,8 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the control connection fail?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
     emitter.instruction("str x0, [sp, #0]");                                    // save the control descriptor
+    NativeTlsFdOwner::emit_adopt_at(emitter, CONTROL_OWNER);
+    NativeTlsFdOwner::emit_load_fd_at(emitter, CONTROL_OWNER);
     io_scratch::FTP_RESPONSE.emit_address(emitter, "x1");
     emitter.instruction(&format!("mov x2, #{}", io_scratch::FTP_RESPONSE.bytes));                                       // response buffer capacity
     emitter.syscall(3);                                                         // drain the 220 greeting (pre-TLS, plain syscall)
@@ -287,6 +295,7 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the data connection fail?
     emitter.instruction("b.lt __rt_ftp_open_fail");                             // propagate the failure
     emitter.instruction("str x0, [sp, #24]");                                   // save the data descriptor
+    NativeTlsFdOwner::emit_adopt_at(emitter, DATA_OWNER);
 
     // -- ftps://: TLS-wrap the data fd so fread() routes through TLS --
     abi::emit_symbol_address(emitter, "x9", "_ftp_use_tls");
@@ -348,9 +357,10 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     // Reset _ftp_use_tls so a subsequent plain ftp:// open is not contaminated.
     abi::emit_symbol_address(emitter, "x9", "_ftp_use_tls");
     emitter.instruction("str xzr, [x9]");                                       // store runtime value
-    emitter.instruction("ldr x0, [sp, #24]");                                   // return the readable data descriptor
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the frame
+    NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER);
+    NativeTlsFdOwner::emit_transfer_at(emitter, DATA_OWNER);
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", FRAME - 16));       // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{FRAME}"));                      // release the frame
     emitter.instruction("ret");                                                 // return the ftp:// stream descriptor
 
     emitter.label("__rt_ftp_open_fail");
@@ -358,9 +368,19 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x9", "_stream_error_tls", 0);
     abi::emit_symbol_address(emitter, "x9", "_ftp_use_tls");
     emitter.instruction("str xzr, [x9]");                                       // clear the one-shot AUTH-TLS flag after any open failure
+    emitter.instruction(&format!("ldr x9, [sp, #{DATA_OWNER}]"));               // inspect whether a data socket was opened
+    emitter.instruction("cmp x9, #0");                                          // negative owner slots are vacant
+    emitter.instruction("b.lt __rt_ftp_open_no_data_owner");                    // avoid unlinking an absent data activation
+    NativeTlsFdOwner::emit_close_at(emitter, DATA_OWNER);
+    emitter.label("__rt_ftp_open_no_data_owner");
+    emitter.instruction(&format!("ldr x9, [sp, #{CONTROL_OWNER}]"));            // inspect whether a control socket was opened
+    emitter.instruction("cmp x9, #0");                                          // descriptor zero is a valid owned socket
+    emitter.instruction("b.lt __rt_ftp_open_no_control_owner");                 // avoid unlinking an absent control activation
+    NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER);
+    emitter.label("__rt_ftp_open_no_control_owner");
     emitter.instruction("mov x0, #-1");                                         // -1 signals a failed ftp:// open
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the frame
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", FRAME - 16));       // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{FRAME}"));                      // release the frame
     emitter.instruction("ret");                                                 // return the failure result
 }
 
@@ -529,9 +549,14 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ftp_open ---");
     emitter.label_global("__rt_ftp_open");
+    const CONTROL_OWNER: usize = 0;
+    const DATA_OWNER: usize = NativeTlsFdOwner::BYTES;
+    const FRAME: usize = DATA_OWNER + NativeTlsFdOwner::BYTES + 48;
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // frame: ctrl fd, RETR cmd, data fd
+    emitter.instruction(&format!("sub rsp, {FRAME}"));                          // reserve handshake state and two descriptor activations
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {CONTROL_OWNER}], -1")); // no control descriptor has been acquired yet
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {DATA_OWNER}], -1"));    // no data descriptor has been acquired yet
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the RETR command pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], rcx");                       // save the RETR command length
 
@@ -539,6 +564,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did the control connection fail?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the control descriptor
+    NativeTlsFdOwner::emit_adopt_at(emitter, CONTROL_OWNER);
     emitter.instruction("mov rdi, rax");                                        // control descriptor for the greeting read
     io_scratch::FTP_RESPONSE.emit_address(emitter, "rsi");                  // response buffer pointer
     emitter.instruction(&format!("mov rdx, {}", io_scratch::FTP_RESPONSE.bytes));                                       // response buffer capacity
@@ -610,6 +636,7 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, 0");                                          // did the data connection fail?
     emitter.instruction("jl __rt_ftp_open_fail_x86");                           // propagate the failure
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the data descriptor
+    NativeTlsFdOwner::emit_adopt_at(emitter, DATA_OWNER);
 
     // -- ftps://: TLS-wrap the data fd so fread() routes through TLS --
     abi::emit_load_symbol_to_reg(emitter, "rax", "_ftp_use_tls", 0);            // prepare runtime result value
@@ -667,8 +694,9 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
 
     // Reset _ftp_use_tls so a subsequent plain ftp:// open is not contaminated.
     abi::emit_store_zero_to_symbol(emitter, "_ftp_use_tls", 0);                 // store runtime value
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the readable data descriptor
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER);
+    NativeTlsFdOwner::emit_transfer_at(emitter, DATA_OWNER);
+    emitter.instruction(&format!("add rsp, {FRAME}"));                          // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the ftp:// stream descriptor
 
@@ -676,8 +704,16 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r9", "_ftp_use_tls", 0);
     abi::emit_store_reg_to_symbol(emitter, "r9", "_stream_error_tls", 0);
     abi::emit_store_zero_to_symbol(emitter, "_ftp_use_tls", 0);                 // clear the one-shot AUTH-TLS flag after any open failure
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {DATA_OWNER}], 0"));     // inspect whether a data socket was opened
+    emitter.instruction("jl __rt_ftp_open_no_data_owner_x86");                  // avoid unlinking an absent data activation
+    NativeTlsFdOwner::emit_close_at(emitter, DATA_OWNER);
+    emitter.label("__rt_ftp_open_no_data_owner_x86");
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {CONTROL_OWNER}], 0"));  // inspect whether a control socket was opened
+    emitter.instruction("jl __rt_ftp_open_no_control_owner_x86");               // avoid unlinking an absent control activation
+    NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER);
+    emitter.label("__rt_ftp_open_no_control_owner_x86");
     emitter.instruction("mov rax, -1");                                         // -1 signals a failed ftp:// open
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    emitter.instruction(&format!("add rsp, {FRAME}"));                          // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
 }
