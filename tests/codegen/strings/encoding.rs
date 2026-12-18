@@ -364,6 +364,16 @@ fn test_rawurldecode() {
     assert_eq!(out, "hello world");
 }
 
+/// Regression for #2924: `rawurldecode()` shared `__rt_urldecode`, so it turned `+` into a
+/// space. PHP's `php_raw_url_decode` leaves `+` as it is; only `urldecode()` maps it.
+#[test]
+fn test_rawurldecode_keeps_plus() {
+    let out = compile_and_run(
+        r#"<?php var_dump(rawurldecode("a+b%2B")); var_dump(urldecode("a+b%2B"));"#,
+    );
+    assert_eq!(out, "string(4) \"a+b+\"\nstring(4) \"a b+\"\n");
+}
+
 /// Regression: `urlencode()`/`rawurlencode()` used to percent-encode ASCII DIGITS on every
 /// target (`urlencode("42")` answered `"%34%32"`).
 ///
