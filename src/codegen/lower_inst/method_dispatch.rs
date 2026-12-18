@@ -181,7 +181,8 @@ pub(super) fn lower_mixed_method_call(
     object: ValueId,
     method_name: &str,
 ) -> Result<()> {
-    let candidates = mixed_method_candidates(ctx, method_name, inst.operands.len())?;
+    let mut candidates = mixed_method_candidates(ctx, method_name, inst.operands.len())?;
+    select_scope_private_method(ctx, &mut candidates, method_name, inst.operands.len());
     // Eval subclasses keep their native backing class id, so identity must precede that ladder.
     let eval_done_label = if ctx.module.required_runtime_features.eval_bridge {
         let native_label = ctx.next_label("mixed_method_native");
@@ -467,6 +468,43 @@ fn method_candidates(
     }
     candidates.sort_by_key(|candidate| candidate.class_id);
     Ok(candidates)
+}
+
+/// Routes instances of the calling class to its own private method, as PHP does.
+///
+/// A private method is not inherited, so a subclass has no candidate of its own (or has an
+/// unrelated method of the same name). From the declaring class's scope, such as a closure
+/// bound to `$this`, PHP still calls the scope's private method on any instance of it.
+fn select_scope_private_method(
+    ctx: &FunctionContext<'_>,
+    candidates: &mut Vec<MixedMethodCandidate>,
+    method_name: &str,
+    operand_count: usize,
+) {
+    let Some(scope) = ctx.defined_class_scope() else { return };
+    let key = php_symbol_key(method_name);
+    let Some(info) = ctx.module.class_infos.get(scope) else { return };
+    let declared_here = info.method_impl_classes.get(&key).is_some_and(|class| class == scope)
+        && info.method_declaring_classes.get(&key).is_none_or(|class| class == scope);
+    if !declared_here || info.method_visibilities.get(&key) != Some(&crate::parser::ast::Visibility::Private) {
+        return;
+    }
+    if resolve_method_call_target(ctx, scope, method_name, operand_count).is_err() {
+        return;
+    }
+    let scope = scope.to_string();
+    let subclasses = ctx.module.class_infos.iter()
+        .filter(|(class, _)| class_is_same_or_subclass(ctx, class, &scope))
+        .map(|(_, info)| info.class_id)
+        .collect::<std::collections::HashSet<_>>();
+    candidates.retain(|candidate| !subclasses.contains(&candidate.class_id));
+    for class_id in subclasses {
+        let Ok(target) = resolve_method_call_target(ctx, &scope, method_name, operand_count) else {
+            return;
+        };
+        candidates.push(MixedMethodCandidate { class_id, class_name: scope.clone(), target });
+    }
+    candidates.sort_by_key(|candidate| candidate.class_id);
 }
 
 /// Preserves the unboxed object payload or routes non-object `Mixed` receivers to fatal.
