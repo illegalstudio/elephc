@@ -1741,8 +1741,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "callables::argument_storage::emit_allocate_mixed_array(",
             "callables::layout::emit_load_callback_environment_word(",
-            "mixed_transfer::emit_persist_owned_box_string(",
-            "mixed_transfer::emit_retire_stacked_owned_box_preserving_result(",
+            "mixed_transfer::emit_convert_owned_box_to_string(",
+            "mixed_transfer::emit_convert_owned_box(",
         ),
         "forbidden": (
             "let slot_offset = (idx + 1) * 16", "fn emit_release_preserved_mixed_result_after_cast(",
