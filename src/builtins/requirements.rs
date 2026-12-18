@@ -137,7 +137,10 @@ pub fn fsockopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Builti
 /// Resolves transport, compression, and PHAR libraries needed by `fopen()`.
 pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
     let Some(ExprKind::StringLiteral(filename)) = first_path_kind(input) else {
+        // A run-time URL can wrap an https:// or ftps:// resource, as in
+        // compress.zlib://https://..., so it links the TLS bridge like file_get_contents().
         return vec![
+            BuiltinRequirement::Bridge("elephc_tls"),
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::SystemLibrary("z"),
             BuiltinRequirement::SystemLibrary("bz2"),
@@ -373,6 +376,7 @@ mod tests {
             Span::dummy(),
         )];
         assert_eq!(file_get_contents_requirements(&input(&dynamic)).len(), 4);
+        assert!(fopen_requirements(&input(&dynamic)).contains(&BuiltinRequirement::Bridge("elephc_tls")));
     }
 
     /// Verifies `fsockopen` links the TLS bridge exactly when the scheme can ask for a handshake.

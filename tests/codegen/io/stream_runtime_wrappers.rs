@@ -446,3 +446,21 @@ echo file_get_contents("compress.zlib://https://127.0.0.1:{zlib_port}/a.txt"), "
     ));
     assert_eq!(out, "FILTERED OVER HTTPS\nplain bytes over https\n");
 }
+
+/// A run-time wrapper URL opened only through `fopen()` links the TLS bridge, so an inner
+/// `https://` resource opens even when no other call in the program asks for TLS.
+#[test]
+fn test_runtime_fopen_of_dynamic_wrapper_over_https() {
+    let (_filter_server, filter_port) = spawn_https_server(b"filtered over https");
+    let (_zlib_server, zlib_port) = spawn_https_server(b"plain bytes over https");
+    let out = compile_and_run(&format!(
+        r##"<?php
+function path(string $name): string {{ return strrev(strrev($name)); }}
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
+stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
+echo stream_get_contents(fopen(path("php://filter/read=string.toupper/resource=https://127.0.0.1:{filter_port}/a.txt"), "r")), "\n";
+echo stream_get_contents(fopen(path("compress.zlib://https://127.0.0.1:{zlib_port}/a.txt"), "r")), "\n";
+"##
+    ));
+    assert_eq!(out, "FILTERED OVER HTTPS\nplain bytes over https\n");
+}
