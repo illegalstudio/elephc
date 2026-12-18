@@ -231,6 +231,11 @@ fn emit_arm64<F>(
     emitter.instruction("sub sp, sp, #16");                                     // frame: [0]=fd [8]=x30
     emitter.instruction("str x30, [sp, #8]");                                   // save the return address across iconv_open
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::IconvHandles, "x0", "x9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "x0", "x9");
+    if emitter.target.platform == Platform::MacOS {
+        fd_tables::emit_reserve_fd_byte(emitter, FdTable::IconvWriteOptions, "x0", "x9");
+    }
     abi::emit_symbol_address(emitter, "x0", to_sym); // arg 0 = tocode
     abi::emit_symbol_address(emitter, "x1", from_sym); // arg 1 = fromcode
     emitter.bl_c("iconv_open"); // open the charset conversion descriptor
@@ -355,9 +360,14 @@ fn emit_x86_64<F>(
     emitter.instruction("mov rbp, rsp");                                        // establish the initialization frame pointer
     emitter.instruction("sub rsp, 24");                                         // frame: [-8]=fd (24: inline entry rsp 16-aligned, push rbp made it 8, +24≡8 mod 16 realigns to 0 at the libc calls)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the file descriptor
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::IconvHandles, "rax", "r9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "rax", "r9");
+    if emitter.target.platform == Platform::MacOS {
+        fd_tables::emit_reserve_fd_byte(emitter, FdTable::IconvWriteOptions, "rax", "r9");
+    }
     abi::emit_symbol_address(emitter, "rdi", &to_sym); // arg 0 = tocode
     abi::emit_symbol_address(emitter, "rsi", &from_sym); // arg 1 = fromcode
-    emitter.instruction("call iconv_open");                                     // open the charset conversion descriptor
+    emitter.bl_c("iconv_open"); // open the charset conversion descriptor
     emitter.instruction("cmp rax, -1");                                         // is the descriptor (iconv_t)-1?
     emitter.instruction(&format!("je {}", skip_store));                         // iconv_open failed → attach no filter
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor

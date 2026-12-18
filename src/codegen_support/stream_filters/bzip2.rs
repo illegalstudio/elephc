@@ -178,6 +178,8 @@ pub(crate) fn emit_compress_arm64(
     emitter.label(skip_label);
     emitter.instruction("sub sp, sp, #16");                                     // frame: [0]=fd [8]=bz_stream pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the file descriptor across the calls
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::BzstreamHandles, "x0", "x9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "x0", "x9");
     stream_state::emit_zeroed(emitter, BZ_STREAM_SIZE, skip_label);
 
     // -- BZ2_bzCompressInit(strm, blockSize100k, verbosity=0, workFactor) --
@@ -326,6 +328,8 @@ pub(crate) fn emit_compress_x86_64(
     emitter.instruction("mov rbp, rsp");                                        // establish the initialization frame pointer
     emitter.instruction("sub rsp, 24");                                         // frame: [-8]=fd [-16]=bz_stream ptr (24: this inline block enters rsp 16-aligned, push rbp made it 8, so +24≡8 mod 16 realigns to 0 at the libc calls)
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the file descriptor across the calls
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::BzstreamHandles, "rax", "r9");
+    fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters, "rax", "r9");
     stream_state::emit_zeroed(emitter, BZ_STREAM_SIZE, skip_label);
 
     // -- BZ2_bzCompressInit(strm, blockSize100k, verbosity=0, workFactor) --
