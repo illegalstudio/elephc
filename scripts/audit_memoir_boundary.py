@@ -1920,11 +1920,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ('instruction("cmp QWORD PTR [rdi + 16], 8")',),
     },
     "src/codegen_support/runtime/arrays/array_type_check.rs": {
-        "required": ("packed_slots::emit_load_indexed_word(",),
+        "required": (
+            "packed_slots::emit_load_indexed_word(",
+            "result_projection::emit_project_box_in_runtime_frame(",
+        ),
         "forbidden": (
             'instruction("ldr x13, [x10, x1, lsl #3]")',
             'instruction("mov r11, QWORD PTR [r10 + rsi * 8]")',
         ),
+        "production_forbidden": ('instruction("bl __rt_decref_mixed"', 'instruction("call __rt_decref_mixed"'),
     },
     "src/codegen_support/runtime/arrays/php_compare_slots.rs": {
         "required": ("packed_slots::emit_load_indexed_word(",),
@@ -1986,11 +1990,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "packed_slots::emit_load_slot_pair(",
             "packed_slots::emit_indexed_pair_address(",
             "packed_slots::emit_store_slot_pair(",
+            "packed_slots::emit_copy_string_result_into_slot_aarch64(",
+            "packed_slots::emit_append_string_result_to_frame_x86_64(",
         ),
         "forbidden": (
             'instruction("mov QWORD PTR [rcx], rax")',
             'instruction("mov QWORD PTR [rcx + 8], rdx")',
         ),
+        "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_array_push_str"'),
     },
     "src/codegen_support/runtime/arrays/array_set_mixed_key.rs": {
         "required": (
@@ -3203,8 +3210,25 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
     },
     "src/codegen_support/runtime/arrays/array_to_hash_unique.rs": {
-        "required": ("incref::emit_retain_staged_pointer(",),
-        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+        "required": (
+            "incref::emit_retain_staged_pointer(",
+            "hash_payload::emit_persist_indexed_string_from_saved_entry(",
+        ),
+        "production_forbidden": (
+            'instruction("bl __rt_incref"', 'instruction("call __rt_incref"',
+            'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/mixed_cast_string.rs": {
+        "required": (
+            "owned_handoff::emit_persist_unboxed_string(",
+            "owned_handoff::emit_publish_cast_ownership(",
+        ),
+        "production_forbidden": (
+            'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',
+            'instruction("mov x15, xzr"', 'instruction("mov x15, #1"',
+            'instruction("xor r11d, r11d"', 'instruction("mov r11d, 1"',
+        ),
     },
     "src/codegen_support/runtime/arrays/hash_slice.rs": {
         "required": ("incref::emit_retain_staged_pointer(",),
@@ -3384,8 +3408,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "CleanupBoundary::new(",
             "elephc_memoir::emit_compare_value_tag_range(",
+            "mixed_transfer::emit_unbox_owned_numeric_to_frame(",
         ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
+        "production_forbidden": ('instruction("bl __rt_decref_mixed"', 'instruction("call __rt_decref_mixed"'),
     },
     "src/codegen_support/runtime/arrays/array_merge_boxed.rs": {
         "required": (

@@ -99,13 +99,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     emitter.label("__rt_array_map_str_call");
     emitter.instruction("blr x19");                                             // call callback → string result in x1=ptr, x2=len
 
-    // -- persist string result to heap --
-    emitter.instruction("bl __rt_str_persist");                                 // copy string to heap, x1=heap_ptr, x2=len
-
-    // -- store string result in new array --
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index
-    packed_slots::emit_indexed_pair_address(emitter, "x9", "x20", "x0");
-    packed_slots::emit_store_slot_pair(emitter, "x9", "x1", "x2");
+    packed_slots::emit_copy_string_result_into_slot_aarch64(emitter, "x20", 0);
 
     // -- advance loop --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index
@@ -270,10 +264,7 @@ fn emit_array_map_str_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_array_map_str_call");
     emitter.instruction("call r12");                                            // invoke the user callback and read the produced string result from rax=ptr, rdx=len
-    emitter.instruction("mov rsi, rax");                                        // move the callback-produced string pointer into the x86_64 array-push string payload register
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the destination array pointer into the x86_64 array-push receiver register
-    emitter.instruction("call __rt_array_push_str");                            // persist and append the callback-produced string into the destination array, returning the possibly-grown array pointer
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // persist the destination array pointer after the string-append helper may have reallocated storage
+    packed_slots::emit_append_string_result_to_frame_x86_64(emitter, 48);
     emitter.instruction("add r13, 1");                                          // advance the loop index after materializing the mapped destination string slot
     emitter.instruction("jmp __rt_array_map_str_loop");                         // continue mapping until the source array has been fully consumed
 

@@ -13,7 +13,7 @@
 //!   `__rt_array_get_mixed_key` + `__rt_mixed_unbox` + `__rt_decref_mixed`, so the
 //!   warning and ownership behavior stays exactly the generic read's.
 
-use elephc_memoir::values::packed_slots;
+use elephc_memoir::values::{packed_slots, result_projection};
 
 use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -85,15 +85,12 @@ fn emit_array_type_check_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // int-key sentinel in the high key word
     emitter.instruction("mov x3, #1");                                          // read context warns on a missing key like PHP
     emitter.instruction("bl __rt_array_get_mixed_key");                         // obtain the owned boxed element through the generic path
-    emitter.instruction("str x0, [sp, #24]");                                   // preserve the owned cell for release
-    emitter.instruction("bl __rt_mixed_unbox");                                 // peel nested Mixed wrappers and return the concrete tag
-    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the runtime-tag mask clobbered by the helpers
-    emitter.instruction("lsr x14, x2, x0");                                     // move the selected mask bit into the low bit
-    emitter.instruction("and x14, x14, #1");                                    // materialize the PHP bool result before releasing the cell
-    emitter.instruction("str x14, [sp, #32]");                                  // preserve the predicate across the cell release
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the owned cell for release
-    emitter.instruction("bl __rt_decref_mixed");                                // release the copied cell and its payload references
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the completed predicate
+    result_projection::emit_project_box_in_runtime_frame(emitter, 24, 32, |emitter| {
+        emitter.instruction("ldr x2, [sp, #16]");                               // reload the runtime-tag mask clobbered by the helpers
+        emitter.instruction("lsr x14, x2, x0");                                 // move the selected mask bit into the low bit
+        emitter.instruction("and x14, x14, #1");                                // materialize the PHP bool result before releasing the cell
+        "x14"
+    });
 
     emitter.label(done);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the frame pointer and return address
@@ -162,16 +159,13 @@ fn emit_array_type_check_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, -1");                                         // int-key sentinel in the high key word
     emitter.instruction("mov rcx, 1");                                          // read context warns on a missing key like PHP
     emitter.instruction("call __rt_array_get_mixed_key");                       // obtain the owned boxed element through the generic path
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the owned cell for release
-    emitter.instruction("call __rt_mixed_unbox");                               // peel nested Mixed wrappers and return the concrete tag
-    emitter.instruction("mov rcx, rax");                                        // place the concrete tag in the shift-count register
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the runtime-tag mask clobbered by the helpers
-    emitter.instruction("shr rax, cl");                                         // move the selected mask bit into the low bit
-    emitter.instruction("and eax, 1");                                          // materialize the PHP bool result before releasing the cell
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the predicate across the cell release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the owned cell for release
-    emitter.instruction("call __rt_decref_mixed");                              // release the copied cell and its payload references
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the completed predicate
+    result_projection::emit_project_box_in_runtime_frame(emitter, 32, 40, |emitter| {
+        emitter.instruction("mov rcx, rax");                                    // place the concrete tag in the shift-count register
+        emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                   // reload the runtime-tag mask clobbered by the helpers
+        emitter.instruction("shr rax, cl");                                     // move the selected mask bit into the low bit
+        emitter.instruction("and eax, 1");                                      // materialize the PHP bool result before releasing the cell
+        "rax"
+    });
 
     emitter.label(done);
     emitter.instruction("leave");                                               // restore the caller frame pointer

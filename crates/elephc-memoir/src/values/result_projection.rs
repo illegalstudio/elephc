@@ -10,6 +10,24 @@
 
 use crate::{Arch, Emitter};
 
+/// Computes a scalar from an unboxed temporary and retires it using the caller's frame slots.
+pub fn emit_project_box_in_runtime_frame<E: Emitter>(
+    emitter: &mut E,
+    owner_slot: usize,
+    scalar_slot: usize,
+    project: impl FnOnce(&mut E) -> &'static str,
+) {
+    use crate::{cleanup::NativeOwnerRelease, frame_owners};
+
+    let result = emitter.int_result_reg();
+    frame_owners::emit_store_runtime_slot(emitter, result, owner_slot);
+    emitter.emit_call_label("__rt_mixed_unbox");
+    let scalar = project(emitter);
+    frame_owners::emit_store_runtime_slot(emitter, scalar, scalar_slot);
+    frame_owners::emit_retire_runtime_slot(emitter, owner_slot, NativeOwnerRelease::Boxed);
+    frame_owners::emit_load_runtime_slot(emitter, result, scalar_slot);
+}
+
 /// Releases a native string pair after moving its length into the integer result register.
 pub fn emit_string_length_and_release(emitter: &mut impl Emitter) {
     match emitter.arch() {
