@@ -230,7 +230,7 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
     }
     if matches_name(
         id,
-        &["gzcompress", "gzdeflate", "gzinflate", "gzuncompress"],
+        &["gzcompress", "gzdecode", "gzdeflate", "gzinflate", "gzuncompress"],
     ) {
         return ZLIB;
     }

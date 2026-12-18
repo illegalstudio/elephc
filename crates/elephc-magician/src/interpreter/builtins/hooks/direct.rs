@@ -458,6 +458,7 @@ impl EvalDirectHook {
             Self::StrRot13 => eval_builtin_str_rot13(args, context, scope, values),
             Self::Gzip => match name {
                 "gzcompress" => eval_builtin_gzcompress(args, context, scope, values),
+                "gzdecode" => eval_builtin_gzdecode(args, context, scope, values),
                 "gzdeflate" => eval_builtin_gzdeflate(args, context, scope, values),
                 "gzinflate" => eval_builtin_gzinflate(args, context, scope, values),
                 "gzuncompress" => eval_builtin_gzuncompress(args, context, scope, values),

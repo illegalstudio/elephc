@@ -627,6 +627,26 @@ fn test_gzuncompress_invalid_is_false() {
     assert_eq!(out, "false");
 }
 
+/// Decodes gzip headers, trailers, and binary payloads through compiled code.
+#[test]
+fn test_gzdecode_gzip_payload_and_limits() {
+    let out = compile_and_run(
+        r#"<?php
+$gzip = hex2bin("1f8b0800000000000003cb48cdc9c96728cf2fca490100b314e60a0b000000");
+echo gzdecode($gzip) === "hello\0world" ? "decoded" : "bad";
+echo "|", gzdecode($gzip, 11) === "hello\0world" ? "bounded" : "bad";
+echo "|", gzdecode($gzip, 10) === false ? "limit" : "bad";
+echo "|", gzdecode("not gzip") === false ? "invalid" : "bad";
+echo "|", call_user_func("gzdecode", $gzip) === "hello\0world" ? "callable" : "bad";
+echo "|", GZDECODE($gzip) === "hello\0world" ? "case" : "bad";
+echo "|", gzdecode(substr($gzip, 0, -1) . "x") === false ? "checksum" : "bad";
+try { gzdecode($gzip, -1); echo "|bad"; }
+catch (ValueError $e) { echo "|negative"; }
+"#,
+    );
+    assert_eq!(out, "decoded|bounded|limit|invalid|callable|case|checksum|negative");
+}
+
 /// Verifies compiled PHP output for gzdeflate gzinflate roundtrip.
 #[test]
 fn test_gzdeflate_gzinflate_roundtrip() {

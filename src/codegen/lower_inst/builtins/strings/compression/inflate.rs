@@ -1,8 +1,8 @@
 //! Purpose:
-//! Emits growing raw-DEFLATE decoding for both supported architectures.
+//! Emits growing raw-DEFLATE or gzip decoding for both supported architectures.
 //!
 //! Called from:
-//! - The gzinflate EIR builtin lowering in the parent compression module.
+//! - The gzinflate and gzdecode EIR builtin lowerings in the parent compression module.
 //!
 //! Key details:
 //! - Output storage doubles without restarting zlib or dropping decoded bytes.
@@ -10,9 +10,10 @@
 
 use super::*;
 
-/// Emits AArch64 `gzinflate()` inline raw-inflate calls.
+/// Emits AArch64 inline inflate calls for raw-DEFLATE or gzip input.
 pub(super) fn lower_gzinflate_aarch64(
     ctx: &mut FunctionContext<'_>,
+    window_bits: i32,
     zero: &str,
     zeroed: &str,
     fail: &str,
@@ -46,12 +47,12 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction(&format!("b {}", zero));                            // keep clearing the z_stream
     ctx.emitter.label(zeroed);
 
-    // -- initialize the raw DEFLATE decoder --
+    // -- initialize the selected decoder --
     ctx.emitter.instruction("mov x0, sp");                                      // pass the z_stream pointer
-    ctx.emitter.instruction("mov x1, #-15");                                    // request raw inflate with negative window bits
+    ctx.emitter.instruction(&format!("mov x1, #{}", window_bits));               // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "x2", "_zlib_version");
     ctx.emitter.instruction("mov x3, #112");                                    // pass sizeof(z_stream)
-    ctx.emitter.bl_c("inflateInit2_");                                          // initialize the raw-inflate zlib stream
+    ctx.emitter.bl_c("inflateInit2_");                                          // initialize the zlib stream
     ctx.emitter.instruction("cmp w0, #0");                                      // check initialization before using zlib state
     ctx.emitter.instruction(&format!("b.ne {}", fail));                         // free the output buffer if initialization failed
     // -- bind the borrowed input and owned output to z_stream --
@@ -125,9 +126,10 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction("add sp, sp, #176");                                // release z_stream scratch storage
 }
 
-/// Emits x86_64 `gzinflate()` inline raw-inflate calls.
+/// Emits x86_64 inline inflate calls for raw-DEFLATE or gzip input.
 pub(super) fn lower_gzinflate_x86_64(
     ctx: &mut FunctionContext<'_>,
+    window_bits: i32,
     zero: &str,
     zeroed: &str,
     fail: &str,
@@ -166,12 +168,12 @@ pub(super) fn lower_gzinflate_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", zero));                          // keep clearing the z_stream
     ctx.emitter.label(zeroed);
 
-    // -- initialize the raw DEFLATE decoder --
+    // -- initialize the selected decoder --
     ctx.emitter.instruction("mov rdi, rsp");                                    // pass the z_stream pointer
-    ctx.emitter.instruction("mov esi, -15");                                    // request raw inflate with negative window bits
+    ctx.emitter.instruction(&format!("mov esi, {}", window_bits));               // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "rdx", "_zlib_version");
     ctx.emitter.instruction("mov ecx, 112");                                    // pass sizeof(z_stream)
-    ctx.emitter.instruction("call inflateInit2_");                              // initialize the raw-inflate zlib stream
+    ctx.emitter.instruction("call inflateInit2_");                              // initialize the zlib stream
     ctx.emitter.instruction("test eax, eax");                                   // check initialization before using zlib state
     ctx.emitter.instruction(&format!("jnz {}", fail));                          // free the output buffer if initialization failed
     // -- bind the borrowed input and owned output to z_stream --

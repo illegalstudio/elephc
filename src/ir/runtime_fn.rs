@@ -681,6 +681,7 @@ pub enum RuntimeFnId {
     Explode,
     GraphemeStrrev,
     Gzcompress,
+    Gzdecode,
     Gzdeflate,
     Gzinflate,
     Gzuncompress,
@@ -2821,6 +2822,7 @@ impl RuntimeFnId {
             | RuntimeFnId::CurlMimeAbort
             | RuntimeFnId::CurlVersion => &[BuiltinRequirement::Bridge("elephc_curl")],
             RuntimeFnId::Gzcompress => &[BuiltinRequirement::SystemLibrary("z")],
+            RuntimeFnId::Gzdecode => &[BuiltinRequirement::SystemLibrary("z")],
             RuntimeFnId::Gzdeflate => &[BuiltinRequirement::SystemLibrary("z")],
             RuntimeFnId::Gzinflate => &[BuiltinRequirement::SystemLibrary("z")],
             RuntimeFnId::Gzuncompress => &[BuiltinRequirement::SystemLibrary("z")],
@@ -3617,6 +3619,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HashInit
                 // Compression allocates independent output storage, including failure cells.
                 | RuntimeFnId::Gzcompress
+                | RuntimeFnId::Gzdecode
                 | RuntimeFnId::Gzdeflate
                 | RuntimeFnId::Gzinflate
                 | RuntimeFnId::Gzuncompress
@@ -4429,6 +4432,7 @@ impl RuntimeFnId {
             RuntimeFnId::Explode => "explode",
             RuntimeFnId::GraphemeStrrev => "grapheme_strrev",
             RuntimeFnId::Gzcompress => "gzcompress",
+            RuntimeFnId::Gzdecode => "gzdecode",
             RuntimeFnId::Gzdeflate => "gzdeflate",
             RuntimeFnId::Gzinflate => "gzinflate",
             RuntimeFnId::Gzuncompress => "gzuncompress",

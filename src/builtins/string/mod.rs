@@ -48,6 +48,7 @@ pub mod explode;
 pub mod get_html_translation_table;
 pub mod grapheme_strrev;
 pub mod gzcompress;
+pub mod gzdecode;
 pub mod gzdeflate;
 pub mod gzinflate;
 pub mod gzuncompress;
