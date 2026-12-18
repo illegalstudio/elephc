@@ -58,7 +58,7 @@ pub(super) fn specialize_dynamic_assoc_variadic_user_callback(
     };
     let mut param_types = sig.params.clone();
     if let Some((_, variadic_ty)) = param_types.last_mut() {
-        *variadic_ty = PhpType::Iterable;
+        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
     }
     checker.resolve_function_signature(name, &decl, param_types)?;
     Ok(())
