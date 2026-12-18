@@ -34,8 +34,8 @@
 //!   open (`data:`, a compress wrapper, a user wrapper) applies each layer's chain as it returns.
 
 use super::stream_url_contents::{
-    emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_APPLY, FLAG_KEEP_OPEN, FLAG_MUST_SEEK,
-    FLAG_OPEN_ONLY, FLAG_QUIET,
+    emit_ci_prefix_test, emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_APPLY,
+    FLAG_KEEP_OPEN, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
 };
 use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_static_message_aarch64, emit_throw_static_message_x86_64,
@@ -127,6 +127,16 @@ pub fn emit_stream_php_filter(emitter: &mut Emitter) {
         emit_contents_aarch64(emitter);
     }
     emit_unwind(emitter);
+}
+
+/// Emits the test for a resource that is itself a `php://filter` URL, in AArch64 `x1`/`x2`
+/// (x86_64 `rax`/`rdx`), branching to `other` when it is not. It matches the prefix alone, as
+/// `__rt_stream_url_kind` does before its registration scan: every layer of a nested URL opened
+/// as a `php://filter` before any filter was created, so a wrapper an error handler registers
+/// for `php` during a filter warning changes nothing for the chain already open.
+fn emit_nested_filter_test(emitter: &mut Emitter, other: &str) {
+    let (ptr, len) = if emitter.target.arch == Arch::AArch64 { ("x1", "x2") } else { ("rax", "rdx") };
+    emit_ci_prefix_test(emitter, ptr, len, 0, "php://filter/", other);
 }
 
 /// Links the frame's cleanup record (`P_GUARD`) at the head of the exception activation chain,
@@ -759,9 +769,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     // -- the chains of nested php://filter resources apply first, innermost first --
     emitter.label("__rt_pfc_nested");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // resource path
-    emitter.instruction("bl __rt_stream_url_kind");                             // x0 = its wrapper kind
-    emitter.instruction("cmp x0, #3");                                          // a nested php://filter?
-    emitter.instruction("b.ne __rt_pfc_second_pass");                           // no: only this chain applies
+    emit_nested_filter_test(emitter, "__rt_pfc_second_pass");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // the nested URL
     emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
     emitter.instruction(&format!("mov x5, #{}", FLAG_APPLY | FLAG_QUIET));      // apply its chains to these bytes
@@ -1178,9 +1186,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_nested_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // resource path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // resource path length
-    emitter.instruction("call __rt_stream_url_kind");                           // r8 = its wrapper kind
-    emitter.instruction("cmp r8, 3");                                           // a nested php://filter?
-    emitter.instruction("jne __rt_pfc_second_pass_x86");                        // no: only this chain applies
+    emit_nested_filter_test(emitter, "__rt_pfc_second_pass_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // the nested URL pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // the nested URL length
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FN}]"));         // calling function name pointer

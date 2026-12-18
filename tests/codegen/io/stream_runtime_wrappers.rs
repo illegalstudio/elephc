@@ -1002,3 +1002,64 @@ fn test_runtime_php_filter_frees_its_buffers_when_a_handler_throws() {
     assert_eq!(output.stdout, format!("{THROWING_FILTER_HANDLER_OUTPUT}string(8) \"ORIGINAL\"\n"));
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A program whose error handler takes the `php` scheme over with a user wrapper during the
+/// first filter warning, then reads `url` (over `plain.txt`, which holds `hello`) and a direct
+/// `php://filter` URL that the new wrapper now owns.
+fn php_wrapper_swap_program(url: &str) -> String {
+    format!(
+        r##"<?php
+class Mine {{
+    public $context;
+    private $done = false;
+    public function stream_open($path, $mode, $options, &$opened) {{ return true; }}
+    public function stream_read($n) {{ if ($this->done) return ""; $this->done = true; return "mine"; }}
+    public function stream_eof() {{ return $this->done; }}
+    public function stream_stat() {{ return []; }}
+}}
+$dir = __DIR__;
+file_put_contents("$dir/plain.txt", "hello");
+$swapped = false;
+set_error_handler(function (int $level, string $message) use ($dir, &$swapped): bool {{
+    echo "warning: ", str_replace($dir, "DIR", $message), "\n";
+    if (!$swapped) {{
+        $swapped = true;
+        @stream_wrapper_unregister("php");
+        stream_wrapper_register("php", "Mine");
+    }}
+    return true;
+}});
+var_dump(file_get_contents("{url}$dir/plain.txt"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=$dir/plain.txt"));
+"##
+    )
+}
+
+/// A `php` wrapper registered by an error handler during a filter warning leaves the nested
+/// `php://filter` chain that already opened in place, at the outer layer and inside a layer the
+/// outer one applies, while the URLs opened afterwards go to the new wrapper, as in PHP.
+#[test]
+fn test_runtime_php_filter_keeps_its_nested_chain_when_php_is_registered() {
+    let (two, _dir) = compile_and_run_in_dir(&php_wrapper_swap_program(
+        "php://filter/read=nosuch/resource=php://filter/read=string.toupper/resource=",
+    ));
+    assert_eq!(
+        two,
+        r##"warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(5) "HELLO"
+string(4) "mine"
+"##
+    );
+    let (three, _dir) = compile_and_run_in_dir(&php_wrapper_swap_program(
+        "php://filter/read=string.rot13/resource=php://filter/read=nosuch/resource=php://filter/read=string.toupper/resource=",
+    ));
+    assert_eq!(
+        three,
+        r##"warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(5) "URYYB"
+string(4) "mine"
+"##
+    );
+}

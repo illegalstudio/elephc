@@ -309,7 +309,9 @@ into a copy that casts, and `php://output` fails without a warning.
   or `w` is not `w`, and for `php://filter` the mode has an `r` and no `w`, `a` or `+`.
   Modes PHP refuses fail with its warning.
 - A user wrapper registered for `compress.zlib`, `compress.bzip2` or `php` takes the
-  scheme over.
+  scheme over for the URLs opened after the registration. Every layer of a nested
+  `php://filter` URL opens before any filter warning, so a wrapper an error handler
+  registers for `php` during one leaves the open chain as it is, as in PHP.
 
 Differences from PHP:
 
