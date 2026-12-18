@@ -18,6 +18,15 @@ pub mod native_validation_publish;
 pub mod validation_pins;
 use validation_pins::subtract as subtract_validation_pins;
 
+/// Acquires an independent reference-cell owner, separating a singleton cell when required.
+pub fn emit_clone_owner(emitter: &mut impl crate::Emitter, source: &str) {
+    let result = emitter.int_result_reg();
+    if result != source {
+        emitter.emit_reg_move(result, source);
+    }
+    emitter.emit_call_label("__rt_reference_cell_clone");
+}
+
 /// Loads the low payload word from a managed or borrowed reference cell.
 pub fn emit_load_low(emitter: &mut impl crate::TargetAbi, destination: &str, cell: &str) {
     emitter.emit_load_from_address(destination, cell, 0);

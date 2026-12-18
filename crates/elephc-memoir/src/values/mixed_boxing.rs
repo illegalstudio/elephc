@@ -58,6 +58,21 @@ pub fn emit_prepared(emitter: &mut impl Emitter) {
     emitter.emit_call_label(CONSTRUCTOR);
 }
 
+/// Acquires a prepared payload as one owned Mixed cell, reusing an existing box when present.
+pub fn emit_acquire_prepared(emitter: &mut impl Emitter, box_value: &str, ready: &str) {
+    let result = emitter.int_result_reg();
+    crate::emit_compare_value_tag(emitter, result, ValueTag::MIXED);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("b.ne {box_value}")),     // raw values require a new box
+        Arch::X86_64 => emitter.instruction(&format!("jne {box_value}")),       // raw values require a new box
+    }
+    emitter.emit_reg_move(result, payload_registers(emitter).low);
+    emitter.emit_call_label("__rt_incref");
+    emitter.emit_jump(ready);
+    emitter.label(box_value);
+    emit_prepared(emitter);
+}
+
 /// Returns an independent box from the already prepared constructor arguments.
 pub fn emit_tail_prepared(emitter: &mut impl Emitter) {
     emitter.emit_jump(CONSTRUCTOR);
