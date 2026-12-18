@@ -283,7 +283,8 @@ $profile = parse_ini_file("staging.ini", true);
 ```
 
 - A plain name is looked up under each `include_path` entry, then beside the running script
-  (inside `eval()`, beside the script that runs it). `./`, `../` and absolute names, and any
+  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
+  names inside that archive, as in PHP. `./`, `../` and absolute names, and any
   name while `include_path` is empty, resolve against the working directory only. A name that
   resolves nowhere is tried against the working directory and warns `Failed to open stream:
   No such file or directory`, naming the path as PHP does.
@@ -291,8 +292,9 @@ $profile = parse_ini_file("staging.ini", true);
   read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
   `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
 - `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
-  same way, through `include_path` and with the same refusals; `phar://` reads an entry of a
-  phar, tar or zip archive.
+  same way, through `include_path` and with the same refusals (an inner resource found in a
+  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
+  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
 - `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
   server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
   a `file://` URL with a host warns `Remote host file access not supported`, and an unknown

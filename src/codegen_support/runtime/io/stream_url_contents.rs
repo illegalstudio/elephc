@@ -22,7 +22,10 @@
 //!   `compress.bzip2://` stream fail with php's cast warning. Such a stream is opened without
 //!   being read (`FLAG_OPEN_ONLY`), so a refused `php://stdin` keeps its bytes, as in php.
 //!   A castable stream opened that way (the resource of a `php://filter` probe) is read from the
-//!   descriptor that open kept, never by opening its path again after the filter warnings.
+//!   descriptor that open kept, never by opening its path again after the filter warnings. Under
+//!   `FLAG_INCLUDE` a relative path that resolved through a `phar://` `include_path` entry is a
+//!   phar stream too: `__rt_stream_include_open` sets `_include_open_phar`, which this layer
+//!   clears before the inner open and reads at the cast.
 //! - The zlib wrapper opens its inner stream with `STREAM_MUST_SEEK` (`FLAG_MUST_SEEK`), which
 //!   reaches the resource of `php://filter` layers: a `compress.bzip2://` stream is read whole
 //!   into php's seekable copy, which casts, and `php://output` cannot be copied and fails
@@ -34,7 +37,7 @@ use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_value_error_aarch64, emit_throw_value_error_x86_64,
 };
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, platform::Target};
-use super::include_open::{INCLUDE_OPEN, INCLUDE_WRAPPER};
+use super::include_open::{INCLUDE_OPEN, INCLUDE_PHAR_WORD, INCLUDE_WRAPPER};
 use super::stream_inner_sources::emit_fd_state_reset;
 
 /// Diagnostic and message texts owned by the run-time stream layer.
@@ -110,6 +113,10 @@ pub(super) const FLAG_APPLY: u64 = 16;
 /// wrappers, `php://input`, `php://stdin`, `php://fd/`, anything but a regular file).
 pub(crate) const FLAG_INCLUDE: u64 = 32;
 
+/// The cast class of a phar stream, which a path resolved through a `phar://` `include_path`
+/// entry also is.
+const CAST_PHAR: u64 = 6;
+
 /// Cast classes from `__rt_stream_cast_type` that php refuses to cast to a descriptor, with
 /// the text its warning names; class 0 casts.
 const CAST_REFUSALS: [(u64, &str); 6] = [
@@ -118,7 +125,7 @@ const CAST_REFUSALS: [(u64, &str); 6] = [
     (3, "_stream_diag_cast_memory"),
     (4, "_stream_diag_cast_input"),
     (5, "_stream_diag_cast_output"),
-    (6, "_stream_diag_cast_phar"),
+    (CAST_PHAR, "_stream_diag_cast_phar"),
 ];
 
 /// Byte length of the text stored at `symbol`.
@@ -650,6 +657,8 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
 
     // -- php casts the stream under any php://filter layers to a descriptor --
     emitter.label("__rt_suc_inner_kind");
+    abi::emit_symbol_address(emitter, "x10", INCLUDE_PHAR_WORD);
+    emitter.instruction("str xzr, [x10]");                                      // no include-style open went through a phar entry yet
     emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("mov x10, #{}", FLAG_MUST_SEEK | FLAG_INCLUDE)); // the flags the inner stream inherits
     emitter.instruction("and x9, x9, x10");                                     // bzip2 opens its inner stream with its own options
@@ -699,7 +708,12 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     // -- the cast: a class php refuses warns, then the wrapper fails --
     emitter.label("__rt_suc_cast");
     emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // the cast class
-    emitter.instruction("cbz x9, __rt_suc_castable");                           // php casts this stream
+    emitter.instruction("cbnz x9, __rt_suc_refused");                           // php refuses to cast this stream
+    abi::emit_load_symbol_to_reg(emitter, "x9", INCLUDE_PHAR_WORD, 0);          // did the include-style open read a phar entry?
+    emitter.instruction("cbz x9, __rt_suc_castable");                           // no: php casts this stream
+    emitter.instruction(&format!("mov x9, #{CAST_PHAR}"));                      // a phar include_path entry is a phar stream
+    emitter.instruction(&format!("str x9, [sp, #{C_TYPE}]"));                   // name it in the warning
+    emitter.label("__rt_suc_refused");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // the opened stream is not needed
     emitter.instruction("bl __rt_stream_opened_release");                       // close or free it unread
     emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // reload the cast class
@@ -860,6 +874,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
 
     // -- php casts the stream under any php://filter layers to a descriptor --
     emitter.label("__rt_suc_inner_kind_x86");
+    abi::emit_symbol_address(emitter, "r10", INCLUDE_PHAR_WORD);
+    emitter.instruction("mov QWORD PTR [r10], 0");                              // no include-style open went through a phar entry yet
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_FLAGS}]"));      // reload the open flags
     emitter.instruction(&format!("and ecx, {}", FLAG_MUST_SEEK | FLAG_INCLUDE)); // bzip2 opens its inner stream with its own options
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 1"));         // compress.zlib://?
@@ -916,7 +932,12 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     // -- the cast: a class php refuses warns, then the wrapper fails --
     emitter.label("__rt_suc_cast_x86");
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_TYPE}], 0"));         // does php cast this stream?
-    emitter.instruction("je __rt_suc_castable_x86");                            // yes
+    emitter.instruction("jne __rt_suc_refused_x86");                            // no: it warns
+    abi::emit_load_symbol_to_reg(emitter, "r9", INCLUDE_PHAR_WORD, 0);          // did the include-style open read a phar entry?
+    emitter.instruction("test r9, r9");                                         // a phar include_path entry is a phar stream
+    emitter.instruction("jz __rt_suc_castable_x86");                            // no: php casts this stream
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_TYPE}], {CAST_PHAR}")); // name the phar stream in the warning
+    emitter.label("__rt_suc_refused_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // the opened stream is not needed
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
     emitter.instruction("call __rt_stream_opened_release");                     // close or free it unread

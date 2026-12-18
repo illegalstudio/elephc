@@ -19,8 +19,11 @@
 //! - `php_resolve_path()` runs first: a `scheme://` name resolves only through the plain-files
 //!   wrapper; `./`, `../` and absolute names, or an empty `include_path`, resolve by
 //!   `realpath()` alone; any other name is tried under each `include_path` entry, then beside
-//!   the executing file (`_php_diagnostic_file`). A resolved name opens as is and the warnings
-//!   name it; otherwise the wrapper the name selects opens it, and the plain-files opener first
+//!   the executing file (`_php_diagnostic_file`). Of the wrappers an entry can name, `file://`
+//!   resolves by `realpath()` and `phar://` by reading the candidate's entry
+//!   (`__rt_phar_read_entry`: php's `url_stat` and open at once), which answers as an opened
+//!   file; URL wrappers are skipped quietly, and the others have no `url_stat`. A resolved name
+//!   opens as is and the warnings name it; otherwise the wrapper the name selects opens it, and the plain-files opener first
 //!   folds it onto the working directory with `expand_filepath()`'s lexical `.`/`..` rules.
 //! - The live `include_path` wins over the startup value a program publishes in
 //!   `_include_path_startup_ptr`/`_len` before an include-style open; it is copied first, as an
@@ -118,6 +121,8 @@ const CURSOR: usize = 144;
 /// The `errno` a warning reports, and the one from before a `realpath()` that succeeded.
 const ERRNO: usize = 152;
 const KEPT_ERRNO: usize = 160;
+/// The length of the `include_path` candidate in `TRY`.
+const TRY_LEN: usize = 168;
 /// The cleanup record: the previous activation, the callback, its data (this frame's
 /// pointer), two unused words and the GC owner visitor.
 const GUARD: usize = 216;
@@ -160,21 +165,26 @@ pub(crate) fn text_len(symbol: &str) -> usize {
     }
 }
 
-/// Appends the data directives: the fixed texts, the newline and the startup `include_path`
-/// words a program publishes.
+/// Appends the data directives: the fixed texts, the newline, the startup `include_path`
+/// words a program publishes and the phar-open word.
 pub(crate) fn emit_include_open_data(out: &mut String, target: crate::codegen_support::platform::Target) {
     for (symbol, text) in TEXTS {
         let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
     }
     out.push_str(&format!(".globl {NEWLINE}\n{NEWLINE}:\n    .byte 10\n"));
-    for symbol in STARTUP_INCLUDE_PATH_WORDS {
+    for symbol in STARTUP_INCLUDE_PATH_WORDS.iter().chain([&INCLUDE_PHAR_WORD]) {
         out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
     }
 }
 
 /// The startup `include_path` a program publishes before an include-style open.
 pub(crate) const STARTUP_INCLUDE_PATH_WORDS: [&str; 2] = ["_include_path_startup_ptr", "_include_path_startup_len"];
+
+/// Set to 1 when an open resolved through a `phar://` `include_path` entry, so the stream
+/// layer, which clears it before opening a compress wrapper's inner stream, refuses to cast
+/// what php would hold as a phar stream.
+pub(crate) const INCLUDE_PHAR_WORD: &str = "_include_open_phar";
 
 /// Returns php's `MAXPATHLEN` on the target: Linux's `PATH_MAX`, or Darwin's.
 pub(crate) fn max_path(a: &Asm<'_>) -> i64 {
@@ -448,8 +458,8 @@ fn emit_open(emitter: &mut Emitter) {
     answer(&mut a);
 }
 
-/// Stores the arguments, copies the name and the `include_path` into the work buffer, and
-/// links the cleanup record.
+/// Stores the arguments, links the cleanup record before anything is allocated, and copies
+/// the name and the `include_path` into the work buffer.
 fn setup(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
@@ -463,6 +473,22 @@ fn setup(a: &mut Asm<'_>) {
     }
     a.li(t0, -1);
     a.store(t0, FD);
+
+    a.note("-- an allocation (in a hosted build) or a warning's error handler can throw: --");
+    a.note("-- the record, linked before the first allocation, releases the buffers then --");
+    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
+    a.area(t0, GUARD);
+    a.symbol(t2, "_exc_call_frame_top");
+    a.load_word(t1, t2, 0);
+    a.store_word(t1, t0, 0);
+    a.symbol(t1, UNWIND);
+    a.store_word(t1, t0, 8);
+    a.store_word(frame, t0, 16);
+    a.li(t1, 0);
+    for offset in [24, 32, 40] {
+        a.store_word(t1, t0, offset);
+    }
+    a.store_word(t0, t2, 0);
 
     a.note("-- the directive a program changed wins over the startup value it published --");
     abi::emit_load_symbol_to_reg(a.e, t1, "_include_path_ptr", 0);
@@ -508,20 +534,6 @@ fn setup(a: &mut Asm<'_>) {
     a.call("__rt_heap_alloc");
     a.store(ret, REAL);
 
-    a.note("-- a warning's error handler can throw: the record releases the buffers then --");
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.area(t0, GUARD);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, UNWIND);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
 }
 
 /// Branches to the helper-local `name` when the flags do not ask for reports.
@@ -693,7 +705,8 @@ fn resolve(a: &mut Asm<'_>) {
 }
 
 /// Tries the name under each `include_path` entry, split on `:` (an empty entry is the root),
-/// as `php_resolve_path()` does; a `scheme://` entry goes through the wrapper lookup.
+/// as `php_resolve_path()` does; a `scheme://` entry goes through the wrapper lookup, and a
+/// `phar://` candidate whose entry reads opens as the answer.
 fn include_path_entries(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     a.label("entries");
@@ -764,11 +777,14 @@ fn include_path_entries(a: &mut Asm<'_>) {
     a.li(t3, 0);
     a.strb(t3, t0, t2);
     a.store(t0, URL);
+    a.store(t2, TRY_LEN);
     a.load(t1, SCHEME);
     a.bri(Cond::Eq, t1, 0, "entry_realpath");
-    a.note("-- a wrapper entry: unknown schemes warn and fall back to a plain path --");
+    a.note("-- a wrapper entry: unknown schemes warn and fall back to a plain path; of the --");
+    a.note("-- other wrappers an include can reach, only phar has a url_stat that php asks --");
     match_wrapper(a, t0, t1, t2, [t3, t4, t5, a.ret]);
     a.bri(Cond::Eq, t2, W_FILE, "entry_file_url");
+    a.bri(Cond::Eq, t2, W_PHAR, "entry_phar");
     a.bri(Cond::Ne, t2, W_UNKNOWN, "entry");
     warn_unknown_wrapper(a);
     a.label("entry_realpath");
@@ -780,6 +796,18 @@ fn include_path_entries(a: &mut Asm<'_>) {
     strip_file_url(a, "entry", false);
     try_realpath(a, "resolved");
     a.jmp("entry");
+    a.label("entry_phar");
+    a.note("-- php keeps the first phar candidate its url_stat finds and opens it: the entry --");
+    a.note("-- is read here, and the next include_path entry is tried when it does not open --");
+    let (url, url_len) = (a.arg(0), a.arg(1));
+    a.load(url, URL);
+    a.load(url_len, TRY_LEN);
+    a.call("__rt_phar_read_entry");
+    a.bri(Cond::Lt, a.ret, 0, "entry");
+    a.symbol(t0, INCLUDE_PHAR_WORD);
+    a.li(t1, 1);
+    a.store_word(t1, t0, 0);
+    a.jmp("opened");
 }
 
 /// Tries the name beside the executing file, `php_resolve_path()`'s last candidate.

@@ -57,7 +57,7 @@ pub unsafe extern "C" fn elephc_phar_stream_open_url(
 ) -> usize {
     let result = std::panic::catch_unwind(|| {
         let url = slice(url_ptr, url_len);
-        if !url.starts_with(b"phar://") {
+        if strip_phar_scheme(url).is_none() {
             return None;
         }
         allocate_write_stream(WriteStream {

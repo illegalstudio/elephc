@@ -9,6 +9,13 @@
 
 use super::*;
 
+/// Returns what follows the `phar://` scheme of `url`, which php's `phar_parse_url()` matches
+/// without regard to ASCII case (`PHAR://`, `Phar://`), or `None` for another scheme.
+pub(crate) fn strip_phar_scheme(url: &[u8]) -> Option<&[u8]> {
+    let scheme = url.get(..7)?;
+    scheme.eq_ignore_ascii_case(b"phar://").then(|| &url[7..])
+}
+
 /// Extracts a `phar://archive/entry` URL into bytes.
 ///
 /// The archive portion is found by scanning slash-delimited prefixes until one
@@ -16,7 +23,7 @@ use super::*;
 /// also supporting `.phar`, `.tar`, and `.zip` suffixes without hardcoding an
 /// extension list.
 pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = strip_phar_scheme(url)?;
     let (archive_path, entry) = split_archive_entry(rest)?;
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
@@ -195,7 +202,7 @@ pub fn put_entry_bytes(
 /// first `.phar/` boundary when present, otherwise use the final slash as the
 /// archive/entry separator.
 pub fn put_url_bytes(url: &[u8], payload: &[u8]) -> Option<usize> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
     put_entry_bytes(archive_path, entry_name, payload)
 }
@@ -223,7 +230,7 @@ pub fn delete_entry_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<()> 
 
 /// Removes one entry described by a full `phar://` URL.
 pub fn delete_url_bytes(url: &[u8]) -> Option<()> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
     delete_entry_bytes(archive_path, entry_name)
 }

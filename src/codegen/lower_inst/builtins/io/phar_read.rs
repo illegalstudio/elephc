@@ -397,8 +397,15 @@ pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_po
 /// Publishes the decoder and phar entry points a literal stream URL reads through; the
 /// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
 /// program prologue publishes the TLS bridge whenever a requirement links it.
-pub(in crate::codegen::lower_inst::builtins) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
-    let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
+pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
+    publish_stream_url_needs(ctx, crate::builtins::stream_urls::literal_stream_url_needs(url));
+}
+
+/// Publishes the decoder and phar entry points `needs` names into their runtime slots.
+pub(in crate::codegen::lower_inst::builtins) fn publish_stream_url_needs(
+    ctx: &mut FunctionContext<'_>,
+    needs: crate::builtins::stream_urls::LiteralStreamUrlNeeds,
+) {
     let mut entries = Vec::new();
     if needs.zlib {
         entries.extend_from_slice(ZLIB_DECODER_ENTRIES);

@@ -43,6 +43,32 @@ fn run_fixture(body: &str, files: &[(&str, &str)]) -> String {
     compile_cli_files_and_run(&all, "app/main.php")
 }
 
+/// Builds a ustar archive holding `entries`, which php's phar wrapper reads as a tar-based
+/// archive. Text entries keep the whole archive valid UTF-8, as the fixture writer needs.
+fn tar_archive(entries: &[(&str, &str)]) -> String {
+    let mut archive = Vec::new();
+    for (name, data) in entries {
+        let mut header = vec![0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        archive.extend_from_slice(&header);
+        archive.extend_from_slice(data.as_bytes());
+        archive.resize(archive.len().div_ceil(512) * 512, 0);
+    }
+    archive.resize(archive.len() + 1024, 0);
+    String::from_utf8(archive).expect("text entries keep the archive UTF-8")
+}
+
 /// Names resolve as php's `php_resolve_path()` resolves an include: each `include_path` entry
 /// (the working directory for `.`, the root for an empty one), then the executing file's
 /// directory, while `./`, `../`, absolute and `file://` names and an empty `include_path` use
@@ -435,6 +461,67 @@ parse_ini_file(): Invalid php:// URL specified
 parse_ini_file(): Unable to locate filter "nosuch"
 parse_ini_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0
 {"a":"1","b":"two"}
+"##
+    );
+}
+
+/// `phar://` names read an archive entry, with the scheme in any case, and a `phar://`
+/// `include_path` entry serves the names under it before the later entries, as php's
+/// `php_resolve_path()` keeps the first candidate the phar wrapper's `url_stat` finds; a
+/// literal relative name links the phar bridge for that. A compress wrapper's inner resource
+/// found that way is a phar stream, which php refuses to cast to a descriptor.
+#[test]
+fn test_parse_ini_file_reads_phar_entries_and_phar_include_path_entries() {
+    let archive = tar_archive(&[
+        ("a.ini", "a=1\n"),
+        ("b.ini", "b=from_phar\n"),
+        ("c.ini", "c=phar\n"),
+        ("sub/d.ini", "d=4\n"),
+        ("g.ini.gz", "not gzip\n"),
+    ]);
+    let out = run_fixture(
+        r##"show("phar://conf.tar/a.ini");
+show("PHAR://conf.tar/a.ini");
+set_include_path("/nonexistent" . PATH_SEPARATOR . "phar://conf.tar" . PATH_SEPARATOR . ".");
+foreach (["b.ini", "c.ini", "./c.ini", substr($argv[0], 0, 0) . "b.ini", "php://filter/read=string.toupper/resource=b.ini",
+    "compress.zlib://g.ini.gz", "php://filter/resource=compress.zlib://g.ini.gz", "compress.zlib://php://filter/resource=c.ini"] as $name) {
+    show($name);
+}
+set_include_path("phar://conf.tar/sub");
+show("d.ini");
+set_include_path("PHAR://conf.tar");
+show("b.ini");
+set_include_path("phar://nosuch.tar" . PATH_SEPARATOR . ".");
+show("e.ini");
+show("zz.ini");
+"##,
+        &[("conf.tar", archive.as_str()), ("c.ini", "c=cwd\n"), ("app/e.ini", "e=script\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://conf.tar/a.ini: {"a":"1"}
+-- PHAR://conf.tar/a.ini: {"a":"1"}
+-- b.ini: {"b":"from_phar"}
+-- c.ini: {"c":"phar"}
+-- ./c.ini: {"c":"cwd"}
+-- b.ini: {"b":"from_phar"}
+-- php://filter/read=string.toupper/resource=b.ini: {"B":"FROM_PHAR"}
+-- compress.zlib://g.ini.gz: [2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(compress.zlib://g.ini.gz): Failed to open stream: operation failed
+false
+-- php://filter/resource=compress.zlib://g.ini.gz: [2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(php://filter/resource=compress.zlib://g.ini.gz): Failed to open stream: operation failed
+false
+-- compress.zlib://php://filter/resource=c.ini: [2] parse_ini_file(): Unable to locate filter "resource=c.ini"
+[2] parse_ini_file(): Unable to create filter (resource=c.ini)
+[2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(compress.zlib://php://filter/resource=c.ini): Failed to open stream: operation failed
+false
+-- d.ini: {"d":"4"}
+-- b.ini: {"b":"from_phar"}
+-- e.ini: {"e":"script"}
+-- zz.ini: [2] parse_ini_file(zz.ini): Failed to open stream: No such file or directory
+false
 "##
     );
 }

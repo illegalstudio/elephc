@@ -175,9 +175,12 @@ pub(crate) fn lower_parse_ini_file(ctx: &mut FunctionContext<'_>, inst: &Instruc
         )));
     }
     let env = environment_record(ctx);
-    // -- the decoders and the phar bridge a compress.*://, php://filter or phar:// name reads --
+    // -- the decoders and the phar bridge the name can read through, include_path included --
     match literal_file_name(ctx, expect_operand(inst, 0)?)? {
-        Some(literal) => super::io::publish_literal_stream_decoders(ctx, &literal),
+        Some(literal) => super::io::publish_stream_url_needs(
+            ctx,
+            crate::builtins::stream_urls::literal_include_url_needs(&literal),
+        ),
         None => super::io::publish_dynamic_phar_function_pointers(ctx),
     }
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);

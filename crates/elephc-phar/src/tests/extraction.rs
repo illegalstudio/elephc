@@ -46,6 +46,24 @@ pub(super) fn extracts_zip_entries() {
     );
 }
 
+/// Verifies the `phar://` scheme matches without regard to ASCII case, as php's
+/// `phar_parse_url()` does, and that an entry URL spelled that way extracts.
+#[test]
+pub(super) fn phar_scheme_matches_without_regard_to_case() {
+    assert_eq!(strip_phar_scheme(b"phar://a.tar/x"), Some(&b"a.tar/x"[..]));
+    assert_eq!(strip_phar_scheme(b"PHAR://a.tar/x"), Some(&b"a.tar/x"[..]));
+    assert_eq!(strip_phar_scheme(b"Phar://"), Some(&b""[..]));
+    assert_eq!(strip_phar_scheme(b"phar:/a.tar"), None);
+    assert_eq!(strip_phar_scheme(b"phar"), None);
+    assert_eq!(strip_phar_scheme(b"file://a.tar"), None);
+    let path = std::env::temp_dir().join(format!("elephc_phar_scheme_case_{}.tar", std::process::id()));
+    std::fs::write(&path, build_tar(&[("a.ini", b"a=1\n")])).unwrap();
+    let url = format!("PHAR://{}/a.ini", path.display());
+    let extracted = extract_url_bytes(url.as_bytes());
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(extracted.as_deref(), Some(&b"a=1\n"[..]));
+}
+
 /// Verifies entry-name listing across supported archive families.
 #[test]
 pub(super) fn lists_entry_names_for_supported_archive_families() {
