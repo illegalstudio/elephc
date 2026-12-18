@@ -588,6 +588,78 @@ impl Checker {
         Ok(())
     }
 
+    /// Gives every UNTYPED variadic collector the boxed-Mixed container when the program makes a
+    /// call whose target is only known at run time (`$f(...)`, `call_user_func_array($f, ...)`).
+    ///
+    /// An untyped variadic keeps the checker's `Int` placeholder element, or the element type its
+    /// direct call sites taught it, but the descriptor invoker a runtime name selects passes
+    /// whatever the caller held: strings and `null` were converted to that element type and
+    /// arrived as `int(0)` (issue #2781). Only the storage moves, exactly as for eval
+    /// (`promote_eval_native_variadic_containers`); a typed collector keeps its declared element
+    /// type, which the invoker coerces to.
+    ///
+    /// Only a callable the program names in a string literal (`literals`, the normalized
+    /// `Usage::literals`: `'cb'`, `['A', 'm']`, `'A::m'`) is promoted; a variadic reached
+    /// only by direct calls keeps its specialized element storage.
+    pub(crate) fn promote_untyped_variadic_containers_for_runtime_callables(
+        &mut self,
+        literals: &std::collections::HashSet<String>,
+    ) -> Result<(), CompileError> {
+        let named: std::collections::HashSet<String> = literals
+            .iter()
+            .flat_map(|literal| {
+                let member = literal.rsplit_once("::").map(|(_, member)| member.to_string());
+                std::iter::once(literal.clone()).chain(member)
+            })
+            .collect();
+        let is_named = |name: &str| named.contains(&crate::names::php_symbol_key(name.trim_start_matches('\\')));
+        let untyped = |sig: &crate::types::FunctionSig| {
+            crate::types::signatures::variadic_param_index(sig)
+                .is_some_and(|index| !sig.declared_params.get(index).copied().unwrap_or(false))
+        };
+        let mut function_names = self
+            .fn_decls
+            .iter()
+            .filter(|(name, declaration)| {
+                declaration
+                    .variadic
+                    .as_deref()
+                    .is_some_and(|variadic| variadic != crate::func_args::HIDDEN_ARGS_PARAM)
+                    && self.functions.get(name.as_str()).is_some_and(untyped)
+            })
+            .filter(|(name, _)| {
+                is_named(name)
+                    || self.function_variant_groups.iter().any(|(group, variants)| {
+                        variants.contains(*name) && is_named(group)
+                    })
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        for (group, variants) in &self.function_variant_groups {
+            if variants.iter().any(|variant| function_names.contains(variant)) {
+                function_names.retain(|name| !variants.contains(name));
+                function_names.push(group.clone());
+            }
+        }
+        function_names.sort();
+        function_names.dedup();
+        for name in function_names {
+            self.promote_descriptor_variadic_container(&name)?;
+        }
+        for class_info in self.classes.values_mut() {
+            for (method, signature) in class_info
+                .methods
+                .iter_mut()
+                .chain(class_info.static_methods.iter_mut())
+            {
+                if is_named(method) && untyped(signature) {
+                    crate::types::signatures::promote_variadic_to_descriptor_container(signature);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Promotes whatever callable a resolved [`CallableTarget`] names, for any of its three kinds.
     ///
     /// `resolve_first_class_callable_sig` covers the targets written as first-class callable
