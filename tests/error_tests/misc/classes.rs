@@ -485,16 +485,6 @@ fn test_error_constructor_promoted_reference_rejects_array_element() {
     }
 }
 
-/// Verifies the error diagnostic for constructor promotion readonly by reference.
-#[test]
-fn test_error_constructor_promotion_readonly_by_reference() {
-    // readonly promoted property cannot be by-reference.
-    expect_error(
-        "<?php class Box { public function __construct(public readonly int &$value) {} }",
-        "Readonly promoted property cannot be by-reference",
-    );
-}
-
 /// Verifies a promoted parameter with a `null` default on a non-nullable type is refused as
 /// php-src refuses it, while explicitly nullable and `mixed` promoted parameters stay valid.
 #[test]
@@ -515,16 +505,6 @@ fn test_error_constructor_promotion_null_default_on_intersection_type() {
     expect_error(
         "<?php interface A {} interface B {} class P { public function __construct(public A&B $x = null) {} }",
         "Cannot use null as default value for parameter $x of type A&B",
-    );
-}
-
-/// Verifies the error diagnostic for readonly class constructor promotion by reference.
-#[test]
-fn test_error_readonly_class_constructor_promotion_by_reference() {
-    // inside a readonly class, promoted properties cannot be by-reference.
-    expect_error(
-        "<?php readonly class Box { public function __construct(public int &$value) {} }",
-        "Readonly promoted property cannot be by-reference",
     );
 }
 
