@@ -1953,21 +1953,37 @@ var_dump($a);
 }
 
 /// The promoted tagged cell stays live while the callee runs: a write followed by a throw is
-/// visible to the caller (PHP binds the reference before the body runs), and a bool local is
-/// coerced to int at the bind like PHP's weak parameter typing.
+/// visible to the caller (PHP binds the reference before the body runs).
 #[test]
 fn test_nullable_int_reference_binding_stays_live_through_a_throw() {
     let out = compile_and_run(
         r#"<?php
 function write_then_throw(?int &$v): void { $v = 7; throw new RuntimeException("stop"); }
-function assign_nullable(?int &$v): void { $v = 3; }
 $a = 1;
 try { write_then_throw($a); } catch (RuntimeException $error) { echo $error->getMessage(), "\n"; }
 var_dump($a);
-$b = true;
-assign_nullable($b);
-var_dump($b);
 "#,
     );
-    assert_eq!(out, "stop\nint(7)\nint(3)\n");
+    assert_eq!(out, "stop\nint(7)\n");
+}
+
+/// A loop may still bind the concrete local when the variable is only read AFTER the call in
+/// each iteration: those reads are lowered with the post-call `?int` type and observe the callee's
+/// write-back (null included) correctly.
+#[test]
+fn test_nullable_int_reference_in_loop_read_after_call_only() {
+    let out = compile_and_run(
+        r#"<?php
+function clear_nullable(?int &$v): void { $v = null; }
+function set_nullable(?int &$v): void { $v = 2; }
+$x = 1;
+for ($i = 0; $i < 2; $i++) {
+    set_nullable($x);
+    var_dump($x);
+    clear_nullable($x);
+    var_dump($x);
+}
+"#,
+    );
+    assert_eq!(out, "int(2)\nNULL\nint(2)\nNULL\n");
 }

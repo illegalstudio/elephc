@@ -518,6 +518,14 @@ pub(crate) struct Checker {
     pub break_continue_depth: usize,
     /// Control-flow exits owned by the current function-like frame's active loops.
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
+    /// Every loop-relevant event of the current body in source-check order (variable reads and
+    /// accepted `?int &$v` bindings); loop frames merge the slice captured while their stabilizer
+    /// walked the loop (`loop_flow::merge_loop_pre_scan_events`).
+    pub(crate) loop_event_log: Vec<loop_flow::LoopEvent>,
+    /// Argument spans of the `?int &$v` bindings already accepted in the current body. The
+    /// argument expression of a by-reference call is not a value read of the promoted slot, so
+    /// `loop_flow::loop_read_precedes_call` ignores it.
+    pub(crate) tagged_ref_call_arg_spans: HashSet<Span>,
     /// Shared callable exception summaries for source-order try/catch flow.
     exception_analysis: Option<crate::optimize::CheckerExceptionAnalysis>,
     /// Function exits waiting for the active try statements' finally blocks.
@@ -1023,6 +1031,8 @@ pub(crate) struct SavedLocalBindingScope {
     regex_outputs: HashMap<String, u64>,
     statement_block: u64,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
+    loop_event_log: Vec<loop_flow::LoopEvent>,
+    tagged_ref_call_arg_spans: HashSet<Span>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
     tagged_reference: HashSet<String>,
@@ -1248,6 +1258,8 @@ impl Checker {
             regex_outputs: std::mem::take(&mut self.regex_output_locals),
             statement_block: std::mem::take(&mut self.current_statement_block),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
+            loop_event_log: std::mem::take(&mut self.loop_event_log),
+            tagged_ref_call_arg_spans: std::mem::take(&mut self.tagged_ref_call_arg_spans),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
             tagged_reference: std::mem::take(&mut self.tagged_reference_locals),
@@ -1301,6 +1313,8 @@ impl Checker {
         self.regex_output_locals = saved.regex_outputs;
         self.current_statement_block = saved.statement_block;
         self.loop_flow_frames = saved.loop_flow_frames;
+        self.loop_event_log = saved.loop_event_log;
+        self.tagged_ref_call_arg_spans = saved.tagged_ref_call_arg_spans;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
         self.tagged_reference_locals = saved.tagged_reference;

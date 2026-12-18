@@ -148,6 +148,8 @@ impl Checker {
             null_probe_depth: 0,
             break_continue_depth: 0,
             loop_flow_frames: Vec::new(),
+            loop_event_log: Vec::new(),
+            tagged_ref_call_arg_spans: HashSet::new(),
             finally_flow_frames: Vec::new(),
             finally_assigned_value_types: HashMap::new(),
             exception_analysis: None,

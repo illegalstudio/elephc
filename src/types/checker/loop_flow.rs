@@ -8,6 +8,7 @@
 //! - Target depths include switches; each function-like scope owns its own stack.
 //! - Edge snapshots retain physical storage even when a read has a narrower guard view.
 
+use crate::span::Span;
 use crate::types::TypeEnv;
 use std::collections::HashSet;
 
@@ -22,8 +23,22 @@ pub(super) struct LoopFlowFrame {
     continues: Vec<FlowSnapshot>,
     normal: Option<FlowSnapshot>,
     rebound: HashSet<String>,
-    is_loop: bool,
+    pub(super) is_loop: bool,
     backedge_can_exit: bool,
+    /// `(name, span)` of every variable read while this loop was being checked, including the
+    /// reads merged from its pre-scan (the loop stabilizer walks the body before the frame
+    /// opens). A `?int &$v` binding inside the loop refuses the local when one of these reads
+    /// precedes the call: the read is lowered with the pre-call concrete type but executes again
+    /// after the callee's write-back.
+    reads: Vec<(String, Span)>,
+    /// `(name, span)` of every `?int &$v` binding accepted inside this loop, merged the same way.
+    pub(super) tagged_ref_accepts: Vec<(String, Span)>,
+}
+
+/// One entry of the body-wide loop event log: a variable read or an accepted `?int &$v` binding.
+pub(crate) enum LoopEvent {
+    Read(String, Span),
+    TaggedRefAccept(String, Span),
 }
 
 impl LoopFlowFrame {
@@ -49,7 +64,82 @@ impl Checker {
         if !entry_is_exit { self.exclude_target_entry_exit(&mut flow); }
         self.break_continue_depth += 1;
         self.loop_flow_frames.push(LoopFlowFrame { depth: self.break_continue_depth,
-            flow, breaks: Vec::new(), continues: Vec::new(), normal: None, rebound: HashSet::new(), is_loop, backedge_can_exit });
+            flow, breaks: Vec::new(), continues: Vec::new(), normal: None, rebound: HashSet::new(), is_loop, backedge_can_exit, reads: Vec::new(), tagged_ref_accepts: Vec::new() });
+    }
+
+    /// Records one variable read in the event log and in the innermost active loop frame.
+    ///
+    /// Called from `record_local_value_read` for each inferred variable read. The log keeps the
+    /// source-check order so a loop whose stabilizer walked its body before the frame opened can
+    /// merge those events afterwards (`merge_loop_pre_scan_events`).
+    pub(super) fn record_loop_read(&mut self, name: &str, span: Span) {
+        if !span.identifies_a_node() {
+            return;
+        }
+        self.loop_event_log.push(LoopEvent::Read(name.to_string(), span));
+        // The innermost LOOP frame (a `switch` arm frame is not a loop and must not capture it).
+        if let Some(frame) = self.loop_flow_frames.iter_mut().rev().find(|frame| frame.is_loop) {
+            frame.reads.push((name.to_string(), span));
+        }
+    }
+
+    /// Records one accepted `?int &$v` binding in the event log and the innermost loop frame.
+    pub(super) fn record_tagged_ref_accept(&mut self, name: &str, span: Span) {
+        if !span.identifies_a_node() {
+            return;
+        }
+        self.loop_event_log.push(LoopEvent::TaggedRefAccept(name.to_string(), span));
+        if let Some(frame) = self.loop_flow_frames.iter_mut().rev().find(|frame| frame.is_loop) {
+            if !frame.tagged_ref_accepts.iter().any(|(_, s)| *s == span) {
+                frame.tagged_ref_accepts.push((name.to_string(), span));
+            }
+        }
+    }
+
+    /// Merges the events recorded since `marker` into the innermost loop frame.
+    ///
+    /// A loop's stabilizer walks the body (and the `while`/`for` condition) before
+    /// `begin_loop_flow`, so those events land in the log only; they are re-evaluated on every
+    /// iteration exactly like reads at the top of the body, so they belong to the loop's own sets.
+    pub(super) fn merge_loop_pre_scan_events(&mut self, marker: usize) {
+        let Some(frame) = self.loop_flow_frames.last_mut() else { return };
+        if !frame.is_loop {
+            return;
+        }
+        let start = marker.min(self.loop_event_log.len());
+        for event in &self.loop_event_log[start..] {
+            match event {
+                LoopEvent::Read(name, span) => frame.reads.push((name.clone(), *span)),
+                LoopEvent::TaggedRefAccept(name, span) => {
+                    if !frame.tagged_ref_accepts.iter().any(|(_, s)| *s == *span) {
+                        frame.tagged_ref_accepts.push((name.clone(), *span));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reports whether `name` was read strictly before `call_span` inside an enclosing loop.
+    ///
+    /// `call_arg_spans` holds the argument spans of already accepted `?int &$v` bindings: the
+    /// argument expression of a by-reference call is not a value read of the promoted slot, so it
+    /// never counts. Only reads textually before the call matter — they are lowered with the
+    /// pre-call type yet execute again after an earlier iteration's write-back.
+    pub(super) fn loop_read_precedes_call(
+        &self,
+        name: &str,
+        call_span: Span,
+        call_arg_spans: &HashSet<Span>,
+    ) -> bool {
+        self.loop_flow_frames.iter().any(|frame| {
+            frame.is_loop
+                && frame.reads.iter().any(|(read_name, read_span)| {
+                    read_name == name
+                        && !call_arg_spans.contains(read_span)
+                        && (read_span.line < call_span.line
+                            || (read_span.line == call_span.line && read_span.col < call_span.col))
+                })
+        })
     }
 
     /// Records a validated loop exit before enclosing guards restore their local views.

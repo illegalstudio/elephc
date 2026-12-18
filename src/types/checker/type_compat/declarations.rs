@@ -290,6 +290,7 @@ impl Checker {
         can_widen_local: bool,
         layout_contract: bool,
         context: &str,
+        descriptor_invocation: bool,
     ) -> Result<(), CompileError> {
         if matches!(expected_ty.codegen_repr(), PhpType::Mixed | PhpType::Object(_))
             && self.is_native_selection_reference_argument(arg, env)?
@@ -430,25 +431,50 @@ impl Checker {
                 return Ok(());
             }
             // A `?int` parameter's cell is one inline tagged `{payload, tag}` pair, and a whole
-            // ordinary local holding an int (or a bool, which PHP coerces at the bind) can take
-            // that layout in place: lowering widens the frame slot at the call boundary and
-            // converts the current value, exactly as `?int $v = 5` does at its declaration, so
-            // the callee may write either member back through the reference. PHP checks the
-            // parameter's declared type at the boundary, not the caller variable's storage,
-            // which is why a concrete local is a valid argument here.
+            // ordinary local holding an int can take that layout in place: lowering widens the
+            // frame slot at the call boundary and converts the current value, exactly as
+            // `?int $v = 5` does at its declaration, so the callee may write either member back
+            // through the reference. PHP checks the parameter's declared type at the boundary,
+            // not the caller variable's storage, which is why a concrete local is a valid
+            // argument here.
             //
-            // The marked mixed-storage locals are excluded: their frame slot is a boxed `Mixed`
-            // cell for the WHOLE body (the pre-scan boxed it), even where the flow type at this
-            // call is a concrete int, and a boxed cell cannot be the tagged cell the parameter
-            // reads.
+            // Exclusions, each because the frame slot cannot become the tagged cell at this
+            // call: the marked mixed-storage locals are boxed for the WHOLE body (the pre-scan
+            // boxed them) even where the flow type here is a concrete int; a `foreach` key is a
+            // boxed `Mixed` cell at runtime regardless of the source array's key type; a
+            // descriptor dispatch (`call_user_func_array`) invokes through a runtime signature
+            // and has no call boundary at which lowering could widen the slot. A bool local is
+            // refused too: PHP coerces it at the bind only when the callee's write-back decides
+            // the final type, and the promotion does not convert the value.
             if expected_ty.codegen_repr() == PhpType::TaggedScalar
                 && can_widen_local
                 && matches!(&by_ref_storage_place(arg).kind, ExprKind::Variable(name)
-                    if !self.mixed_storage_locals.contains(name.as_str()))
-                && matches!(storage_ty.codegen_repr(), PhpType::Int | PhpType::Bool)
+                    if !self.mixed_storage_locals.contains(name.as_str())
+                        && !self.foreach_key_locals.contains(name.as_str()))
+                && matches!(storage_ty.codegen_repr(), PhpType::Int)
             {
                 if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+                    let place_span = by_ref_storage_place(arg).span;
+                    // A descriptor dispatch invokes through a runtime signature: there is no
+                    // call boundary at which lowering could widen the caller's slot to the
+                    // parameter's tagged cell, so the invoker can only fatal at run time.
+                    if descriptor_invocation {
+                        return Err(CompileError::new(
+                            arg.span,
+                            &format!(
+                                "{context} cannot bind ${name} through callable descriptor \
+                                 dispatch: the invoker has no call boundary at which the variable's \
+                                 slot could become the `?int` cell. Call the target directly, or \
+                                 declare the variable `?int ${name}`"
+                            ),
+                        ));
+                    }
                     self.tagged_reference_locals.insert(name.clone());
+                    self.tagged_ref_call_arg_spans.insert(place_span);
+                    // The loop-read refusal is validated when the enclosing loop finishes its
+                    // body: the loop stabilizer may check this very call before the loop frame
+                    // opens, so the acceptance itself cannot see the frame's reads yet.
+                    self.record_tagged_ref_accept(name, place_span);
                 }
                 return Ok(());
             }

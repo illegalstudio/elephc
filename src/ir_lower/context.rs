@@ -3198,10 +3198,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             crate::ir_lower::diagnostics::refuse(
                 span.unwrap_or_else(Span::dummy),
                 &format!(
-                    "${name} was bound to a `?int &$v` by-reference parameter and keeps that \
-                     nullable-integer cell for the rest of the body; this store would replace its \
-                     storage. Assign the value to a separate variable, or perform the assignment \
-                     before the call"
+                    "${name} was bound to a `?int &$v` by-reference parameter — the call may itself \
+                     be conditional — and keeps that nullable-integer cell for the rest of the \
+                     body; this store would replace its storage. Assign the value to a separate \
+                     variable, or perform the assignment before the call"
                 ),
             );
         }

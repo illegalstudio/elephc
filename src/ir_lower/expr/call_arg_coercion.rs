@@ -769,8 +769,8 @@ fn promote_boxed_reference_local_argument(
 
 /// Gives a whole local the inline nullable tagged cell a `?int &$v` parameter binds.
 ///
-/// `?int`'s EIR storage is one `{payload, tag}` pair, while a concrete int or bool local keeps
-/// its value in a raw word. The callee reads and writes through the caller's storage with the
+/// `?int`'s EIR storage is one `{payload, tag}` pair, while a concrete int local keeps its
+/// value in a raw word. The callee reads and writes through the caller's storage with the
 /// tagged layout, so the slot must be widened before its address is taken. The checker accepts
 /// this only for an ordinary local (`can_widen_local`), which is the same set lowering may
 /// relabel; a declared, aliased, global or static local keeps its storage and is refused there.
@@ -799,9 +799,25 @@ fn promote_tagged_reference_local_argument(
     }
     if !matches!(
         current.codegen_repr(),
-        PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never
+        PhpType::Int | PhpType::Void | PhpType::Never
     ) || !ctx.local_can_own_reference_cell(name)
     {
+        // Fail closed rather than pass a mismatched slot to the callee: the callee writes a
+        // 16-byte tagged pair through this address, so a slot that is neither the parameter's
+        // tagged cell nor a concrete int local this call could widen (a `foreach` key's boxed
+        // `Mixed` cell, a pre-boxed local, ...) would be memory corruption, not a diagnostic.
+        // A ref-bound local keeps its established reference-cell handling instead.
+        if !ctx.is_ref_bound_local(name) {
+            crate::ir_lower::diagnostics::refuse(
+                arg.span,
+                &format!(
+                    "cannot bind ${name} to the `?int` by-reference parameter: its storage is \
+                     neither the parameter's nullable-integer cell nor a concrete int local \
+                     this call could widen. Declare the variable `?int ${name}`, initialize it \
+                     with an int (for example `${name} = 0`), or declare the parameter `mixed &$p`"
+                ),
+            );
+        }
         return;
     }
     ctx.promote_local_tagged_ref_storage(name, param_ty);

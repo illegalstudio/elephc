@@ -524,8 +524,7 @@ fn test_error_dynamic_method_call_rejects_named_arguments() {
 /// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) refuses argument
 /// storage whose current value PHP itself rejects at the bind: an array or an object cannot
 /// be coerced to `?int`, so the call raises `TypeError` before the callee runs. A concrete
-/// int (or bool) local binds instead; the EIR promotion widens its slot to the parameter's
-/// tagged cell.
+/// int local binds instead; the EIR promotion widens its slot to the parameter's tagged cell.
 #[test]
 fn test_error_nullable_by_ref_parameter_rejects_incompatible_storage() {
     for local in ["$value = [];", "$value = new stdClass();"] {
@@ -536,6 +535,76 @@ fn test_error_nullable_by_ref_parameter_rejects_incompatible_storage() {
             "needs a variable holding an int or null",
         );
     }
+}
+
+/// A concrete local read earlier in the same loop as the `?int &$v` call is refused: that read
+/// is lowered with the pre-call int type but executes again after the callee's write-back, so it
+/// would print the tagged cell's payload instead of the callee's null (and loop conditions like
+/// `$x !== null` would never see it). Reading only after the call compiles.
+#[test]
+fn test_error_nullable_by_ref_in_loop_refuses_earlier_read() {
+    for body in [
+        "for ($i = 0; $i < 2; $i++) { var_dump($x); clear($x); }",
+        "while ($x !== null && $n < 5) { $n++; clear($x); }",
+        "do { var_dump($x); clear($x); } while (false);",
+    ] {
+        let source = format!(
+            "<?php function clear(?int &$v): void {{ $v = null; }} \
+             function run(): void {{ $x = 1; $n = 0; {body} }}"
+        );
+        expect_error(&source, "read earlier in the same loop");
+    }
+    // The read after the call in each iteration is lowered with the post-call `?int` type.
+    assert!(check_source(
+        "<?php function clear(?int &$v): void { $v = null; } \
+         function run(): void { $x = 1; for ($i = 0; $i < 2; $i++) { clear($x); var_dump($x); } }"
+    )
+    .is_ok());
+}
+
+/// A `foreach` key is a boxed `Mixed` cell at runtime regardless of the source array's key type,
+/// so it can never be the inline tagged cell a `?int &$v` parameter reads: the binding is refused
+/// at compile time instead of letting the callee write a tagged pair over a box pointer.
+#[test]
+fn test_error_nullable_by_ref_refuses_foreach_key() {
+    expect_error(
+        "<?php function set(?int &$v): void { $v = 3; } \
+         foreach ([1, 2] as $k => $v) { set($k); var_dump($k); }",
+        "needs a variable holding an int or null",
+    );
+}
+
+/// A bool local is not promoted into the `?int` cell: PHP coerces it at the bind, but the
+/// promotion does not convert the value, so a callee that never writes would leave the variable
+/// a bool where PHP reports int. Refused with the satisfiable recoveries instead.
+#[test]
+fn test_error_nullable_by_ref_refuses_bool_local() {
+    expect_error(
+        "<?php function nop(?int &$v): void {} $b = true; nop($b); var_dump($b);",
+        "needs a variable holding an int or null",
+    );
+    // An int-valued bool (`$b = false` would still be a bool) is refused the same way; an int
+    // local binds.
+    assert!(check_source(
+        "<?php function nop(?int &$v): void {} $i = 0; nop($i); var_dump($i);"
+    )
+    .is_ok());
+}
+
+/// `call_user_func_array('set', [&$a])` dispatches through a runtime descriptor: there is no
+/// call boundary at which the caller's slot could be widened to the `?int` cell, so the binding
+/// is refused at compile time instead of fataling at run time.
+#[test]
+fn test_error_nullable_by_ref_through_call_user_func_array_refused() {
+    expect_error(
+        "<?php function set(?int &$v): void { $v = 3; } $a = 1; call_user_func_array('set', [&$a]);",
+        "cannot bind $a through callable descriptor dispatch",
+    );
+    // A variable already holding the tagged cell needs no promotion and still works.
+    assert!(check_source(
+        "<?php function set(?int &$v): void { $v = 3; } ?int $a = null; call_user_func_array('set', [&$a]);"
+    )
+    .is_ok());
 }
 
 /// A declared `array<?int>` local has no by-reference writeback conversion for its tagged
