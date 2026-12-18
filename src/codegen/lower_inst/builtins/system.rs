@@ -303,6 +303,15 @@ pub(crate) fn lower_http_response_code(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `flush()` to `__rt_flush`, which takes no arguments and returns nothing. What
+/// flushing means (freezing the response headers, sending them under `--web`) lives in
+/// the runtime routine.
+pub(crate) fn lower_flush(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "flush", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_flush");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `header($line[, $replace[, $code]])` to `__rt_header`, materializing the
 /// four C-ABI integer arguments: arg0=line ptr, arg1=line len, arg2=`$replace`
 /// (default true), arg3=`$response_code` (default 0). `$replace`/`$code` are staged
@@ -1189,15 +1198,15 @@ fn emit_getenv_named_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     store_if_result(ctx, inst)
 }
 
-/// Emits `__rt_getenv_all` and boxes the returned hash as a Mixed associative array.
+/// Keeps the owned hash for a typed snapshot and boxes it for a runtime-selected result.
 fn emit_getenv_all_result(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_getenv_all");
-    // A raw hash pointer is not yet a PHP value: it has to be boxed as a
-    // Mixed cell, exactly as `getdate` and `stat` do with theirs.
-    emit_box_hash_pointer_as_assoc_mixed(ctx);
+    if !matches!(inst.result_php_type, PhpType::AssocArray { .. }) {
+        emit_box_hash_pointer_as_assoc_mixed(ctx);
+    }
     store_if_result(ctx, inst)
 }
 

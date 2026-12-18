@@ -215,6 +215,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_function_exists_lookup(emitter);
     callables::emit_callable_descriptor_release(emitter);
     callables::emit_callable_invoke_owned_args(emitter);
+    callables::emit_invoker_exits(emitter);
     callables::emit_throw_named_parameter_overwrite(emitter);
     callables::emit_throw_unknown_named_parameter(emitter);
     callables::emit_throw_positional_after_named(emitter);
@@ -242,9 +243,12 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_checkdate(emitter);
     system::emit_getdate(emitter);
     system::emit_last_error(emitter);
+    system::emit_getopt(emitter);
     system::emit_ini_config(emitter);
     system::emit_time_limit(emitter);
+    system::emit_assertions(emitter);
     system::emit_shutdown_functions(emitter);
+    system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);
     system::emit_mktime(emitter);

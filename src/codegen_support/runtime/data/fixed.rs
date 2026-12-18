@@ -19,6 +19,7 @@ use super::{
     OB_NTC_G_GET_FLUSH, OB_NTC_NO_CLEAN, OB_NTC_NO_END_CLEAN, OB_NTC_NO_END_FLUSH,
     NAMED_PARAMETER_OVERWRITE_PREFIX, NAMED_PARAMETER_OVERWRITE_SUFFIX,
     OB_NTC_NO_FLUSH, OB_NTC_NO_GET_FLUSH, OBJECT_NOT_ARRAY_PREFIX, OBJECT_NOT_ARRAY_SUFFIX,
+    UNSUPPORTED_OPERANDS_OPS, UNSUPPORTED_OPERANDS_PREFIX,
     SERIALIZATION_DENIED_PREFIX, SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
     CLOSURE_CLASS_NAME, POSITIONAL_AFTER_NAMED_MSG, UNKNOWN_NAMED_PARAMETER_PREFIX,
     OB_WARN_BAD_CALLBACK_GENERIC,
@@ -166,6 +167,12 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     out.push_str(&format!(
         ".globl _object_not_array_suffix\n_object_not_array_suffix:\n    .ascii {OBJECT_NOT_ARRAY_SUFFIX:?}\n"
+    ));
+    out.push_str(&format!(
+        ".globl _unsupported_operands_prefix\n_unsupported_operands_prefix:\n    .ascii {UNSUPPORTED_OPERANDS_PREFIX:?}\n"
+    ));
+    out.push_str(&format!(
+        ".globl _unsupported_operands_ops\n_unsupported_operands_ops:\n    .ascii {UNSUPPORTED_OPERANDS_OPS:?}\n"
     ));
     out.push_str(&format!(
         ".globl _serialization_denied_prefix\n_serialization_denied_prefix:\n    .ascii {SERIALIZATION_DENIED_PREFIX:?}\n"
@@ -533,12 +540,20 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
+    // -- the argument index getopt() stopped at, for its $rest_index --
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
+    // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
+    crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
+    // -- the register_tick_function() list and the declare(ticks=N) counter --
+    for symbol in crate::codegen_support::runtime::system::TICK_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));
     }
     // -- ctype deprecation text and its kind-indexed function-name table --
@@ -1230,6 +1245,34 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _diag_fgc_wrapper_prefix\n_diag_fgc_wrapper_prefix:\n    .ascii \"Warning: file_get_contents(\"\n");
     out.push_str(".globl _diag_fgc_wrapper_suffix\n_diag_fgc_wrapper_suffix:\n    .ascii \"): Failed to open stream: operation failed\\n\"\n");
     out.push_str(".globl _diag_fopen_failed_msg\n_diag_fopen_failed_msg:\n    .ascii \"Warning: fopen(): Failed to open stream\\n\"\n");
+    out.push_str(".globl _diag_fopen_invalid_php_url_msg\n_diag_fopen_invalid_php_url_msg:\n    .ascii \"Warning: fopen(): Invalid php:// URL specified\\n\"\n");
+    // Fragments of php-src's `php://fd/N` failure warnings, joined at run time with the
+    // URL and numbers by `__rt_fopen_php_url`.
+    for (symbol, text) in [
+        ("_diag_fopen_url_prefix", "Warning: fopen("),
+        ("_diag_fopen_fd_dup_msg", "): Failed to open stream: Error duping file descriptor "),
+        ("_diag_fopen_fd_dup_mid", "; possibly it doesn't exist: ["),
+        ("_diag_fopen_fd_dup_sep", "]: "),
+        ("_diag_fopen_fd_range_msg", "): Failed to open stream: The file descriptors must be non-negative numbers smaller than "),
+        ("_diag_fopen_fd_form_msg", "): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>\\n"),
+        ("_diag_fopen_nl", "\\n"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
+    // `php://` stream names matched by `__rt_fopen_php_url`, in php-src dispatch order.
+    for (symbol, name) in [
+        ("_php_url_kw_temp", "temp"),
+        ("_php_url_kw_memory", "memory"),
+        ("_php_url_kw_output", "output"),
+        ("_php_url_kw_input", "input"),
+        ("_php_url_kw_stdin", "stdin"),
+        ("_php_url_kw_stdout", "stdout"),
+        ("_php_url_kw_stderr", "stderr"),
+        ("_php_url_kw_fd", "fd/"),
+        ("_php_url_kw_filter", "filter/"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{name}\"\n"));
+    }
     out.push_str(".globl _simplexml_wrapper_init_message\n_simplexml_wrapper_init_message:\n    .ascii \"SimpleXMLElement is not properly initialized\"\n");
     out.push_str(".globl _simplexml_wrapper_context_message\n_simplexml_wrapper_context_message:\n    .ascii \"It's not possible to assign a complex type to properties, resource given\"\n");
     out.push_str(".globl _swr_bad_proto_msg\n_swr_bad_proto_msg:\n    .ascii \"Warning: stream_wrapper_register(): Invalid protocol scheme specified.\\n\"\n");
@@ -1938,6 +1981,22 @@ pub(crate) fn emit_runtime_data_fixed(
     // right after the indentation and clears the flag, so nested lines never inherit it.
     out.push_str(".globl _vd_amp\n_vd_amp:\n    .ascii \"&\"\n");
     out.push_str(&comm_directive("_vd_ref_prefix", 8, target));
+    // debug_zval_dump() annotations, written by `runtime::io::debug_zval`: ` refcount(` opens a
+    // count, ` interned {\n` ends an uncounted header (its first 9 bytes annotate a string),
+    // ` packed` marks an indexed array, `){\n` closes a count and opens a body (its first byte
+    // is the lone `)`), and `reference`, `resource(` and `) of type (` start their lines.
+    out.push_str(".globl _vd_refcount_prefix\n_vd_refcount_prefix:\n    .ascii \" refcount(\"\n");
+    out.push_str(".globl _vd_interned\n_vd_interned:\n    .ascii \" interned {\\n\"\n");
+    out.push_str(".globl _vd_packed\n_vd_packed:\n    .ascii \" packed\"\n");
+    out.push_str(".globl _vd_zval_brace\n_vd_zval_brace:\n    .ascii \"){\\n\"\n");
+    out.push_str(".globl _vd_reference_word\n_vd_reference_word:\n    .ascii \"reference\"\n");
+    out.push_str(".globl _vd_resource_prefix\n_vd_resource_prefix:\n    .ascii \"resource(\"\n");
+    out.push_str(".globl _vd_resource_mid\n_vd_resource_mid:\n    .ascii \") of type (\"\n");
+    // _vd_zval: 1 while debug_zval_dump() renders a value, so the shared var_dump renderers add
+    // its annotations. _vd_zref: the owner count of the reference cell holding the next value,
+    // published by `__rt_vd_mark_reference` and consumed by `__rt_var_dump_value`.
+    out.push_str(&comm_directive("_vd_zval", 8, target));
+    out.push_str(&comm_directive("_vd_zref", 8, target));
     // _vd_indent: current var_dump line indentation, in spaces. The var_dump
     // builtin sets it to 2 around a top-level array body and back to 0 after;
     // `__rt_var_dump_value` bumps it by 2 across each nested container walk.
@@ -1971,7 +2030,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // exit paths (the uncaught-exception report) call it; they cannot name the engine directly.
     out.push_str(&comm_directive("_php_exit_hook", 8, target));
     // _uncaught_report_mode: 1 once an exception escaping `__debugInfo()` selected the
-    // `Warning: Uncaught` + fatal flavour of the uncaught report.
+    // `Warning: Uncaught` + fatal flavour of the uncaught report, 2 while `assert.bail` reports
+    // the exception its callback threw as a warning before exiting with status 0.
     out.push_str(&comm_directive("_uncaught_report_mode", 8, target));
     // _debuginfo_call_line: source line of the dump call (var_dump/print_r/...) that fetched the
     // `__debugInfo()` result in flight; PHP names it in the `__debuginfo() must return an array` fatal.
@@ -2217,6 +2277,19 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _meta_mode_r\n_meta_mode_r:\n    .ascii \"r\"\n");
     out.push_str(".globl _meta_mode_w\n_meta_mode_w:\n    .ascii \"w\"\n");
     out.push_str(".globl _meta_mode_rw\n_meta_mode_rw:\n    .ascii \"r+\"\n");
+    for (symbol, text) in [
+        ("_meta_mode_wpb", "w+b"),
+        ("_meta_mode_apb", "a+b"),
+        ("_meta_wrapper_php", "PHP"),
+        ("_meta_stype_memory", "MEMORY"),
+        ("_meta_stype_temp", "TEMP"),
+        ("_meta_stype_dir", "dir"),
+        ("_meta_glob", "glob"),
+        ("_meta_uri_memory", "php://memory"),
+        ("_meta_uri_temp", "php://temp"),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+    }
     out.push_str(".p2align 3\n");
     out.push_str(".globl _tmpfile_template\n_tmpfile_template:\n    .ascii \"/tmp/elephc-XXXXXX\\0\"\n    .byte 0,0,0,0,0\n");
     // PHP's startup LC_CTYPE, selected by `__rt_startup_locale`.

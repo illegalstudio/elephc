@@ -14,6 +14,26 @@ use super::*;
 /// Each argument below decides what the backend emits, so every spelling of the call needs it at
 /// compile time; the direct call's diagnostic is reported instead of a backend failure or a
 /// silently ignored flag (issue #1346).
+/// Verifies `forward_static_call()` refuses a named argument other than `callback:`, written or
+/// statically unpacked, as php-src does with `ArgumentCountError` (compiled code reports it at
+/// compile time, like other builtins); `call_user_func()` still passes names to its callback.
+#[test]
+fn test_error_forward_static_call_refuses_unknown_named_arguments() {
+    let class = "class A { public static function who(...$a) { return static::class; } } \
+                 class B extends A { public static function run() { ";
+    for call in [
+        "forward_static_call(['A', 'who'], 1, x: 2);",
+        "forward_static_call(callback: ['A', 'who'], x: 2);",
+        "forward_static_call(['A', 'who'], ...['x' => 2]);",
+    ] {
+        expect_error(
+            &format!("<?php {class}{call} }} }} B::run();"),
+            "Builtin 'forward_static_call' has no parameter $x",
+        );
+    }
+    expect_no_error(&format!("<?php {class}call_user_func(['A', 'who'], 1, x: 2); }} }} B::run();"));
+}
+
 #[test]
 fn test_error_first_class_builtin_non_literal_arguments() {
     expect_error(
@@ -119,6 +139,155 @@ fn test_error_call_user_func_wrong_args() {
     expect_error(
         r#"<?php call_user_func();"#,
         "call_user_func() takes at least 1 argument",
+    );
+}
+
+/// Verifies `forward_static_call()` without a callback and `forward_static_call_array()`
+/// without its argument array are rejected like their `call_user_func*()` counterparts.
+#[test]
+fn test_error_forward_static_call_wrong_args() {
+    expect_error(
+        r#"<?php forward_static_call();"#,
+        "forward_static_call() takes at least 1 argument",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array("strlen");"#,
+        "forward_static_call_array() takes exactly 2 arguments",
+    );
+}
+
+/// Verifies the compile-time callback diagnostics of `forward_static_call*()` name the builtin
+/// that was called, not the `call_user_func*()` checks they share.
+#[test]
+fn test_error_forward_static_call_diagnostics_name_the_called_builtin() {
+    expect_error(
+        r#"<?php class A { public static function run() { forward_static_call(1); } }"#,
+        "forward_static_call() callback must be callable",
+    );
+    expect_error(
+        r#"<?php class A { public static function run() { forward_static_call_array(1, []); } }"#,
+        "forward_static_call_array() callback must be callable",
+    );
+    expect_error(
+        r#"<?php function take(int $n) {} class A { public static function run() { forward_static_call('take', 'x'); } }"#,
+        "forward_static_call() callback parameter $n expects int, got string",
+    );
+    expect_error(
+        r#"<?php class A { public static function run() { call_user_func(1); } }"#,
+        "call_user_func() callback must be callable",
+    );
+}
+
+/// Verifies a literal `func_*()` callback of `forward_static_call*()` is refused as the dynamic
+/// call php-src makes of it, unlike the literal `call_user_func*()` forms.
+#[test]
+fn test_error_forward_static_call_refuses_func_args_callbacks() {
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_num_args'); } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call_array('FUNC_GET_ARGS', []); } }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_get_arg', 0); } }"#,
+        "Cannot call func_get_arg() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('\func_num_args'); } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php class A { public static function run($x) { $f = function () { forward_static_call(callback: 'func_num_args'); }; } }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array(args: [], callback: 'func_get_args');"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php function f(array $a) { forward_static_call_array('func_get_args', $a); }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+}
+
+/// Verifies a `func_*()` callback whose argument count PHP's signature refuses is reported
+/// with php-src's `ArgumentCountError` message, which it throws before the dynamic-call check.
+#[test]
+fn test_error_forward_static_call_func_args_callback_arity() {
+    expect_error(
+        r#"<?php class A { public static function run($x) { forward_static_call('func_num_args', 1); } }"#,
+        "func_num_args() expects exactly 0 arguments, 1 given",
+    );
+    expect_error(
+        r#"<?php trait T { public function run() { forward_static_call('func_get_arg'); } }"#,
+        "func_get_arg() expects exactly 1 argument, 0 given",
+    );
+    expect_error(
+        r#"<?php forward_static_call_array('\FUNC_GET_ARGS', [1]);"#,
+        "func_get_args() expects exactly 0 arguments, 1 given",
+    );
+}
+
+/// Verifies a `forward_static_call*()` call php-src refuses for its own parameters keeps the
+/// wrapper's diagnostic even when its callback names a `func_*()` construct.
+#[test]
+fn test_error_forward_static_call_func_args_callback_keeps_wrapper_errors() {
+    let in_class = |call: &str| format!("<?php class A {{ public static function run($x) {{ {call} }} }}");
+    for (call, message) in [
+        ("forward_static_call('func_num_args', extra: 1);", "Builtin 'forward_static_call' has no parameter $extra"),
+        ("forward_static_call('func_num_args', callback: 'strlen');", "Builtin 'forward_static_call' parameter $callback is already assigned"),
+        ("forward_static_call(callback: 'func_num_args', 1);", "Builtin 'forward_static_call' cannot use positional arguments after named arguments"),
+        ("forward_static_call('func_num_args', ...[1], 2);", "Builtin 'forward_static_call' cannot use positional arguments after spread arguments"),
+        ("forward_static_call_array('func_get_args');", "forward_static_call_array() takes exactly 2 arguments"),
+        ("forward_static_call_array('func_num_args', [], 9);", "forward_static_call_array() takes exactly 2 arguments"),
+        ("forward_static_call_array('func_get_args', extra: 1);", "Builtin 'forward_static_call_array' has no parameter $extra"),
+        ("forward_static_call_array('func_get_args', 1);", "forward_static_call_array() second argument must be an array"),
+        ("forward_static_call_array(callback: 'func_get_args', args: 1);", "forward_static_call_array() second argument must be an array"),
+    ] {
+        expect_error(&in_class(call), message);
+    }
+}
+
+/// Verifies an explicit `\forward_static_call()` in a namespace that declares its own
+/// `forward_static_call()` is still the builtin, which refuses a `func_*()` callback.
+#[test]
+fn test_error_forward_static_call_func_args_callback_beside_a_user_forwarder() {
+    expect_error(
+        r#"<?php
+namespace Foo {
+    function forward_static_call($c) { echo "user:$c\n"; }
+    class A { public static function m() { \forward_static_call('func_num_args'); } }
+}
+namespace { Foo\A::m(); }
+"#,
+        "Cannot call func_num_args() dynamically",
+    );
+}
+
+/// Verifies a `forward_static_call*()` declaration that name resolution does not bind, nested in
+/// a function body or a loop, leaves the builtin refusing a `func_*()` callback.
+#[test]
+fn test_error_forward_static_call_func_args_callback_beside_an_unbound_forwarder() {
+    expect_error(
+        r#"<?php
+function define_later() {
+    function forward_static_call_array($callback, $args) {}
+}
+forward_static_call_array('func_get_args', []);
+"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php
+while (false) {
+    function forward_static_call($callback) {}
+}
+class A { public static function m() { forward_static_call('func_num_args'); } }
+A::m();
+"#,
+        "Cannot call func_num_args() dynamically",
     );
 }
 

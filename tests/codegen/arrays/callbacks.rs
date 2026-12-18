@@ -79,7 +79,6 @@ echo $out[0] . ":" . $out[1];
         "array_map dynamic string callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime string user callbacks can produce mixed array_map result shapes.
@@ -283,7 +282,6 @@ echo array_reduce([1, 2, 3], $reduce, 0);
         "array callback runtime string paths should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies sort callback runtimes accept comparator names selected through string variables.
@@ -335,7 +333,6 @@ foreach ($uasorted as $value) {
         "sort callback runtime string paths should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 // Tests `array_filter` when the callback returns falsy for every element, producing

@@ -41,7 +41,8 @@ pub(crate) use callables::{
     array_element_type, array_filter_callback_arg_types, array_key_type,
     callback_supports_complex_descriptor_env, check_array_callback_builtin_call,
     check_array_walk_callback_builtin_call,
-    check_call_user_func, check_call_user_func_array, check_function_exists,
+    check_call_user_func, check_call_user_func_array, check_forward_static_call,
+    check_forward_static_call_array, check_function_exists,
     check_preg_replace_callback_first_class_call,
     contextual_callback_arg_positions,
     runtime_callable_array_type,
@@ -164,6 +165,8 @@ impl Checker {
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.
+        // `forward_static_call()` shares its callback handling but not this: php-src refuses
+        // its unknown named parameters, which the builtin planner reports.
         let forwards_callback_names = builtin_key == "call_user_func";
         let normalized_args;
         let mut builtin_arg_plan = None;

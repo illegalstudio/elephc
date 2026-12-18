@@ -22,13 +22,11 @@ use elephc_builtin_contract::mbstring_abi::ini::{catalog as mbstring_ini, core a
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -2824,13 +2822,14 @@ echo implode('#', $parts);"#;
 
     let shared_count = core_ini::DIRECTIVES.len() + mbstring_ini::DIRECTIVES.len();
     // The dynamic `memory_limit`, `include_path` and `max_execution_time` Core rows join the
-    // static shared rows.
-    let all_count = 33 + 54 + shared_count + 3;
+    // static shared rows, and so do the six assertion directives (`zend.assertions` and the
+    // five `assert.*` of `standard`); `zend.assertions` sorts last.
+    let all_count = 33 + 54 + shared_count + 3 + 6;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
         .map(|directive| directive.name).min().expect("shared INI catalog");
     let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\
 #1440>9999#XF#F:0:33:{all_count}:Y:{}#PHPSESSID|PHPSESSID|7#2\
-#54:F:{first_shared_key}:session.use_trans_sid:S", mbstring_ini::DIRECTIVES.len());
+#54:F:{first_shared_key}:zend.assertions:S", mbstring_ini::DIRECTIVES.len());
     assert!(
         response.ends_with(expected.as_str()),
         "session ini surface pin mismatch (INI-dispatcher refactor changed \

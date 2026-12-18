@@ -83,8 +83,6 @@ echo "!";
         &[],
     );
     assert_eq!(out, "a!");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that adjacent catch blocks with identical bodies (same `pow` call) are merged.
@@ -237,8 +235,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fixed-point callable summaries carry an exact thrown class through a direct
@@ -281,8 +277,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a fixed-point method summary is precise for a syntactically exact `new` receiver,
@@ -327,8 +321,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `$this` calls retain handlers for throwing subclass overrides rather than using the
@@ -371,8 +363,6 @@ class Child extends Base {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a class using a trait keeps constructor catches conservative because the effective
@@ -412,8 +402,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a trait method can override an inherited non-throwing method on an exact receiver,
@@ -456,8 +444,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an operator with a statically known PHP failure class routes only to compatible
@@ -495,8 +481,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `Exception` plus `Error` exhaust PHP's `Throwable` roots even when the incoming
@@ -536,8 +520,6 @@ try {
         &[],
     );
     assert_eq!(out, "error");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a caught-variable rethrow from a nested try preserves its exact dynamic class,
@@ -581,8 +563,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rethrowing a catch variable preserves a constrained unknown `Exception` domain after
@@ -632,8 +612,6 @@ relay(function (): void {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a try nested inside a catch inherits the caught variable's exact domain, so its
@@ -677,8 +655,6 @@ try {
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies writes on a different exact exception path do not invalidate guards for the
@@ -731,8 +707,6 @@ run(true, false);
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a by-reference write performed by the throwing call itself invalidates the incoming
@@ -782,8 +756,6 @@ run(true);
         &[],
     );
     assert_eq!(out, "a");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies caught-variable rebinds in `for` initialization and update positions do not retain

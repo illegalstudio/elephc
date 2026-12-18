@@ -738,3 +738,39 @@ echo UsesCompatibleConstants::SAME;
     );
     assert_eq!(out, "0100|111|110|11|114|17");
 }
+
+/// Verifies constants that only look circular keep compiling: a cycle nothing reads, which PHP
+/// accepts, a constant that overrides the one it reads, and one value reached twice.
+#[test]
+fn test_unread_constant_cycle_and_repeated_constant_reads() {
+    let out = compile_and_run(
+        r#"<?php
+class Unread { const A = self::B; const B = self::A; const int C = self::D; const int D = self::C; const OK = 3; }
+trait Reader { const int X = Unread::C; }
+class Base { const A = self::B; const B = 1; }
+class Child extends Base { const B = parent::A + 1; const A = parent::A + self::B; }
+class Twice { const A = 1; const B = self::A + self::A; const C = [self::B, self::B, "a" => [self::A]]; }
+echo Unread::OK, Child::A, Child::B, json_encode(Twice::C), "\n";
+"#,
+    );
+    assert_eq!(out, "332{\"0\":2,\"1\":2,\"a\":[1]}\n");
+}
+
+/// Verifies an untyped default that reads a self-referencing constant throws PHP's `Error` when
+/// it is evaluated, not before.
+#[test]
+fn test_untyped_default_reading_a_constant_cycle_throws_when_evaluated() {
+    let out = compile_and_run(
+        r#"<?php
+class Q { const A = [Q::B]; const B = Q::A; const OK = 1; }
+class P { public $p = Q::A; }
+function f($p = Q::A) { return 2; }
+echo Q::OK, f(0), "\n";
+for ($i = 0; $i < 2; $i++) {
+    try { new P; echo "made"; } catch (Error $e) { echo get_class($e), " ", substr($e->getMessage(), 0, 40), "\n"; }
+    try { f(); echo "called"; } catch (Error $e) { echo get_class($e), " ", substr($e->getMessage(), 0, 40), "\n"; }
+}
+"#,
+    );
+    assert_eq!(out, "12\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\n");
+}

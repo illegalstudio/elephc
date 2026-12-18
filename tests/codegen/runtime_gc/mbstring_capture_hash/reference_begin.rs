@@ -82,7 +82,6 @@ echo "done\n";
     }
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
-    let _ = std::fs::remove_dir_all(directory);
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     let mut expected = String::new();
     for _ in 0..8 {

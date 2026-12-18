@@ -29,7 +29,6 @@ fn run_exhausting(prefix: &str, source: &str) -> (std::process::Output, std::pat
         .unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(&dir).unwrap();
     (run, php_path)
 }
 

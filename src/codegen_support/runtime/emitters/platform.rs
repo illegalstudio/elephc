@@ -25,6 +25,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Preserve host status handling and shared mbstring MIME metadata for header operations.
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
+    io::emit_flush(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
     io::emit_fopen(emitter, features.user_stream_wrapper);
@@ -171,6 +172,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);
@@ -218,6 +220,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
+    io::emit_fopen_php_url(emitter);
     io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
     if features.user_stream_wrapper {
         io::emit_file_get_contents_wrapper(emitter);

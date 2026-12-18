@@ -74,13 +74,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -125,7 +123,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
 /// script by its canonical path and the assertions have to rebuild that path to compare.
 /// The returned text now carries the program's OWN output too, since both share stdout — which is
 /// why the assertions below match a FRAGMENT rather than a prefix.
-fn run_uncaught(prefix: &str, source: &str) -> (String, Option<i32>, PathBuf) {
+fn run_uncaught(prefix: &str, source: &str) -> (String, Option<i32>, crate::test_dir::TestDir) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     let output = Command::new(&bin).output().expect("failed to run compiled binary");
@@ -179,7 +177,6 @@ fn assert_report(prefix: &str, source: &str, expected_template: &str) {
     if let Some(php) = php_reference(&dir, prefix) {
         assert_eq!(reported, php, "report differs from the local php binary");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A built-in exception subclass reports its own class name, its message and its location.
@@ -322,7 +319,6 @@ fn uncaught_reports_the_construction_site_not_the_throw_site() {
         "the location must be the `new` on line 2, not the `throw` on line 5;\n  attendu (fragment): {expected:?}\n  got:             {reported:?}"
     );
     assert_eq!(code, Some(255));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A Throwable raised inside an internal call is located at that call, as PHP does, and STILL
@@ -351,7 +347,6 @@ fn synthesized_error_is_located_at_the_call_and_still_exits_255() {
         Some(255),
         "both uncaught paths must leave the same exit status"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A synthesized error escaping a user function of a module that throws reports that function's
@@ -371,7 +366,6 @@ fn synthesized_error_reports_the_user_frames_it_escaped() {
         format!("\nFatal error: Uncaught DivisionByZeroError: Division by zero in {file}:2\nStack trace:\n#0 {file}(4): f(0)\n#1 {{main}}\n  thrown in {file} on line 2\n")
     );
     assert_eq!(code, Some(255));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// An exception that IS caught prints nothing and exits cleanly — the report is uncaught-only.
@@ -389,7 +383,7 @@ fn synthesized_error_reports_the_user_frames_it_escaped() {
 #[test]
 fn buffered_output_survives_and_precedes_the_report() {
     let prefix = "elephc_uncaught_buffered";
-    let (reported, code, dir) = run_uncaught(
+    let (reported, code, _dir) = run_uncaught(
         prefix,
         "<?php\nob_start();\necho \"BUFFERED\\n\";\nthrow new RuntimeException(\"boom\");\n",
     );
@@ -405,7 +399,6 @@ fn buffered_output_survives_and_precedes_the_report() {
         buffered < fatal,
         "buffered output must precede the report, as PHP orders them; got: {reported:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Without this the reporting path could fire on every throw and still pass the tests above.
@@ -432,5 +425,4 @@ fn caught_exception_prints_no_fatal_report() {
             && !String::from_utf8_lossy(&output.stdout).contains("Fatal error"),
         "a caught exception must print no fatal report"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

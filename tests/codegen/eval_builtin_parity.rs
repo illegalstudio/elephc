@@ -39,7 +39,6 @@ fn compile_and_run_with_mbstring_and_regex(source: &str) -> String {
         String::from_utf8_lossy(&executed.stderr)
     );
     let stdout = String::from_utf8(executed.stdout).expect("eval builtin output must be UTF-8");
-    fs::remove_dir_all(&dir).expect("remove eval builtin catalog fixture");
     stdout
 }
 

@@ -15,6 +15,9 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
     let value = lower_function_call_unviewed(ctx, name, args, expr);
+    // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
+    // the code that stored it binds to a descriptor right away.
+    let value = super::assert_callback::bind_after_call(ctx, name.as_str(), value, expr.span);
     // A call returning a promotable `array<int>` may hand back hash storage; where the checker
     // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
     // is a fresh owner, so the conversion consumes it directly.
@@ -38,7 +41,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
 }
 
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
-fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
     }
@@ -70,6 +73,17 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
     } else {
         canonical
     };
+    // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
+    // the caller's called class.
+    let forwarded_args;
+    let (canonical, args) = match super::forward_static_calls::lower_forward_static_call(ctx, canonical, args, expr) {
+        super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            forwarded_args = positional;
+            (equivalent, forwarded_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
+    };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
@@ -95,6 +109,12 @@ fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, 
         return value;
     }
     if let Some(value) = lower_register_shutdown_function(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_register_tick_function(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {

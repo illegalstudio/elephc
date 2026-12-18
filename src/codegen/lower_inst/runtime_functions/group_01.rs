@@ -149,6 +149,12 @@ pub(super) fn lower(
         RuntimeFnId::CallUserFuncArray => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "call_user_func_array")
         }),
+        RuntimeFnId::ForwardStaticCall => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "forward_static_call")
+        }),
+        RuntimeFnId::ForwardStaticCallArray => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_call_user_func_builtin_escape(ctx, inst, "forward_static_call_array")
+        }),
         RuntimeFnId::ClassAlias => Some({
             crate::codegen::lower_inst::builtins::types::lower_class_alias(ctx, inst)
         }),

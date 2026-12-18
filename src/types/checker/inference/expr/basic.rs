@@ -10,6 +10,7 @@
 //!   rejected (`buffer_merges`), since a boxed buffer can no longer be indexed.
 
 use super::buffer_merges::buffer_merge_result_type;
+use super::match_true_guards::MatchTrueGuards;
 use super::{merge_match_arm_result_type, Checker};
 use crate::errors::CompileError;
 use crate::parser::ast::{ArrayEntry, Expr, ExprKind};
@@ -276,11 +277,14 @@ impl Checker {
                 self.infer_type(subject, env)?;
                 let mut result_ty: Option<PhpType> = None;
                 let mut arm_types: Vec<(&Expr, PhpType)> = Vec::new();
+                let mut guards = MatchTrueGuards::new(subject);
                 for (conditions, result) in arms {
                     for c in conditions {
-                        self.infer_type(c, env)?;
+                        let condition_ty = self.infer_type(c, env)?;
+                        guards.label(c, &condition_ty);
                     }
-                    let ty = self.match_arm_result_type(result, env)?;
+                    let guard = guards.arm(conditions.len());
+                    let ty = self.match_true_arm_result_type(guard.as_ref(), result, env)?;
                     arm_types.push((result, ty.clone()));
                     result_ty = Some(match result_ty {
                         Some(acc) => merge_match_arm_result_type(self, acc, ty),
@@ -288,7 +292,7 @@ impl Checker {
                     });
                 }
                 if let Some(d) = default {
-                    let ty = self.match_arm_result_type(d, env)?;
+                    let ty = self.match_true_arm_result_type(guards.arm(0).as_ref(), d, env)?;
                     arm_types.push((&**d, ty.clone()));
                     result_ty = Some(match result_ty {
                         Some(acc) => merge_match_arm_result_type(self, acc, ty),

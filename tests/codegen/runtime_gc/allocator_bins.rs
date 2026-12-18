@@ -21,7 +21,6 @@ fn compile_and_run_with_flags(prefix: &str, source: &str, flags: &[&str]) -> Pro
     let compile = elephc_cli_command(&dir).args(flags).arg(&php_path).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let run = run_binary(&dir.join("main"), &dir);
-    fs::remove_dir_all(&dir).unwrap();
     ProgramOutput {
         stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&run.stderr).into_owned(),

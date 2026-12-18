@@ -353,6 +353,8 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "array_udiff_uassoc",
     "array_uintersect_assoc",
     "array_uintersect_uassoc",
+    "assert",
+    "assert_options",
     "convert_uudecode",
     "convert_uuencode",
     "dl",
@@ -419,11 +421,15 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "array_uintersect",
     "array_walk_recursive",
     "bindec",
+    "debug_zval_dump",
     "decbin",
     "dechex",
     "decoct",
+    // getopt() writes `$rest_index` through a by-reference output Magician cannot bind yet.
+    "getopt",
     "hexdec",
     "octdec",
+    "phpcredits",
     // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
     "proc_close",
     "proc_get_status",
@@ -431,7 +437,9 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "proc_open",
     "proc_terminate",
     "register_shutdown_function",
+    "register_tick_function",
     "substr_count",
+    "unregister_tick_function",
     "zval_free",
     "zval_pack",
     "zval_type",
@@ -455,7 +463,7 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 594;
+    const EVAL_PENDING_CEILING: usize = 599;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

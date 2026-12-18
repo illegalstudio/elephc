@@ -8,7 +8,7 @@
 //! - No runtime cache object can omit producer state isolation or output routing.
 //! - All transient adapter/object files belong to one private staging directory.
 
-use std::{collections::HashMap, path::{Path, PathBuf}, process::Command};
+use std::{collections::HashMap, path::Path, process::Command};
 use crate::{codegen_support::{self, platform::Target, RuntimeFeatures}, exports::ExportedFunction};
 
 /// Emits the combined user/runtime assembly with a bounded, request-owned state region.
@@ -19,11 +19,11 @@ pub fn assembly(user: &str, heap_size: usize, target: Target, features: RuntimeF
 }
 
 /// Uses the verified SDK compiler to assemble and atomically publish one extension module.
-pub fn link(asm: &str, exports: &HashMap<String, ExportedFunction>, constants: &[super::ExportedConstant], classes: &[super::classes::ExportedClass], target: Target, output: &Path) -> Result<(), String> {
+/// `php_config` is the SDK the library options chose; `None` selects it from the environment.
+pub fn link(asm: &str, exports: &HashMap<String, ExportedFunction>, constants: &[super::ExportedConstant], classes: &[super::classes::ExportedClass], target: Target, output: &Path, php_config: Option<&Path>) -> Result<(), String> {
     if exports.is_empty() && constants.is_empty() { return Err("--emit phpext requires at least one exported function or constant".into()); }
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let sdk_path = std::env::var_os("ELEPHC_PHPEXT_PHP_CONFIG").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("php-config"));
+    let sdk_path = super::php_config_path(php_config);
     let sdk = super::PhpSdk::discover(&sdk_path, target, parent)?;
     let default_module = output.file_stem().and_then(|s| s.to_str()).ok_or("invalid PHP module filename")?;
     let module = std::env::var("ELEPHC_PHPEXT_MODULE_NAME").unwrap_or_else(|_| default_module.to_string());

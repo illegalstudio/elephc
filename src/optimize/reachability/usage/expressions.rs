@@ -45,6 +45,10 @@ impl Scanner<'_> {
                 } else {
                     self.unresolved_callable_hazard();
                 }
+                // `('ini_set')(...)` is lowered as `call_user_func('ini_set', ...)` is.
+                if let Some(installer) = assert_callback_installer(callee) {
+                    self.scan_assert_callback_install(&installer, args);
+                }
                 self.scan_class_introspection_callable(callee, args);
                 self.scan_expr(callee);
                 self.scan_exprs(args);
@@ -350,11 +354,19 @@ impl Scanner<'_> {
             "function_exists" => self.literal_function_or_hazard(first),
             "get_defined_functions" => self.usage.hazards.enumerates_functions = true,
             "array_map" => self.scan_array_map_class_introspection(&normalized),
-            "is_callable" | "call_user_func" | "call_user_func_array" => {
+            "is_callable" | "call_user_func" | "call_user_func_array" | "forward_static_call"
+            | "forward_static_call_array" => {
                 self.callable_or_hazard(first);
-                self.scan_call_user_func_class_introspection(&key, &normalized);
+                self.scan_call_user_func_class_introspection(
+                    crate::builtins::call_user_func_equivalent(&key),
+                    &normalized,
+                );
+                self.scan_call_user_func_assert_callback(&key, &normalized);
             }
             "method_exists" => self.method_exists(args),
+            // The `assert.callback` callback is called when an assertion fails: a value given to
+            // `assert_options(ASSERT_CALLBACK, ...)` or `ini_set('assert.callback', ...)` names it.
+            "assert_options" | "ini_set" | "ini_alter" => self.scan_assert_callback_install(&key, args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
             "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
@@ -473,6 +485,67 @@ impl Scanner<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Follows the `assert.callback` value through a literal `call_user_func*()` (or
+    /// `forward_static_call*()`) call of `ini_set()`, `ini_alter()` or `assert_options()`, which
+    /// stores it as a direct call would. An argument array known only at run time may hold any
+    /// callback, so it keeps every callable.
+    fn scan_call_user_func_assert_callback(&mut self, function: &str, args: &[Expr]) {
+        let Some((callback, remaining)) = args.split_first() else {
+            return;
+        };
+        let Some(installer) = assert_callback_installer(unwrap_named_arg(callback)) else {
+            return;
+        };
+        match function {
+            "call_user_func" | "forward_static_call" => self.scan_assert_callback_install(&installer, remaining),
+            "call_user_func_array" | "forward_static_call_array" => {
+                match remaining.first().map(unwrap_named_arg).and_then(static_call_user_func_array_args) {
+                    Some(forwarded) => self.scan_assert_callback_install(&installer, &forwarded),
+                    None => self.unresolved_callable_hazard(),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Follows the `assert.callback` value a call of `installer` (`ini_set`, `ini_alter` or
+    /// `assert_options`) stores, given the arguments that call receives.
+    ///
+    /// Spreads of literal arrays are flattened as the lowering flattens them. A spread left in
+    /// the option's place may name `assert.callback` and supply its value only at run time, so
+    /// it keeps every callable.
+    fn scan_assert_callback_install(&mut self, installer: &str, args: &[Expr]) {
+        // Lowering flattens the static spreads of a call without named arguments before it
+        // plans it, and leaves them to the planner otherwise, where a name-keyed spread may
+        // precede an indexed tail.
+        let expanded;
+        let args = if crate::types::call_args::has_named_args(args) {
+            args
+        } else {
+            expanded = crate::ir_lower::expand_static_call_spread_args(args);
+            &expanded
+        };
+        let forwarded = self.normalized_function_arguments(installer, args);
+        if forwarded.is_empty() && !args.is_empty() {
+            // A call the planner refuses here may still bind an option lowering accepts.
+            return self.unresolved_callable_hazard();
+        }
+        let option = forwarded.first().map(unwrap_named_arg);
+        if option.is_some_and(|option| matches!(option.kind, ExprKind::Spread(_))) {
+            return self.unresolved_callable_hazard();
+        }
+        let may_name = if installer == "assert_options" {
+            may_name_assert_callback(option)
+        } else {
+            may_name_assert_callback_directive(option)
+        };
+        if may_name {
+            if let Some(value) = forwarded.get(1) {
+                self.scan_callable_argument(value);
+            }
         }
     }
 
@@ -661,6 +734,18 @@ impl Scanner<'_> {
                 }
                 crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
             }
+        }
+    }
+
+    /// Records the startup `assert.callback` (`--ini`, `elephc.toml`) as a callable target of
+    /// the executable roots: `{main}` binds it when it starts.
+    pub(super) fn record_startup_assert_callback(&mut self) {
+        let Some(text) = crate::codegen_support::startup_assertion_texts()[4].clone() else {
+            return;
+        };
+        if !text.is_empty() {
+            let callback = Expr::new(ExprKind::StringLiteral(text), crate::span::Span::dummy());
+            self.callable_or_hazard(Some(&callback));
         }
     }
 
@@ -1486,18 +1571,22 @@ mod tests {
         "array_walk_recursive",
         "call_user_func",
         "call_user_func_array",
+        "forward_static_call",
+        "forward_static_call_array",
         "iterator_apply",
         "mb_ereg_replace_callback",
         "ob_start",
         "pcntl_signal",
         "preg_replace_callback",
         "register_shutdown_function",
+        "register_tick_function",
         "set_error_handler",
         "set_exception_handler",
         "spl_autoload_register",
         "spl_autoload_unregister",
         "uasort",
         "uksort",
+        "unregister_tick_function",
         "usort",
     ];
 
@@ -1538,5 +1627,37 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// Returns the key of the installer a literal callable string names when it is `ini_set`,
+/// `ini_alter` or `assert_options`, which can store `assert.callback`.
+fn assert_callback_installer(callback: &Expr) -> Option<String> {
+    let ExprKind::StringLiteral(name) = &callback.kind else {
+        return None;
+    };
+    let installer = php_symbol_key(name.trim_start_matches('\\'));
+    matches!(installer.as_str(), "ini_set" | "ini_alter" | "assert_options").then_some(installer)
+}
+
+/// Returns whether an `assert_options()` option can be `ASSERT_CALLBACK` (2): it is that value
+/// or constant, or not known before run time.
+fn may_name_assert_callback(option: Option<&Expr>) -> bool {
+    match option.map(|option| &option.kind) {
+        Some(ExprKind::IntLiteral(value)) => *value == 2,
+        Some(ExprKind::ConstRef(name)) => {
+            let name = name.as_str().trim_start_matches('\\');
+            !name.starts_with("ASSERT_") || name == "ASSERT_CALLBACK"
+        }
+        _ => true,
+    }
+}
+
+/// Returns whether an `ini_set()` directive can be `assert.callback`: it is that name, or not
+/// known before run time, since the ini wrapper stores and binds the callback either way.
+fn may_name_assert_callback_directive(directive: Option<&Expr>) -> bool {
+    match directive.map(|directive| &directive.kind) {
+        Some(ExprKind::StringLiteral(name)) => name.eq_ignore_ascii_case("assert.callback"),
+        _ => true,
     }
 }

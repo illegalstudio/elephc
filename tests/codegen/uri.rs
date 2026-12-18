@@ -1126,7 +1126,6 @@ echo "ok\n";
     let run = run_binary(&dir.join("main"), &dir);
     let stdout = String::from_utf8_lossy(&run.stdout);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
         stdout,
         "https://example.com/a/b|https://example.com/a/b|https://example.com/x/199\nok\n",

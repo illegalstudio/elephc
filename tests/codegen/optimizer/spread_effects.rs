@@ -22,7 +22,6 @@ fn run_spread_effect_fixture(source: &str, ir_opt: bool) -> String {
     let output = Command::new(dir.join("main")).output().expect("failed to run spread effects fixture");
     assert!(output.status.success(), "ir_opt={ir_opt}: {}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
-    let _ = fs::remove_dir_all(&dir);
     stdout
 }
 

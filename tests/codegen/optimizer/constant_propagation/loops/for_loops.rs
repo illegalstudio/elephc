@@ -43,8 +43,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `for (;;) { $base = 2; break; }` produces a constant `$base` after the loop,
@@ -81,8 +79,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when the `for` condition is `false` at entry (`for ($base = 2; false; ...)`),
@@ -119,8 +115,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that stable init/expression assignments in a `for` loop (`$base = 2`, `$exp = 3`)
@@ -158,6 +152,4 @@ echo $exp;
         &[],
     );
     assert_eq!(out, "883");
-
-    let _ = fs::remove_dir_all(&dir);
 }

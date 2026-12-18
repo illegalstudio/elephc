@@ -234,7 +234,6 @@ rotate(new Bag);
             assert!(body[unshift..].contains("pop_call_operand_owner "), "{target}: {body}");
         }
     }
-    std::fs::remove_dir_all(dir).expect("remove property receiver target fixture");
 }
 
 /// First-class builtin syntax captures the same property cell as a direct invocation.

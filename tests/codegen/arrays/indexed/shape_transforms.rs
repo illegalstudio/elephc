@@ -969,7 +969,6 @@ echo fill($argc + 9);
             !push_body.contains("__rt_heap_kind"),
             "{target}: append dispatch must be inline\n{push_body}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 

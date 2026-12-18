@@ -864,8 +864,6 @@ fn test_htmlentities_coercion_error_names_htmlentities() {
         stderr.contains("htmlentities(): Argument #1 ($string) must be of type string, array given"),
         "coercion diagnostic must name htmlentities, got stderr={stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `bin2hex()` of a 100 KB payload — whose 200 KB hexadecimal expansion cannot fit the

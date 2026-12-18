@@ -11,7 +11,7 @@
 use super::*;
 
 /// Owns the source and outputs of a CLI fixture, cleaning them even on a failed assertion.
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Writes source into a fresh test directory.
@@ -41,10 +41,6 @@ impl Fixture {
     }
 }
 
-impl Drop for Fixture {
-    /// Removes only this test's isolated source and compilation outputs.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
 
 /// Wide masks, signed boundaries, and reversed comparisons preserve every integer bit.
 #[test]

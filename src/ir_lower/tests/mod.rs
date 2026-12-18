@@ -38,6 +38,7 @@ macro_rules! supported_target_cases {
 }
 
 mod aggregate_operand_owners;
+mod deterministic_output;
 mod boxed_operators;
 mod loose_comparison_batch;
 mod argument_evaluation_owners;
@@ -382,25 +383,8 @@ fn try_lower_source_at_for_target_with_reachability(
         crate::types::check_with_target_and_bounds(program, target, bounds)
     })
     .expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        crate::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let ast = crate::optimize::propagate_constants(ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let ast = crate::optimize::prune_constant_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::normalize_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::eliminate_dead_code(
-        ast,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let ast = crate::optimize::optimize_checked_program(ast, &check_result, |_, _| {});
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter().collect();
@@ -696,6 +680,25 @@ fn builtin_runtime_calls_use_descriptor_result_representations() {
         text.lines().any(|line| line.contains("php=string|false") && line.contains("runtime.getenv")),
         "getenv must carry string|false: narrowing it hides an unset variable: {text}"
     );
+}
+
+/// A whole environment is a hash of strings at both the checker and backend boundaries.
+#[test]
+fn getenv_without_a_name_returns_a_string_hash_on_all_targets() {
+    let source = "<?php function snapshot(): array<string, string> { return getenv(); }";
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_source_at_for_target(
+            source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
+        );
+        let text = print_module(&module);
+        assert!(
+            text.lines().any(|line| line.contains("runtime.getenv")
+                && line.contains("Heap(Hash) php=array<string, string>")),
+            "{name}: {text}"
+        );
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
 }
 
 /// Verifies `count` uses its typed runtime operation for concrete and dynamic values.

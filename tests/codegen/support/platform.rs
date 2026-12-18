@@ -32,6 +32,26 @@ pub(crate) fn get_sdk_path() -> &'static str {
     })
 }
 
+/// Returns the toolchain `ld` that `/usr/bin/ld` would exec for the selected SDK, or `ld`.
+///
+/// The CLI links through the same real linker (`src/linker/sdk.rs::direct_linker`); only the
+/// selector hop is skipped, so no link behaviour differs. `DEVELOPER_DIR`/`TOOLCHAINS` keep `ld`.
+pub(crate) fn macos_linker() -> &'static std::path::Path {
+    MACOS_LINKER.get_or_init(|| {
+        let sdk = get_sdk_path();
+        let honoured = std::env::var_os("DEVELOPER_DIR").is_some()
+            || std::env::var_os("TOOLCHAINS").is_some();
+        let dir = sdk.find("/SDKs/").map(|index| &sdk[..index]);
+        match dir {
+            Some(dir) if !honoured => {
+                let real = std::path::Path::new(dir).join("usr/bin/ld");
+                if real.is_file() { real } else { "ld".into() }
+            }
+            _ => "ld".into(),
+        }
+    })
+}
+
 /// Returns the macOS SDK version by running `xcrun --sdk macosx --show-sdk-version`.
 /// Falls back to "15.0" if the command fails or returns an empty string.
 pub(crate) fn get_sdk_version() -> &'static str {

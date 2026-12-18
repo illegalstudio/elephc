@@ -246,7 +246,6 @@ fn test_gc_small_split_remainder_nested_json_php_and_optimizer_modes() {
         let native = if compile.status.success() { Some(run_binary(&dir.join("main"), &dir)) } else { None };
         let php = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| Command::new("php")
             .arg("-n").arg(&php_path).output().unwrap());
-        fs::remove_dir_all(&dir).unwrap();
         assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
         let native = native.unwrap();
         assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));

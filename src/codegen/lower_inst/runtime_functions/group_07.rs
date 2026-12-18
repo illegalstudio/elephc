@@ -31,6 +31,9 @@ pub(super) fn lower(
         RuntimeFnId::VarDump => Some({
             crate::codegen::lower_inst::builtins::debug::lower_var_dump(ctx, inst)
         }),
+        RuntimeFnId::DebugZvalDump => Some({
+            crate::codegen::lower_inst::builtins::debug::lower_debug_zval_dump(ctx, inst)
+        }),
         RuntimeFnId::Vfprintf => Some({
             crate::codegen::lower_inst::builtins::io::lower_vfprintf(ctx, inst)
         }),

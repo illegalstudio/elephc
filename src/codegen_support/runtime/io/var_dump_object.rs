@@ -67,6 +67,9 @@
 //!   around its internal calls, matching the rest of the var_dump walkers; the
 //!   leaf helpers (`__rt_vd_seen_*`, `__rt_vd_obj_desc`, `__rt_vd_obj_count`)
 //!   make no calls at all and touch caller-saved scratch only.
+//! - A reference property's count for `debug_zval_dump()` comes from `__rt_vd_owner_count`:
+//!   a constructor-promoted by-reference property can hold a borrowed address with no heap
+//!   header, which reports `BORROWED_REFERENCE_COUNT` instead.
 
 use super::super::objects::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
@@ -79,6 +82,12 @@ const VD_SEEN_CAPACITY: u64 = 256;
 
 /// Byte width of one `_class_vd_desc_*` property row.
 const VD_DESC_ROW_BYTES: u64 = 48;
+
+/// The count `debug_zval_dump()` prints for a reference property whose slot borrows storage
+/// it does not own (a constructor-promoted by-reference property): the property and the
+/// variable it aliases, the only two owners the compiler allows such storage (it rejects
+/// binding already reference-bound storage to another promoted property).
+const BORROWED_REFERENCE_COUNT: u64 = 2;
 
 /// Materializes the uninitialized-typed-property sentinel into an AArch64 register.
 ///
@@ -543,9 +552,8 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_itoa");                                        // x1=digits ptr, x2=digits len
     emitter.instruction("bl __rt_vd_write");                                    // write the property count digits
 
-    abi::emit_symbol_address(emitter, "x1", "_vd_brace_open");                  // load the `) {\n` opener
-    emitter.instruction("mov x2, #4");                                          // len(") {\n") = 4
-    emitter.instruction("bl __rt_vd_write");                                    // write `) {\n`
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("bl __rt_vd_open_brace");                               // `) {\n`, or debug_zval_dump()'s ` refcount(N){`
 
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the object-header frame
@@ -660,9 +668,8 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rax");                                        // digits ptr → write buffer
     emitter.instruction("call __rt_vd_write");                                  // write the property count digits
 
-    abi::emit_symbol_address(emitter, "rsi", "_vd_brace_open");                 // load the `) {\n` opener
-    emitter.instruction("mov edx, 4");                                          // len(") {\n") = 4
-    emitter.instruction("call __rt_vd_write");                                  // write `) {\n`
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("call __rt_vd_open_brace");                             // `) {\n`, or debug_zval_dump()'s ` refcount(N){`
 
     emitter.instruction("add rsp, 16");                                         // release the object-header frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -939,9 +946,24 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x11, #24]");                                  // property value tag → value renderer
     emitter.instruction(&format!("tst x0, #{}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
     emitter.instruction("b.eq __rt_vd_obj_no_ref_pending");                     // ordinary cells request no reference prefix
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_zval");
+    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
+    emitter.instruction("cbnz x9, __rt_vd_obj_zval_ref");                       // debug_zval_dump() wraps the value instead
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
     emitter.instruction("mov x10, #1");                                         // request the `&` prefix on the next pad
     emitter.instruction("str x10, [x9]");                                       // publish the one-shot prefix request
+    emitter.instruction("b __rt_vd_obj_no_ref_pending");                        // the slot resolves below
+    emitter.label("__rt_vd_obj_zval_ref");
+    emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
+    emitter.instruction(&format!("mov x9, #{BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
+    emitter.instruction("cmp x0, #0");                                          // does the slot point at an exact live cell?
+    emitter.instruction("csel x9, x9, x0, eq");                                 // keep the cell's own count when it has one
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_vd_zref");
+    emitter.instruction("str x9, [x10]");                                       // request `reference refcount(N) {` around the value
+    emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
+    emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
+    emitter.instruction("ldr x0, [x11, #24]");                                  // reload the property value tag
     emitter.label("__rt_vd_obj_no_ref_pending");
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_payload");
     emitter.instruction("ldr x1, [x13]");                                       // slot low word → value renderer
@@ -1062,8 +1084,23 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // property value tag → value renderer
     emitter.instruction(&format!("test rdi, {}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
     emitter.instruction("jz __rt_vd_obj_no_ref_pending_x86");                   // ordinary cells request no reference prefix
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_zval");
+    emitter.instruction("cmp QWORD PTR [r9], 0");                               // is debug_zval_dump() rendering?
+    emitter.instruction("jne __rt_vd_obj_zval_ref_x86");                        // debug_zval_dump() wraps the value instead
     crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_ref_prefix");
     emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the one-shot prefix request
+    emitter.instruction("jmp __rt_vd_obj_no_ref_pending_x86");                  // the slot resolves below
+    emitter.label("__rt_vd_obj_zval_ref_x86");
+    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
+    emitter.instruction(&format!("mov r9d, {BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
+    emitter.instruction("test rax, rax");                                       // does the slot point at an exact live cell?
+    emitter.instruction("cmovz rax, r9");                                       // keep the cell's own count when it has one
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_vd_zref");
+    emitter.instruction("mov QWORD PTR [r8], rax");                             // request `reference refcount(N) {` around the value
+    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
+    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
+    emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // reload the property value tag
     emitter.label("__rt_vd_obj_no_ref_pending_x86");
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rdi", "r8", "__rt_vd_obj_payload");
     emitter.instruction("mov rsi, QWORD PTR [r10]");                            // slot low word → value renderer

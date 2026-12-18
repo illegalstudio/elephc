@@ -6,7 +6,7 @@
 - [x] Step 2c (done except `strpbrk`, owned by PR #2670, and `localeconv` / `crypt`, moved to step 4b): strings: `strtok`, `strspn`, `strcspn`, `strpbrk`, `strrchr`, `strcoll`, `strnatcmp`, `strnatcasecmp`, `substr_compare`, `similar_text`, `levenshtein`, `soundex`, `metaphone`, `str_shuffle`, `str_increment`, `str_decrement`, `stripcslashes`, `hebrev`, `quoted_printable_decode`, `convert_uuencode`, `convert_uudecode`, `utf8_encode`, `utf8_decode`, `htmlspecialchars_decode`, `get_html_translation_table`, `localeconv`, `crypt`, `unpack`, `version_compare`, `http_build_query`, with their constants.
 - [x] Step 2d: every function of the former `src/standard_prelude/functions.php` is a native runtime routine (decision of 2026-12-06, see "Native port"); the PHP-source prelude is deleted.
 - [x] Step 3 (done except the `nl_langinfo()` items and `CRYPT_*`, moved to step 4b): the remaining pure-value constants (langinfo and locale items, `LOG_*`, `STREAM_CRYPTO_*`, `STREAM_PF_INET6`, `PATH_SEPARATOR`, `ENT_DISALLOWED`, `HTML_ENTITIES`, `HTML_SPECIALCHARS`, `FILE_BINARY`, `FILE_TEXT`, `SCANDIR_SORT_*`, `GLOB_AVAILABLE_FLAGS`, `IMAGETYPE_HEIF`, `IMAGETYPE_JPEG2000`, `IMAGETYPE_SVG`, `CHAR_MAX`, `INI_*`, `INFO_*`, `CREDITS_*`).
-- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter` and `set_time_limit` done): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
+- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `set_time_limit`, `debug_zval_dump`, `register_tick_function`, `unregister_tick_function`, `getopt`, `forward_static_call`, `forward_static_call_array` and `phpcredits` done): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
 - [ ] Step 4b (`escapeshellarg` and `escapeshellcmd` done on `feat/startup-locale-escapeshell`, see "Startup locale"): operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
 - [ ] Step 4c: network: `checkdnsrr`, `dns_check_record`, `dns_get_record`, `dns_get_mx`, `getmxrr`, `gethostbynamel`, `net_get_interfaces`, `get_headers`, `get_meta_tags`, `http_get_last_response_headers`, `http_clear_last_response_headers`, `stream_context_set_options`.
 - [ ] Step 4d: web and SAPI: `header_remove`, `headers_list`, `headers_sent`, `header_register_callback`, `is_uploaded_file`, `move_uploaded_file`, `request_parse_body`, `output_add_rewrite_var`, `output_reset_rewrite_vars`, `ignore_user_abort`, `connection_aborted`, `connection_status`, `flush`.
@@ -175,6 +175,44 @@ before recomputing.
   into a frame buffer, writes it once and calls `_exit(255)`, so it touches no heap and runs no
   shutdown function. Libraries and the application lifecycle never arm; a request lifecycle
   arms in the handler prologue and disarms in its epilogue and in the request reset.
+- 4a.3b: `forward_static_call()` and `forward_static_call_array()` reuse the
+  `call_user_func*()` lowering. A static method callback known at compile time gets a
+  `@forward@Class::method` descriptor (`ir_lower::expr::forward_static_calls`) whose operand
+  is the called class: the frame's when the lexical class is `Class` or extends it, a compare
+  chain over `Class`'s family when `Class` extends the lexical class. An object callback
+  naming a static method picks the object's run-time class with an `instanceof` chain over
+  its declared class's family, unless a descendant redeclares the method. Any other callback
+  is lowered as `call_user_func*()`, so a callback known only at run time does not forward in
+  compiled code (documented). The eval home is Magician, like `call_user_func()`: it is a
+  callable-dispatch builtin with no native routine for the runtime bridge, and there every
+  resolved static method callback forwards.
+- 4a.4: `declare(ticks=N)` works (decision of 2026-12-13: the directive is no longer ignored,
+  so tick functions fire as in PHP). The parser tracks the value per file and wraps each
+  statement php-src follows with a `TICKS` opcode as `Synthetic([stmt, \__elephc_tick(N);])`,
+  following `zend_compile_stmt()` and the double-tick check of `zend_emit_tick()` in PHP 8.5
+  (8.6.0-dev differs after assignments). The internal `__elephc_tick` lowers to a Core
+  operation that counts statements in one shared counter, dispatches pending PCNTL signals
+  when the program installs handlers, then runs the list. The list is a runtime linked list
+  of `[next, descriptor, arguments, scope, calling]` nodes; `unregister_tick_function()`
+  compares descriptors as `zend_fcc_equals()` does (`__rt_callable_same_target`) and throws
+  php-src's `Error` for the running entry. Removal and the end-of-script release
+  (`__rt_tick_release`, after the main epilogue's static cleanup and on every `--web`
+  request) free the node first and release its owners inside a cleanup boundary.
+  `eval()` rejects the directive and the two
+  functions are pending there, like `register_shutdown_function()`. An AOT `class_alias()`
+  name is a separate class for the comparison (#1584).
+- 4a.5 is split like 4a.2 and 4a.3: 4a.5a `phpcredits`, 4a.5b `debug_zval_dump`, 4a.5c
+  `getopt`. 4a.5a: php-src's credits are static text (`credits_ext.h` lists every bundled
+  extension whatever the build links), kept in `src/phpcredits_text.rs` and rendered in the
+  CLI's text form, also under `--web` like `phpinfo()`. Constant flags print one string; run-time
+  flags print each section through the Core operation `EchoIfFlagSet`. Bit 128 is php-src's
+  `PHP_CREDITS_WEB`, which has no PHP constant. Pending in `eval()`.
+- 4a.5b `debug_zval_dump`: the var_dump renderers take a `_vd_zval` mode word, so both builtins
+  share one walker. The annotations follow PHP 8.5; the counts are elephc's header owner counts
+  (a hash minus its pins), read only at exact live allocation bases, and differ from PHP's (no
+  by-value parameter owner, strings copied into containers). An empty array prints `interned`,
+  a list-shaped hash prints `packed`. Nested resources now render in `var_dump()` too. Pending
+  in `eval()`.
 
 ## Decisions for steps 4a to 5
 

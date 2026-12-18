@@ -41,6 +41,7 @@ mod fileinfo_cast;
 mod fd_write;
 mod fnmatch;
 mod fopen;
+mod fopen_php_url;
 mod simplexml_wrapper_failure;
 mod fputcsv;
 mod fread;
@@ -154,6 +155,7 @@ mod user_wrapper_set_option;
 mod user_wrapper_url_stat;
 mod print_r_walk;
 mod print_r_buffer;
+mod debug_zval;
 mod var_dump_object;
 mod var_dump_walk;
 
@@ -182,11 +184,12 @@ pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
 pub(crate) use fwrite::emit_fwrite;
-pub(crate) use http_response::{emit_header, emit_http_response_code};
+pub(crate) use http_response::{emit_flush, emit_header, emit_http_response_code};
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;
 pub(crate) use stream_write_notice::emit_stream_write_notice;
 pub(crate) use phar_read::emit_phar_read;
+pub(crate) use fopen_php_url::emit_fopen_php_url;
 pub(crate) use phar_write::emit_phar_write;
 pub(crate) use fs::emit_fs;
 pub(crate) use getcwd::emit_getcwd;
@@ -315,6 +318,7 @@ pub(crate) use ob_handler::{
     emit_ob_notice_named, emit_ob_result_to_bytes,
 };
 pub(crate) use ob_status::{emit_ob_get_status, emit_ob_list_handlers, emit_ob_status_entry};
+pub(crate) use debug_zval::emit_debug_zval_helpers;
 pub(crate) use var_dump_object::{
     emit_var_dump_emit_object_key, emit_var_dump_emit_recursion_line,
     emit_var_dump_emit_uninit_line, emit_var_dump_object, emit_var_dump_open_object,

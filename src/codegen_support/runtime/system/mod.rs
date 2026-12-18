@@ -14,10 +14,13 @@ mod date_data;
 mod checkdate;
 mod date_default_timezone;
 mod getdate;
+mod getopt;
 mod last_error;
+mod assertions;
 mod ini_config;
 mod time_limit;
 mod shutdown_functions;
+mod tick_functions;
 mod hrtime;
 mod localtime;
 mod getenv;
@@ -82,12 +85,17 @@ pub(crate) use date::emit_date;
 pub(crate) use date_data::emit_date_data;
 pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
+pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
+pub(crate) use assertions::{
+    emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_STARTUP, DESCRIPTION_STRICT,
+};
 pub(crate) use ini_config::{emit_ini_config, emit_ini_config_data};
 pub(crate) use time_limit::{
     emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_WORDS,
 };
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
+pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};
 pub(crate) use hrtime::emit_hrtime;
 pub(crate) use localtime::emit_localtime;
 pub(crate) use date_default_timezone::emit_date_default_timezone;

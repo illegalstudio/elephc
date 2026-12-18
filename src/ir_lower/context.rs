@@ -443,6 +443,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// ordinary constructor calls nested in the forwarded arguments on the calling file's
     /// own `strict_types` mode.
     pub(crate) reflected_invoke_call_span: Option<Span>,
+    /// The calling file's `strict_types` mode while a `forward_static_call*()` call is lowered
+    /// in the coercive mode its callback is bound in. `lower_expr` takes it for the next
+    /// expression it lowers (the callback, then each argument), so those are evaluated in the
+    /// caller's own mode, and puts it back once that expression is lowered.
+    pub(crate) caller_argument_strict_types: Option<bool>,
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
@@ -529,6 +534,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub classes: &'m HashMap<String, ClassInfo>,
     pub enums: &'m HashMap<String, EnumInfo>,
     pub interfaces: &'m HashMap<String, InterfaceInfo>,
+    /// Class-like constants proven not to lead back to themselves.
+    finite_constants: crate::types::checker::constant_cycles::FiniteConstants,
     pub declared_trait_names: &'m [String],
     pub declared_trait_methods:
         &'m HashMap<String, HashMap<String, crate::ir::TraitMethodInfo>>,
@@ -845,6 +852,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_slots: HashMap::new(),
             local_kinds: HashMap::new(),
             local_types: env,
+            finite_constants: Default::default(),
             initialized_slots: HashSet::new(),
             assigned_php_local_slots: HashSet::new(),
             functions,
@@ -965,6 +973,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_description: None,
             exact_binding_call_site: None,
             reflected_invoke_call_span: None,
+            caller_argument_strict_types: None,
             call_site_span: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
@@ -1074,6 +1083,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.loop_carried_missing_strings
             .iter()
             .any(|names| names.contains(name))
+    }
+
+    /// Returns whether a `try` handler in this function is active where lowering is now.
+    pub(crate) fn has_active_try_handler(&self) -> bool {
+        !self.try_loop_depths.is_empty()
     }
 
     /// Drops the innermost active `try` handler's record.
@@ -1347,11 +1361,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns a class or interface constant expression resolved with PHP lookup order.
+    ///
+    /// A constant whose initializer leads back to itself answers the `Error` PHP throws when it
+    /// is read, so no caller follows the cycle.
     pub(crate) fn scoped_constant_value(
         &self,
         class_name: &str,
         const_name: &str,
     ) -> Option<crate::parser::ast::Expr> {
+        let scopes = crate::types::checker::constant_cycles::ConstantScopes {
+            classes: self.classes, interfaces: self.interfaces, enums: self.enums,
+            finite: &self.finite_constants,
+        };
+        if let Some((message, span)) = scopes.self_reference(class_name, const_name) {
+            return Some(crate::types::checker::deferred_default_error(message, span));
+        }
         let mut current = Some(class_name);
         while let Some(name) = current {
             if let Some(info) = self.classes.get(name) {
@@ -6414,6 +6438,8 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
                         | crate::ir::RuntimeFnId::SetTimeLimit
+                        | crate::ir::RuntimeFnId::Assert
+                        | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode
                         | crate::ir::RuntimeFnId::Join
                 ) || target.string_callback_operand_index().is_some()

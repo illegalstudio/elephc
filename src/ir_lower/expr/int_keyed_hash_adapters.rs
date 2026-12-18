@@ -41,6 +41,7 @@ const VALUE_LIST_ARGUMENTS: &[(&str, usize, bool)] = &[
     ("vprintf", 1, true),
     ("vsprintf", 1, true),
     ("call_user_func_array", 1, false),
+    ("forward_static_call_array", 1, false),
 ];
 
 /// Builtins whose result the checker types as their int-keyed hash argument, while their
@@ -165,7 +166,9 @@ fn value_list_arguments(
         return None;
     }
     let callee = args.first();
-    if canonical == "call_user_func_array" && !values_keep_bindings(ctx, &local_type, callee) {
+    if crate::builtins::call_user_func_equivalent(&canonical) == "call_user_func_array"
+        && !values_keep_bindings(ctx, &local_type, callee)
+    {
         return None;
     }
     let mut rewritten = args.to_vec();

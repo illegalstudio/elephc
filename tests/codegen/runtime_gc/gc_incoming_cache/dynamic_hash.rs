@@ -67,7 +67,6 @@ fn test_gc_incoming_cache_dynamic_hash_external_owner() {
         let oracle = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| {
             Command::new("php").arg("-n").arg(&php).output().unwrap()
         });
-        fs::remove_dir_all(&dir).unwrap();
         assert!(output.success, "{mode}: {}\n{}", output.stdout, output.stderr);
         assert_eq!(output.stdout, "0:1", "{mode}: {}", output.stderr);
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{mode}: {}", output.stderr);

@@ -79,18 +79,12 @@ fn test_metadata_optimizer_keeps_the_catch_of_a_guarded_scoped_construction() {
 /// assignment and a declaration.
 #[test]
 fn test_metadata_optimizer_keeps_typed_int_local_overflow_inside_its_try() {
-    let source = r#"<?php
-int $value = 0;
-try { $value = PHP_INT_MAX + $argc; } catch (TypeError $e) { echo 'reassigned'; }
-try { $value += $argc; } catch (TypeError $e) { echo 'compound'; }
-try { int $other = PHP_INT_MAX * $argc; } catch (TypeError $e) { echo 'declared'; }
-echo $value;
-"#;
-    let tokens = crate::lexer::tokenize(source).unwrap();
-    let program = crate::parser::parse(&tokens).unwrap();
-    let checked = crate::types::check(&program).unwrap();
-    assert_eq!(checked.scalar_guard_arg_sites.len(), 3, "the checker records each stored value");
-    let guarded_tries = |sites: &std::collections::HashSet<crate::span::Span>| {
+    let guarded_tries = |source: &str, with_sites: bool| {
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let program = crate::parser::parse(&tokens).unwrap();
+        let checked = crate::types::check(&program).unwrap();
+        let none = std::collections::HashSet::new();
+        let sites = if with_sites { &checked.scalar_guard_arg_sites } else { &none };
         let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
             &program, &checked.functions, &checked.classes, &checked.interfaces, sites,
         );
@@ -98,12 +92,28 @@ echo $value;
         let result = optimizer.eliminate_dead_code(
             pruned, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
         );
-        result.iter().filter(|stmt| matches!(&stmt.kind,
+        let tries = result.iter().filter(|stmt| matches!(&stmt.kind,
             StmtKind::Try { try_body, catches, .. } if !try_body.is_empty()
                 && catches.iter().any(|catch| catch.exception_types.iter().any(|name| name == "TypeError"))))
-            .count()
+            .count();
+        (checked.scalar_guard_arg_sites.len(), tries)
     };
-    assert_eq!(guarded_tries(&checked.scalar_guard_arg_sites), 3);
-    // Without the sites every store looks unable to throw: it is hoisted and its handler dropped.
-    assert_eq!(guarded_tries(&Default::default()), 0);
+    let source = r#"<?php
+int $value = 0;
+try { $value = PHP_INT_MAX + $argc; } catch (TypeError $e) { echo 'reassigned'; }
+try { $value += $argc; } catch (TypeError $e) { echo 'compound'; }
+try { int $other = PHP_INT_MAX * $argc; } catch (TypeError $e) { echo 'declared'; }
+echo $value;
+"#;
+    assert_eq!(guarded_tries(source, true), (3, 3), "the checker records each stored value");
+    // Without the sites a store looks unable to throw: it is hoisted and its handler dropped.
+    // Its operands are a literal and a cast, which no `+`/`*` array operand rule can reach.
+    let scalar_operands = r#"<?php
+int $value = 0;
+try { $value = 9223372036854775807 + (int) $argc; } catch (TypeError $e) { echo 'reassigned'; }
+try { int $other = 9223372036854775807 * (int) $argc; } catch (TypeError $e) { echo 'declared'; }
+echo $value;
+"#;
+    assert_eq!(guarded_tries(scalar_operands, true), (2, 2));
+    assert_eq!(guarded_tries(scalar_operands, false), (2, 0));
 }

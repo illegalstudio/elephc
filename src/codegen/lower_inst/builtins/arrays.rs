@@ -123,6 +123,8 @@ pub(crate) use boxed_predicates::{
     lower_array_all, lower_array_any, lower_array_find, lower_array_find_key,
 };
 pub(crate) use http_query::lower_http_build_query;
+pub(crate) use boxed_membership::store_borrowed_cell;
+pub(crate) use mixed_array_argument_guard::emit_mixed_array_argument_guard;
 pub(crate) use key_case::lower_array_change_key_case;
 pub(crate) use boxed_set_comparator::{
     lower_array_keyed_comparator_set, lower_array_udiff, lower_array_uintersect,

@@ -9,7 +9,6 @@
 //! - The two compiler invocations are serialized to keep peak memory bounded.
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,7 +37,7 @@ fn elephc_bin() -> String {
 }
 
 /// Creates an isolated directory for one compiler-security fixture.
-fn make_test_dir(name: &str) -> PathBuf {
+fn make_test_dir(name: &str) -> crate::test_dir::TestDir {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -48,7 +47,7 @@ fn make_test_dir(name: &str) -> PathBuf {
         std::process::id()
     ));
     fs::create_dir_all(&dir).expect("create security-limit fixture directory");
-    dir
+    crate::test_dir::TestDir::create(dir)
 }
 
 /// Verifies a deeply nested hostile AST is rejected with a deterministic
@@ -80,7 +79,6 @@ fn deeply_nested_source_reports_compiler_depth_limit() {
         output.status,
         stderr
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies generated PHP recursion terminates through a runtime guard with a
@@ -131,7 +129,6 @@ echo descend(0);
         output.status,
         stderr
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies recursion accounting includes large generated frame sizes so a
@@ -182,7 +179,6 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
         "expected a controlled stack-limit diagnostic, got status {:?}: {stderr}",
         output.status
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a long acyclic include chain is rejected at a deterministic resolver
@@ -210,7 +206,6 @@ fn distinct_include_chain_reports_depth_limit() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "hostile include depth must be rejected");
     assert!(stderr.contains("maximum include depth exceeded"), "expected controlled include-depth diagnostic, got: {stderr}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies deeply nested serialized values are rejected by the bounded
@@ -240,7 +235,6 @@ fn deeply_nested_unserialize_is_rejected_before_runtime_recursion() {
         String::new(),
     );
     assert_eq!(stdout, "bool(false)\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 
@@ -304,5 +298,4 @@ fn nesting_below_the_limit_compiles_and_runs() {
         "1",
         "host PHP prints 1 for the same source"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

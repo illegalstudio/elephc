@@ -24,7 +24,8 @@ pub(in crate::interpreter) fn eval_runtime_bridge_builtin_name(name: &str) -> bo
 
 /// Raises `E_DEPRECATED` when the builtin contract is deprecated under the active eval profile.
 ///
-/// The message has php-src's shape: `Function <name>() is deprecated since <x.y>, <reason>`.
+/// The message has php-src's shape: `Function <name>() is deprecated since <x.y>`, then
+/// `, <reason>` when the stub names one.
 pub(in crate::interpreter) fn eval_report_builtin_deprecation(
     name: &str,
     context: &mut ElephcEvalContext,
@@ -42,11 +43,9 @@ pub(in crate::interpreter) fn eval_report_builtin_deprecation(
     {
         return Ok(());
     }
-    let message = format!(
-        "Function {name}() is deprecated since {}, {}",
-        since.as_str(),
-        deprecation.message
-    );
+    let Some(message) = deprecation.function_message(name) else {
+        return Ok(());
+    };
     eval_dispatch_php_error(&message, E_DEPRECATED, context, values)?;
     Ok(())
 }

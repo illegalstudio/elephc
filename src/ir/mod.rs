@@ -58,6 +58,8 @@ pub use runtime_call::{
 };
 pub use types::{IrHeapKind, IrType};
 pub use validator::{validate_function, validate_module, ValidationError};
+#[cfg(test)]
+pub(crate) use validator::validate_function_call_count;
 
 /// `Op::ConstClassName` data naming the called class's COMPILED name at run time.
 ///

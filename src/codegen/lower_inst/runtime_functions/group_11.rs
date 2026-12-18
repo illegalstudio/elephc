@@ -61,6 +61,12 @@ pub(super) fn lower(
         RuntimeFnId::ErrorGetLast => Some({
             crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
         }),
+        RuntimeFnId::Getopt => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt(ctx, inst)
+        }),
+        RuntimeFnId::GetoptRestIndex => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_rest_index(ctx, inst)
+        }),
         RuntimeFnId::GetCfgVar => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
         }),
@@ -90,6 +96,21 @@ pub(super) fn lower(
         }),
         RuntimeFnId::ElephcIniTimeLimitSet => Some({
             crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
+        }),
+        RuntimeFnId::Assert => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert(ctx, inst)
+        }),
+        RuntimeFnId::AssertOptions => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert_options(ctx, inst)
+        }),
+        RuntimeFnId::ElephcAssertionsEnabled => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assertions_enabled(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertGet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertSet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_set(ctx, inst)
         }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)

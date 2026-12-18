@@ -381,6 +381,15 @@ pub(super) fn materialize_called_class_id(
                 0,
             );
         }
+        CalledClassIdArg::Value(value) => {
+            let source_ty = ctx.load_value_to_reg(*value, abi::int_result_reg(ctx.emitter))?;
+            if source_ty.codegen_repr() != PhpType::Int {
+                return Err(CodegenIrError::invalid_module(format!(
+                    "forwarded called-class id has PHP type {:?}",
+                    source_ty
+                )));
+            }
+        }
         CalledClassIdArg::Object(value) => {
             let source_ty = ctx.load_value_to_reg(*value, abi::int_result_reg(ctx.emitter))?;
             if !matches!(source_ty.codegen_repr(), PhpType::Object(_)) {

@@ -757,8 +757,10 @@ fn filter_call_selects_regexp(name: &str, args: &[Expr]) -> bool {
         | "__elephc_filter_input_array_strict" => {
             filter_argument_may_select_regexp(args.get(1))
         }
-        "call_user_func" => dispatcher_may_select_regexp(args),
-        "call_user_func_array" => dispatcher_array_may_select_regexp(args),
+        "call_user_func" | "forward_static_call" => dispatcher_may_select_regexp(args),
+        "call_user_func_array" | "forward_static_call_array" => {
+            dispatcher_array_may_select_regexp(args)
+        }
         _ => false,
     }
 }
@@ -879,7 +881,7 @@ fn call_array_element<'a>(array: &'a Expr, index: usize) -> Option<&'a Expr> {
 fn regex_callback_dispatch_call(name: &str, args: &[Expr]) -> bool {
     if !matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "call_user_func" | "call_user_func_array"
+        "call_user_func" | "call_user_func_array" | "forward_static_call" | "forward_static_call_array"
     ) {
         return false;
     }
@@ -1287,9 +1289,9 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         // Literal function names also need argument adaptation: a declared PHP `array`
         // parameter is boxed and cannot receive the regex runtime's raw match array.
         "preg_replace_callback" => return true,
-        "call_user_func" | "call_user_func_array" | "array_map" | "register_shutdown_function" => {
-            args.first()
-        }
+        "call_user_func" | "call_user_func_array" | "forward_static_call"
+        | "forward_static_call_array" | "array_map" | "register_shutdown_function"
+        | "register_tick_function" | "unregister_tick_function" => args.first(),
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
         | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),

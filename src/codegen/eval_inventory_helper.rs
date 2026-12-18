@@ -60,7 +60,12 @@ pub(in crate::codegen) fn emit_eval_inventory_helper(
         PhpType::Int,
         "--- eval bridge: native inventory registration ---",
         |ctx: &mut FunctionContext<'_>| {
-            crate::codegen::lower_inst::builtins::register_eval_inventory(ctx)
+            // Straight-line registration groups become rows of one table that
+            // `__rt_eval_register_rows` walks, see `Emitter::begin_row_capture`.
+            ctx.emitter.begin_row_capture(EVAL_INVENTORY_CONTEXT_SYMBOL);
+            let result = crate::codegen::lower_inst::builtins::register_eval_inventory(ctx);
+            ctx.emitter.end_row_capture(ctx.data);
+            result
         },
     )?;
     Ok(true)

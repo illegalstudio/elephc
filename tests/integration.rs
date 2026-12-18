@@ -12,12 +12,16 @@
 //! - `Cargo.toml` sets `autotests = false`: a `tests/*.rs` file is built only when it is
 //!   declared here or as a `[[test]]` target. `every_suite_file_is_registered` enforces it.
 
+#[path = "support/test_dir.rs"]
+pub(crate) mod test_dir;
 #[path = "array_flip_assoc_tests.rs"]
 mod array_flip_assoc_tests;
 #[path = "array_map_result_heap_tests.rs"]
 mod array_map_result_heap_tests;
 #[path = "array_result_type_tests.rs"]
 mod array_result_type_tests;
+#[path = "asm_in_tree_tests.rs"]
+mod asm_in_tree_tests;
 #[path = "autoload_diagnostics_tests.rs"]
 mod autoload_diagnostics_tests;
 #[path = "builtin_parity_tests.rs"]
@@ -66,6 +70,8 @@ mod inlined_concat_reset_tests;
 mod ir_backend_smoke_test;
 #[path = "lexer_tests.rs"]
 mod lexer_tests;
+#[path = "library_api_tests.rs"]
+mod library_api_tests;
 #[path = "nan_bool_coercion_tests.rs"]
 mod nan_bool_coercion_tests;
 #[path = "native_pcre2_shim_tests.rs"]
@@ -94,6 +100,10 @@ mod opcache_restrict_api_tests;
 mod opcache_runtime_cache_tests;
 #[path = "opcache_strict_invalidate_tests.rs"]
 mod opcache_strict_invalidate_tests;
+#[path = "package_contents_tests.rs"]
+mod package_contents_tests;
+#[path = "package_strip_tests.rs"]
+mod package_strip_tests;
 #[path = "parser_tests.rs"]
 mod parser_tests;
 #[path = "php_ext_tests.rs"]
@@ -116,16 +126,22 @@ mod print_r_return_mode_heap_tests;
 mod project_ini_tests;
 #[path = "recursive_return_type_tests.rs"]
 mod recursive_return_type_tests;
+#[path = "release_workflow_tests.rs"]
+mod release_workflow_tests;
 #[path = "resource_id_and_hash_context_tests.rs"]
 mod resource_id_and_hash_context_tests;
 #[path = "runtime_promoted_array_reader_tests.rs"]
 mod runtime_promoted_array_reader_tests;
 #[path = "runtime_string_capacity_tests.rs"]
 mod runtime_string_capacity_tests;
+#[path = "shared_snapshot_tests.rs"]
+mod shared_snapshot_tests;
 #[path = "sigpipe_tests.rs"]
 mod sigpipe_tests;
 #[path = "static_property_string_ownership_tests.rs"]
 mod static_property_string_ownership_tests;
+#[path = "test_dir_tests.rs"]
+mod test_dir_tests;
 #[path = "uncaught_exception_report_tests.rs"]
 mod uncaught_exception_report_tests;
 #[path = "var_dump_nested_tests.rs"]

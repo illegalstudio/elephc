@@ -78,6 +78,9 @@ pub enum PassOrigin {
     IntegerRange,
     Licm,
     LoopOptimize,
+    /// Set by lowering, not by a pass: an arithmetic operator's implicit null-as-zero read of a
+    /// `?int`, which an explicit `(int)` cast otherwise looks identical to.
+    NullAsZeroOperand,
 }
 
 impl PassOrigin {
@@ -96,6 +99,7 @@ impl PassOrigin {
             PassOrigin::IntegerRange => "integer_range",
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
+            PassOrigin::NullAsZeroOperand => "null_as_zero_operand",
         }
     }
 }
@@ -911,6 +915,38 @@ pub enum CoreBuiltinOp {
     /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
     /// The backend keeps its own owners of both; the EIR temporaries are released after it.
     RegisterShutdownFunction = 28,
+    /// Counts one tickable statement of `declare(ticks=N)` code and, every N statements,
+    /// dispatches pending PCNTL signals and runs the registered tick functions.
+    ///
+    /// Operand: the statement's `N`. Tick functions are user code, so the operation is opaque.
+    Tick = 29,
+    /// Appends a normalized callable descriptor and its argument container to the tick list.
+    ///
+    /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
+    /// The backend keeps its own owners of both and yields PHP's `true`.
+    RegisterTickFunction = 30,
+    /// Removes the first tick function whose callable matches a normalized descriptor.
+    ///
+    /// Operand: the borrowed descriptor. Yields 1 when a match was skipped because that tick
+    /// function is running, which lowering reports as php-src's `Error`; otherwise 0.
+    UnregisterTickFunction = 31,
+    /// Answers the `assert.callback` callback stored since it was last bound, retained, or null.
+    AssertCallbackTake = 32,
+    /// Binds the `assert.callback` callback: the normalized descriptor, then the
+    /// `_assert_bindings` entry (the callback in use or the startup one). The backend retains
+    /// the descriptor and adds the site's scope word.
+    AssertCallbackBind = 33,
+    /// Records php-src's `Invalid callback ...` text for an `assert.callback` callback that
+    /// cannot be called: the text, then the `_assert_bindings` entry.
+    AssertCallbackRefuse = 34,
+    /// Rethrows what an error handler threw for an `assert.callback` deprecation, once the
+    /// code that stored the callback has bound it.
+    AssertCallbackSettle = 35,
+    /// Writes a string to the output when an integer flag word has any bit of a mask set.
+    ///
+    /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
+    /// with it when the flags are known only at run time.
+    EchoIfFlagSet = 36,
 }
 
 impl CoreBuiltinOp {
@@ -929,7 +965,8 @@ impl CoreBuiltinOp {
             | Self::GetMangledObjectVars
             | Self::GetResources
             | Self::GetErrorHandler
-            | Self::GetExceptionHandler => BuiltinResultOwnership::Fresh,
+            | Self::GetExceptionHandler
+            | Self::AssertCallbackTake => BuiltinResultOwnership::Fresh,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
@@ -943,7 +980,14 @@ impl CoreBuiltinOp {
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
             | Self::StrZero
-            | Self::RegisterShutdownFunction => BuiltinResultOwnership::NonHeap,
+            | Self::RegisterShutdownFunction
+            | Self::Tick
+            | Self::RegisterTickFunction
+            | Self::UnregisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle
+            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -984,6 +1028,14 @@ impl CoreBuiltinOp {
             26 => Some(Self::StrZero),
             27 => Some(Self::BuiltinNotice),
             28 => Some(Self::RegisterShutdownFunction),
+            29 => Some(Self::Tick),
+            30 => Some(Self::RegisterTickFunction),
+            31 => Some(Self::UnregisterTickFunction),
+            32 => Some(Self::AssertCallbackTake),
+            33 => Some(Self::AssertCallbackBind),
+            34 => Some(Self::AssertCallbackRefuse),
+            35 => Some(Self::AssertCallbackSettle),
+            36 => Some(Self::EchoIfFlagSet),
             _ => None,
         }
     }
@@ -999,7 +1051,12 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
-            Self::SetExceptionHandler | Self::RegisterShutdownFunction => 2,
+            Self::SetExceptionHandler
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse => 2,
+            Self::Tick | Self::UnregisterTickFunction => 1,
             Self::TriggerError
             | Self::BuiltinNotice
             | Self::BuiltinWarning
@@ -1015,9 +1072,12 @@ impl CoreBuiltinOp {
             | Self::DiagnosticCallerLine
             | Self::CallStrictTypes
             | Self::DiagnosticCallerFile
-            | Self::DeprecatedOnceBegin => 0,
+            | Self::DeprecatedOnceBegin
+            | Self::AssertCallbackTake
+            | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
+            Self::EchoIfFlagSet => 3,
         }
     }
 
@@ -1032,6 +1092,8 @@ impl CoreBuiltinOp {
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
             Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            // Like `echo`: a hosted output handler can throw.
+            Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
@@ -1053,11 +1115,22 @@ impl CoreBuiltinOp {
                     | E::MAY_THROW.bits(),
             ),
             Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            // A tick function can reach any variable a closure captured by reference, and so can
+            // the destructor of a receiver or argument an unregistered entry releases.
+            Self::Tick | Self::UnregisterTickFunction => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
             // Getters only read the active registration; boxing null or retaining the
-            // stored callback allocates and touches refcounts but never runs PHP code.
+            // stored callback allocates and touches refcounts but never runs PHP code. Taking
+            // the pending assertion callback also clears its flag.
+            Self::AssertCallbackTake => Effects::from_bits_retain(
+                E::READS_GLOBAL.bits()
+                    | E::WRITES_GLOBAL.bits()
+                    | E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::REFCOUNT_OP.bits(),
+            ),
             Self::GetErrorHandler | Self::GetExceptionHandler => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::READS_HEAP.bits()
@@ -1068,7 +1141,11 @@ impl CoreBuiltinOp {
             | Self::RestoreExceptionHandler
             | Self::SetErrorHandler
             | Self::SetExceptionHandler
-            | Self::RegisterShutdownFunction => Effects::from_bits_retain(
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()

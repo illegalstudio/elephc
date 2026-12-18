@@ -78,6 +78,7 @@ mod weak_map_places;
 mod static_property_updates;
 use static_property_updates::{finish_static_compound_receiver, guard_static_compound_property_read};
 mod function_calls;
+mod forward_static_calls;
 mod eval_barriers;
 mod lazy_isset;
 mod native_isset;
@@ -91,6 +92,8 @@ pub(crate) mod call_operand_owners;
 mod pending_owners;
 mod descriptor_args;
 mod shutdown_functions;
+mod tick_functions;
+pub(crate) mod assert_callback;
 mod descriptor_unpack;
 mod static_array_callbacks;
 mod callable_tracking;
@@ -116,6 +119,7 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+pub(crate) use variadic_args::expand_static_call_spread_args;
 mod call_return_types;
 mod indexed_array_literals;
 mod int_keyed_hash_adapters;
@@ -205,6 +209,7 @@ use descriptor_invoke::*;
 use call_operand_owners::*;
 use descriptor_args::*;
 use shutdown_functions::*;
+use tick_functions::*;
 use descriptor_unpack::*;
 use static_array_callbacks::*;
 use callable_tracking::*;
@@ -358,6 +363,17 @@ pub(crate) use static_method_calls::static_receiver_class_name;
 
 /// Lowers an expression and returns its EIR value.
 pub(crate) fn lower_expr(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
+    // The callback and the arguments of a `forward_static_call*()` call whose binding is
+    // lowered coercively are evaluated in the calling file's own mode.
+    if let Some(strict_types) = ctx.caller_argument_strict_types.take() {
+        let profile = crate::source::SourceProfile {
+            mode: crate::source::current_parse_mode(),
+            strict_types,
+        };
+        let value = crate::source::with_parse_mode(profile, || lower_expr(ctx, expr));
+        ctx.caller_argument_strict_types = Some(strict_types);
+        return value;
+    }
     ctx.expression_depth += 1;
     let value = lower_expr_inner(ctx, expr);
     ctx.expression_depth -= 1;

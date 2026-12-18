@@ -677,6 +677,21 @@ impl Checker {
         result
     }
 
+    /// Runs `operation` with `declare(strict_types=1)` parameter binding suspended, and with
+    /// nothing else relaxed.
+    ///
+    /// `forward_static_call()` and `forward_static_call_array()` call their callback from
+    /// php-src's internal frame, which is never strict, but otherwise bind it as
+    /// `call_user_func()` does: by value, warning for a by-reference parameter. Verified on
+    /// PHP 8.5.
+    pub(crate) fn with_weak_param_binding<T>(&mut self, operation: impl FnOnce(&mut Self) -> T) -> T {
+        let outer_strict_types = self.strict_types;
+        self.strict_types = false;
+        let result = operation(self);
+        self.strict_types = outer_strict_types;
+        result
+    }
+
     /// Builds the extended parameter mismatch diagnostic, appending the PHP behaviour that
     /// explains why elephc refuses the binding.
     fn param_binding_error(

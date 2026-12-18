@@ -14,7 +14,7 @@
 //!   putenv, http_response_code, header, phpversion, exec, shell_exec, system, passthru,
 //!   json_last_error, json_last_error_msg, serialize, preg_match_all, preg_replace.
 //! - Check-hook builtins: microtime (literal-dependent return type), strtotime
-//!   (returns Union(Int, Bool)), getenv (returns Union(Str, False) or Mixed), php_uname (validates
+//!   (returns Union(Int, Bool)), getenv (string hash, string|false or Mixed), php_uname (validates
 //!   arg type), define (side-effect: registers constant type), defined (validates literal),
 //!   extension_loaded (validates literal; const-folds extension membership),
 //!   get_loaded_extensions (validates optional literal flag; const-folds the extension list),
@@ -32,6 +32,7 @@ pub mod __elephc_builtin_notice;
 pub mod __elephc_builtin_warning;
 pub mod __elephc_call_strict_types;
 pub mod __elephc_str_zero;
+pub mod __elephc_tick;
 pub mod __elephc_builtin_warning_at;
 pub mod __elephc_class_has_constructor;
 pub mod __elephc_class_is_abstract;
@@ -57,6 +58,9 @@ pub mod __elephc_nl_langinfo;
 pub mod __elephc_setlocale_query;
 pub mod __elephc_setlocale_set;
 pub mod __elephc_ini_set_include_path;
+pub mod __elephc_assertions_enabled;
+pub mod __elephc_ini_assert_get;
+pub mod __elephc_ini_assert_set;
 pub mod __elephc_ini_time_limit_get;
 pub mod __elephc_ini_time_limit_set;
 pub mod __elephc_set_memory_limit;
@@ -68,6 +72,8 @@ pub mod __elephc_preg_match_compiled;
 pub mod __elephc_simplexml_warning;
 pub mod __elephc_strtotime_raw;
 pub mod __elephc_tokenizer_error_location;
+pub mod assert;
+pub mod assert_options;
 pub mod attr_support;
 pub mod checkdate;
 pub mod class_attribute_args;
@@ -112,6 +118,7 @@ pub mod get_resources;
 pub mod getdate;
 pub mod getenv;
 pub mod getmypid;
+pub mod getopt;
 pub mod gmdate;
 pub mod gmmktime;
 pub mod header;
@@ -173,6 +180,7 @@ pub mod pcntl_wtermsig;
 pub mod php_ini_loaded_file;
 pub mod php_ini_scanned_files;
 pub mod php_uname;
+pub mod phpcredits;
 pub mod phpinfo;
 
 /// The prelude helpers a compiled builtin's EIR lowering calls directly.
@@ -205,6 +213,7 @@ pub mod preg_replace;
 pub mod preg_split;
 pub mod putenv;
 pub mod register_shutdown_function;
+pub mod register_tick_function;
 pub mod restore_error_handler;
 pub mod restore_exception_handler;
 pub mod serialize;
@@ -218,6 +227,7 @@ pub mod strtotime;
 pub mod system;
 pub mod time;
 pub mod trigger_error;
+pub mod unregister_tick_function;
 pub mod unserialize;
 pub mod user_error;
 pub mod usleep;

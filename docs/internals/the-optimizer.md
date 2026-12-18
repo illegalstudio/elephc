@@ -28,6 +28,14 @@ Today the AST optimizer is split into six passes:
 5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
+Passes 2 to 5 run together through `optimize_checked_program(program, &check_result, observe)`.
+It builds one `PostTypecheckOptimizer` with the checker's functions, classes, interfaces and
+scalar-guard argument sites from the program entering pass 2, then runs the four phases with the
+checker facts listed below. The compiler pipeline and the test drivers past the checker (the
+codegen harnesses and the EIR lowering tests) all call it, so a checker fact a phase needs is
+wired in one place. The free functions of the same names remain for tests that drive a single
+phase by hand.
+
 The extra arguments from the third pass on are the checker's local-binding decisions
 (`CheckResult::local_binding_decision_spans()`). Those decisions are keyed BY SPAN and a cloned AST
 node keeps the original's span, so **no pass may duplicate a node carrying one**: it would hand a

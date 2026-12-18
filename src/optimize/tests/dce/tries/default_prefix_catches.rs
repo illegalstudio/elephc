@@ -5,7 +5,8 @@
 //! - The optimizer DCE unit tests.
 //!
 //! Key details:
-//! - The executable fixture harness uses an AST-only compatibility analysis.
+//! - The AST-only optimizer API keeps unresolved defaults conservative; the compiler and the
+//!   executable fixtures run the metadata-aware optimizer these tests use.
 //! - These tests exercise the CLI's metadata-aware optimizer and supplied-default controls.
 
 use super::*;

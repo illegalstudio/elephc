@@ -56,7 +56,6 @@ run();
     let output = Command::new(php.with_extension("")).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    fs::remove_dir_all(&directory).unwrap();
     assert_eq!(stdout, "390\n", "stderr: {stderr}");
     assert!(
         stderr.contains("HEAP DEBUG: leak summary: clean"),

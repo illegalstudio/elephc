@@ -356,6 +356,9 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     web: bool,
     web_isolation: WebIsolation,
 ) -> Result<GeneratedUserAsm> {
+    // Function emission and the metadata tables ask for the referenced-class set many times;
+    // it depends only on `module`, so it is computed once for the whole generation.
+    let _class_names = ClassNameScope::enter(module);
     let mut emitter = match emit {
         Emit::Cdylib | Emit::Phpext => Emitter::new_cdylib(module.target),
         // A staticlib joins the executable path: it is linked once into the host
