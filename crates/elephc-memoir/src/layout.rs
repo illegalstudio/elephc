@@ -138,6 +138,40 @@ pub const fn object_declared_slot_offset(index: usize) -> usize {
     8 + index * 16
 }
 
+/// Bytes of the headerless Mixed cell that native code can borrow on its stack.
+pub const BORROWED_MIXED_CELL_BYTES: usize = 24;
+
+/// Writes a tag and both borrowed payload words into a caller-owned stack cell.
+pub fn emit_store_borrowed_mixed_pair(
+    emitter: &mut impl crate::TargetAbi, cell: &str, tag: crate::ValueTag, low: &str, high: &str,
+) {
+    emitter.emit_store_to_address(low, cell, MIXED_LOW_OFFSET);
+    emitter.emit_store_to_address(high, cell, 16);
+    let result = emitter.int_result_reg();
+    crate::emit_load_value_tag(emitter, result, tag);
+    emitter.emit_store_to_address(result, cell, 0);
+}
+
+/// Writes one borrowed payload word and its statically selected tag into a stack cell.
+pub fn emit_store_borrowed_mixed_word(
+    emitter: &mut impl crate::TargetAbi, cell: &str, tag: crate::ValueTag, word: &str,
+) {
+    emitter.emit_store_to_address(word, cell, MIXED_LOW_OFFSET);
+    let result = emitter.int_result_reg();
+    crate::emit_load_value_tag(emitter, result, tag);
+    emitter.emit_store_to_address(result, cell, 0);
+    emitter.emit_store_zero_to_address(cell, 16);
+}
+
+/// Writes one borrowed payload word and its runtime tag into a stack cell.
+pub fn emit_store_borrowed_mixed_tagged_word(
+    emitter: &mut impl crate::TargetAbi, cell: &str, tag: &str, word: &str,
+) {
+    emitter.emit_store_to_address(word, cell, MIXED_LOW_OFFSET);
+    emitter.emit_store_to_address(tag, cell, 0);
+    emitter.emit_store_zero_to_address(cell, 16);
+}
+
 /// Loads the tag from an already selected raw Mixed cell.
 pub fn emit_load_mixed_tag(emitter: &mut impl crate::TargetAbi, dest: &str, cell: &str) {
     emitter.emit_load_from_address(dest, cell, 0);

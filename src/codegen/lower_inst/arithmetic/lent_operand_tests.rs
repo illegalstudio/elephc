@@ -11,17 +11,18 @@
 
 use super::{operand_cell, OperandCell};
 use crate::types::PhpType;
+use elephc_memoir::ValueTag;
 
 /// Each raw payload is lent under the tag its heap box would carry; a Mixed value is passed on.
 #[test]
 fn lent_operands_keep_their_runtime_tags() {
     for (ty, tag) in [
-        (PhpType::Int, 0),
-        (PhpType::Bool, 3),
-        (PhpType::False, 3),
-        (PhpType::Array(Box::new(PhpType::Int)), 4),
-        (PhpType::Object("Point".to_string()), 6),
-        (PhpType::Callable, 10),
+        (PhpType::Int, ValueTag::INT),
+        (PhpType::Bool, ValueTag::BOOL),
+        (PhpType::False, ValueTag::BOOL),
+        (PhpType::Array(Box::new(PhpType::Int)), ValueTag::INDEXED_ARRAY),
+        (PhpType::Object("Point".to_string()), ValueTag::OBJECT),
+        (PhpType::Callable, ValueTag::CALLABLE),
     ] {
         assert!(
             matches!(operand_cell(&ty), Some(OperandCell::Word(found)) if found == tag),

@@ -332,7 +332,7 @@ mod tests {
             assert_eq!(asm.matches("__rt_cleanup_invoke").count(), 1, "{name}: one guarded cleanup call");
             assert!(asm.contains("__rt_callable_descriptor_release"), "{name}");
             assert!(asm.contains("__rt_decref_any"), "{name}");
-            assert!(asm.contains("_exc_handler_top") && asm.contains("_rt_diag_suppression"), "{name}");
+            assert!(asm.contains(elephc_memoir::exception_state::HANDLER_CHAIN.symbol()) && asm.contains("_rt_diag_suppression"), "{name}");
         }
     }
 }

@@ -27,6 +27,10 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use super::file_get_contents::FILE_GET_CONTENTS_FAILED_WARNING;
+use elephc_memoir::buffers::stream_tables::{
+    RegistrationField, USER_WRAPPERS, WRAPPER_REGISTRATION_CAPACITY,
+    emit_load_registration_field, emit_registration_entry_address,
+};
 
 /// Emits `__rt_phar_read_entry` and `__rt_fopen_maybe_phar` for the active target.
 pub fn emit_phar_read(emitter: &mut Emitter) {
@@ -496,15 +500,14 @@ mod tests {
 /// already scans `_user_wrappers`; this scan only decides whether to skip the built-in opener.
 /// Uses x9-x15 and keeps the x1-x4 arguments intact.
 fn emit_registered_php_wrapper_check_aarch64(emitter: &mut Emitter) {
-    abi::emit_symbol_address(emitter, "x10", "_user_wrappers");
     emitter.instruction("mov x11, #0");                                         // wrapper slot index
     emitter.label("__rt_fopen_maybe_phar_php_uw_slot");
-    emitter.instruction("cmp x11, #64");                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp x11, #{WRAPPER_REGISTRATION_CAPACITY}")); // stop at the end of the wrapper table
     emitter.instruction("b.ge __rt_fopen_maybe_phar_php_builtin");              // no user wrapper for php: use the built-in streams
-    emitter.instruction("add x12, x10, x11, lsl #5");                           // slot base = table + index * 32
-    emitter.instruction("ldr x13, [x12]");                                      // stored protocol pointer
+    emit_registration_entry_address(USER_WRAPPERS, emitter, "x12", "x11", "x10");
+    emit_load_registration_field(emitter, "x13", "x12", RegistrationField::NamePointer);
     emitter.instruction("cbz x13, __rt_fopen_maybe_phar_php_uw_next");          // empty slot: skip it
-    emitter.instruction("ldr x14, [x12, #8]");                                  // stored protocol length
+    emit_load_registration_field(emitter, "x14", "x12", RegistrationField::NameLength);
     emitter.instruction("cmp x14, #3");                                         // is it three bytes long, like "php"?
     emitter.instruction("b.ne __rt_fopen_maybe_phar_php_uw_next");              // no: another protocol
     for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
@@ -523,18 +526,16 @@ fn emit_registered_php_wrapper_check_aarch64(emitter: &mut Emitter) {
 /// x86_64 twin of [`emit_registered_php_wrapper_check_aarch64`]: uses rcx and r8-r11 and keeps
 /// the rax/rdx/rdi/rsi arguments intact.
 fn emit_registered_php_wrapper_check_x86_64(emitter: &mut Emitter) {
-    abi::emit_symbol_address(emitter, "r8", "_user_wrappers");
     emitter.instruction("xor r9d, r9d");                                        // wrapper slot index
     emitter.label("__rt_fopen_maybe_phar_php_uw_slot_x86");
-    emitter.instruction("cmp r9, 64");                                          // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp r9, {WRAPPER_REGISTRATION_CAPACITY}"));   // stop at the end of the wrapper table
     emitter.instruction("jge __rt_fopen_maybe_phar_php_builtin_x86");           // no user wrapper for php: use the built-in streams
-    emitter.instruction("mov r10, r9");                                         // copy the slot index for scaling
-    emitter.instruction("shl r10, 5");                                          // slot offset = index * 32
-    emitter.instruction("add r10, r8");                                         // slot base = table + offset
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // stored protocol pointer
+    emit_registration_entry_address(USER_WRAPPERS, emitter, "r10", "r9", "r8");
+    emit_load_registration_field(emitter, "r11", "r10", RegistrationField::NamePointer);
     emitter.instruction("test r11, r11");                                       // is this slot empty?
     emitter.instruction("jz __rt_fopen_maybe_phar_php_uw_next_x86");            // empty slot: skip it
-    emitter.instruction("cmp QWORD PTR [r10 + 8], 3");                          // is it three bytes long, like "php"?
+    emit_load_registration_field(emitter, "r10", "r10", RegistrationField::NameLength);
+    emitter.instruction("cmp r10, 3");                                          // is it three bytes long, like "php"?
     emitter.instruction("jne __rt_fopen_maybe_phar_php_uw_next_x86");           // no: another protocol
     for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
         emitter.instruction(&format!("movzx ecx, BYTE PTR [r11 + {index}]"));   // stored protocol byte

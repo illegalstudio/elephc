@@ -8,7 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
-use crate::codegen_support::fd_tables;
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Lowers `fclose(stream)` after validating and unboxing the stream handle.
 pub(crate) fn lower_fclose(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -89,6 +89,13 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     fd_tables::emit_clear_closed_fd_state(ctx.emitter, abi::int_result_reg(ctx.emitter));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::DirHandles, "x0", "x10", "x9", "x10");
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::GlobHandles, "x0", "x12", "x11", "x12");
+            ctx.emitter.instruction("orr x9, x10, x12");                        // is this a directory handle of either kind?
+            ctx.emitter.instruction(&format!("cbz x9, {}", native_close_label)); // no: close the plain descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
+            ctx.emitter.instruction("mov x0, #1");                              // the directory handle is closed
+            ctx.emitter.instruction(&format!("b {}", done_label));              // skip the plain close of a descriptor closedir() released
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success

@@ -238,7 +238,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the origin stamp
@@ -276,7 +276,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
 /// PHP reports `eof` as false for directory streams even after `readdir()` is exhausted.
 fn emit_dir_shape_aarch64(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
@@ -438,11 +438,11 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.label("__rt_sgmd_regular_x86");
     // -- directory handles and php://memory / php://temp report their own shapes --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "rdi", "r10", "r11");
-    emitter.instruction("cmp QWORD PTR [r10], 0");                              // glob_state* = _glob_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "rdi", "r11", "r10", "r11");
+    emitter.instruction("test r11, r11");                                       // is a directory owner present?
     emitter.instruction("jne __rt_sgmd_glob_x86");                              // opendir(glob://...) handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r10", "r11");
-    emitter.instruction("cmp QWORD PTR [r10], 0");                              // DIR* = _dir_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "rdi", "r11", "r10", "r11");
+    emitter.instruction("test r11, r11");                                       // is a directory owner present?
     emitter.instruction("jne __rt_sgmd_dir_x86");                               // opendir() handle
     fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rdi", "r10", "r11");
     emitter.instruction("movzx r11d, BYTE PTR [r10]");                          // php:// origin stamp for this descriptor (0 past the table)
@@ -566,7 +566,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the eof flag
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reload the origin stamp
@@ -602,7 +602,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 /// Builds php-src's directory-stream metadata (no `uri` key) into a fresh hash at `[rbp - 16]`.
 fn emit_dir_shape_x86(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);

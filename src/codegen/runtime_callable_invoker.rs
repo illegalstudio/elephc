@@ -3959,9 +3959,9 @@ mod tests {
                 let escape = asm.split_once(&format!("{escape_label}:")).unwrap().1;
                 // The owner releases (one guarded cleanup per slot) run in the shared escape routine.
                 assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 0, "{name}: {eval_boundary}");
-                assert_eq!(escape.matches(crate::codegen_support::runtime::INVOKER_EXIT_ESCAPE).count(), 1,
+                assert_eq!(escape.matches(elephc_memoir::callables::invoker_exit::INVOKER_EXIT_ESCAPE).count(), 1,
                     "{name}: {eval_boundary}");
-                assert_eq!(asm.matches(crate::codegen_support::runtime::INVOKER_EXIT_NORMAL).count(), 1,
+                assert_eq!(asm.matches(elephc_memoir::callables::invoker_exit::INVOKER_EXIT_NORMAL).count(), 1,
                     "{name}: {eval_boundary}");
                 assert_eq!(asm.matches("__elephc_invoker_args_abort").count() >= 1, true, "{name}");
                 assert_eq!(escape.contains("__rt_throw_current"), !eval_boundary, "{name}: {eval_boundary}");

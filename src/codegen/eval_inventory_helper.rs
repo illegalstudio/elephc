@@ -59,7 +59,7 @@ pub(in crate::codegen) fn emit_eval_inventory_helper(
         |ctx: &mut FunctionContext<'_>| {
             // Straight-line registration groups become rows of one table that
             // `__rt_eval_register_rows` walks, see `Emitter::begin_row_capture`.
-            ctx.emitter.begin_row_capture(EVAL_INVENTORY_CONTEXT_SYMBOL);
+            ctx.emitter.begin_row_capture(elephc_memoir::eval_context_slot::symbol());
             let result = crate::codegen::lower_inst::builtins::register_eval_inventory(ctx);
             ctx.emitter.end_row_capture(ctx.data);
             result
