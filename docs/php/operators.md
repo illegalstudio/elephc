@@ -358,6 +358,17 @@ slots, append targets, object properties, and static properties.
 As in PHP, keyed and unkeyed entries cannot be mixed in the same
 destructuring pattern.
 
+A destructuring assignment is also an expression whose value is the assigned
+array, so it can appear wherever a value is expected, such as a `match` arm:
+
+```php
+<?php
+match ($code) {
+    4 => [$ok, $message] = [true, null],
+    default => null,
+};
+```
+
 ## Null Coalescing
 
 ```php
