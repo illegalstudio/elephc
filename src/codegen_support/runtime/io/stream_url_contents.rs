@@ -15,10 +15,16 @@
 //! - The inner stream opens quietly, as php opens it without `REPORT_ERRORS`: only the outer
 //!   "Failed to open stream: operation failed" warning names the URL. Plain files read through
 //!   `__rt_file_get_contents_quiet`; other schemes keep their own reader and diagnostics.
-//! - php's zlib and bzip2 wrappers cast the inner stream to a descriptor, so a `php://memory`,
-//!   a `compress.zlib://` or (under bzip2) a `compress.bzip2://` inner stream, and a
-//!   `php://filter` inner stream that carries a filter, fail with php's cast warning. The zlib
-//!   wrapper reads a `compress.bzip2://` inner stream through php's seekable copy instead.
+//! - php's zlib and bzip2 wrappers cast the inner stream to a descriptor. The stream cast is the
+//!   inner stream or, under `php://filter` layers, their final resource with the filters
+//!   attached (`__rt_stream_cast_type`): a filter, a `php://memory`, `php://input` or
+//!   `php://output` stream, a `compress.zlib://` or `phar://` stream, and (under bzip2) a
+//!   `compress.bzip2://` stream fail with php's cast warning. Such a stream is opened without
+//!   being read (`FLAG_OPEN_ONLY`), so a refused `php://stdin` keeps its bytes, as in php.
+//! - The zlib wrapper opens its inner stream with `STREAM_MUST_SEEK` (`FLAG_MUST_SEEK`), which
+//!   reaches the resource of `php://filter` layers: a `compress.bzip2://` stream is read whole
+//!   into php's seekable copy, which casts, and `php://output` cannot be copied and fails
+//!   without a cast warning.
 //! - `compress.bzip2://` with an empty path reads standard input, as `BZ2_bzopen("")` does;
 //!   `compress.zlib://` with an empty path throws php's `ValueError`.
 
@@ -60,6 +66,7 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_fn_file_get_contents", "file_get_contents"),
     ("_stream_fn_fopen", "fopen"),
     ("_stream_mode_rb", "rb"),
+    ("_stream_opened", "opened"),
 ];
 
 /// Wrapper kinds returned by `__rt_stream_url_kind`, with the URL prefix each one matches.
@@ -74,8 +81,25 @@ const USER_WRAPPER_SLOTS: usize = 64;
 
 /// Flag bit: the caller opens this URL as an inner stream, so its own open failure is silent.
 pub(super) const FLAG_QUIET: u64 = 1;
-/// Flag bit: the caller only needs to know whether a `php://filter` stream carries a filter.
-pub(super) const FLAG_CAST_PROBE: u64 = 2;
+/// Flag bit: open the stream without reading it, as php opens the stream under a compress
+/// wrapper before a cast it may refuse. The open returns the `_stream_opened` marker, or the
+/// bytes of a source that cannot be opened without being read (a user wrapper, `data:`).
+pub(super) const FLAG_OPEN_ONLY: u64 = 2;
+/// Flag bit: php opens this stream with `STREAM_MUST_SEEK`, as the zlib wrapper opens its inner
+/// stream: a `compress.bzip2://` stream is then read whole into php's seekable copy, and a
+/// `php://output` stream, which cannot be copied, does not open.
+pub(super) const FLAG_MUST_SEEK: u64 = 4;
+
+/// Cast classes from `__rt_stream_cast_type` that php refuses to cast to a descriptor, with
+/// the text its warning names; class 0 casts.
+const CAST_REFUSALS: [(u64, &str); 6] = [
+    (1, "_stream_diag_cast_zlib"),
+    (2, "_stream_diag_cast_bzip2"),
+    (3, "_stream_diag_cast_memory"),
+    (4, "_stream_diag_cast_input"),
+    (5, "_stream_diag_cast_output"),
+    (6, "_stream_diag_cast_phar"),
+];
 
 /// Byte length of the text stored at `symbol`.
 pub(super) fn text_len(symbol: &str) -> usize {
@@ -173,6 +197,7 @@ pub(super) fn emit_ci_prefix_test(emitter: &mut Emitter, ptr: &str, len: &str, o
 /// Emits every routine of the run-time stream layer for the active target.
 pub fn emit_stream_url_contents(emitter: &mut Emitter) {
     emit_url_kind(emitter);
+    emit_cast_type(emitter);
     emit_mode_only_reads(emitter);
     emit_quiet_plain_read(emitter);
     if emitter.target.arch == Arch::X86_64 {
@@ -396,6 +421,142 @@ fn emit_url_kind(emitter: &mut Emitter) {
     }
 }
 
+/// Emits `__rt_stream_cast_type`: the class of the stream a compress wrapper casts, which is
+/// the inner stream or, under `php://filter` layers, their final `resource=` stream (php's
+/// filter stream is its resource with filters attached).
+///
+/// Input: AArch64 `x1`/`x2` = inner path, `x3` = its open flags; x86_64 `rax`/`rdx`, `rcx`.
+/// Output: AArch64 `x0` (x86_64 `r8`) = 0 when php casts the stream, else the class of
+/// `CAST_REFUSALS`; `x1`/`x2` (`rax`/`rdx`) = the stream's path. A `compress.bzip2://` stream
+/// opened with `FLAG_MUST_SEEK` casts, since php casts its seekable copy.
+fn emit_cast_type(emitter: &mut Emitter) {
+    let arm = emitter.target.arch == Arch::AArch64;
+    emitter.blank();
+    emitter.comment("--- runtime: stream_cast_type ---");
+    emitter.label_global("__rt_stream_cast_type");
+    if arm {
+        emitter.instruction("stp x29, x30, [sp, #-32]!");                       // save frame pointer and return address
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("str x3, [sp, #16]");                               // keep the open flags
+        emitter.label("__rt_sct_peel");
+        emitter.instruction("bl __rt_stream_url_kind");                         // x0 = wrapper kind, x1/x2 kept
+        emitter.instruction("cmp x0, #3");                                      // a php://filter layer?
+        emitter.instruction("b.ne __rt_sct_kind");                              // no: classify this stream
+        emitter.instruction("mov x9, #12");                                     // candidate index of "/resource="
+        emitter.label("__rt_sct_find");
+        emitter.instruction("add x10, x9, #10");                                // end of a "/resource=" there
+        emitter.instruction("cmp x10, x2");                                     // does it fit in the path?
+        emitter.instruction("b.hi __rt_sct_plain");                             // no: the filter open throws first
+        emitter.instruction("add x11, x1, x9");                                 // candidate address
+        for (index, byte) in b"/resource=".iter().enumerate() {
+            emitter.instruction(&format!("ldrb w12, [x11, #{index}]"));         // candidate byte
+            emitter.instruction(&format!("cmp w12, #{byte}"));                  // matches "/resource="?
+            emitter.instruction("b.ne __rt_sct_find_next");                     // no: try the next index
+        }
+        emitter.instruction("add x1, x1, x10");                                 // the layer's resource
+        emitter.instruction("sub x2, x2, x10");                                 // its length
+        emitter.instruction("b __rt_sct_peel");                                 // it may be a filter layer too
+        emitter.label("__rt_sct_find_next");
+        emitter.instruction("add x9, x9, #1");                                  // next candidate index
+        emitter.instruction("b __rt_sct_find");                                 // keep searching
+        emitter.label("__rt_sct_kind");
+        emitter.instruction("cmp x0, #1");                                      // a zlib stream?
+        emitter.instruction("b.eq __rt_sct_return");                            // class 1
+        emitter.instruction("cmp x0, #2");                                      // a bzip2 stream?
+        emitter.instruction("b.ne __rt_sct_named");                             // no: check the php:// names
+        emitter.instruction("ldr x9, [sp, #16]");                               // reload the open flags
+        emitter.instruction(&format!("tst x9, #{FLAG_MUST_SEEK}"));             // opened into php's seekable copy?
+        emitter.instruction("b.ne __rt_sct_plain");                             // the copy casts
+        emitter.instruction("b __rt_sct_return");                               // class 2
+        emitter.label("__rt_sct_named");
+        emitter.instruction("mov x0, #3");                                      // class 3: php://memory
+        emitter.instruction("cmp x2, #12");                                     // exactly strlen("php://memory")?
+        emitter.instruction("b.ne __rt_sct_not_memory");                        // no
+        emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://memory", "__rt_sct_not_memory");
+        emitter.instruction("b __rt_sct_return");                               // php://memory
+        emitter.label("__rt_sct_not_memory");
+        emitter.instruction("mov x0, #4");                                      // class 4: php://input
+        emitter.instruction("cmp x2, #11");                                     // exactly strlen("php://input")?
+        emitter.instruction("b.ne __rt_sct_not_input");                         // no
+        emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://input", "__rt_sct_not_input");
+        emitter.instruction("b __rt_sct_return");                               // php://input
+        emitter.label("__rt_sct_not_input");
+        emitter.instruction("mov x0, #5");                                      // class 5: php://output
+        emitter.instruction("cmp x2, #12");                                     // exactly strlen("php://output")?
+        emitter.instruction("b.ne __rt_sct_not_output");                        // no
+        emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://output", "__rt_sct_not_output");
+        emitter.instruction("b __rt_sct_return");                               // php://output
+        emitter.label("__rt_sct_not_output");
+        emitter.instruction("mov x0, #6");                                      // class 6: a phar stream
+        emit_ci_prefix_test(emitter, "x1", "x2", 0, "phar://", "__rt_sct_plain");
+        emitter.instruction("b __rt_sct_return");                               // phar://
+        emitter.label("__rt_sct_plain");
+        emitter.instruction("mov x0, #0");                                      // php casts this stream
+        emitter.label("__rt_sct_return");
+        emitter.instruction("ldp x29, x30, [sp], #32");                         // restore frame pointer and return address
+        emitter.instruction("ret");                                             // return the class and the stream
+    } else {
+        emitter.instruction("push rbp");                                        // preserve the caller frame pointer
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("sub rsp, 16");                                     // one slot, keeping the stack 16-byte aligned
+        emitter.instruction("mov QWORD PTR [rbp - 8], rcx");                    // keep the open flags
+        emitter.label("__rt_sct_peel_x86");
+        emitter.instruction("call __rt_stream_url_kind");                       // r8 = wrapper kind, rax/rdx kept
+        emitter.instruction("cmp r8, 3");                                       // a php://filter layer?
+        emitter.instruction("jne __rt_sct_kind_x86");                           // no: classify this stream
+        emitter.instruction("mov r9, 12");                                      // candidate index of "/resource="
+        emitter.label("__rt_sct_find_x86");
+        emitter.instruction("lea r10, [r9 + 10]");                              // end of a "/resource=" there
+        emitter.instruction("cmp r10, rdx");                                    // does it fit in the path?
+        emitter.instruction("ja __rt_sct_plain_x86");                           // no: the filter open throws first
+        for (index, byte) in b"/resource=".iter().enumerate() {
+            emitter.instruction(&format!("cmp BYTE PTR [rax + r9 + {index}], {byte}")); // matches "/resource="?
+            emitter.instruction("jne __rt_sct_find_next_x86");                  // no: try the next index
+        }
+        emitter.instruction("add rax, r10");                                    // the layer's resource
+        emitter.instruction("sub rdx, r10");                                    // its length
+        emitter.instruction("jmp __rt_sct_peel_x86");                           // it may be a filter layer too
+        emitter.label("__rt_sct_find_next_x86");
+        emitter.instruction("inc r9");                                          // next candidate index
+        emitter.instruction("jmp __rt_sct_find_x86");                           // keep searching
+        emitter.label("__rt_sct_kind_x86");
+        emitter.instruction("cmp r8, 1");                                       // a zlib stream?
+        emitter.instruction("je __rt_sct_return_x86");                          // class 1
+        emitter.instruction("cmp r8, 2");                                       // a bzip2 stream?
+        emitter.instruction("jne __rt_sct_named_x86");                          // no: check the php:// names
+        emitter.instruction(&format!("test QWORD PTR [rbp - 8], {FLAG_MUST_SEEK}")); // opened into php's seekable copy?
+        emitter.instruction("jnz __rt_sct_plain_x86");                          // the copy casts
+        emitter.instruction("jmp __rt_sct_return_x86");                         // class 2
+        emitter.label("__rt_sct_named_x86");
+        emitter.instruction("mov r8d, 3");                                      // class 3: php://memory
+        emitter.instruction("cmp rdx, 12");                                     // exactly strlen("php://memory")?
+        emitter.instruction("jne __rt_sct_not_memory_x86");                     // no
+        emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://memory", "__rt_sct_not_memory_x86");
+        emitter.instruction("jmp __rt_sct_return_x86");                         // php://memory
+        emitter.label("__rt_sct_not_memory_x86");
+        emitter.instruction("mov r8d, 4");                                      // class 4: php://input
+        emitter.instruction("cmp rdx, 11");                                     // exactly strlen("php://input")?
+        emitter.instruction("jne __rt_sct_not_input_x86");                      // no
+        emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://input", "__rt_sct_not_input_x86");
+        emitter.instruction("jmp __rt_sct_return_x86");                         // php://input
+        emitter.label("__rt_sct_not_input_x86");
+        emitter.instruction("mov r8d, 5");                                      // class 5: php://output
+        emitter.instruction("cmp rdx, 12");                                     // exactly strlen("php://output")?
+        emitter.instruction("jne __rt_sct_not_output_x86");                     // no
+        emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://output", "__rt_sct_not_output_x86");
+        emitter.instruction("jmp __rt_sct_return_x86");                         // php://output
+        emitter.label("__rt_sct_not_output_x86");
+        emitter.instruction("mov r8d, 6");                                      // class 6: a phar stream
+        emit_ci_prefix_test(emitter, "rax", "rdx", 0, "phar://", "__rt_sct_plain_x86");
+        emitter.instruction("jmp __rt_sct_return_x86");                         // phar://
+        emitter.label("__rt_sct_plain_x86");
+        emitter.instruction("xor r8d, r8d");                                    // php casts this stream
+        emitter.label("__rt_sct_return_x86");
+        emitter.instruction("leave");                                           // release the frame and restore the caller frame pointer
+        emitter.instruction("ret");                                             // return the class and the stream
+    }
+}
+
 // Frame of `__rt_stream_url_contents`.
 const C_URL: usize = 0;
 const C_URL_LEN: usize = 8;
@@ -409,8 +570,11 @@ const C_DATA: usize = 64;
 const C_DATA_LEN: usize = 72;
 const C_RESULT: usize = 80;
 const C_RESULT_LEN: usize = 88;
-const C_INNER_KIND: usize = 96;
-const C_FRAME: usize = 128;
+const C_SUB: usize = 96;
+const C_RES: usize = 104;
+const C_RES_LEN: usize = 112;
+const C_TYPE: usize = 120;
+const C_FRAME: usize = 144;
 
 /// Emits the AArch64 `__rt_stream_url_contents`.
 ///
@@ -452,101 +616,104 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emit_throw_value_error_aarch64(emitter, "_stream_msg_path_empty", text_len("_stream_msg_path_empty"));
 
     emitter.label("__rt_suc_stdin");
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the wrapper?
+    emitter.instruction("b.ne __rt_suc_stdin_opened");                          // BZ2_bzopen("") reads nothing yet
     emitter.instruction("mov x0, #0");                                          // fd 0 = standard input
     emitter.instruction("bl __rt_stream_get_contents");                         // read standard input to its end
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save the compressed bytes
     emitter.instruction("b __rt_suc_decode");                                   // decode them
+    emitter.label("__rt_suc_stdin_opened");
+    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    emitter.instruction("mov x2, #0");                                          // the open marker has no bytes
+    emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // nothing was read
+    emitter.instruction("b __rt_suc_decode");                                   // finish the open
 
-    // -- the wrappers cast their inner stream to a descriptor --
+    // -- php casts the stream under any php://filter layers to a descriptor --
     emitter.label("__rt_suc_inner_kind");
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("and x9, x9, #{FLAG_MUST_SEEK}"));             // bzip2 opens its inner stream with its own options
+    emitter.instruction(&format!("ldr x10, [sp, #{C_KIND}]"));                  // reload the wrapper kind
+    emitter.instruction("cmp x10, #1");                                         // compress.zlib://?
+    emitter.instruction(&format!("mov x10, #{FLAG_MUST_SEEK}"));                // zlib opens it with STREAM_MUST_SEEK
+    emitter.instruction("csel x9, x10, x9, eq");                                // the inner stream's open flags
+    emitter.instruction(&format!("str x9, [sp, #{C_SUB}]"));                    // save them
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
+    emitter.instruction("mov x3, x9");                                          // its open flags
+    emitter.instruction("bl __rt_stream_cast_type");                            // x0 = cast class, x1/x2 = the stream php casts
+    emitter.instruction(&format!("str x0, [sp, #{C_TYPE}]"));                   // save the cast class
+    emitter.instruction(&format!("stp x1, x2, [sp, #{C_RES}]"));                // save the resource php casts
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
     emitter.instruction("bl __rt_stream_url_kind");                             // x0 = wrapper kind of the inner path
-    emitter.instruction(&format!("str x0, [sp, #{C_INNER_KIND}]"));             // save the inner wrapper kind
     emitter.instruction("cmp x0, #3");                                          // an inner php://filter stream?
-    emitter.instruction("b.ne __rt_suc_not_filter");                            // no: check the other inner streams
-    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner php://filter URL
+    emitter.instruction("b.ne __rt_suc_direct");                                // no: open the inner stream itself
     emitter.instruction(&format!("ldp x3, x4, [sp, #{C_FN}]"));                 // calling function name
-    emitter.instruction(&format!("mov x5, #{}", FLAG_QUIET | FLAG_CAST_PROBE)); // open quietly and only report whether it filters
-    emitter.instruction("bl __rt_php_filter_contents");                         // x0 = 1 when the inner stream carries a filter
-    emitter.instruction("cbnz x0, __rt_suc_cast_filtered");                     // php cannot cast a filtered stream
-    emitter.instruction("cbz x1, __rt_suc_fail");                               // the inner resource did not open
-    emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save the unfiltered inner bytes
-    emitter.instruction("b __rt_suc_decode");                                   // decode them
-    emitter.label("__rt_suc_cast_filtered");
+    emitter.instruction(&format!("ldr x5, [sp, #{C_SUB}]"));                    // the inner stream's open flags
+    emitter.instruction(&format!("orr x5, x5, #{}", FLAG_QUIET | FLAG_OPEN_ONLY)); // open it quietly, without reading
+    emitter.instruction("bl __rt_php_filter_contents");                         // x0 = 1 when a filter was created
+    emitter.instruction("cbz x1, __rt_suc_fail");                               // the resource did not open
+    emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // keep what the open returned
+    emitter.instruction("cbz x0, __rt_suc_cast");                               // no filter: the resource's own cast decides
+    emitter.instruction("mov x0, x1");                                          // the opened resource is not needed
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_filtered"),
     ]);
-    emitter.instruction("b __rt_suc_fail");                                     // the wrapper does not open
+    emitter.instruction("b __rt_suc_fail");                                     // php cannot cast a filtered stream
 
-    emitter.label("__rt_suc_not_filter");
-    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // reload the inner path
-    emitter.instruction("cmp x2, #11");                                         // exactly strlen("php://input")?
-    emitter.instruction("b.eq __rt_suc_try_input");                             // check for php://input
-    emitter.instruction("cmp x2, #12");                                         // exactly strlen("php://memory")?
-    emitter.instruction("b.ne __rt_suc_read_inner");                            // no: read the inner stream
-    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://memory", "__rt_suc_try_output");
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_memory"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // php://memory cannot be cast
-    emitter.label("__rt_suc_try_output");
-    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://output", "__rt_suc_read_inner");
-    emitter.instruction(&format!("ldr x10, [sp, #{C_KIND}]"));                  // reload the wrapper kind
-    emitter.instruction("cmp x10, #2");                                         // bzip2 casts php://output directly
-    emitter.instruction("b.ne __rt_suc_fail");                                  // zlib's seekable copy of it fails without a cast warning
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_output"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // php://output cannot be cast
-    emitter.label("__rt_suc_try_input");
-    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://input", "__rt_suc_read_inner");
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_input"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // php://input cannot be cast
-
-    emitter.label("__rt_suc_read_inner");
+    // -- any other inner stream: one php will not cast is only opened --
+    emitter.label("__rt_suc_direct");
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("and x9, x9, #{FLAG_OPEN_ONLY}"));             // an open-only caller reads nothing
+    emitter.instruction(&format!("ldr x5, [sp, #{C_SUB}]"));                    // the inner stream's open flags
+    emitter.instruction("orr x5, x5, x9");                                      // with that bit
+    emitter.instruction(&format!("orr x10, x5, #{FLAG_OPEN_ONLY}"));            // the open-only flags
+    emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // the cast class
+    emitter.instruction("cmp x9, #0");                                          // does php cast this stream?
+    emitter.instruction("csel x5, x10, x5, ne");                                // no: open it without reading
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
     emitter.instruction(&format!("ldp x3, x4, [sp, #{C_FN}]"));                 // calling function name
-    emitter.instruction("bl __rt_stream_inner_read");                           // read the inner stream quietly
+    emitter.instruction("bl __rt_stream_inner_read");                           // open the inner stream quietly
     emitter.instruction("cbz x1, __rt_suc_fail");                               // the inner stream did not open
+    emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save what the open returned
+
+    // -- the cast: a class php refuses warns, then the wrapper fails --
+    emitter.label("__rt_suc_cast");
+    emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // the cast class
+    emitter.instruction("cbz x9, __rt_suc_castable");                           // php casts this stream
+    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // the opened stream is not needed
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction(&format!("ldr x9, [sp, #{C_TYPE}]"));                   // reload the cast class
+    for (class, _) in CAST_REFUSALS {
+        emitter.instruction(&format!("cmp x9, #{class}"));                      // this refused class?
+        emitter.instruction(&format!("b.eq __rt_suc_refuse_{class}"));          // name it in the warning
+    }
+    emitter.instruction("b __rt_suc_fail");                                     // every class is named above
+    for (class, text) in CAST_REFUSALS {
+        emitter.label(&format!("__rt_suc_refuse_{class}"));
+        emit_diag(emitter, &[
+            DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+            DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text(text),
+        ]);
+        emitter.instruction("b __rt_suc_fail");                                 // the wrapper does not open
+    }
+
+    // -- a castable stream that the filter probe only opened is read now --
+    emitter.label("__rt_suc_castable");
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the wrapper?
+    emitter.instruction("b.ne __rt_suc_decode");                                // then nothing is read
+    emitter.instruction(&format!("ldr x9, [sp, #{C_DATA}]"));                   // what the open returned
+    abi::emit_symbol_address(emitter, "x10", "_stream_opened");
+    emitter.instruction("cmp x9, x10");                                         // only the open marker?
+    emitter.instruction("b.ne __rt_suc_decode");                                // no: these are the bytes
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_RES}]"));                // the resource, with no filter on it
+    emitter.instruction(&format!("ldp x3, x4, [sp, #{C_FN}]"));                 // calling function name
+    emitter.instruction(&format!("ldr x5, [sp, #{C_SUB}]"));                    // the inner stream's open flags
+    emitter.instruction("bl __rt_stream_inner_read");                           // read it quietly
+    emitter.instruction("cbz x1, __rt_suc_fail");                               // it did not open again
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save the compressed bytes
-    emitter.instruction(&format!("ldr x9, [sp, #{C_INNER_KIND}]"));             // reload the inner wrapper kind
-    emitter.instruction("cmp x9, #1");                                          // an inner zlib stream?
-    emitter.instruction("b.eq __rt_suc_cast_zlib");                             // zlib streams never cast
-    emitter.instruction("cmp x9, #2");                                          // an inner bzip2 stream?
-    emitter.instruction("b.ne __rt_suc_not_bzip2");                             // no: check for an inner phar stream
-    emitter.instruction(&format!("ldr x10, [sp, #{C_KIND}]"));                  // reload the outer wrapper kind
-    emitter.instruction("cmp x10, #2");                                         // bzip2 over bzip2?
-    emitter.instruction("b.ne __rt_suc_decode");                                // the zlib wrapper reads php's seekable copy
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_bzip2"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // a bzip2 stream cannot be cast
-    emitter.label("__rt_suc_cast_zlib");
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_zlib"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // a zlib stream cannot be cast
-    emitter.label("__rt_suc_not_bzip2");
-    emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // reload the inner path
-    emit_ci_prefix_test(emitter, "x1", "x2", 0, "phar://", "__rt_suc_decode");
-    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_phar"),
-    ]);
-    emitter.instruction("b __rt_suc_fail");                                     // a phar stream cannot be cast
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode");
@@ -556,6 +723,9 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_zlib_inflate_init2_fn");
     emitter.instruction("ldr x9, [x9]");                                        // was libz published?
     emitter.instruction("cbz x9, __rt_suc_release_fail");                       // no decoder in this program
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the wrapper?
+    emitter.instruction("b.ne __rt_suc_opened");                                // gzdopen() reads nothing yet
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // compressed bytes
     emitter.instruction("mov x3, #0");                                          // gzread mode
     emitter.instruction("bl __rt_stream_inflate");                              // x1/x2 = decoded bytes
@@ -564,6 +734,9 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_bz2_decompress_init_fn");
     emitter.instruction("ldr x9, [x9]");                                        // was libbz2 published?
     emitter.instruction("cbz x9, __rt_suc_release_fail");                       // no decoder in this program
+    emitter.instruction(&format!("ldr x9, [sp, #{C_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the wrapper?
+    emitter.instruction("b.ne __rt_suc_opened");                                // BZ2_bzdopen() reads nothing yet
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // compressed bytes
     emitter.instruction("mov x3, #0");                                          // BZ2_bzread mode
     emitter.instruction("bl __rt_stream_bunzip");                               // x1/x2 = decoded bytes
@@ -576,6 +749,16 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{C_FRAME}"));                    // release the reader frame
     emitter.instruction("ret");                                                 // return the decoded string
+
+    emitter.label("__rt_suc_opened");
+    emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // whatever the inner open returned
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction("mov x0, #0");                                          // no filter to report
+    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    emitter.instruction("mov x2, #0");                                          // the open marker has no bytes
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{C_FRAME}"));                    // release the reader frame
+    emitter.instruction("ret");                                                 // the wrapper opened
 
     emitter.label("__rt_suc_release_fail");
     emitter.instruction(&format!("ldr x0, [sp, #{C_DATA}]"));                   // inner bytes are not needed
@@ -650,111 +833,114 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emit_throw_value_error_x86_64(emitter, "_stream_msg_path_empty", text_len("_stream_msg_path_empty"));
 
     emitter.label("__rt_suc_stdin_x86");
+    emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the wrapper?
+    emitter.instruction("jnz __rt_suc_stdin_opened_x86");                       // BZ2_bzopen("") reads nothing yet
     emitter.instruction("xor edi, edi");                                        // fd 0 = standard input
     emitter.instruction("call __rt_stream_get_contents");                       // read standard input to its end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // save the compressed bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // save their length
     emitter.instruction("jmp __rt_suc_decode_x86");                             // decode them
+    emitter.label("__rt_suc_stdin_opened_x86");
+    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // nothing was read
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], 0"));     // the open marker has no bytes
+    emitter.instruction("jmp __rt_suc_decode_x86");                             // finish the open
 
-    // -- the wrappers cast their inner stream to a descriptor --
+    // -- php casts the stream under any php://filter layers to a descriptor --
     emitter.label("__rt_suc_inner_kind_x86");
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_FLAGS}]"));      // reload the open flags
+    emitter.instruction(&format!("and ecx, {FLAG_MUST_SEEK}"));                 // bzip2 opens its inner stream with its own options
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 1"));         // compress.zlib://?
+    emitter.instruction("jne __rt_suc_sub_x86");                                // no: keep them
+    emitter.instruction(&format!("mov ecx, {FLAG_MUST_SEEK}"));                 // zlib opens it with STREAM_MUST_SEEK
+    emitter.label("__rt_suc_sub_x86");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_SUB}], rcx"));        // save the inner stream's open flags
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner path length
+    emitter.instruction("call __rt_stream_cast_type");                          // r8 = cast class, rax/rdx = the stream php casts
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_TYPE}], r8"));        // save the cast class
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_RES}], rax"));        // save the resource pointer
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_RES_LEN}], rdx"));    // save the resource length
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner path length
     emitter.instruction("call __rt_stream_url_kind");                           // r8 = wrapper kind of the inner path
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_INNER_KIND}], r8"));  // save the inner wrapper kind
     emitter.instruction("cmp r8, 3");                                           // an inner php://filter stream?
-    emitter.instruction("jne __rt_suc_not_filter_x86");                         // no: check the other inner streams
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner php://filter URL pointer
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner php://filter URL length
+    emitter.instruction("jne __rt_suc_direct_x86");                             // no: open the inner stream itself
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {C_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {C_FN_LEN}]"));     // calling function name length
-    emitter.instruction(&format!("mov ecx, {}", FLAG_QUIET | FLAG_CAST_PROBE)); // open quietly and only report whether it filters
-    emitter.instruction("call __rt_php_filter_contents");                       // rcx = 1 when the inner stream carries a filter
-    emitter.instruction("test rcx, rcx");                                       // does it carry a filter?
-    emitter.instruction("jnz __rt_suc_cast_filtered_x86");                      // php cannot cast a filtered stream
-    emitter.instruction("test rax, rax");                                       // did the inner resource open?
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_SUB}]"));        // the inner stream's open flags
+    emitter.instruction(&format!("or ecx, {}", FLAG_QUIET | FLAG_OPEN_ONLY));   // open it quietly, without reading
+    emitter.instruction("call __rt_php_filter_contents");                       // rcx = 1 when a filter was created
+    emitter.instruction("test rax, rax");                                       // did the resource open?
     emitter.instruction("jz __rt_suc_fail_x86");                                // no: the wrapper does not open
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // save the unfiltered inner bytes
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // save their length
-    emitter.instruction("jmp __rt_suc_decode_x86");                             // decode them
-    emitter.label("__rt_suc_cast_filtered_x86");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // keep what the open returned
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // and its length
+    emitter.instruction("test rcx, rcx");                                       // was a filter created?
+    emitter.instruction("jz __rt_suc_cast_x86");                                // no: the resource's own cast decides
+    emitter.instruction("call __rt_heap_free_safe");                            // the opened resource is not needed
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_filtered"),
     ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // the wrapper does not open
+    emitter.instruction("jmp __rt_suc_fail_x86");                               // php cannot cast a filtered stream
 
-    emitter.label("__rt_suc_not_filter_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // reload the inner path pointer
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // reload the inner path length
-    emitter.instruction("cmp rdx, 11");                                         // exactly strlen("php://input")?
-    emitter.instruction("je __rt_suc_try_input_x86");                           // check for php://input
-    emitter.instruction("cmp rdx, 12");                                         // exactly strlen("php://memory")?
-    emitter.instruction("jne __rt_suc_read_inner_x86");                         // no: read the inner stream
-    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://memory", "__rt_suc_try_output_x86");
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_memory"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // php://memory cannot be cast
-    emitter.label("__rt_suc_try_output_x86");
-    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://output", "__rt_suc_read_inner_x86");
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 2"));         // bzip2 casts php://output directly
-    emitter.instruction("jne __rt_suc_fail_x86");                               // zlib's seekable copy of it fails without a cast warning
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_output"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // php://output cannot be cast
-    emitter.label("__rt_suc_try_input_x86");
-    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://input", "__rt_suc_read_inner_x86");
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_input"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // php://input cannot be cast
-
-    emitter.label("__rt_suc_read_inner_x86");
+    // -- any other inner stream: one php will not cast is only opened --
+    emitter.label("__rt_suc_direct_x86");
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_FLAGS}]"));      // reload the open flags
+    emitter.instruction(&format!("and ecx, {FLAG_OPEN_ONLY}"));                 // an open-only caller reads nothing
+    emitter.instruction(&format!("or rcx, QWORD PTR [rsp + {C_SUB}]"));         // with the inner stream's open flags
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_TYPE}], 0"));         // does php cast this stream?
+    emitter.instruction("je __rt_suc_direct_open_x86");                         // yes: read it as asked
+    emitter.instruction(&format!("or ecx, {FLAG_OPEN_ONLY}"));                  // no: open it without reading
+    emitter.label("__rt_suc_direct_open_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // inner path length
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {C_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {C_FN_LEN}]"));     // calling function name length
-    emitter.instruction("call __rt_stream_inner_read");                         // read the inner stream quietly
+    emitter.instruction("call __rt_stream_inner_read");                         // open the inner stream quietly
     emitter.instruction("test rax, rax");                                       // did the inner stream open?
+    emitter.instruction("jz __rt_suc_fail_x86");                                // no: the wrapper does not open
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // save what the open returned
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // and its length
+
+    // -- the cast: a class php refuses warns, then the wrapper fails --
+    emitter.label("__rt_suc_cast_x86");
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_TYPE}], 0"));         // does php cast this stream?
+    emitter.instruction("je __rt_suc_castable_x86");                            // yes
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // the opened stream is not needed
+    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {C_TYPE}]"));        // reload the cast class
+    for (class, _) in CAST_REFUSALS {
+        emitter.instruction(&format!("cmp r9, {class}"));                       // this refused class?
+        emitter.instruction(&format!("je __rt_suc_refuse_{class}_x86"));        // name it in the warning
+    }
+    emitter.instruction("jmp __rt_suc_fail_x86");                               // every class is named above
+    for (class, text) in CAST_REFUSALS {
+        emitter.label(&format!("__rt_suc_refuse_{class}_x86"));
+        emit_diag(emitter, &[
+            DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+            DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text(text),
+        ]);
+        emitter.instruction("jmp __rt_suc_fail_x86");                           // the wrapper does not open
+    }
+
+    // -- a castable stream that the filter probe only opened is read now --
+    emitter.label("__rt_suc_castable_x86");
+    emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the wrapper?
+    emitter.instruction("jnz __rt_suc_decode_x86");                             // then nothing is read
+    abi::emit_symbol_address(emitter, "r9", "_stream_opened");
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_DATA}], r9"));        // only the open marker?
+    emitter.instruction("jne __rt_suc_decode_x86");                             // no: these are the bytes
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_RES}]"));        // the resource, with no filter on it
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_RES_LEN}]"));    // its length
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {C_FN}]"));         // calling function name pointer
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {C_FN_LEN}]"));     // calling function name length
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {C_SUB}]"));        // the inner stream's open flags
+    emitter.instruction("call __rt_stream_inner_read");                         // read it quietly
+    emitter.instruction("test rax, rax");                                       // did it open again?
     emitter.instruction("jz __rt_suc_fail_x86");                                // no: the wrapper does not open
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // save the compressed bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // save their length
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {C_INNER_KIND}]"));  // reload the inner wrapper kind
-    emitter.instruction("cmp r9, 1");                                           // an inner zlib stream?
-    emitter.instruction("je __rt_suc_cast_zlib_x86");                           // zlib streams never cast
-    emitter.instruction("cmp r9, 2");                                           // an inner bzip2 stream?
-    emitter.instruction("jne __rt_suc_not_bzip2_x86");                          // no: check for an inner phar stream
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 2"));         // bzip2 over bzip2?
-    emitter.instruction("jne __rt_suc_decode_x86");                             // the zlib wrapper reads php's seekable copy
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_bzip2"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // a bzip2 stream cannot be cast
-    emitter.label("__rt_suc_cast_zlib_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_zlib"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // a zlib stream cannot be cast
-    emitter.label("__rt_suc_not_bzip2_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // reload the inner path pointer
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // reload the inner path length
-    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "phar://", "__rt_suc_decode_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
-    emit_diag(emitter, &[
-        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_phar"),
-    ]);
-    emitter.instruction("jmp __rt_suc_fail_x86");                               // a phar stream cannot be cast
 
     // -- decode the inner bytes; a program without the library cannot open the wrapper --
     emitter.label("__rt_suc_decode_x86");
@@ -763,6 +949,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r11", "_zlib_inflate_init2_fn", 0);
     emitter.instruction("test r11, r11");                                       // was libz published?
     emitter.instruction("jz __rt_suc_release_fail_x86");                        // no decoder in this program
+    emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the wrapper?
+    emitter.instruction("jnz __rt_suc_opened_x86");                             // gzdopen() reads nothing yet
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // compressed bytes
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // compressed length
     emitter.instruction("xor ecx, ecx");                                        // gzread mode
@@ -772,6 +960,8 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r11", "_bz2_decompress_init_fn", 0);
     emitter.instruction("test r11, r11");                                       // was libbz2 published?
     emitter.instruction("jz __rt_suc_release_fail_x86");                        // no decoder in this program
+    emitter.instruction(&format!("test QWORD PTR [rsp + {C_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the wrapper?
+    emitter.instruction("jnz __rt_suc_opened_x86");                             // BZ2_bzdopen() reads nothing yet
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // compressed bytes
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // compressed length
     emitter.instruction("xor ecx, ecx");                                        // BZ2_bzread mode
@@ -787,6 +977,16 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add rsp, {locals}"));                         // release the reader frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the decoded string
+
+    emitter.label("__rt_suc_opened_x86");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // whatever the inner open returned
+    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    emitter.instruction("xor ecx, ecx");                                        // no filter to report
+    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    emitter.instruction("xor edx, edx");                                        // the open marker has no bytes
+    emitter.instruction(&format!("add rsp, {locals}"));                         // release the reader frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // the wrapper opened
 
     emitter.label("__rt_suc_release_fail_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_DATA}]"));       // inner bytes are not needed
@@ -823,11 +1023,14 @@ const I_PATH: usize = 0;
 const I_PATH_LEN: usize = 8;
 const I_FN: usize = 16;
 const I_FN_LEN: usize = 24;
-const I_FRAME: usize = 48;
+const I_FLAGS: usize = 32;
+const I_FRAME: usize = 64;
 
 /// Emits the AArch64 `__rt_stream_inner_read`: `x1`/`x2` = inner path, `x3`/`x4` = calling
-/// function name; returns `x1`/`x2` = bytes or `x1` = 0, without an open-failure warning
-/// for wrapped URLs, `php://memory`/`php://temp`, `file://` and plain paths.
+/// function name, `x5` = `FLAG_OPEN_ONLY` / `FLAG_MUST_SEEK`; returns `x1`/`x2` = bytes (or the
+/// `_stream_opened` marker) or `x1` = 0, without an open-failure warning for wrapped URLs,
+/// `php://memory`/`php://temp`, `file://` and plain paths. `x0` = 1 when an open-only
+/// `php://filter` resource created a filter, else 0.
 fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     let record = I_FRAME - 16;
     emitter.blank();
@@ -838,13 +1041,22 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{record}"));                    // establish the inner reader frame pointer
     emitter.instruction(&format!("stp x1, x2, [sp, #{I_PATH}]"));               // save the inner path
     emitter.instruction(&format!("stp x3, x4, [sp, #{I_FN}]"));                 // save the calling function name
+    emitter.instruction(&format!("str x5, [sp, #{I_FLAGS}]"));                  // save the open flags
     emitter.instruction("bl __rt_stream_url_kind");                             // x0 = wrapper kind of the inner path
     emitter.instruction("cbz x0, __rt_sir_other");                              // not a wrapper of this layer
+    emitter.instruction(&format!("ldr x5, [sp, #{I_FLAGS}]"));                  // the open flags pass on
+    emitter.instruction("cmp x0, #2");                                          // a nested bzip2 stream?
+    emitter.instruction("b.ne __rt_sir_nested");                                // no
+    emitter.instruction(&format!("tst x5, #{FLAG_MUST_SEEK}"));                 // opened with STREAM_MUST_SEEK?
+    emitter.instruction("b.eq __rt_sir_nested");                                // no
+    emitter.instruction(&format!("mov x9, #{FLAG_OPEN_ONLY}"));                 // php copies it into a seekable stream
+    emitter.instruction("bic x5, x5, x9");                                      // so it is read whole
+    emitter.label("__rt_sir_nested");
+    emitter.instruction(&format!("orr x5, x5, #{FLAG_QUIET}"));                 // an inner open fails silently
     emitter.instruction(&format!("ldp x1, x2, [sp, #{I_PATH}]"));               // inner URL
     emitter.instruction(&format!("ldp x3, x4, [sp, #{I_FN}]"));                 // calling function name
-    emitter.instruction(&format!("mov x5, #{FLAG_QUIET}"));                     // an inner open fails silently
     emitter.instruction("bl __rt_stream_url_contents");                         // read the nested wrapper
-    emitter.instruction("b __rt_sir_return");                                   // return its bytes
+    emitter.instruction("b __rt_sir_return_kept");                              // return its bytes and filter flag
 
     emitter.label("__rt_sir_other");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{I_PATH}]"));               // reload the inner path
@@ -864,6 +1076,7 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_not_data");
     emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://", "__rt_sir_not_php");
     emitter.instruction(&format!("ldp x3, x4, [sp, #{I_FN}]"));                 // calling function name
+    emitter.instruction(&format!("ldr x5, [sp, #{I_FLAGS}]"));                  // the open flags
     emitter.instruction("bl __rt_stream_php_inner");                            // read the php:// stream
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
     emitter.label("__rt_sir_not_php");
@@ -905,8 +1118,14 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_file_get_contents_maybe_url");                 // read through the scheme's own reader
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
     emitter.label("__rt_sir_plain");
+    emitter.instruction(&format!("ldr x9, [sp, #{I_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening it?
+    emitter.instruction("b.ne __rt_sir_plain_open");                            // yes
     emitter.instruction("bl __rt_file_get_contents_quiet");                     // read the plain file without a warning
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
+    emitter.label("__rt_sir_plain_open");
+    emitter.instruction("bl __rt_stream_file_opens");                           // open and close it
+    emitter.instruction("b __rt_sir_return");                                   // return the open marker or null
     emitter.label("__rt_sir_empty");
     emitter.instruction("mov x0, #8");                                          // smallest owned block
     emitter.instruction("bl __rt_stream_out_alloc");                            // owned empty string
@@ -917,13 +1136,16 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #0");                                          // null string pointer = open failure
     emitter.instruction("mov x2, #0");                                          // zero failure length
     emitter.label("__rt_sir_return");
+    emitter.instruction("mov x0, #0");                                          // no filter to report
+    emitter.label("__rt_sir_return_kept");
     emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{I_FRAME}"));                    // release the inner reader frame
     emitter.instruction("ret");                                                 // return the inner bytes
 }
 
 /// Emits the x86_64 `__rt_stream_inner_read`: `rax`/`rdx` = inner path, `rdi`/`rsi` =
-/// calling function name; returns `rax`/`rdx` = bytes or `rax` = 0.
+/// calling function name, `rcx` = open flags; returns `rax`/`rdx` = bytes, the open marker or
+/// `rax` = 0, and `rcx` = 1 when an open-only `php://filter` resource created a filter.
 fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     let locals = I_FRAME - 16;
     emitter.blank();
@@ -936,12 +1158,20 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_PATH_LEN}], rdx"));   // save the inner path length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FN}], rdi"));         // save the calling function name pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FN_LEN}], rsi"));     // save the calling function name length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FLAGS}], rcx"));      // save the open flags
     emitter.instruction("call __rt_stream_url_kind");                           // r8 = wrapper kind of the inner path
     emitter.instruction("test r8, r8");                                         // a wrapper of this layer?
     emitter.instruction("jz __rt_sir_other_x86");                               // no: other inner streams
-    emitter.instruction(&format!("mov ecx, {FLAG_QUIET}"));                     // an inner open fails silently
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {I_FLAGS}]"));      // the open flags pass on
+    emitter.instruction("cmp r8, 2");                                           // a nested bzip2 stream?
+    emitter.instruction("jne __rt_sir_nested_x86");                             // no
+    emitter.instruction(&format!("test ecx, {FLAG_MUST_SEEK}"));                // opened with STREAM_MUST_SEEK?
+    emitter.instruction("jz __rt_sir_nested_x86");                              // no
+    emitter.instruction(&format!("and ecx, {}", !(FLAG_OPEN_ONLY as i64)));     // php copies it into a seekable stream, read whole
+    emitter.label("__rt_sir_nested_x86");
+    emitter.instruction(&format!("or ecx, {FLAG_QUIET}"));                      // an inner open fails silently
     emitter.instruction("call __rt_stream_url_contents");                       // read the nested wrapper (rax/rdx/rdi/rsi intact)
-    emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
+    emitter.instruction("jmp __rt_sir_return_kept_x86");                        // return its bytes and filter flag
 
     emitter.label("__rt_sir_other_x86");
     emitter.instruction("call __rt_stream_builtin_scheme");                     // r8 = 0 when a user wrapper owns the scheme
@@ -962,6 +1192,7 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://", "__rt_sir_not_php_x86");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {I_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {I_FN_LEN}]"));     // calling function name length
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {I_FLAGS}]"));      // the open flags
     emitter.instruction("call __rt_stream_php_inner");                          // read the php:// stream
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
     emitter.label("__rt_sir_not_php_x86");
@@ -998,8 +1229,13 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_file_get_contents_maybe_url");               // read through the scheme's own reader
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
     emitter.label("__rt_sir_plain_x86");
+    emitter.instruction(&format!("test QWORD PTR [rsp + {I_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening it?
+    emitter.instruction("jnz __rt_sir_plain_open_x86");                         // yes
     emitter.instruction("call __rt_file_get_contents_quiet");                   // read the plain file without a warning
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
+    emitter.label("__rt_sir_plain_open_x86");
+    emitter.instruction("call __rt_stream_file_opens");                         // open and close it
+    emitter.instruction("jmp __rt_sir_return_x86");                             // return the open marker or null
     emitter.label("__rt_sir_empty_x86");
     emitter.instruction("mov eax, 8");                                          // smallest owned block
     emitter.instruction("call __rt_stream_out_alloc");                          // owned empty string
@@ -1009,6 +1245,8 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // null string pointer = open failure
     emitter.instruction("xor edx, edx");                                        // zero failure length
     emitter.label("__rt_sir_return_x86");
+    emitter.instruction("xor ecx, ecx");                                        // no filter to report
+    emitter.label("__rt_sir_return_kept_x86");
     emitter.instruction(&format!("add rsp, {locals}"));                         // release the inner reader frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the inner bytes

@@ -721,3 +721,135 @@ string(10) "USER BYTES"
 "##
     );
 }
+
+/// php opens the stream under a compress wrapper, then casts it to a descriptor without reading
+/// it, so a refused cast leaves `php://stdin` unread. The stream cast is the final resource of
+/// `php://filter` layers: a filter on it (nested layers included) or its own type refuses the
+/// cast, and the zlib wrapper's `STREAM_MUST_SEEK` reaches it, copying a bzip2 resource and
+/// failing `php://output`. A castable stream the filter probe only opened is read afterwards.
+#[test]
+fn test_runtime_refused_casts_open_inner_streams_without_reading() {
+    let out = compile_and_run_with_stdin(
+        r##"<?php
+$dir = __DIR__;
+set_error_handler(function (int $level, string $message) use ($dir): bool { echo "[$level] ", str_replace($dir, "DIR", $message), "\n"; return true; });
+file_put_contents("$dir/x.bz2", base64_decode("QlpoOTFBWSZTWYmBuwEAAAEBgDQABBAgADDNAMNAXTcXckU4UJCJgbsB"));
+file_put_contents("$dir/plain.txt", "hi");
+@mkdir("$dir/sub");
+foreach ([
+    "compress.zlib://compress.zlib://php://stdin",
+    "compress.zlib://php://filter/read=string.toupper/resource=php://stdin",
+    "compress.bzip2://compress.bzip2://php://fd/0",
+    "compress.bzip2://compress.bzip2://",
+    "compress.zlib://compress.zlib://$dir/sub",
+    "compress.zlib://compress.zlib://$dir/plain.txt/",
+    "compress.zlib://php://filter/read=nosuch/resource=compress.zlib://$dir/plain.txt",
+    "compress.zlib://php://filter/read=nosuch/resource=php://memory",
+    "compress.zlib://php://filter/read=nosuch/resource=php://input",
+    "compress.zlib://php://filter/read=nosuch/resource=php://output",
+    "compress.bzip2://php://filter/read=nosuch/resource=php://output",
+    "compress.zlib://php://filter/read=nosuch/resource=php://filter/read=string.toupper/resource=$dir/plain.txt",
+    "compress.zlib://php://filter/read=nosuch/resource=php://filter/read=nosuch2/resource=$dir/plain.txt",
+    "compress.zlib://php://filter/read=string.toupper/resource=compress.bzip2://$dir/x.bz2",
+    "compress.zlib://php://filter/read=nosuch/resource=compress.bzip2://$dir/x.bz2",
+    "compress.bzip2://php://filter/read=nosuch/resource=compress.bzip2://$dir/x.bz2",
+    "compress.zlib://php://filter/read=nosuch/resource=$dir/plain.txt",
+] as $u) {
+    echo "== ", str_replace($dir, "DIR", $u), "\n";
+    var_dump(file_get_contents($u));
+}
+var_dump(fopen("compress.zlib://compress.zlib://php://stdin", "r"));
+var_dump(stream_get_contents(STDIN));
+"##,
+        "hello-stdin\n",
+    );
+    assert_eq!(
+        out,
+        r##"== compress.zlib://compress.zlib://php://stdin
+[2] file_get_contents(): Cannot represent a stream of type ZLIB as a File Descriptor
+[2] file_get_contents(compress.zlib://compress.zlib://php://stdin): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=string.toupper/resource=php://stdin
+[2] file_get_contents(): Cannot cast a filtered stream on this system
+[2] file_get_contents(compress.zlib://php://filter/read=string.toupper/resource=php://stdin): Failed to open stream: operation failed
+bool(false)
+== compress.bzip2://compress.bzip2://php://fd/0
+[2] file_get_contents(): Cannot represent a stream of type BZip2 as a File Descriptor
+[2] file_get_contents(compress.bzip2://compress.bzip2://php://fd/0): Failed to open stream: operation failed
+bool(false)
+== compress.bzip2://compress.bzip2://
+[2] file_get_contents(): Cannot represent a stream of type BZip2 as a File Descriptor
+[2] file_get_contents(compress.bzip2://compress.bzip2://): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://compress.zlib://DIR/sub
+[2] file_get_contents(): Cannot represent a stream of type ZLIB as a File Descriptor
+[2] file_get_contents(compress.zlib://compress.zlib://DIR/sub): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://compress.zlib://DIR/plain.txt/
+[2] file_get_contents(compress.zlib://compress.zlib://DIR/plain.txt/): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=compress.zlib://DIR/plain.txt
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot represent a stream of type ZLIB as a File Descriptor
+[2] file_get_contents(compress.zlib://php://filter/read=nosuch/resource=compress.zlib://DIR/plain.txt): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=php://memory
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot represent a stream of type MEMORY as a File Descriptor
+[2] file_get_contents(compress.zlib://php://filter/read=nosuch/resource=php://memory): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=php://input
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot represent a stream of type Input as a File Descriptor
+[2] file_get_contents(compress.zlib://php://filter/read=nosuch/resource=php://input): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=php://output
+[2] file_get_contents(compress.zlib://php://filter/read=nosuch/resource=php://output): Failed to open stream: operation failed
+bool(false)
+== compress.bzip2://php://filter/read=nosuch/resource=php://output
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot represent a stream of type Output as a File Descriptor
+[2] file_get_contents(compress.bzip2://php://filter/read=nosuch/resource=php://output): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=php://filter/read=string.toupper/resource=DIR/plain.txt
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot cast a filtered stream on this system
+[2] file_get_contents(compress.zlib://php://filter/read=nosuch/resource=php://filter/read=string.toupper/resource=DIR/plain.txt): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=php://filter/read=nosuch2/resource=DIR/plain.txt
+[2] file_get_contents(): Unable to locate filter "nosuch2"
+[2] file_get_contents(): Unable to create filter (nosuch2)
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+string(2) "hi"
+== compress.zlib://php://filter/read=string.toupper/resource=compress.bzip2://DIR/x.bz2
+[2] file_get_contents(): Cannot cast a filtered stream on this system
+[2] file_get_contents(compress.zlib://php://filter/read=string.toupper/resource=compress.bzip2://DIR/x.bz2): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=compress.bzip2://DIR/x.bz2
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+string(6) "bzdata"
+== compress.bzip2://php://filter/read=nosuch/resource=compress.bzip2://DIR/x.bz2
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+[2] file_get_contents(): Cannot represent a stream of type BZip2 as a File Descriptor
+[2] file_get_contents(compress.bzip2://php://filter/read=nosuch/resource=compress.bzip2://DIR/x.bz2): Failed to open stream: operation failed
+bool(false)
+== compress.zlib://php://filter/read=nosuch/resource=DIR/plain.txt
+[2] file_get_contents(): Unable to locate filter "nosuch"
+[2] file_get_contents(): Unable to create filter (nosuch)
+string(2) "hi"
+[2] fopen(): Cannot represent a stream of type ZLIB as a File Descriptor
+[2] fopen(compress.zlib://compress.zlib://php://stdin): Failed to open stream: operation failed
+bool(false)
+string(12) "hello-stdin
+"
+"##
+    );
+}

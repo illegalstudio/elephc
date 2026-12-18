@@ -17,11 +17,13 @@
 //!   php does for names it cannot find; the second applies the read chain to the resource bytes,
 //!   so a decoder's notice follows every creation warning, as in php where it comes at read time.
 //! - Write-chain filters are only created, since a reading open never writes through them.
-//! - `FLAG_CAST_PROBE` asks only whether any filter was created: php's compress wrappers cannot
-//!   cast a filtered stream to a descriptor, and read the raw resource otherwise.
+//! - `FLAG_OPEN_ONLY` opens the resource without reading it, creates the filters and reports
+//!   whether any was created, in this layer or a nested `php://filter` resource: php's filter
+//!   stream is its resource with the filters attached, and php's compress wrappers cannot cast
+//!   a filtered stream to a descriptor. `FLAG_MUST_SEEK` passes on to the resource open.
 
 use super::stream_url_contents::{
-    emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_CAST_PROBE, FLAG_QUIET,
+    emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
 };
 use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_static_message_aarch64, emit_throw_static_message_x86_64,
@@ -344,7 +346,8 @@ fn emit_lookup_x86_64(emitter: &mut Emitter) {
 ///
 /// Input: `x1`/`x2` = `php://filter/` URL, `x3`/`x4` = calling function name, `x5` = flags.
 /// Output: `x1`/`x2` = owned filtered bytes, or `x1` = 0 when the resource did not open;
-/// `x0` = 1 when `FLAG_CAST_PROBE` found a created filter (then `x1` = 0), else 0.
+/// under `FLAG_OPEN_ONLY`, what the resource open returned unfiltered (the caller releases it)
+/// and `x0` = 1 when a filter was created, else 0.
 fn emit_contents_aarch64(emitter: &mut Emitter) {
     let record = P_FRAME - 16;
     emitter.blank();
@@ -402,9 +405,12 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_open");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // resource path
     emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
-    emitter.instruction("bl __rt_stream_inner_read");                           // read the resource
+    emitter.instruction(&format!("ldr x5, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("and x5, x5, #{}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
+    emitter.instruction("bl __rt_stream_inner_read");                           // read the resource, x0 = 1 when it carries a filter
     emitter.instruction("cbz x1, __rt_pfc_fail");                               // the resource did not open
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // save the resource bytes
+    emitter.instruction(&format!("str x0, [sp, #{P_CREATED}]"));                // a nested php://filter's filters are on this stream too
     emitter.instruction(&format!("ldp x9, x10, [sp, #{P_REG_START}]"));         // filter list bounds
     emitter.instruction("sub x0, x10, x9");                                     // the longest decoded name
     emitter.instruction("add x0, x0, #8");                                      // never an empty block
@@ -624,22 +630,19 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x9, x10, [sp, #{P_DATA}]"));              // become the bytes
     emitter.instruction("b __rt_pfc_token");                                    // next name
 
-    // -- after the first pass: a cast probe stops here, a read applies the chain --
+    // -- after the first pass: an open-only probe stops here, a read applies the chain --
     emitter.label("__rt_pfc_walked");
     emitter.instruction(&format!("ldr x9, [sp, #{P_PASS}]"));                   // which pass ended?
     emitter.instruction("cbnz x9, __rt_pfc_done");                              // the second: return the bytes
     emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
-    emitter.instruction(&format!("tst x9, #{FLAG_CAST_PROBE}"));                // only a cast probe?
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the stream?
     emitter.instruction("b.eq __rt_pfc_second_pass");                           // no: apply the read chain
-    emitter.instruction(&format!("ldr x9, [sp, #{P_CREATED}]"));                // created filters
-    emitter.instruction("cbz x9, __rt_pfc_done");                               // none: the raw resource casts
-    emitter.instruction(&format!("ldr x0, [sp, #{P_DATA}]"));                   // the bytes are not needed
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
     emitter.instruction("bl __rt_heap_free_safe");                              // release it
-    emitter.instruction("mov x0, #1");                                          // a filtered stream cannot be cast
-    emitter.instruction("mov x1, #0");                                          // no bytes
-    emitter.instruction("mov x2, #0");                                          // zero length
+    emitter.instruction(&format!("ldr x0, [sp, #{P_CREATED}]"));                // created filters
+    emitter.instruction("cmp x0, #0");                                          // was any created?
+    emitter.instruction("cset x0, ne");                                         // then php cannot cast this stream
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // return what the resource open returned
     emitter.instruction("b __rt_pfc_return");                                   // return the probe result
     emitter.label("__rt_pfc_second_pass");
     emitter.instruction("mov x9, #1");                                          // the second pass
@@ -703,7 +706,8 @@ fn emit_decoder_availability(emitter: &mut Emitter) {
 /// Emits the x86_64 `__rt_php_filter_contents`, with the AArch64 frame layout at `rsp`.
 ///
 /// Input: `rax`/`rdx` = URL, `rdi`/`rsi` = calling function name, `rcx` = flags.
-/// Output: `rax`/`rdx` = owned filtered bytes or `rax` = 0; `rcx` = 1 for a filtered probe.
+/// Output: `rax`/`rdx` = owned filtered bytes or `rax` = 0; `rcx` = 1 for a filtered
+/// open-only probe.
 fn emit_contents_x86_64(emitter: &mut Emitter) {
     let locals = P_FRAME - 16;
     emitter.blank();
@@ -767,11 +771,14 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // resource path length
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {P_FN_LEN}]"));     // calling function name length
-    emitter.instruction("call __rt_stream_inner_read");                         // read the resource
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {P_FLAGS}]"));      // reload the open flags
+    emitter.instruction(&format!("and ecx, {}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
+    emitter.instruction("call __rt_stream_inner_read");                         // read the resource, rcx = 1 when it carries a filter
     emitter.instruction("test rax, rax");                                       // did it open?
     emitter.instruction("jz __rt_pfc_fail_x86");                                // no: the wrapper does not open
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // save the resource bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // save their length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_CREATED}], rcx"));    // a nested php://filter's filters are on this stream too
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_REG_END}]"));    // end of the filter list
     emitter.instruction(&format!("sub rax, QWORD PTR [rsp + {P_REG_START}]"));  // the longest decoded name
     emitter.instruction("add rax, 8");                                          // never an empty block
@@ -989,21 +996,19 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], r9"));    // becomes the length
     emitter.instruction("jmp __rt_pfc_token_x86");                              // next name
 
-    // -- after the first pass: a cast probe stops here, a read applies the chain --
+    // -- after the first pass: an open-only probe stops here, a read applies the chain --
     emitter.label("__rt_pfc_walked_x86");
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_PASS}], 0"));         // which pass ended?
     emitter.instruction("jne __rt_pfc_done_x86");                               // the second: return the bytes
-    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_CAST_PROBE}")); // only a cast probe?
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the stream?
     emitter.instruction("jz __rt_pfc_second_pass_x86");                         // no: apply the read chain
-    emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_CREATED}], 0"));      // any filter created?
-    emitter.instruction("je __rt_pfc_done_x86");                                // none: the raw resource casts
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // the bytes are not needed
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
     emitter.instruction("call __rt_heap_free_safe");                            // release it
-    emitter.instruction("mov ecx, 1");                                          // a filtered stream cannot be cast
-    emitter.instruction("xor eax, eax");                                        // no bytes
-    emitter.instruction("xor edx, edx");                                        // zero length
+    emitter.instruction("xor ecx, ecx");                                        // assume no filter
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_CREATED}], 0"));      // was any created?
+    emitter.instruction("setne cl");                                            // then php cannot cast this stream
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // return what the resource open returned
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // and its length
     emitter.instruction("jmp __rt_pfc_return_x86");                             // return the probe result
     emitter.label("__rt_pfc_second_pass_x86");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_PASS}], 1"));         // the second pass applies the read chain

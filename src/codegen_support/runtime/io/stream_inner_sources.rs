@@ -27,7 +27,9 @@
 //!   result and releases its source when persist copied it, since a result that outgrew the
 //!   concat scratch is a heap block of its own that nothing else would free.
 
-use super::stream_url_contents::{emit_ci_prefix_test, emit_diag, DiagPart};
+use super::stream_url_contents::{
+    emit_ci_prefix_test, emit_diag, DiagPart, FLAG_MUST_SEEK, FLAG_OPEN_ONLY,
+};
 use crate::codegen_support::fd_tables::{self, FdTable};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -45,6 +47,58 @@ pub fn emit_stream_inner_sources(emitter: &mut Emitter) {
         emit_php_inner_aarch64(emitter);
         emit_inner_own_aarch64(emitter);
     }
+    emit_file_opens(emitter);
+}
+
+/// Emits `__rt_stream_file_opens`: opens a plain file read-only and closes it again, for an
+/// open-only inner stream (php opens a directory too, and reads nothing before the cast).
+///
+/// Input: AArch64 `x1`/`x2` (x86_64 `rax`/`rdx`) = path. Output: the same registers = the
+/// `_stream_opened` marker with a zero length, or a null pointer when the open fails.
+fn emit_file_opens(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: stream_file_opens ---");
+    emitter.label_global("__rt_stream_file_opens");
+    if emitter.target.arch == Arch::AArch64 {
+        let plat = emitter.platform;
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save frame pointer and return address
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("bl __rt_cstr");                                    // x0 = null-terminated path
+        emitter.instruction("mov x1, #0");                                      // O_RDONLY
+        emitter.instruction("mov x2, #0");                                      // no mode for a read-only open
+        emitter.syscall(5);
+        if plat.needs_cmp_before_error_branch() {
+            emitter.instruction("cmp x0, #0");                                  // compare the Linux open result against the success sentinel
+        }
+        emitter.instruction(&plat.branch_on_syscall_success("__rt_sfo_opened")); // the file opened
+        emitter.instruction("mov x1, #0");                                      // null pointer = open failure
+        emitter.instruction("b __rt_sfo_return");                               // return it
+        emitter.label("__rt_sfo_opened");
+        emitter.syscall(6);
+        abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+        emitter.label("__rt_sfo_return");
+        emitter.instruction("mov x2, #0");                                      // nothing was read
+        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
+    } else {
+        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align the calls
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("call __rt_cstr");                                  // rax = null-terminated path
+        emitter.instruction("mov rdi, rax");                                    // the path to open
+        emitter.instruction("xor esi, esi");                                    // O_RDONLY
+        emitter.instruction("call open");                                       // open it through libc
+        emitter.instruction("cmp eax, 0");                                      // a negative C int is a failure
+        emitter.instruction("jl __rt_sfo_fail_x86");                            // the file did not open
+        emitter.instruction("mov edi, eax");                                    // the new descriptor
+        emitter.instruction("call close");                                      // release it
+        abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+        emitter.instruction("jmp __rt_sfo_return_x86");                         // return the open marker
+        emitter.label("__rt_sfo_fail_x86");
+        emitter.instruction("xor eax, eax");                                    // null pointer = open failure
+        emitter.label("__rt_sfo_return_x86");
+        emitter.instruction("xor edx, edx");                                    // nothing was read
+        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
+    }
+    emitter.instruction("ret");                                                 // return the open result
 }
 
 /// Emits the AArch64 `__rt_stream_inner_own`: `x1`/`x2` = a transient result (concat scratch, a
@@ -414,11 +468,13 @@ const P_FN_LEN: usize = 24;
 const P_FD: usize = 32;
 const P_DATA: usize = 40;
 const P_DATA_LEN: usize = 48;
+const P_FLAGS: usize = 56;
 const P_FRAME: usize = 80;
 
 /// Emits the AArch64 `__rt_stream_php_inner`: `x1`/`x2` = a `php://` URL other than
-/// `memory`, `temp` and `filter/`, `x3`/`x4` = calling function name; returns `x1`/`x2` =
-/// owned bytes, or `x1` = 0 when the stream does not open.
+/// `memory`, `temp` and `filter/`, `x3`/`x4` = calling function name, `x5` = open flags;
+/// returns `x1`/`x2` = owned bytes (the `_stream_opened` marker for an open-only descriptor),
+/// or `x1` = 0 when the stream does not open.
 fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     let record = P_FRAME - 16;
     emitter.blank();
@@ -429,8 +485,9 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x29, sp, #{record}"));                    // establish the frame pointer
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_PATH}]"));               // save the URL
     emitter.instruction(&format!("stp x3, x4, [sp, #{P_FN}]"));                 // save the calling function name
+    emitter.instruction(&format!("str x5, [sp, #{P_FLAGS}]"));                  // save the open flags
     emit_exact_name_aarch64(emitter, "input", "__rt_spi_input");
-    emit_exact_name_aarch64(emitter, "output", "__rt_spi_empty");
+    emit_exact_name_aarch64(emitter, "output", "__rt_spi_output");
     for name in DESCRIPTOR_NAMES {
         emit_exact_name_aarch64(emitter, name, "__rt_spi_descriptor");
     }
@@ -449,6 +506,11 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spi_input");
     emitter.instruction("bl __rt_php_input");                                   // x1/x2 = owned body, or x1 = 0 without one
     emitter.instruction("cbnz x1, __rt_spi_return");                            // return the body
+    emitter.instruction("b __rt_spi_empty");                                    // no body: an empty stream
+    emitter.label("__rt_spi_output");
+    emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_MUST_SEEK}"));                 // must php copy it into a seekable stream?
+    emitter.instruction("b.ne __rt_spi_fail");                                  // php://output cannot be copied
     emitter.label("__rt_spi_empty");
     emitter.instruction("mov x1, #0");                                          // no bytes
     emitter.instruction("mov x2, #0");                                          // zero length
@@ -469,8 +531,18 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the stream open?
     emitter.instruction("b.lt __rt_spi_fail");                                  // no: the wrapper does not open
     emitter.instruction(&format!("str x0, [sp, #{P_FD}]"));                     // keep the duplicate
+    emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening it?
+    emitter.instruction("b.eq __rt_spi_read");                                  // no: read it
+    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    emitter.instruction("mov x2, #0");                                          // nothing is read
+    emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // the open marker
+    emitter.instruction("b __rt_spi_close");                                    // close the duplicate
+    emitter.label("__rt_spi_read");
+    emitter.instruction(&format!("ldr x0, [sp, #{P_FD}]"));                     // the duplicate
     emitter.instruction("bl __rt_stream_get_contents");                         // x1/x2 = every remaining byte
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // keep them across the close
+    emitter.label("__rt_spi_close");
     emitter.instruction(&format!("ldr x0, [sp, #{P_FD}]"));                     // the duplicate
     emitter.bl_c("close");                                                      // release it
     emitter.instruction(&format!("ldr x0, [sp, #{P_FD}]"));                     // the closed descriptor number
@@ -479,6 +551,9 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // nor with the php:// wrapper marker
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // the bytes read
+    emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opened?
+    emitter.instruction("b.ne __rt_spi_return");                                // return the open marker as it is
     emitter.instruction("bl __rt_stream_inner_own");                            // x1/x2 = owned bytes
     emitter.instruction("b __rt_spi_return");                                   // return them
     emitter.label("__rt_spi_fail");
@@ -503,8 +578,8 @@ fn emit_exact_name_aarch64(emitter: &mut Emitter, name: &str, target: &str) {
 }
 
 /// Emits the x86_64 `__rt_stream_php_inner`: `rax`/`rdx` = a `php://` URL other than
-/// `memory`, `temp` and `filter/`, `rdi`/`rsi` = calling function name; returns `rax`/`rdx` =
-/// owned bytes, or `rax` = 0 when the stream does not open.
+/// `memory`, `temp` and `filter/`, `rdi`/`rsi` = calling function name, `rcx` = open flags;
+/// returns `rax`/`rdx` as on AArch64.
 fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     let locals = P_FRAME - 16;
     emitter.blank();
@@ -517,8 +592,9 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_PATH_LEN}], rdx"));   // save the URL length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN}], rdi"));         // save the calling function name pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN_LEN}], rsi"));     // save the calling function name length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FLAGS}], rcx"));      // save the open flags
     emit_exact_name_x86_64(emitter, "input", "__rt_spi_input_x86");
-    emit_exact_name_x86_64(emitter, "output", "__rt_spi_empty_x86");
+    emit_exact_name_x86_64(emitter, "output", "__rt_spi_output_x86");
     for name in DESCRIPTOR_NAMES {
         emit_exact_name_x86_64(emitter, name, "__rt_spi_descriptor_x86");
     }
@@ -538,6 +614,10 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_php_input");                                 // rax/rdx = owned body, or rax = 0 without one
     emitter.instruction("test rax, rax");                                       // was there a body?
     emitter.instruction("jnz __rt_spi_return_x86");                             // return it
+    emitter.instruction("jmp __rt_spi_empty_x86");                              // no body: an empty stream
+    emitter.label("__rt_spi_output_x86");
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_MUST_SEEK}")); // must php copy it into a seekable stream?
+    emitter.instruction("jnz __rt_spi_fail_x86");                               // php://output cannot be copied
     emitter.label("__rt_spi_empty_x86");
     emitter.instruction("xor eax, eax");                                        // no bytes
     emitter.instruction("xor edx, edx");                                        // zero length
@@ -558,10 +638,18 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the stream open?
     emitter.instruction("js __rt_spi_fail_x86");                                // no: the wrapper does not open
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FD}], rax"));         // keep the duplicate
-    emitter.instruction("mov rdi, rax");                                        // descriptor to read
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening it?
+    emitter.instruction("jz __rt_spi_read_x86");                                // no: read it
+    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // the open marker
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], 0"));     // nothing is read
+    emitter.instruction("jmp __rt_spi_close_x86");                              // close the duplicate
+    emitter.label("__rt_spi_read_x86");
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FD}]"));         // descriptor to read
     emitter.instruction("call __rt_stream_get_contents");                       // rax/rdx = every remaining byte
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // keep them across the close
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // and their length
+    emitter.label("__rt_spi_close_x86");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FD}]"));         // the duplicate
     emitter.bl_c("close");                                                      // release it
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_FD}]"));         // the closed descriptor number
@@ -571,6 +659,8 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r9], 0");                                // nor with the php:// wrapper marker
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // the bytes read
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // their length
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opened?
+    emitter.instruction("jnz __rt_spi_return_x86");                             // return the open marker as it is
     emitter.instruction("call __rt_stream_inner_own");                          // rax/rdx = owned bytes
     emitter.instruction("jmp __rt_spi_return_x86");                             // return them
     emitter.label("__rt_spi_fail_x86");

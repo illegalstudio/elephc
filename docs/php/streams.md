@@ -282,7 +282,11 @@ that a filtered stream cannot be cast) and a `php://filter` resource can be any 
 URL these readers open, `https://`, `phar://` and `data:` included, as can the `php://`
 streams (`stdin`, `fd/N`, `input`, `output`, `memory`, `temp`). Like PHP, the compress
 wrappers refuse an inner stream that cannot be cast to a descriptor (`phar://`,
-`php://memory`, `php://input`, a filtered stream).
+`php://memory`, `php://input`, `compress.zlib://`, a filtered stream). Under `php://filter`
+layers the stream cast is their final resource, with every layer's filters on it. A refused
+stream is opened but not read, so `php://stdin` keeps its bytes. The zlib wrapper opens its
+inner stream as seekable, as PHP does: a `compress.bzip2://` stream under it is read whole
+into a copy that casts, and `php://output` fails without a warning.
 
 - `compress.zlib://` follows `gzread()` as zlib 1.3.2 runs it (the zlib elephc links):
   gzip members decode one after another, trailing bytes that fail before decoding anything
