@@ -10,7 +10,7 @@
 //! - A `read()` that fails (a directory opens and then answers EISDIR) takes the failure path:
 //!   its result is an error, never a byte count to hand back as the string length.
 
-use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::buffers::{native_fd_owner::NativeFdOwner, owned_bytes};
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -34,15 +34,16 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
 
     let plat = emitter.platform;
     let stat_buf = plat.stat_buf_size();
-    // Layout: [0..8) path ptr, [8..16) file size, [16..16+stat_buf) stat buffer,
-    //         then fd, heap ptr, bytes read, + saved frame regs
-    let stat_base = 16;
+    // The descriptor owner occupies the base of the frame so its unwind record
+    // remains live while the destination string is allocated.
+    let path_off = NativeFdOwner::BYTES;
+    let size_off = path_off + 8;
+    let stat_base = size_off + 8;
     let st_size_abs = stat_base + plat.stat_size_offset();
     let locals_start = stat_base + stat_buf;
-    let fd_off = locals_start;                // +0: fd
-    let heap_off = locals_start + 8;          // +8: heap buffer ptr
-    let bread_off = locals_start + 16;        // +16: bytes read
-    let frame_size = (locals_start + 24 + 16 + 15) & !15; // +24 locals + 16 saved regs, aligned
+    let heap_off = locals_start;
+    let bread_off = locals_start + 8;
+    let frame_size = (locals_start + 16 + 16 + 15) & !15;
     let save_offset = frame_size - 16;
 
     emitter.blank();
@@ -56,10 +57,10 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
 
     // -- null-terminate the filename --
     emitter.instruction("bl __rt_cstr");                                        // convert filename to C string, x0=cstr path
-    emitter.instruction("str x0, [sp, #0]");                                    // save null-terminated path pointer
+    emitter.instruction(&format!("str x0, [sp, #{}]", path_off));               // save null-terminated path pointer
 
     // -- call stat64 to get file size --
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload path for stat64
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", path_off));               // reload path for stat64
     emitter.instruction(&format!("add x1, sp, #{}", stat_base));                // pointer to stat buffer on stack
     emitter.syscall(338);
     if plat.needs_cmp_before_error_branch() {
@@ -71,10 +72,10 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
 
     // -- extract file size from stat struct --
     emitter.instruction(&format!("ldr x9, [sp, #{}]", st_size_abs));            // load st_size from stat struct
-    emitter.instruction("str x9, [sp, #8]");                                    // save file size on stack
+    emitter.instruction(&format!("str x9, [sp, #{}]", size_off));               // save file size on stack
 
     // -- open the file for reading --
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload null-terminated path
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", path_off));               // reload null-terminated path
     emitter.instruction("mov x1, #0");                                          // O_RDONLY = 0
     emitter.instruction("mov x2, #0");                                          // mode not needed for O_RDONLY
     emitter.syscall(5);
@@ -84,17 +85,17 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&plat.branch_on_syscall_success("__rt_file_get_contents_open_ok")); // continue only when open succeeded
     emitter.instruction("b __rt_file_get_contents_fail");                       // return an empty string and warn when open fails
     emitter.label("__rt_file_get_contents_open_ok");
-    emitter.instruction(&format!("str x0, [sp, #{}]", fd_off));                 // save fd on stack
+    NativeFdOwner::emit_adopt(emitter);
 
     // -- allocate heap buffer for file contents --
-    emitter.instruction("ldr x0, [sp, #8]");                                    // load file size as allocation request
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", size_off));               // load file size as allocation request
     emit_allocate_owned_string(emitter);
     emitter.instruction(&format!("str x0, [sp, #{}]", heap_off));               // save heap buffer pointer
 
     // -- read entire file into buffer --
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction(&format!("ldr x1, [sp, #{}]", heap_off));               // buffer pointer for read
-    emitter.instruction("ldr x2, [sp, #8]");                                    // file size = bytes to read
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", size_off));               // file size = bytes to read
     emitter.syscall(3);
     if plat.needs_cmp_before_error_branch() {
         emitter.instruction("cmp x0, #0");                                      // compare the Linux read result against the success sentinel
@@ -102,8 +103,7 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&plat.branch_on_syscall_success("__rt_file_get_contents_read_ok")); // continue only when read succeeded
 
     // -- a failed read (a directory, an I/O error) is not a byte count --
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd of the unreadable file
-    emitter.syscall(6);
+    NativeFdOwner::emit_close(emitter);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", heap_off));               // reload the buffer nothing was read into
     owned_bytes::emit_release(emitter, "x0");
     emitter.instruction("b __rt_file_get_contents_fail");                       // warn and return the failure result
@@ -111,8 +111,7 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x0, [sp, #{}]", bread_off));              // save actual bytes read
 
     // -- close the file --
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
-    emitter.syscall(6);
+    NativeFdOwner::emit_close(emitter);
 
     // -- return buffer pointer and bytes read --
     emitter.instruction(&format!("ldr x1, [sp, #{}]", heap_off));               // return heap buffer pointer
@@ -147,10 +146,10 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
 fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     let stat_buf = emitter.platform.stat_buf_size();
     let size_off = emitter.platform.stat_size_offset();
-    let frame_size = ((stat_buf + 48) + 15) & !15;
+    let stat_base = NativeFdOwner::BYTES;
+    let frame_size = ((stat_base + stat_buf + 48) + 15) & !15;
     let path_off = 8usize;
     let size_slot_off = 16usize;
-    let fd_off = 24usize;
     let heap_off = 32usize;
     let bread_off = 40usize;
 
@@ -166,42 +165,41 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", path_off));   // preserve the C path pointer across the libc stat(), open(), read(), and close() calls
 
     emitter.instruction("mov rdi, rax");                                        // pass the C path pointer as the first libc stat() argument
-    emitter.instruction("lea rsi, [rsp]");                                      // pass the temporary stack stat buffer as the second libc stat() argument
+    emitter.instruction(&format!("lea rsi, [rsp + {}]", stat_base));            // pass the temporary stack stat buffer as the second libc stat() argument
     emitter.instruction("call stat");                                           // populate the temporary Linux stat buffer so the file size can be read safely
     emitter.instruction("cmp eax, 0");                                          // test whether libc stat() succeeded before reading the file metadata
     emitter.instruction("jne __rt_file_get_contents_fail");                     // return the empty string when the input path cannot be stated
 
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", size_off));   // load st_size from the temporary Linux stat buffer after libc stat() succeeds
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", stat_base + size_off)); // load st_size from the temporary Linux stat buffer
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", size_slot_off)); // preserve the file byte size across the later open(), heap_alloc(), and read() calls
 
     emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", path_off));   // reload the C path pointer before opening the input file for reading
     emitter.instruction("xor esi, esi");                                        // pass O_RDONLY as the libc open() flags for the file_get_contents() read path
+    emitter.instruction("xor eax, eax");                                        // pass no vector arguments to variadic libc open()
     emitter.instruction("call open");                                           // open the input file for reading through libc open()
     emitter.instruction("cmp eax, 0");                                          // test whether libc open() returned a negative C int descriptor
     emitter.instruction("jl __rt_file_get_contents_fail");                      // return the empty string when the file could not be opened for reading
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
-    emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", fd_off));     // preserve the opened file descriptor across the later heap allocation and read() call
+    NativeFdOwner::emit_adopt(emitter);
 
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", size_slot_off)); // reload the requested file size before allocating the owned destination buffer
     emit_allocate_owned_string(emitter);
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", heap_off));   // preserve the owned destination buffer pointer across the libc read() and close() calls
 
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // pass the opened file descriptor as the first libc read() argument
+    NativeFdOwner::emit_load_fd(emitter);
     emitter.instruction(&format!("mov rsi, QWORD PTR [rbp - {}]", heap_off));   // pass the owned destination buffer as the second libc read() argument
     emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {}]", size_slot_off)); // pass the requested byte count from the stat-derived file size to libc read()
     emitter.instruction("call read");                                           // read the entire file payload into the owned elephc string buffer through libc read()
     emitter.instruction("cmp rax, 0");                                          // libc read() answers -1 for a directory or an I/O error
     emitter.instruction("jge __rt_file_get_contents_read_ok");                  // a byte count, zero included, is a successful read
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // reload the descriptor of the unreadable file
-    emitter.instruction("call close");                                          // close it before reporting the failure
+    NativeFdOwner::emit_close(emitter);
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", heap_off));   // reload the buffer nothing was read into
     owned_bytes::emit_release(emitter, "rax");
     emitter.instruction("jmp __rt_file_get_contents_fail");                     // warn and return the failure result
     emitter.label("__rt_file_get_contents_read_ok");
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", bread_off));  // preserve the actual read byte count for the final elephc string result pair
 
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // reload the file descriptor before closing the successfully opened source file
-    emitter.instruction("call close");                                          // close the opened source file after the read() call completes
+    NativeFdOwner::emit_close(emitter);
 
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", heap_off));   // return the owned file payload pointer in the x86_64 string result register
     emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {}]", bread_off));  // return the actual read byte count in the x86_64 string length register
