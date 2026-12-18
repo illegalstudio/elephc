@@ -68,7 +68,6 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_fn_file_get_contents", "file_get_contents"),
     ("_stream_fn_fopen", "fopen"),
     ("_stream_mode_rb", "rb"),
-    ("_stream_opened", "opened"),
 ];
 
 /// Wrapper kinds returned by `__rt_stream_url_kind`, with the URL prefix each one matches.
@@ -129,6 +128,7 @@ pub(crate) fn emit_stream_url_data(out: &mut String, target: Target) {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
     }
+    elephc_memoir::buffers::stream_opened::emit_marker_data(out);
     super::stream_php_filter::emit_php_filter_data(out);
 }
 
@@ -634,7 +634,7 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // save the compressed bytes
     emitter.instruction("b __rt_suc_decode");                                   // decode them
     emitter.label("__rt_suc_stdin_opened");
-    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x1");
     emitter.instruction("mov x2, #0");                                          // the open marker has no bytes
     emitter.instruction(&format!("stp x1, x2, [sp, #{C_DATA}]"));               // nothing was read
     emitter.instruction("b __rt_suc_decode");                                   // finish the open
@@ -756,7 +756,7 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_DATA}]"));               // whatever the inner open returned
     emitter.instruction("bl __rt_stream_opened_release");                       // close or free it
     emitter.instruction("mov x0, #0");                                          // no filter to report
-    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x1");
     emitter.instruction("mov x2, #0");                                          // the open marker has no bytes
     emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{C_FRAME}"));                    // release the reader frame
@@ -843,7 +843,7 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], rdx"));   // save their length
     emitter.instruction("jmp __rt_suc_decode_x86");                             // decode them
     emitter.label("__rt_suc_stdin_opened_x86");
-    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA}], rax"));       // nothing was read
     emitter.instruction(&format!("mov QWORD PTR [rsp + {C_DATA_LEN}], 0"));     // the open marker has no bytes
     emitter.instruction("jmp __rt_suc_decode_x86");                             // finish the open
@@ -978,7 +978,7 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_DATA_LEN}]"));   // with its length or descriptor
     emitter.instruction("call __rt_stream_opened_release");                     // close or free it
     emitter.instruction("xor ecx, ecx");                                        // no filter to report
-    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "rax");
     emitter.instruction("xor edx, edx");                                        // the open marker has no bytes
     emitter.instruction(&format!("add rsp, {locals}"));                         // release the reader frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

@@ -32,7 +32,7 @@ LEGACY_CENTRALIZED_MEMORY_SYMBOLS = {
     "_class_name_count", "_class_name_entries", "_class_identity_name_entries",
     "_class_name_missing", "_class_native_xml", "_user_wrapper_vtable_ptrs",
     "_user_wrapper_context_ptrs", "_user_filter_vtable_ptrs",
-    "_user_wrappers", "_runtime_wrapper_class_buf", "_zip_stream_kind",
+    "_user_wrappers", "_runtime_wrapper_class_buf", "_stream_opened", "_zip_stream_kind",
     "_zip_stream_uri_len", "_zip_stream_uri", "_zip_stream_mode_len", "_zip_stream_mode",
 }
 DIRECT_MEMORY_PRIMITIVES = (

@@ -750,7 +750,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the stream?
     emitter.instruction("b.ne __rt_pfc_opened");                                // yes: return what the open returned
     emitter.instruction(&format!("ldr x10, [sp, #{P_DATA}]"));                  // what the resource open returned
-    abi::emit_symbol_address(emitter, "x11", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x11");
     emitter.instruction("cmp x10, x11");                                        // a descriptor kept open, unread?
     emitter.instruction("b.ne __rt_pfc_second_pass");                           // no: bytes, with nested chains applied
     emitter.instruction(&format!("tst x9, #{FLAG_KEEP_OPEN}"));                 // the resource of an outer php://filter?
@@ -1163,7 +1163,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_pfc_done_x86");                               // the second: return the bytes
     emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the stream?
     emitter.instruction("jnz __rt_pfc_opened_x86");                             // yes: return what the open returned
-    abi::emit_symbol_address(emitter, "r11", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "r11");
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_DATA}], r11"));       // a descriptor kept open, unread?
     emitter.instruction("jne __rt_pfc_second_pass_x86");                        // no: bytes, with nested chains applied
     emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_KEEP_OPEN}")); // the resource of an outer php://filter?

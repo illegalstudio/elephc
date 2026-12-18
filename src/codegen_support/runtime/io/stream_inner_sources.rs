@@ -77,11 +77,11 @@ fn emit_opened_take(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
         emitter.instruction("stp x29, x30, [sp, #-48]!");                       // save frame pointer and return address
         emitter.instruction("mov x29, sp");                                     // establish the frame pointer
-        abi::emit_symbol_address(emitter, "x9", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x9");
         emitter.instruction("cmp x1, x9");                                      // only the open marker?
         emitter.instruction("b.ne __rt_sot_return");                            // no: these are the bytes
         emitter.instruction("cbz x2, __rt_sot_none");                           // a marker without a descriptor reads nothing
-        emitter.instruction("sub x0, x2, #1");                                  // the open descriptor
+        elephc_memoir::buffers::stream_opened::emit_decode_fd(emitter, "x2", "x0");                                  // the open descriptor
         emitter.instruction("str x0, [sp, #16]");                               // keep it across the read
         emitter.instruction("bl __rt_stream_get_contents");                     // x1/x2 = every remaining byte
         emitter.instruction("stp x1, x2, [sp, #24]");                           // keep them across the close
@@ -101,12 +101,12 @@ fn emit_opened_take(emitter: &mut Emitter) {
         emitter.instruction("push rbp");                                        // preserve the caller frame pointer
         emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
         emitter.instruction("sub rsp, 32");                                     // three slots, keeping the stack 16-byte aligned
-        abi::emit_symbol_address(emitter, "r9", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "r9");
         emitter.instruction("cmp rax, r9");                                     // only the open marker?
         emitter.instruction("jne __rt_sot_return_x86");                         // no: these are the bytes
         emitter.instruction("test rdx, rdx");                                   // does it carry a descriptor?
         emitter.instruction("jz __rt_sot_none_x86");                            // no: nothing to read
-        emitter.instruction("lea rdi, [rdx - 1]");                              // the open descriptor
+        elephc_memoir::buffers::stream_opened::emit_decode_fd(emitter, "rdx", "rdi");                              // the open descriptor
         emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                    // keep it across the read
         emitter.instruction("call __rt_stream_get_contents");                   // rax/rdx = every remaining byte
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // keep them across the close
@@ -138,11 +138,11 @@ fn emit_opened_release(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
         emitter.instruction("stp x29, x30, [sp, #-32]!");                       // save frame pointer and return address
         emitter.instruction("mov x29, sp");                                     // establish the frame pointer
-        abi::emit_symbol_address(emitter, "x9", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x9");
         emitter.instruction("cmp x1, x9");                                      // the open marker?
         emitter.instruction("b.ne __rt_sor_free");                              // no: a string
         emitter.instruction("cbz x2, __rt_sor_done");                           // no descriptor to close
-        emitter.instruction("sub x0, x2, #1");                                  // the open descriptor
+        elephc_memoir::buffers::stream_opened::emit_decode_fd(emitter, "x2", "x0");                                  // the open descriptor
         emitter.instruction("str x0, [sp, #16]");                               // keep it across the close
         elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it unread
         emitter.instruction("ldr x0, [sp, #16]");                               // the closed descriptor number
@@ -157,12 +157,12 @@ fn emit_opened_release(emitter: &mut Emitter) {
         emitter.instruction("push rbp");                                        // preserve the caller frame pointer
         emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
         emitter.instruction("sub rsp, 16");                                     // one slot, keeping the stack 16-byte aligned
-        abi::emit_symbol_address(emitter, "r9", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "r9");
         emitter.instruction("cmp rax, r9");                                     // the open marker?
         emitter.instruction("jne __rt_sor_free_x86");                           // no: a string
         emitter.instruction("test rdx, rdx");                                   // does it carry a descriptor?
         emitter.instruction("jz __rt_sor_done_x86");                            // no: nothing to close
-        emitter.instruction("lea rdi, [rdx - 1]");                              // the open descriptor
+        elephc_memoir::buffers::stream_opened::emit_decode_fd(emitter, "rdx", "rdi");                              // the open descriptor
         emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                    // keep it across the close
         elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it unread
         emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // the closed descriptor number
@@ -202,8 +202,8 @@ fn emit_file_opens(emitter: &mut Emitter) {
         emitter.instruction("b __rt_sfo_return");                               // return it
         emitter.label("__rt_sfo_opened");
         emit_fd_state_reset(emitter, "x0");
-        emitter.instruction("add x2, x0, #1");                                  // the marker carries the descriptor
-        abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "x0", "x2");                                  // the marker carries the descriptor
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x1");
         emitter.label("__rt_sfo_return");
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
     } else {
@@ -217,8 +217,8 @@ fn emit_file_opens(emitter: &mut Emitter) {
         emitter.instruction("jl __rt_sfo_fail_x86");                            // the file did not open
         emitter.instruction("cdqe");                                            // the descriptor as a 64-bit value
         emit_fd_state_reset(emitter, "rax");
-        emitter.instruction("lea rdx, [rax + 1]");                              // the marker carries the descriptor
-        abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+        elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "rax", "rdx");                              // the marker carries the descriptor
+        elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "rax");
         emitter.instruction("jmp __rt_sfo_return_x86");                         // return the open marker
         emitter.label("__rt_sfo_fail_x86");
         emitter.instruction("xor eax, eax");                                    // null pointer = open failure
@@ -655,8 +655,8 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [x9]");                                       // later opens report again
     emitter.instruction("cmp x0, #0");                                          // did the stream open?
     emitter.instruction("b.lt __rt_spi_fail");                                  // no: the wrapper does not open
-    emitter.instruction("add x2, x0, #1");                                      // the marker carries the duplicate
-    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "x0", "x2");                                      // the marker carries the duplicate
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x1");
     emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("mov x10, #{}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // the flags that keep it unread
     emitter.instruction("tst x9, x10");                                         // only opening it?
@@ -744,8 +744,8 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r9], 0");                               // later opens report again
     emitter.instruction("test rax, rax");                                       // did the stream open?
     emitter.instruction("js __rt_spi_fail_x86");                                // no: the wrapper does not open
-    emitter.instruction("lea rdx, [rax + 1]");                                  // the marker carries the duplicate
-    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "rax", "rdx");                                  // the marker carries the duplicate
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "rax");
     emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // only opening it?
     emitter.instruction("jnz __rt_spi_return_x86");                             // yes: it stays open, unread
     emitter.instruction("call __rt_stream_opened_take");                        // rax/rdx = every remaining byte, owned; closed
