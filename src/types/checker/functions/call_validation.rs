@@ -1249,7 +1249,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            CalleeParamBinding::Strict,
+            CalleeParamBinding::Coercive,
             true,
             false,
             true,

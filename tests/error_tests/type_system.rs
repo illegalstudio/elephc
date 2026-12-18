@@ -1852,11 +1852,11 @@ fn test_error_int_parameter_rejects_leading_numeric_string_constant() {
     );
 }
 
-/// Verifies a runtime float at an `int` parameter is rejected, because deciding between PHP's
-/// silent conversion, its deprecation notice and its `TypeError` needs a runtime check elephc
-/// cannot perform at a parameter boundary.
+/// Verifies `--strict-php` still rejects a runtime float at an `int` parameter and asks for an
+/// explicit cast, while the default coercive mode converts it at run time.
 #[test]
-fn test_error_int_parameter_rejects_runtime_float() {
+fn test_error_strict_php_int_parameter_rejects_runtime_float() {
+    let _strict = elephc::strict_php::scoped_enable();
     expect_error(
         "<?php function ti(int $i) { return $i; } $f = 5.5 * $argc; echo ti($f);",
         "add an explicit cast at the call site",
