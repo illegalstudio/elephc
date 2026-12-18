@@ -118,7 +118,7 @@ fn decl_fn_elephc_proc_handle() -> Stmt {
             ),
             s_assign("id", e_call("__elephc_resource_payload", vec![e_var("process")])),
             s_if(
-                e_binop(e_binop(e_var("kind"), BinOp::StrictNotEq, e_int(crate::codegen_support::runtime::PROCESS_RESOURCE_KIND as i64)), BinOp::Or, e_binop(e_var("id"), BinOp::Lt, e_int(0))),
+                e_binop(e_binop(e_var("kind"), BinOp::StrictNotEq, e_int(elephc_memoir::ResourceKind::PROCESS.abi_i64())), BinOp::Or, e_binop(e_var("id"), BinOp::Lt, e_int(0))),
                 vec![
                     s_throw(e_new_fq("TypeError", vec![e_binop(e_var("function"), BinOp::Concat, e_str("(): supplied resource is not a valid process resource"))])),
                 ],

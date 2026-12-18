@@ -46,8 +46,9 @@ pub(in crate::interpreter) fn eval_builtin_string_case_named(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_string_case_named_result(name, value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_string_case_named_result(name, operands[0], values)
+    })
 }
 
 /// Converts one eval value through PHP string conversion and ASCII case mapping.
@@ -90,6 +91,6 @@ pub(in crate::interpreter) fn eval_string_case_named_result(
         }
         _ => return Err(EvalStatus::UnsupportedConstruct),
     }
-    if !changed && values.type_tag(value)? == 1 { values.copy_value(value) }
+    if !changed && values.type_tag(value)? == EVAL_TAG_STRING { values.copy_value(value) }
     else { values.string_bytes_value(&bytes) }
 }

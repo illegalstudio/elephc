@@ -74,7 +74,6 @@ pub(in crate::interpreter) fn eval_readfile_result(
         Ok(bytes) => bytes,
         Err(_) => return values.bool_value(false),
     };
-    let output = values.string_bytes_value(&bytes)?;
-    values.echo(output)?;
+    values.echo_bytes(&bytes)?;
     values.int(i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?)
 }

@@ -11,20 +11,21 @@
 //!   activation when the caller's own context does not hold it.
 
 use super::*;
+use elephc_memoir::runtime_opaque_owner::WeakOpaqueOwners;
 
 thread_local! {
     /// Stable ABI handles, removed before their owning contexts are reclaimed.
-    static LIVE_NATIVE_CONTEXTS: RefCell<Vec<*mut ElephcEvalContext>> = const { RefCell::new(Vec::new()) };
+    static LIVE_NATIVE_CONTEXTS: RefCell<WeakOpaqueOwners> = RefCell::new(WeakOpaqueOwners::default());
 }
 
 /// Publishes a heap context after all initialization is complete and its address is stable.
 pub(crate) fn register_live_native_context(context: *mut ElephcEvalContext) {
-    LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow_mut().push(context));
+    LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow_mut().register(context as usize));
 }
 
 /// Removes a context before any owner or callback can observe reclaimed metadata.
 pub(crate) fn unregister_live_native_context(context: *mut ElephcEvalContext) {
-    LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow_mut().retain(|entry| *entry != context));
+    LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow_mut().unregister(context as usize));
 }
 
 /// Finds a live request owner for class-based factories called after an eval activation returns.
@@ -32,8 +33,9 @@ pub(crate) fn unregister_live_native_context(context: *mut ElephcEvalContext) {
 /// # Safety
 /// Context handles must be registered and removed on their owning thread before reclamation.
 pub(crate) unsafe fn live_native_context_for_class(name: &str) -> Option<*mut ElephcEvalContext> {
-    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().clone());
-    for context in contexts {
+    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().snapshot());
+    for address in contexts {
+        let context = address as *mut ElephcEvalContext;
         let Some(owner) = (unsafe { context.as_mut() }) else { continue; };
         if !owner.has_abi_owners() || owner.teardown_active() { continue; }
         #[cfg(not(test))]
@@ -51,12 +53,14 @@ pub(crate) unsafe fn live_native_context_for_class(name: &str) -> Option<*mut El
 ///
 /// # Safety
 /// Context handles must be registered and removed on their owning thread before reclamation.
+#[cfg(not(test))]
 pub(crate) unsafe fn live_native_context_constant(
     excluded: *mut ElephcEvalContext,
     name: &str,
 ) -> Option<RuntimeCellHandle> {
-    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().clone());
-    for context in contexts {
+    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().snapshot());
+    for address in contexts {
+        let context = address as *mut ElephcEvalContext;
         if context == excluded { continue; }
         let Some(owner) = (unsafe { context.as_ref() }) else { continue; };
         if !owner.has_abi_owners() || owner.teardown_active() { continue; }
@@ -75,8 +79,8 @@ pub(crate) unsafe fn live_native_context_constant(
 /// # Safety
 /// Context handles must be registered and removed on their owning thread before reclamation.
 pub(crate) unsafe fn catalog_ready_live_native_context() -> Option<*mut ElephcEvalContext> {
-    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().clone());
-    contexts.into_iter().find(|context| {
+    let contexts = LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().snapshot());
+    contexts.into_iter().map(|address| address as *mut ElephcEvalContext).find(|context| {
         unsafe { context.as_ref() }.is_some_and(|owner| {
             owner.has_abi_owners() && !owner.teardown_active() && owner.native_catalog_is_ready()
         })

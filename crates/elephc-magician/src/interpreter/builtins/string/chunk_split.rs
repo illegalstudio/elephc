@@ -27,19 +27,22 @@ pub(in crate::interpreter) fn eval_builtin_chunk_split(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [subject] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            eval_chunk_split_result(subject, None, None, values)
+            with_eval_operands(&[subject], context, scope, values, |operands, _, _, values| {
+                eval_chunk_split_result(operands[0], None, None, values)
+            })
         }
         [subject, length] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_chunk_split_result(subject, Some(length), None, values)
+            with_eval_operands(&[subject, length], context, scope, values, |operands, _, _, values| {
+                eval_chunk_split_result(operands[0], Some(operands[1]), None, values)
+            })
         }
         [subject, length, separator] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            let separator = eval_expr(separator, context, scope, values)?;
-            eval_chunk_split_result(subject, Some(length), Some(separator), values)
+            with_eval_operands(&[subject, length, separator], context, scope, values, |operands, _, _, values| {
+                let subject = operands[0];
+                let length = operands[1];
+                let separator = operands[2];
+                eval_chunk_split_result(subject, Some(length), Some(separator), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

@@ -32,25 +32,25 @@ fn emit_backtrace_print_arg_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // normalize nested Mixed wrappers to one tag and payload pair
     emitter.instruction("stp x0, x1, [sp]");                                    // save the concrete tag and low payload
     emitter.instruction("str x2, [sp, #16]");                                   // save the high payload word
-    emitter.instruction("cmp x0, #0");                                          // integer value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // integer value?
     emitter.instruction("b.eq __rt_bt_arg_int");                                // format integers as decimal digits
-    emitter.instruction("cmp x0, #1");                                          // string value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // string value?
     emitter.instruction("b.eq __rt_bt_arg_string");                             // quote and escape string bytes
-    emitter.instruction("cmp x0, #2");                                          // floating-point value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // floating-point value?
     emitter.instruction("b.eq __rt_bt_arg_float");                              // format floats with the shared PHP formatter
-    emitter.instruction("cmp x0, #3");                                          // boolean value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // boolean value?
     emitter.instruction("b.eq __rt_bt_arg_bool");                               // print true or false
-    emitter.instruction("cmp x0, #4");                                          // indexed array value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array value?
     emitter.instruction("b.eq __rt_bt_arg_array");                              // both PHP array storage shapes print as Array
-    emitter.instruction("cmp x0, #5");                                          // associative array value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array value?
     emitter.instruction("b.eq __rt_bt_arg_array");                              // share the Array spelling
-    emitter.instruction("cmp x0, #6");                                          // object value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // object value?
     emitter.instruction("b.eq __rt_bt_arg_object");                             // print Object(ClassName)
-    emitter.instruction("cmp x0, #8");                                          // null value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // null value?
     emitter.instruction("b.eq __rt_bt_arg_null");                               // print PHP's uppercase NULL spelling
-    emitter.instruction("cmp x0, #9");                                          // resource value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // resource value?
     emitter.instruction("b.eq __rt_bt_arg_resource");                           // delegate resource-id rendering
-    emitter.instruction("cmp x0, #10");                                         // callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptor?
     emitter.instruction("b.eq __rt_bt_arg_callable");                           // expose the Closure object spelling
     abi::emit_symbol_address(emitter, "x0", "_bt_arg_unknown");
     emitter.instruction("mov x1, #7");                                          // len("Unknown")
@@ -127,13 +127,13 @@ fn emit_backtrace_print_arg_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // write the object prefix
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the object payload
     emitter.instruction("cbz x9, __rt_bt_arg_object_fallback");                 // malformed null objects use the generic name
-    emitter.instruction("ldr x11, [x9]");                                       // keep the runtime class id clear of symbol-address scratch
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x9");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10");
     emitter.instruction("cmp x11, x10");                                        // is the class id inside the dense name table?
     emitter.instruction("b.hs __rt_bt_arg_object_fallback");                    // negative or out-of-range ids use object
-    abi::emit_symbol_address(emitter, "x10", "_class_name_entries");
-    emitter.instruction("add x10, x10, x11, lsl #4");                           // select the 16-byte class-name row
-    emitter.instruction("ldp x0, x1, [x10]");                                   // load class-name pointer and length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x10", "x10", "x11", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x0", "x1", "x10");
     emitter.instruction("cbnz x1, __rt_bt_arg_object_name_ready");              // non-empty metadata is authoritative
     emitter.label("__rt_bt_arg_object_fallback");
     abi::emit_symbol_address(emitter, "x0", "_unser_type_object");
@@ -251,25 +251,25 @@ fn emit_backtrace_print_arg_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the concrete tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the low payload word
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the high payload word
-    emitter.instruction("cmp rax, 0");                                          // integer value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // integer value?
     emitter.instruction("je __rt_bt_arg_int_x");                                // format integers as decimal digits
-    emitter.instruction("cmp rax, 1");                                          // string value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // string value?
     emitter.instruction("je __rt_bt_arg_string_x");                             // quote and escape string bytes
-    emitter.instruction("cmp rax, 2");                                          // floating-point value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // floating-point value?
     emitter.instruction("je __rt_bt_arg_float_x");                              // format floats with the shared PHP formatter
-    emitter.instruction("cmp rax, 3");                                          // boolean value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // boolean value?
     emitter.instruction("je __rt_bt_arg_bool_x");                               // print true or false
-    emitter.instruction("cmp rax, 4");                                          // indexed array value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array value?
     emitter.instruction("je __rt_bt_arg_array_x");                              // both array storage shapes print as Array
-    emitter.instruction("cmp rax, 5");                                          // associative array value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array value?
     emitter.instruction("je __rt_bt_arg_array_x");                              // share the Array spelling
-    emitter.instruction("cmp rax, 6");                                          // object value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // object value?
     emitter.instruction("je __rt_bt_arg_object_x");                             // print Object(ClassName)
-    emitter.instruction("cmp rax, 8");                                          // null value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // null value?
     emitter.instruction("je __rt_bt_arg_null_x");                               // print PHP's uppercase NULL spelling
-    emitter.instruction("cmp rax, 9");                                          // resource value?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // resource value?
     emitter.instruction("je __rt_bt_arg_resource_x");                           // delegate resource-id rendering
-    emitter.instruction("cmp rax, 10");                                         // callable descriptor?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // callable descriptor?
     emitter.instruction("je __rt_bt_arg_callable_x");                           // expose the Closure object spelling
     abi::emit_symbol_address(emitter, "rdi", "_bt_arg_unknown");
     emitter.instruction("mov rsi, 7");                                          // len("Unknown")
@@ -349,15 +349,13 @@ fn emit_backtrace_print_arg_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the object payload
     emitter.instruction("test r9, r9");                                         // is the object pointer structurally present?
     emitter.instruction("jz __rt_bt_arg_object_fallback_x");                    // malformed null objects use the generic name
-    emitter.instruction("mov r9, QWORD PTR [r9]");                              // load the runtime class id
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10");
     emitter.instruction("cmp r9, r10");                                         // is the class id inside the dense name table?
     emitter.instruction("jae __rt_bt_arg_object_fallback_x");                   // negative or out-of-range ids use object
-    abi::emit_symbol_address(emitter, "r10", "_class_name_entries");
-    emitter.instruction("shl r9, 4");                                           // scale the id to a 16-byte row
-    emitter.instruction("add r10, r9");                                         // select the class-name row
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // load the class-name pointer
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // load the class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r11");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "r10");
     emitter.instruction("test rsi, rsi");                                       // reject empty metadata rows
     emitter.instruction("jnz __rt_bt_arg_object_name_ready_x");                 // non-empty metadata is authoritative
     emitter.label("__rt_bt_arg_object_fallback_x");

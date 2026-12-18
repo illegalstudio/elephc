@@ -17,6 +17,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_result;
 
 /// Evaluates a positional `stream_socket_recvfrom()` call without writable address output.
 pub(in crate::interpreter) fn eval_stream_socket_recvfrom_declared_call(
@@ -69,19 +70,19 @@ pub(in crate::interpreter) fn eval_builtin_stream_socket_recvfrom_call(
         let address_target = optional_evaluated_ref_arg(&bound, 3)
             .map(|arg| arg.ref_target.clone().ok_or(EvalStatus::RuntimeFatal))
             .transpose()?;
-        let (result, address) = eval_stream_socket_recvfrom_with_address_result(
-            socket.value,
-            length.value,
-            context,
-            values,
-        )?;
-        super::fsockopen::eval_write_socket_output_ref_target(
-            address_target.as_ref(),
-            address,
-            context,
-            values,
-        )?;
-        Ok(result)
+        eval_stream_socket_recvfrom_and_write_address(socket.value, length.value, address_target.as_ref(), context, values)
+    })
+}
+
+/// Keeps the received bytes alive while the optional source address is written back.
+pub(in crate::interpreter) fn eval_stream_socket_recvfrom_and_write_address(
+    socket: RuntimeCellHandle, length: RuntimeCellHandle, target: Option<&EvalReferenceTarget>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_collection_result(values, |values, result| {
+        let (bytes, address) = eval_stream_socket_recvfrom_with_address_result(socket, length, context, values)?;
+        result.replace(Some(bytes));
+        super::fsockopen::eval_write_socket_output_ref_target(target, address, context, values)
     })
 }
 
@@ -96,14 +97,14 @@ pub(in crate::interpreter) fn eval_stream_socket_recvfrom_result(
 }
 
 /// Reads bytes from a connected socket stream and returns the tracked remote endpoint name.
-pub(in crate::interpreter) fn eval_stream_socket_recvfrom_with_address_result(
+fn eval_stream_socket_recvfrom_with_address_result(
     stream: RuntimeCellHandle,
     length: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<String>), EvalStatus> {
     let id = super::stream_socket_get_name::eval_socket_resource_id(stream, values)?;
-    let address = context.stream_resources().socket_name(id, true);
+    let address = context.resource_context(id).stream_resources().socket_name(id, true);
     let result = super::fread::eval_fread_result(stream, length, context, values)?;
     Ok((result, address))
 }

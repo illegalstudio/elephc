@@ -7,7 +7,7 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
 //! - The `stream_socket_accept` builtin emitter, which threads in the
 //!   timeout (in microseconds; `-1` = infinite wait) and reads the stashed
-//!   peer address out of `_accept_peer_ptr` / `_accept_peer_len` when the
+//!   peer address out of Memoir's owned handoff when the
 //!   user passed a `&$peer_name` variable.
 //!
 //! Key details:
@@ -20,8 +20,8 @@
 //!   today, future families) lowers to an empty string. A failed accept
 //!   clears both globals.
 
+use elephc_memoir::strings::str_new_owned::emit_empty_owned_string;
 use crate::codegen_support::{
-    abi,
     emit::Emitter,
     platform::{Arch, Platform},
 };
@@ -172,28 +172,17 @@ pub fn emit_stream_socket_accept(emitter: &mut Emitter) {
 
     // -- empty $peer_name: connected/unnamed peer or unsupported family --
     emitter.label("__rt_ssa_empty_peer");
-    emitter.instruction("mov x0, #1");                                          // alloc one byte so the heap header is well-formed
-    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = single-byte buffer
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
-    emitter.instruction("mov x1, x0");                                          // empty address pointer
-    emitter.instruction("mov x2, #0");                                          // empty address length
+    emit_empty_owned_string(emitter);
 
     emitter.label("__rt_ssa_stash_peer");
-    abi::emit_symbol_address(emitter, "x9", "_accept_peer_ptr");
-    emitter.instruction("str x1, [x9]");                                        // stash the peer address pointer
-    abi::emit_symbol_address(emitter, "x9", "_accept_peer_len");
-    emitter.instruction("str x2, [x9]");                                        // stash the peer address length
+    elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_publish(emitter, "x1", "x2");
     emitter.instruction("ldr x0, [sp, #200]");                                  // return the accepted descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #224");                                    // release the helper frame
     emitter.instruction("ret");                                                 // return the accepted fd
 
     emitter.label("__rt_ssa_fail_clear");
-    abi::emit_symbol_address(emitter, "x9", "_accept_peer_ptr");
-    emitter.instruction("str xzr, [x9]");                                       // clear the stashed peer address pointer
-    abi::emit_symbol_address(emitter, "x9", "_accept_peer_len");
-    emitter.instruction("str xzr, [x9]");                                       // clear the stashed peer address length
+    elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_discard(emitter);
     emitter.instruction("mov x0, #-1");                                         // -1 reports a failed / timed-out accept
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #224");                                    // release the helper frame
@@ -319,29 +308,54 @@ fn emit_stream_socket_accept_linux_x86_64(emitter: &mut Emitter) {
 
     // -- empty $peer_name: connected/unnamed peer or unsupported family --
     emitter.label("__rt_ssa_empty_peer_x86");
-    emitter.instruction("mov rax, 1");                                          // alloc one byte so the heap header is well-formed
-    emitter.instruction("call __rt_heap_alloc");                                // rax = single-byte buffer
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(1))); // owned-string heap-kind word with the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the buffer as an owned string
-    emitter.instruction("xor edx, edx");                                        // empty address length
+    emit_empty_owned_string(emitter);
 
     emitter.label("__rt_ssa_stash_peer_x86");
-    abi::emit_symbol_address(emitter, "r10", "_accept_peer_ptr");               // address of the stashed-pointer global
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // stash the peer address pointer
-    abi::emit_symbol_address(emitter, "r10", "_accept_peer_len");               // address of the stashed-length global
-    emitter.instruction("mov QWORD PTR [r10], rdx");                            // stash the peer address length
+    elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_publish(emitter, "rax", "rdx");
     emitter.instruction("mov rax, QWORD PTR [rbp - 192]");                      // return the accepted descriptor
     emitter.instruction("add rsp, 192");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the accepted fd
 
     emitter.label("__rt_ssa_fail_clear_x86");
-    abi::emit_symbol_address(emitter, "r10", "_accept_peer_ptr");               // address of the stashed-pointer global
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // clear the stashed peer address pointer
-    abi::emit_symbol_address(emitter, "r10", "_accept_peer_len");               // address of the stashed-length global
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // clear the stashed peer address length
+    elephc_memoir::strings::owned_handoff::ACCEPT_PEER.emit_discard(emitter);
     emitter.instruction("mov rax, -1");                                         // -1 reports a failed / timed-out accept
     emitter.instruction("add rsp, 192");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Every socket-accept ABI replaces stale peer ownership and clears it on failure.
+    #[test]
+    fn socket_accept_owned_handoff_replaces_and_clears_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_stream_socket_accept(&mut emitter);
+            let assembly = emitter.output();
+            let (stash, failure) = if name == "linux-x86_64" {
+                (
+                    assembly.split_once("__rt_ssa_stash_peer_x86:").unwrap().1
+                        .split_once("__rt_ssa_fail_clear_x86:").unwrap().0,
+                    assembly.split_once("__rt_ssa_fail_clear_x86:").unwrap().1,
+                )
+            } else {
+                (
+                    assembly.split_once("__rt_ssa_stash_peer:").unwrap().1
+                        .split_once("__rt_ssa_fail_clear:").unwrap().0,
+                    assembly.split_once("__rt_ssa_fail_clear:").unwrap().1,
+                )
+            };
+            for path in [stash, failure] {
+                let handoff = elephc_memoir::strings::owned_handoff::ACCEPT_PEER;
+                assert!(path.contains(handoff.pointer.symbol), "{name}: {path}");
+                assert!(path.contains(handoff.length.symbol), "{name}: {path}");
+                assert!(path.contains("__rt_heap_free_safe"), "{name}: {path}");
+            }
+        }
+    }
 }

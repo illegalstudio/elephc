@@ -70,7 +70,7 @@ fn lower_dynamic_filter(ctx: &mut FunctionContext<'_>, filter: crate::ir::ValueI
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 is PHP null
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // null requests the complete resource inventory
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
@@ -81,7 +81,7 @@ fn lower_dynamic_filter(ctx: &mut FunctionContext<'_>, filter: crate::ir::ValueI
             abi::emit_load_int_immediate(ctx.emitter, "x0", -1);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 is PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // runtime tag 8 is PHP null
             ctx.emitter.instruction(&format!("je {null}"));                     // null requests the complete resource inventory
             abi::emit_pop_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");

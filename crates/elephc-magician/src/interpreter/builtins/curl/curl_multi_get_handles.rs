@@ -11,12 +11,8 @@
 //!   generated code published through `__elephc_eval_set_php_version_id` and raises PHP's
 //!   own catchable "Call to undefined function" `\Error` below 8.5 — the same observable
 //!   answer a program compiled with `--php-version 8.4` gets.
-//! - THE HANDLES COME BACK IN ADD ORDER, from the eval-side attachment list
-//!   (`EvalCurlMultiHandle::attached`). Each is re-boxed from its table key rather than
-//!   handed back from a stored cell: an eval curl handle is an inert resource-kind-5 cell
-//!   owning nothing, so two cells carrying one key are interchangeable — the AOT class has
-//!   to keep the original OBJECTS instead, because a second `CurlHandle` around one native
-//!   id would double-free it.
+//! - Handles come back in add order. The attachment owner pins each canonical cell while
+//!   the result array acquires its own leases.
 
 eval_builtin! {
     contract: "curl_multi_get_handles",
@@ -25,6 +21,7 @@ eval_builtin! {
     values: Curl,
 }
 
+use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 use super::*;
 
 /// Evaluates `curl_multi_get_handles($multi_handle)` over one eval expression.
@@ -37,8 +34,9 @@ pub(in crate::interpreter) fn eval_builtin_curl_multi_get_handles(
     let [multi_handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let multi_handle = eval_expr(multi_handle, context, scope, values)?;
-    eval_curl_multi_get_handles_result(multi_handle, context, values)
+    with_eval_operands(&[multi_handle], context, scope, values, |arguments, context, _, values| {
+        eval_curl_multi_get_handles_result(arguments[0], context, values)
+    })
 }
 
 /// Dispatches evaluated `curl_multi_get_handles()` calls through the builtin leaf.
@@ -66,11 +64,9 @@ fn eval_curl_multi_get_handles_result(
         .stream_resources()
         .curl_multi_attached(multi_id)
         .unwrap_or_default();
-    let mut array = values.array_new(attached.len())?;
+    let mut array = EvalArrayBuilder::indexed(values, attached.len())?;
     for (position, easy_id) in attached.into_iter().enumerate() {
-        let handle = values.curl_handle(easy_id)?;
-        let key = values.int(position as i64)?;
-        array = values.array_set(array, key, handle)?;
+        array.index(position, |values| values.curl_handle(easy_id))?;
     }
-    Ok(array)
+    Ok(array.finish())
 }

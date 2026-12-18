@@ -50,3 +50,38 @@ return true;"#,
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// A callback preparation failure retires every synthesized argument and leaves the receiver live.
+#[test]
+fn staged_wrapper_arguments_retire_the_prepared_prefix() {
+    let program = parse_fragment(br#"
+class EvalFailedOptionWrapper {
+    public function stream_set_option($option, $arg1, $arg2): bool {
+        echo "unexpected";
+        return true;
+    }
+}
+return new EvalFailedOptionWrapper();
+"#).unwrap();
+    let mut context = ElephcEvalContext::new();
+    let mut values = FakeOps::default();
+    let object = execute_program_with_context(
+        &mut context, &program, &mut ElephcEvalScope::new(), &mut values,
+    ).unwrap();
+    let (declaring, method) = context.class_method(
+        "EvalFailedOptionWrapper", "stream_set_option",
+    ).unwrap();
+    values.releases.clear();
+    let [mut option, mut argument] = [RuntimeCellHandle::from_raw(std::ptr::null_mut()); 2];
+    let result = eval_dynamic_method_with_staged_values(
+        &declaring, "EvalFailedOptionWrapper", &method, object, &mut context, &mut values,
+        |values, owners| {
+            option = owners.stage(values.int(4)?);
+            argument = owners.stage(values.int(7)?);
+            Err(EvalStatus::UnsupportedConstruct)
+        },
+    );
+    assert_eq!(result, Err(EvalStatus::UnsupportedConstruct));
+    assert_eq!(values.releases, [argument, option]);
+    assert!(values.output.is_empty());
+}

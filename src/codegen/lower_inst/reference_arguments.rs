@@ -14,7 +14,12 @@
 //!   retire only the caller's lease, leaving any captured lease intact.
 //! - Constructor-promoted borrowed properties still use the separate persistent-cell fallback.
 
+use elephc_memoir::{hash_layout::{self, EntryField, HeaderField}, values::packed_slots};
+use elephc_memoir::cleanup::NativeOwnerRelease;
+use elephc_memoir::reference_cells::{ArgumentCellSlot, PushedPayload};
+
 use super::*;
+use elephc_memoir::owner_records::StackOperandOwner;
 
 /// Loads lexical instance-call arguments using local `this`, tracking coercion owners for cleanup.
 pub(super) fn materialize_method_call_args_with_receiver_local_and_refs(
@@ -534,11 +539,7 @@ pub(super) fn emit_ref_arg_cell_block(
     if guard {
         // The result guard is linked first, so it sits beneath every cell record: the
         // writebacks retire theirs innermost first and the guard is detached last.
-        let scratch = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-        abi::emit_store_to_sp(ctx.emitter, scratch, cell_bytes);
-        abi::emit_temporary_stack_address(ctx.emitter, scratch, cell_bytes);
-        abi::emit_link_call_operand_owner_at_stack(ctx.emitter, scratch, false, cell_bytes + 16);
+        StackOperandOwner::new(cell_bytes).emit_publish_empty(ctx.emitter);
     }
     for (index, writeback) in writebacks.iter_mut().enumerate() {
         // A managed Mixed reference cell holding the boxed value: the callee may capture the
@@ -549,45 +550,19 @@ pub(super) fn emit_ref_arg_cell_block(
         ctx.load_local_to_result(writeback.source_slot)?;
         emit_box_current_value_as_mixed(ctx.emitter, &writeback.source_ty);
         abi::emit_push_result_value(ctx.emitter, &PhpType::Mixed);
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_pop_reg(ctx.emitter, cell_reg);
-        store_pushed_value_to_ref_cell(ctx, cell_reg, &PhpType::Mixed);
         writeback.cell_offset = index * CALL_ARG_TEMP_CLEANUP_BYTES;
-        abi::emit_store_to_sp(ctx.emitter, cell_reg, writeback.cell_offset);
         // A throwing callee leaves no writeback: the unwind releases the cell lease instead.
-        let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_temporary_stack_address(ctx.emitter, owner_address, writeback.cell_offset);
-        abi::emit_link_call_operand_owner_at_stack(
+        ArgumentCellSlot::new(writeback.cell_offset).emit_publish_new(
             ctx.emitter,
-            owner_address,
-            false,
-            writeback.cell_offset + 16,
+            elephc_memoir::ValueTag::MIXED,
+            PushedPayload::Word(None),
         );
     }
     for (index, cell) in temp_cells.iter_mut().enumerate() {
         cell.cell_offset = writeback_bytes + index * CALL_ARG_TEMP_CLEANUP_BYTES;
         if cell.retain_existing {
             ctx.load_value_to_reg(cell.source_value, abi::int_result_reg(ctx.emitter))?;
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-            abi::emit_pop_reg(ctx.emitter, cell_reg);
-            abi::emit_store_to_sp(ctx.emitter, cell_reg, cell.cell_offset);
-            let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-            abi::emit_temporary_stack_address(ctx.emitter, owner_address, cell.cell_offset);
-            abi::emit_link_call_operand_owner_at_stack(
-                ctx.emitter,
-                owner_address,
-                false,
-                cell.cell_offset + 16,
-            );
+            ArgumentCellSlot::new(cell.cell_offset).emit_publish_retained(ctx.emitter);
             continue;
         }
         let source_ty = ctx.load_value_to_result(cell.source_value)?;
@@ -612,21 +587,10 @@ pub(super) fn emit_ref_arg_cell_block(
             }
         }
         abi::emit_push_result_value(ctx.emitter, &cell.cell_ty);
-        abi::emit_load_int_immediate(
+        ArgumentCellSlot::new(cell.cell_offset).emit_publish_new(
             ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
             crate::codegen_support::runtime::reference_cells::payload_tag(&cell.cell_ty),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_pop_reg(ctx.emitter, cell_reg);
-        store_pushed_value_to_ref_cell(ctx, cell_reg, &cell.cell_ty);
-        abi::emit_store_to_sp(ctx.emitter, cell_reg, cell.cell_offset);
-        let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_temporary_stack_address(ctx.emitter, owner_address, cell.cell_offset);
-        abi::emit_link_call_operand_owner_at_stack(
-            ctx.emitter, owner_address, false, cell.cell_offset + 16,
+            pushed_reference_payload(&cell.cell_ty),
         );
     }
     Ok(())
@@ -690,50 +654,20 @@ pub(super) fn materialize_temporary_ref_arg_cell(
     let target_ty = param_ty.codegen_repr();
     coerce_ref_cell_store_value(ctx, &source_ty, &target_ty)?;
     abi::emit_push_result_value(ctx.emitter, &target_ty);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
     let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_pop_reg(ctx.emitter, cell_reg);
-    store_pushed_value_to_ref_cell(ctx, cell_reg, &target_ty);
+    elephc_memoir::reference_cells::emit_allocate_argument_pair(ctx.emitter, cell_reg);
+    pushed_reference_payload(&target_ty).emit_store(ctx.emitter, cell_reg);
     move_reg_to_int_result(ctx, cell_reg);
     Ok(())
 }
 
-/// Stores the pushed argument value into a freshly allocated by-reference cell.
-pub(super) fn store_pushed_value_to_ref_cell(ctx: &mut FunctionContext<'_>, cell_reg: &str, val_ty: &PhpType) {
-    let temp_reg = if cell_reg == abi::temp_int_reg(ctx.emitter.target) {
-        abi::symbol_scratch_reg(ctx.emitter)
-    } else {
-        abi::temp_int_reg(ctx.emitter.target)
-    };
+/// Selects the native stack representation of a pushed PHP reference argument.
+fn pushed_reference_payload(val_ty: &PhpType) -> PushedPayload {
     match val_ty.codegen_repr() {
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-            abi::emit_store_to_address(ctx.emitter, ptr_reg, cell_reg, 0);
-            abi::emit_store_to_address(ctx.emitter, len_reg, cell_reg, 8);
-        }
-        PhpType::TaggedScalar => {
-            let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, abi::int_result_reg(ctx.emitter), tag_reg);
-            abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg, 0);
-            abi::emit_store_to_address(ctx.emitter, tag_reg, cell_reg, 8);
-        }
-        PhpType::Float => {
-            abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-            abi::emit_store_to_address(
-                ctx.emitter,
-                abi::float_result_reg(ctx.emitter),
-                cell_reg,
-                0,
-            );
-        }
-        _ => {
-            abi::emit_pop_reg(ctx.emitter, temp_reg);
-            abi::emit_store_to_address(ctx.emitter, temp_reg, cell_reg, 0);
-            abi::emit_store_zero_to_address(ctx.emitter, cell_reg, 8);
-        }
+        PhpType::Str => PushedPayload::String,
+        PhpType::TaggedScalar => PushedPayload::TaggedScalar,
+        PhpType::Float => PushedPayload::Float { tagged: false },
+        _ => PushedPayload::Word(None),
     }
 }
 
@@ -788,13 +722,7 @@ fn emit_publish_guarded_call_result(
     } else {
         ctx.load_value_to_reg(result, reg)?;
     }
-    abi::emit_store_to_sp(ctx.emitter, reg, guard_offset);
-    if callable {
-        // The record's cleanup entry follows its chain link.
-        let scratch = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_symbol_address(ctx.emitter, scratch, "__rt_cleanup_call_operand_descriptor");
-        abi::emit_store_to_sp(ctx.emitter, scratch, guard_offset + 16 + 8);
-    }
+    StackOperandOwner::new(guard_offset).emit_guard_result(ctx.emitter, callable);
     ctx.emitter.label(&skip);
     Ok(())
 }
@@ -830,42 +758,24 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         }
     }
     for cell in call_args.ref_temp_cells.iter().rev() {
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, cell.cell_offset + 16);
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            cell.cell_offset,
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
+        ArgumentCellSlot::new(cell.cell_offset).emit_release(ctx.emitter);
     }
     // Writeback owner records were published before the temporary cells' ones, so they are
     // retired after them, innermost first.
     for writeback in call_args.ref_writebacks.iter().rev() {
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, writeback.cell_offset + 16);
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            writeback.cell_offset,
-        );
+        ArgumentCellSlot::new(writeback.cell_offset).emit_take(ctx.emitter);
         // The cell stays on the stack until its lease is released below (a heap writeback
         // releases it itself, before the old value, and leaves 0 there).
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         let cell = abi::int_result_reg(ctx.emitter);
-        // `x0` holds the boxed value the callee left in the cell; scalar targets coerce it
-        // through the same PHP casts an assignment applies, so an `int` written to a typed
-        // `float`/`string` reference becomes `1.0`/`"1"` instead of a fatal.
-        abi::emit_load_from_address(ctx.emitter, cell, cell, 0);
+        // Scalar targets coerce the boxed value through the same casts as an assignment.
+        elephc_memoir::reference_cells::emit_load_low(ctx.emitter, cell, cell);
         match writeback.source_ty.codegen_repr() {
             PhpType::Str => {
                 // Every writeback needs its own branch labels: one call can coerce several
                 // boxed results to strings, and fixed names collide in the same assembly unit.
-                let string_payload = ctx.next_label("ref_arg_writeback_string_payload");
-                let string_persist = ctx.next_label("ref_arg_writeback_string_persist");
-                crate::codegen_support::abi::emit_owned_mixed_string(
-                    ctx.emitter,
-                    &string_payload,
-                    &string_persist,
-                );
+                let owned = ctx.next_label("ref_arg_writeback_string_owned");
+                abi::emit_owned_mixed_string(ctx.emitter, &owned);
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
             PhpType::Float => {
@@ -886,16 +796,13 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
         }
-        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         let released = ctx.next_label("ref_writeback_cell_released");
-        abi::emit_branch_if_int_result_zero(ctx.emitter, &released);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-        ctx.emitter.label(&released);
+        elephc_memoir::reference_cells::emit_retire_stacked_lease_if_live(ctx.emitter, &released);
     }
     let mut block_bytes = cell_bytes;
     if guard {
         // Every writeback is done: the result is the caller's again.
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, cell_bytes + 16);
+        StackOperandOwner::new(cell_bytes).emit_unlink(ctx.emitter);
         block_bytes += CALL_ARG_TEMP_CLEANUP_BYTES;
     }
     abi::emit_release_temporary_stack(ctx.emitter, block_bytes);
@@ -913,15 +820,21 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
 /// Fatals unless the unboxed writeback cell (tag in the first result register) carries
 /// `expected_tag`: a typed local cannot hold a value of another kind, so a callee that replaced
 /// the by-reference argument with one is stopped instead of corrupting the slot.
-fn emit_ref_writeback_tag_guard(ctx: &mut FunctionContext<'_>, expected_tag: u8) {
+fn emit_ref_writeback_tag_guard(
+    ctx: &mut FunctionContext<'_>,
+    expected_tag: elephc_memoir::ValueTag,
+) {
     let ok = ctx.next_label("ref_writeback_kind_ok");
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        expected_tag,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", expected_tag));     // did the callee leave a value of the local's runtime kind?
             ctx.emitter.instruction(&format!("b.eq {}", ok));                   // same kind: the typed writeback is exact
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", expected_tag));     // did the callee leave a value of the local's runtime kind?
             ctx.emitter.instruction(&format!("je {}", ok));                     // same kind: the typed writeback is exact
         }
     }
@@ -932,119 +845,24 @@ fn emit_ref_writeback_tag_guard(ctx: &mut FunctionContext<'_>, expected_tag: u8)
     ctx.emitter.label(&ok);
 }
 
-/// Produces an OWNED `array<element>` for the writeback from the unboxed array payload in the
-/// result register. An array whose slots already have the element layout (its header
-/// `value_type` equals the element's tag) is retained as it is; an empty one with another
-/// layout is replaced by a fresh empty array of the element layout. An array whose slots are
-/// boxed Mixed cells — what a callee builds from Mixed values — is converted by
-/// `__rt_array_unbox_slots`, which fails when an element has another kind. An `array<mixed>`
-/// local instead widens raw typed slots into boxed cells with `__rt_array_to_mixed`. Every
-/// other layout fatals: the typed slot cannot describe it.
+/// Acquires an owned array with the element layout required by the typed local.
 fn emit_typed_array_ref_writeback_payload(ctx: &mut FunctionContext<'_>, element: &PhpType) {
+    use elephc_memoir::values::array_writeback::{self, WritebackLabels};
+
     let keep = ctx.next_label("ref_writeback_keep_array");
     let done = ctx.next_label("ref_writeback_array_done");
     let converted = ctx.next_label("ref_writeback_array_converted");
-    let boxed_tag = crate::codegen_support::runtime_value_tag(&PhpType::Mixed) as i64;
-    let element_tag = crate::codegen_support::container_value_tag(element);
-    let convertible = *element != PhpType::Mixed;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the written-back array's element count
-            ctx.emitter.instruction(&format!("cbz x9, {}_empty", converted));   // an empty array only needs the element layout
-            ctx.emitter.instruction("ldr x9, [x0, #-8]");                       // load the written-back array's packed kind word
-            ctx.emitter.instruction("lsr x9, x9, #8");                          // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and x9, x9, #0x7f");                       // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction(&format!("cmp x9, #{}", element_tag));      // do the slots already have the element layout?
-            ctx.emitter.instruction(&format!("b.eq {}", keep));                 // yes: the typed contract is exact
-            if convertible {
-                ctx.emitter.instruction(&format!("cmp x9, #{}", boxed_tag));    // are the slots boxed Mixed cells?
-                ctx.emitter.instruction(&format!("b.ne {}_fail", converted));   // any other layout cannot be converted
-                ctx.emitter.instruction(&format!("mov x1, #{}", element_tag));  // pass the element tag the typed local expects
-                ctx.emitter.instruction("bl __rt_array_unbox_slots");           // build an owned raw-slot copy of the array
-                ctx.emitter.instruction(&format!("cbnz x0, {}", converted));    // a non-null copy means every element matched
-            } else {
-                ctx.emitter.instruction(&format!("b {}_widen", converted));     // raw typed slots widen into boxed Mixed cells
-            }
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the written-back array's element count
-            ctx.emitter.instruction("test r10, r10");                           // is the written-back array empty?
-            ctx.emitter.instruction(&format!("je {}_empty", converted));        // an empty array only needs the element layout
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the written-back array's packed kind word
-            ctx.emitter.instruction("shr r10, 8");                              // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and r10, 0x7f");                           // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction(&format!("cmp r10, {}", element_tag));      // do the slots already have the element layout?
-            ctx.emitter.instruction(&format!("je {}", keep));                   // yes: the typed contract is exact
-            if convertible {
-                ctx.emitter.instruction(&format!("cmp r10, {}", boxed_tag));    // are the slots boxed Mixed cells?
-                ctx.emitter.instruction(&format!("jne {}_fail", converted));    // any other layout cannot be converted
-                abi::emit_load_int_immediate(ctx.emitter, "rdi", element_tag);
-                ctx.emitter.instruction("call __rt_array_unbox_slots");         // build an owned raw-slot copy of the array
-                ctx.emitter.instruction("test rax, rax");                       // a non-null copy means every element matched
-                ctx.emitter.instruction(&format!("jne {}", converted));         // keep the converted owned copy
-            } else {
-                abi::emit_jump(ctx.emitter, &format!("{}_widen", converted));
-            }
-        }
-    }
-    if !convertible {
-        // An `array<mixed>` local holds boxed slots: a callee that left raw typed slots (an
-        // array of objects, ints, strings) is widened into an owned boxed copy. The helper
-        // consumes one owner, so the borrowed cell payload is retained first.
-        ctx.emitter.label(&format!("{}_widen", converted));
-        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x1, [x0, #-8]");                   // reload the packed kind word after the retain
-                ctx.emitter.instruction("lsr x1, x1, #8");                      // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and x1, x1, #0x7f");                   // pass the current slot tag to the widening helper
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rdi, rax");                        // pass the retained array to the widening helper
-                ctx.emitter.instruction("mov rsi, QWORD PTR [rax - 8]");        // reload the packed kind word after the retain
-                ctx.emitter.instruction("shr rsi, 8");                          // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and rsi, 0x7f");                       // pass the current slot tag to the widening helper
-            }
-        }
-        abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
-        abi::emit_jump(ctx.emitter, &converted);
-    }
-    ctx.emitter.label(&format!("{}_fail", converted));
-    super::objects::emit_fatal_message(
+    array_writeback::emit_owned_indexed_array(
         ctx,
-        b"Fatal error: a by-reference argument was replaced by an array whose elements its typed variable cannot hold\n",
+        |ctx| ctx.emitter,
+        crate::codegen_support::container_value_tag(element),
+        *element != PhpType::Mixed,
+        WritebackLabels { keep: &keep, done: &done, converted: &converted },
+        |ctx| super::objects::emit_fatal_message(
+            ctx,
+            b"Fatal error: a by-reference argument was replaced by an array whose elements its typed variable cannot hold\n",
+        ),
     );
-    ctx.emitter.label(&keep);
-    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(element.clone())));
-    abi::emit_jump(ctx.emitter, &done);
-    // An empty array holds no element to check, but its header still says how the slots it
-    // grows are laid out: one with another layout (a callee's emptied `array<mixed>`) is
-    // replaced by a fresh empty array of the element layout, which `__rt_array_unbox_slots`
-    // builds without reading a slot when the source is empty.
-    ctx.emitter.label(&format!("{}_empty", converted));
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0, #-8]");                       // load the empty array's packed kind word
-            ctx.emitter.instruction("lsr x9, x9, #8");                          // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and x9, x9, #0x7f");                       // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction(&format!("cmp x9, #{}", element_tag));      // is it already laid out for the element type?
-            ctx.emitter.instruction(&format!("b.eq {}", keep));                 // yes: keep it
-            ctx.emitter.instruction(&format!("mov x1, #{}", element_tag));      // pass the element tag the typed local expects
-            ctx.emitter.instruction("bl __rt_array_unbox_slots");               // build a fresh owned empty array of that layout
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the empty array's packed kind word
-            ctx.emitter.instruction("shr r10, 8");                              // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and r10, 0x7f");                           // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction(&format!("cmp r10, {}", element_tag));      // is it already laid out for the element type?
-            ctx.emitter.instruction(&format!("je {}", keep));                   // yes: keep it
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", element_tag);
-            ctx.emitter.instruction("call __rt_array_unbox_slots");             // build a fresh owned empty array of that layout
-        }
-    }
-    abi::emit_jump(ctx.emitter, &converted);
-    ctx.emitter.label(&converted);
-    ctx.emitter.label(&done);
 }
 
 /// Builds an OWNED `array<element>` from the borrowed indexed array in the result register.
@@ -1073,38 +891,32 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
     let source_ty = writeback.source_ty.codegen_repr();
     emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&source_ty));
     move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
-    match &source_ty {
-        PhpType::Array(element) => emit_owned_typed_array_from_borrowed(ctx, element),
+    let release = match &source_ty {
+        PhpType::Array(element) => {
+            emit_owned_typed_array_from_borrowed(ctx, element);
+            NativeOwnerRelease::IndexedArray
+        }
         PhpType::Object(class_name) => {
             emit_object_writeback_class_guard(ctx, class_name);
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);
+            NativeOwnerRelease::Object
         }
         PhpType::AssocArray { value, .. } => {
             if let Some(tag) = hash_scalar_value_tag(&value.codegen_repr()) {
                 emit_hash_entries_writeback_guard(ctx, tag);
             }
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);
+            NativeOwnerRelease::Hash
         }
-        _ => abi::emit_incref_if_refcounted(ctx.emitter, &source_ty),
-    }
-    // The result register holds an owned reference to the new value, and the caller pushed
-    // the cell. Release the cell lease first (nothing of the old value runs yet), publish the
-    // new value in the local, and only then release the old one: its destructor may throw,
-    // and the local must not point to freed storage, nor the cell leak, when it does.
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-    let zero = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, zero, 0);
-    abi::emit_store_to_sp(ctx.emitter, zero, 16);
-    ctx.load_local_to_result(writeback.source_slot)?;
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    store_current_scalar_result_to_ref_source(ctx, writeback)?;
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_decref_if_refcounted(ctx.emitter, &source_ty);
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    Ok(())
+        _ => unreachable!("heap reference writeback requires an array, hash, or object"),
+    };
+    elephc_memoir::reference_cells::emit_writeback_to_local(
+        ctx,
+        |ctx| ctx.emitter,
+        |ctx| ctx.load_local_to_result(writeback.source_slot).map(|_| ()),
+        |ctx| store_current_scalar_result_to_ref_source(ctx, writeback),
+        release,
+    )
 }
 
 /// The fatal raised when a callee replaced a typed object argument (or an element of a typed
@@ -1163,7 +975,7 @@ fn emit_object_writeback_class_guard(ctx: &mut FunctionContext<'_>, class_name: 
 }
 
 /// Returns the entry tag every value of a hash with scalar value type `value` must carry.
-fn hash_scalar_value_tag(value: &PhpType) -> Option<u8> {
+fn hash_scalar_value_tag(value: &PhpType) -> Option<elephc_memoir::ValueTag> {
     matches!(value, PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool)
         .then(|| crate::codegen_support::runtime_value_tag(value))
 }
@@ -1174,42 +986,45 @@ fn hash_scalar_value_tag(value: &PhpType) -> Option<u8> {
 /// declared value type alone. A callee that stored `["k" => "s"]` into an `array<string, int>`
 /// reference, or built the hash from `mixed` reads (boxed entries), would otherwise leave
 /// payloads the typed variable reads as integers. The hash is only read, never converted.
-fn emit_hash_entries_writeback_guard(ctx: &mut FunctionContext<'_>, tag: u8) {
+fn emit_hash_entries_writeback_guard(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::ValueTag,
+) {
     let lp = ctx.next_label("ref_writeback_hash_loop");
     let next = ctx.next_label("ref_writeback_hash_next");
     let fail = ctx.next_label("ref_writeback_hash_fail");
     let done = ctx.next_label("ref_writeback_hash_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0, #8]");                        // load the hash capacity bounding the slot walk
+            hash_layout::emit_load_header_field(ctx.emitter, "x9", "x0", HeaderField::Capacity);
             ctx.emitter.instruction("mov x10, #0");                             // start at slot 0
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("cmp x10, x9");                             // has every slot been inspected?
             ctx.emitter.instruction(&format!("b.hs {done}"));                   // yes: every value has the declared kind
-            ctx.emitter.instruction("ldr x11, [x0, #40]");                      // load the hash's separate entry storage
-            ctx.emitter.instruction("add x11, x11, x10, lsl #6");               // address this 64-byte entry
-            ctx.emitter.instruction("ldr x12, [x11]");                          // load the slot's occupied marker
+            hash_layout::emit_entries(ctx.emitter, "x11", "x0");
+            hash_layout::emit_consume_index_entry_address(ctx.emitter, "x11", "x10");
+            hash_layout::emit_load_entry_field(ctx.emitter, "x12", "x11", EntryField::Occupied);
             ctx.emitter.instruction("cmp x12, #1");                             // only live entries hold values
             ctx.emitter.instruction(&format!("b.ne {next}"));                   // skip empty slots and tombstones
-            ctx.emitter.instruction("ldr x12, [x11, #40]");                     // load the live entry's value tag
-            ctx.emitter.instruction(&format!("cmp x12, #{tag}"));               // does the value have the declared kind?
+            hash_layout::emit_load_entry_field(ctx.emitter, "x12", "x11", EntryField::ValueTag);
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x12", tag);    // does the value have the declared kind?
             ctx.emitter.instruction(&format!("b.ne {fail}"));                   // no: the typed variable cannot read it
             ctx.emitter.label(&next);
             ctx.emitter.instruction("add x10, x10, #1");                        // advance to the next slot
             ctx.emitter.instruction(&format!("b {lp}"));                        // inspect it
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax + 8]");            // load the hash capacity bounding the slot walk
+            hash_layout::emit_load_header_field(ctx.emitter, "r10", "rax", HeaderField::Capacity);
             ctx.emitter.instruction("xor r11d, r11d");                          // start at slot 0
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("cmp r11, r10");                            // has every slot been inspected?
             ctx.emitter.instruction(&format!("jae {done}"));                    // yes: every value has the declared kind
-            ctx.emitter.instruction("mov r8, r11");                             // copy the slot index
-            ctx.emitter.instruction("shl r8, 6");                               // scale it to a 64-byte entry offset
-            ctx.emitter.instruction("add r8, QWORD PTR [rax + 40]");            // address the entry in the hash's separate storage
-            ctx.emitter.instruction("cmp QWORD PTR [r8], 1");                   // only live entries hold values
+            hash_layout::emit_entry_address(ctx.emitter, "r8", "rax", "r11");
+            hash_layout::emit_load_entry_field(ctx.emitter, "r9", "r8", EntryField::Occupied);
+            ctx.emitter.instruction("cmp r9, 1");                               // only live entries hold values
             ctx.emitter.instruction(&format!("jne {next}"));                    // skip empty slots and tombstones
-            ctx.emitter.instruction(&format!("cmp QWORD PTR [r8 + 40], {tag}")); // does the value have the declared kind?
+            hash_layout::emit_load_entry_field(ctx.emitter, "r9", "r8", EntryField::ValueTag);
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", tag);     // does the value have the declared kind?
             ctx.emitter.instruction(&format!("jne {fail}"));                    // no: the typed variable cannot read it
             ctx.emitter.label(&next);
             ctx.emitter.instruction("add r11, 1");                              // advance to the next slot
@@ -1285,11 +1100,10 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the element index
             ctx.emitter.instruction("ldr x10, [sp]");                           // reload the array
-            ctx.emitter.instruction("ldr x11, [x10]");                          // load the element count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x11", "x10");
             ctx.emitter.instruction("cmp x9, x11");                             // has every element been checked?
             ctx.emitter.instruction(&format!("b.ge {}", done));                 // yes: the array fits the typed contract
-            ctx.emitter.instruction("add x10, x10, #24");                       // skip the 24-byte array header to the slots
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load this element's payload pointer
+            packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x12");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("sub rsp, 16");                             // reserve the array and index spill slots
@@ -1298,9 +1112,10 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
             ctx.emitter.label(&lp);
             ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");            // reload the element index
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the array
-            ctx.emitter.instruction("cmp rcx, QWORD PTR [r10]");                // has every element been checked?
+            packed_slots::emit_load_length(ctx.emitter, "r11", "r10");
+            ctx.emitter.instruction("cmp rcx, r11");                            // has every element been checked?
             ctx.emitter.instruction(&format!("jge {}", done));                  // yes: the array fits the typed contract
-            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 24 + rcx * 8]"); // load this element's payload pointer
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
         }
     }
     if let Some(tag) = hash_tag {
@@ -1325,94 +1140,86 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
     } else if let PhpType::Array(inner) = element {
         let inner = inner.codegen_repr();
         let inner_tag = crate::codegen_support::container_value_tag(&inner);
-        let boxed_tag = crate::codegen_support::runtime_value_tag(&PhpType::Mixed) as i64;
+        let boxed_tag = crate::codegen_support::runtime_value_tag(&PhpType::Mixed);
         let fits = ctx.next_label("ref_writeback_nested_fits");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 let nonempty = ctx.next_label("ref_writeback_nested_nonempty");
-                ctx.emitter.instruction("ldr x9, [x0]");                        // load the nested array's element count
+                elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0");
                 ctx.emitter.instruction(&format!("cbnz x9, {}", nonempty));     // a non-empty nested array is checked below
-                ctx.emitter.instruction("ldr x9, [x0, #-8]");                   // load the empty nested array's packed kind word
-                ctx.emitter.instruction("lsr x9, x9, #8");                      // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and x9, x9, #0x7f");                   // isolate the value_type, dropping the COW bit
-                ctx.emitter.instruction(&format!("cmp x9, #{}", inner_tag));    // is it laid out for the nested element type?
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
+                elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x9", "x9");
+                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", inner_tag); // is it laid out for the nested element type?
                 ctx.emitter.instruction(&format!("b.eq {}", next));             // yes: nothing to check
-                ctx.emitter.instruction(&format!("mov x1, #{}", inner_tag));    // pass the nested element tag the local expects
+                elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", inner_tag); // pass the nested element tag the local expects
                 ctx.emitter.instruction("bl __rt_array_unbox_slots");           // build a fresh owned empty array of that layout
                 ctx.emitter.instruction("str x0, [sp, #-16]!");                 // keep it while the slot's old array is released
                 ctx.emitter.instruction("ldr x10, [sp, #16]");                  // reload the (unique) outer array
                 ctx.emitter.instruction("ldr x9, [sp, #24]");                   // reload the element index
-                ctx.emitter.instruction("add x10, x10, #24");                   // skip the 24-byte array header to the slots
-                ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");           // load the empty nested array the slot still owns
+                packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                 ctx.emitter.instruction("ldr x0, [sp], #16");                   // recover the fresh empty array
                 ctx.emitter.instruction("ldr x10, [sp]");                       // reload the outer array
                 ctx.emitter.instruction("ldr x9, [sp, #8]");                    // reload the element index
-                ctx.emitter.instruction("add x10, x10, #24");                   // skip the 24-byte array header to the slots
-                ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");           // the slot now owns the fresh empty array
+                packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 ctx.emitter.instruction(&format!("b {}", next));                // nothing else to check in it
                 ctx.emitter.label(&nonempty);
-                ctx.emitter.instruction("ldr x9, [x0, #-8]");                   // load the nested array's packed kind word
-                ctx.emitter.instruction("lsr x9, x9, #8");                      // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and x9, x9, #0x7f");                   // isolate the value_type, dropping the COW bit
-                ctx.emitter.instruction(&format!("cmp x9, #{}", inner_tag));    // do the nested slots have the nested element layout?
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x9", "x0");
+                elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x9", "x9");
+                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", inner_tag); // do the nested slots have the nested element layout?
                 ctx.emitter.instruction(&format!("b.eq {}", fits));             // yes: check what they hold
                 if inner == PhpType::Mixed {
                     ctx.emitter.instruction("mov x1, x9");                      // pass the nested slots' current tag to the widening helper
                     ctx.emitter.instruction("bl __rt_array_to_mixed");          // widen the slot's nested array into boxed cells (consumes it)
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the (unique) outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    ctx.emitter.instruction("add x10, x10, #24");               // skip the 24-byte array header to the slots
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // the slot now owns the widened copy
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 } else if nested_convertible {
-                    ctx.emitter.instruction(&format!("cmp x9, #{}", boxed_tag)); // are the nested slots boxed Mixed cells?
+                    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "x9", boxed_tag); // are the nested slots boxed Mixed cells?
                     ctx.emitter.instruction(&format!("b.ne {}", fail));         // any other layout cannot be converted
-                    ctx.emitter.instruction(&format!("mov x1, #{}", inner_tag)); // pass the nested element tag the local expects
+                    elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", inner_tag); // pass the nested element tag the local expects
                     ctx.emitter.instruction("bl __rt_array_unbox_slots");       // build an owned raw-slot copy of the nested array
                     ctx.emitter.instruction(&format!("cbz x0, {}", fail));      // a nested element of another kind cannot be held
                     ctx.emitter.instruction("str x0, [sp, #-16]!");             // keep the converted copy while the boxed one is released
                     ctx.emitter.instruction("ldr x10, [sp, #16]");              // reload the (unique) outer array
                     ctx.emitter.instruction("ldr x9, [sp, #24]");               // reload the element index
-                    ctx.emitter.instruction("add x10, x10, #24");               // skip the 24-byte array header to the slots
-                    ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");       // load the boxed nested array the slot still owns
+                    packed_slots::emit_load_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                     abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                     ctx.emitter.instruction("ldr x0, [sp], #16");               // recover the converted copy
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    ctx.emitter.instruction("add x10, x10, #24");               // skip the 24-byte array header to the slots
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // the slot now owns the converted copy
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 } else {
                     ctx.emitter.instruction(&format!("b {}", fail));            // no: the typed local cannot read them
                 }
             }
             Arch::X86_64 => {
                 let nonempty = ctx.next_label("ref_writeback_nested_nonempty");
-                ctx.emitter.instruction("cmp QWORD PTR [rax], 0");              // is the nested array empty?
+                packed_slots::emit_load_length(ctx.emitter, "r10", "rax");
+                ctx.emitter.instruction("test r10, r10");                       // is the nested array empty?
                 ctx.emitter.instruction(&format!("jne {}", nonempty));          // a non-empty nested array is checked below
-                ctx.emitter.instruction("mov r11, QWORD PTR [rax - 8]");        // load the empty nested array's packed kind word
-                ctx.emitter.instruction("shr r11, 8");                          // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and r11, 0x7f");                       // isolate the value_type, dropping the COW bit
-                ctx.emitter.instruction(&format!("cmp r11, {}", inner_tag));    // is it laid out for the nested element type?
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "rax");
+                elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r11", "r11");
+                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r11", inner_tag); // is it laid out for the nested element type?
                 ctx.emitter.instruction(&format!("je {}", next));               // yes: nothing to check
-                abi::emit_load_int_immediate(ctx.emitter, "rdi", inner_tag);
+                elephc_memoir::emit_load_array_value_type(ctx.emitter, "rdi", inner_tag);
                 ctx.emitter.instruction("call __rt_array_unbox_slots");         // build a fresh owned empty array of that layout
                 ctx.emitter.instruction("sub rsp, 16");                         // keep it while the slot's old array is released
                 ctx.emitter.instruction("mov QWORD PTR [rsp], rax");            // remember the fresh empty array
                 ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 16]");       // reload the (unique) outer array
                 ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 24]");       // reload the element index
-                ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 24 + rcx * 8]"); // load the empty nested array the slot still owns
+                elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                 abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                 ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");            // recover the fresh empty array
                 ctx.emitter.instruction("add rsp, 16");                         // release the spill slot
                 ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");            // reload the outer array
                 ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");        // reload the element index
-                ctx.emitter.instruction("mov QWORD PTR [r10 + 24 + rcx * 8], rax"); // the slot now owns the fresh empty array
+                elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                 ctx.emitter.instruction(&format!("jmp {}", next));              // nothing else to check in it
                 ctx.emitter.label(&nonempty);
-                ctx.emitter.instruction("mov r11, QWORD PTR [rax - 8]");        // load the nested array's packed kind word
-                ctx.emitter.instruction("shr r11, 8");                          // shift the runtime value_type tag into the low bits
-                ctx.emitter.instruction("and r11, 0x7f");                       // isolate the value_type, dropping the COW bit
-                ctx.emitter.instruction(&format!("cmp r11, {}", inner_tag));    // do the nested slots have the nested element layout?
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "rax");
+                elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r11", "r11");
+                elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r11", inner_tag); // do the nested slots have the nested element layout?
                 ctx.emitter.instruction(&format!("je {}", fits));               // yes: check what they hold
                 if inner == PhpType::Mixed {
                     ctx.emitter.instruction("mov rdi, rax");                    // pass the slot's nested array to the widening helper
@@ -1420,11 +1227,11 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                     ctx.emitter.instruction("call __rt_array_to_mixed");        // widen the slot's nested array into boxed cells (consumes it)
                     ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");        // reload the (unique) outer array
                     ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");    // reload the element index
-                    ctx.emitter.instruction("mov QWORD PTR [r10 + 24 + rcx * 8], rax"); // the slot now owns the widened copy
+                    elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                 } else if nested_convertible {
-                    ctx.emitter.instruction(&format!("cmp r11, {}", boxed_tag)); // are the nested slots boxed Mixed cells?
+                    elephc_memoir::emit_compare_array_value_type(ctx.emitter, "r11", boxed_tag); // are the nested slots boxed Mixed cells?
                     ctx.emitter.instruction(&format!("jne {}", fail));          // any other layout cannot be converted
-                    abi::emit_load_int_immediate(ctx.emitter, "rdi", inner_tag);
+                    elephc_memoir::emit_load_array_value_type(ctx.emitter, "rdi", inner_tag);
                     ctx.emitter.instruction("call __rt_array_unbox_slots");     // build an owned raw-slot copy of the nested array
                     ctx.emitter.instruction("test rax, rax");                   // did every nested element match?
                     ctx.emitter.instruction(&format!("je {}", fail));           // a nested element of another kind cannot be held
@@ -1432,13 +1239,13 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                     ctx.emitter.instruction("mov QWORD PTR [rsp], rax");        // remember the converted copy
                     ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 16]");   // reload the (unique) outer array
                     ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 24]");   // reload the element index
-                    ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 24 + rcx * 8]"); // load the boxed nested array the slot still owns
+                    elephc_memoir::values::packed_slots::emit_load_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                     abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
                     ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");        // recover the converted copy
                     ctx.emitter.instruction("add rsp, 16");                     // release the conversion spill slot
                     ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");        // reload the outer array
                     ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");    // reload the element index
-                    ctx.emitter.instruction("mov QWORD PTR [r10 + 24 + rcx * 8], rax"); // the slot now owns the converted copy
+                    elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                 } else {
                     ctx.emitter.instruction(&format!("jmp {}", fail));          // no: the typed local cannot read them
                 }
@@ -1453,13 +1260,12 @@ fn emit_array_elements_writeback_guard(ctx: &mut FunctionContext<'_>, element: &
                 Arch::AArch64 => {
                     ctx.emitter.instruction("ldr x10, [sp]");                   // reload the outer array
                     ctx.emitter.instruction("ldr x9, [sp, #8]");                // reload the element index
-                    ctx.emitter.instruction("add x10, x10, #24");               // skip the 24-byte array header to the slots
-                    ctx.emitter.instruction("str x0, [x10, x9, lsl #3]");       // store the nested array the check returned
+                    packed_slots::emit_store_indexed_word(ctx.emitter, "x10", "x9", "x0", "x11");
                 }
                 Arch::X86_64 => {
                     ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");        // reload the outer array
                     ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 8]");    // reload the element index
-                    ctx.emitter.instruction("mov QWORD PTR [r10 + 24 + rcx * 8], rax"); // store the nested array the check returned
+                    elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "r10", "rcx", "rax", "r11");
                 }
             }
         }

@@ -10,7 +10,7 @@
 
 use super::*;
 #[cfg(not(test))]
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{ResultErrorPrecedence, finish_runtime_result};
 
 #[cfg(not(test))]
 impl ElephcRuntimeOps {
@@ -33,21 +33,13 @@ impl ElephcRuntimeOps {
         result: *mut RuntimeCell,
         arguments: impl FnOnce() -> RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let outcome = self.handle_native_call_result(result).map(RuntimeOwnerSlot::new);
-        // The native result already owns its lease while argument destruction can suspend.
-        // Its actual slot must remain an edge of this activation until it is transferred.
-        with_runtime_owners(&outcome.as_ref().ok(), || {
-            if let Err(status) = self.release_cells([arguments()]) {
-                if let Ok(value) = &outcome {
-                    self.release_cells([value.take()])?;
-                }
-                return Err(status);
-            }
-            match &outcome {
-                Ok(value) => Ok(value.take()),
-                Err(status) => Err(*status),
-            }
-        })
+        finish_runtime_result(
+            self.handle_native_call_result(result),
+            ResultErrorPrecedence::Cleanup,
+            self,
+            |values| values.release_cells([arguments()]),
+            |values, result| values.release_cells([result]),
+        )
     }
 
     /// Converts a generated native method-call result into an eval result status.
@@ -55,14 +47,20 @@ impl ElephcRuntimeOps {
         &self,
         result: *mut RuntimeCell,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        if !result.is_null() {
-            return Ok(RuntimeCellHandle::from_raw(result));
+        self.adopt_native_call_result((!result.is_null()).then(|| RuntimeCellHandle::from_raw(result)))
+    }
+
+    /// Adopts an ABI owner slot or forwards the native exception that prevented publication.
+    pub(super) fn adopt_native_call_result(
+        &self,
+        result: Option<RuntimeCellHandle>,
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
+        if let Some(result) = result {
+            return Ok(result);
         }
-        self.take_pending_native_throwable()
-            .map_or(Err(EvalStatus::RuntimeFatal), |thrown| {
-                self.schedule_pending_throw(thrown)?;
-                Err(EvalStatus::UncaughtThrowable)
-            })
+        let thrown = self.take_pending_native_throwable().ok_or(EvalStatus::RuntimeFatal)?;
+        self.schedule_pending_throw(thrown)?;
+        Err(EvalStatus::UncaughtThrowable)
     }
 
     /// Takes the owned Throwable box transferred by a generated native call boundary.
@@ -83,6 +81,10 @@ impl ElephcRuntimeOps {
         let Some(context) =
             (unsafe { (self.context as *mut crate::abi::ElephcEvalContext).as_mut() })
         else {
+            let mut unpublished = Some(thrown);
+            while let Some(owner) = unpublished {
+                unpublished = crate::runtime_hooks::release::release_native_cells([owner], None);
+            }
             return Err(EvalStatus::RuntimeFatal);
         };
         context.set_pending_throw(thrown);

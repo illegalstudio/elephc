@@ -22,7 +22,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("cbnz x0, __rt_mbstring_ini_input_done");           // preserve classification failure and its established ownership rules
         emitter.instruction("ldr x9, [sp, #16]");                               // recover the completed concrete descriptor
         emitter.instruction("ldr x10, [x9]");                                   // inspect its actual PHP value kind
-        emitter.instruction("cmp x10, #1");                                     // only concrete strings have INI string identity
+        elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::STRING); // only concrete strings have INI string identity
         emitter.instruction("b.ne __rt_mbstring_ini_input_done");               // retain successful scalar and object descriptions unchanged
         emitter.instruction("ldp x0, x1, [x9, #16]");                           // pass the retained native byte range to lazy identity resolution
         emitter.bl_c("elephc_mbstring_native_string_resolve_v1");
@@ -46,7 +46,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("test eax, eax");                                   // inspect the original classifier's non-unwinding status
         emitter.instruction("jnz __rt_mbstring_ini_input_done");                // preserve its failure status and metadata ownership
         emitter.instruction("mov r10, QWORD PTR [rsp]");                        // recover the complete concrete-value descriptor
-        emitter.instruction("cmp QWORD PTR [r10], 1");                          // only concrete strings carry INI identity tokens
+        elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r10]", elephc_memoir::ValueTag::STRING); // only concrete strings carry INI identity tokens
         emitter.instruction("jne __rt_mbstring_ini_input_done");                // keep ordinary scalar and object metadata unchanged
         emitter.instruction("mov rdi, QWORD PTR [r10 + 16]");                   // pass the retained native string pointer to lazy resolution
         emitter.instruction("mov rsi, QWORD PTR [r10 + 24]");                   // resolve only its complete logical byte range

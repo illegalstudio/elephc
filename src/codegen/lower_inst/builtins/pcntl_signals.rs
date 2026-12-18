@@ -8,6 +8,10 @@
 //! - Signal arrays use contiguous widened integer payloads on every supported target.
 //! - By-reference outputs are replaced only after a successful OS operation.
 
+use elephc_memoir::pcntl_storage::{
+    SIGNAL_CAPACITY, SignalMaskField, SignalMaskFrame, SignalWaitField, SignalWaitFrame,
+};
+
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::{Arch, Platform};
 use crate::codegen::{
@@ -26,22 +30,6 @@ use super::pcntl_signal_values::{
 use super::strings::load_as_int;
 use super::{ensure_arg_count_between, expect_operand, store_if_result};
 
-const SIGNAL_CAPACITY: usize = 128;
-const SIGNAL_BUFFER_BYTES: usize = SIGNAL_CAPACITY * std::mem::size_of::<i64>();
-const MASK_MODE_OFFSET: usize = SIGNAL_BUFFER_BYTES;
-const MASK_RESULT_OFFSET: usize = SIGNAL_BUFFER_BYTES + 8;
-const MASK_SIGNALS_OFFSET: usize = SIGNAL_BUFFER_BYTES + 16;
-const MASK_COUNT_OFFSET: usize = SIGNAL_BUFFER_BYTES + 24;
-const MASK_NORMALIZED_OFFSET: usize = SIGNAL_BUFFER_BYTES + 32;
-const MASK_FRAME_BYTES: usize = SIGNAL_BUFFER_BYTES + 48;
-const SIGINFO_BYTES: usize = 96;
-const WAIT_SIGNALS_OFFSET: usize = SIGINFO_BYTES;
-const WAIT_COUNT_OFFSET: usize = SIGINFO_BYTES + 8;
-const WAIT_SECONDS_OFFSET: usize = SIGINFO_BYTES + 16;
-const WAIT_NANOSECONDS_OFFSET: usize = SIGINFO_BYTES + 24;
-const WAIT_RESULT_OFFSET: usize = SIGINFO_BYTES + 32;
-const WAIT_NORMALIZED_OFFSET: usize = SIGINFO_BYTES + 40;
-const WAIT_FRAME_BYTES: usize = SIGINFO_BYTES + 64;
 
 /// Lowers `pcntl_sigprocmask()` and conditionally writes the prior mask array.
 pub(super) fn lower_sigprocmask(
@@ -55,7 +43,7 @@ pub(super) fn lower_sigprocmask(
     };
     let failure = ctx.next_label("pcntl_sigprocmask_failure");
     let done = ctx.next_label("pcntl_sigprocmask_done");
-    abi::emit_reserve_temporary_stack(ctx.emitter, MASK_FRAME_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, SignalMaskFrame::BYTES);
     load_as_int(
         ctx,
         expect_operand(inst, 0)?,
@@ -65,18 +53,18 @@ pub(super) fn lower_sigprocmask(
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        MASK_MODE_OFFSET,
+        SignalMaskField::Mode.offset(),
     );
     let signals = expect_operand(inst, 1)?;
     let normalized = load_signal_int_array(ctx, signals, "pcntl_sigprocmask", 2)?;
-    store_normalized_signal_array(ctx, normalized, MASK_NORMALIZED_OFFSET);
+    store_normalized_signal_array(ctx, normalized, SignalMaskField::Normalized.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x9, [x0]");                            // stage the selected signal count
-            ctx.emitter.instruction("add x10, x0, #24");                        // stage the indexed signal payload
-            abi::emit_store_to_sp(ctx.emitter, "x9", MASK_COUNT_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "x10", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", MASK_MODE_OFFSET);
+            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x10", "x0");
+            abi::emit_store_to_sp(ctx.emitter, "x9", SignalMaskField::Count.offset());
+            abi::emit_store_to_sp(ctx.emitter, "x10", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", SignalMaskField::Mode.offset());
             let setmask = match ctx.emitter.target.platform {
                 Platform::MacOS => 3,
                 Platform::Linux => 2,
@@ -84,12 +72,12 @@ pub(super) fn lower_sigprocmask(
             };
             ctx.emitter.instruction(&format!("cmp x9, #{setmask}"));            // only SIG_SETMASK accepts an empty signal array
             ctx.emitter.instruction("cset x2, eq");                             // validation arg2 = whether emptiness is allowed
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", MASK_COUNT_OFFSET);
-            emit_validate_signal_set(ctx, "pcntl_sigprocmask", 2, normalized.then_some(MASK_NORMALIZED_OFFSET));
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", MASK_COUNT_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", MASK_MODE_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalMaskField::Count.offset());
+            emit_validate_signal_set(ctx, "pcntl_sigprocmask", 2, normalized.then_some(SignalMaskField::Normalized.offset()));
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", SignalMaskField::Count.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalMaskField::Mode.offset());
             if old_slot.is_some() {
                 abi::emit_temporary_stack_address(ctx.emitter, "x3", 0);        // C arg3 = prior-mask output buffer
                 abi::emit_load_int_immediate(ctx.emitter, "x4", SIGNAL_CAPACITY as i64);
@@ -98,25 +86,25 @@ pub(super) fn lower_sigprocmask(
                 ctx.emitter.instruction("mov x4, #0");                          // report no prior-mask output capacity
             }
             ctx.emitter.bl_c("elephc_pcntl_sigprocmask");
-            abi::emit_store_to_sp(ctx.emitter, "x0", MASK_RESULT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x0", SignalMaskField::Result.offset());
             ctx.emitter.instruction("cmp x0, #0");                              // detect bridge failure before writing the old mask
             ctx.emitter.instruction(&format!("b.lt {failure}"));                // return false while preserving caller output
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // stage the selected signal count
-            ctx.emitter.instruction("lea r10, [rax + 24]");                     // stage the indexed signal payload
-            abi::emit_store_to_sp(ctx.emitter, "r9", MASK_COUNT_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "r10", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", MASK_MODE_OFFSET);
+            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r10", "rax");
+            abi::emit_store_to_sp(ctx.emitter, "r9", SignalMaskField::Count.offset());
+            abi::emit_store_to_sp(ctx.emitter, "r10", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", SignalMaskField::Mode.offset());
             ctx.emitter.instruction("cmp r9, 2");                               // Linux SIG_SETMASK alone accepts an empty array
             ctx.emitter.instruction("sete dl");                                 // materialize the validation allow-empty flag
             ctx.emitter.instruction("movzx edx, dl");                           // validation arg2 = normalized boolean
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", MASK_COUNT_OFFSET);
-            emit_validate_signal_set(ctx, "pcntl_sigprocmask", 2, normalized.then_some(MASK_NORMALIZED_OFFSET));
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", MASK_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", MASK_COUNT_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", MASK_MODE_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalMaskField::Count.offset());
+            emit_validate_signal_set(ctx, "pcntl_sigprocmask", 2, normalized.then_some(SignalMaskField::Normalized.offset()));
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalMaskField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", SignalMaskField::Count.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalMaskField::Mode.offset());
             if old_slot.is_some() {
                 abi::emit_temporary_stack_address(ctx.emitter, "rcx", 0);       // C arg3 = prior-mask output buffer
                 abi::emit_load_int_immediate(ctx.emitter, "r8", SIGNAL_CAPACITY as i64);
@@ -125,14 +113,14 @@ pub(super) fn lower_sigprocmask(
                 ctx.emitter.instruction("xor r8d, r8d");                        // report no prior-mask output capacity
             }
             ctx.emitter.bl_c("elephc_pcntl_sigprocmask");
-            abi::emit_store_to_sp(ctx.emitter, "rax", MASK_RESULT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", SignalMaskField::Result.offset());
             ctx.emitter.instruction("test rax, rax");                           // detect bridge failure before writing the old mask
             ctx.emitter.instruction(&format!("js {failure}"));                  // return false while preserving caller output
         }
     }
-    release_normalized_signal_array(ctx, normalized, MASK_NORMALIZED_OFFSET);
+    release_normalized_signal_array(ctx, normalized, SignalMaskField::Normalized.offset());
     if let Some(slot) = old_slot {
-        emit_indexed_int_array_from_stack(ctx, 0, MASK_RESULT_OFFSET);
+        emit_indexed_int_array_from_stack(ctx, 0, SignalMaskField::Result.offset());
         store_signal_array(ctx, slot)?;
     }
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
@@ -141,10 +129,10 @@ pub(super) fn lower_sigprocmask(
         Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),        // bypass the false failure result
     }
     ctx.emitter.label(&failure);
-    release_normalized_signal_array(ctx, normalized, MASK_NORMALIZED_OFFSET);
+    release_normalized_signal_array(ctx, normalized, SignalMaskField::Normalized.offset());
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     ctx.emitter.label(&done);
-    abi::emit_release_temporary_stack(ctx.emitter, MASK_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, SignalMaskFrame::BYTES);
     store_if_result(ctx, inst)
 }
 
@@ -166,91 +154,91 @@ pub(super) fn lower_signal_wait(
     };
     let failure = ctx.next_label("pcntl_signal_wait_failure");
     let done = ctx.next_label("pcntl_signal_wait_done");
-    abi::emit_reserve_temporary_stack(ctx.emitter, WAIT_FRAME_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, SignalWaitFrame::BYTES);
     let normalized = load_signal_int_array(ctx, expect_operand(inst, 0)?, name, 1)?;
-    store_normalized_signal_array(ctx, normalized, WAIT_NORMALIZED_OFFSET);
+    store_normalized_signal_array(ctx, normalized, SignalWaitField::Normalized.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("add x9, x0, #24");                         // preserve indexed signal payload
+            elephc_memoir::values::packed_slots::emit_packed_payload_aarch64(ctx.emitter, "x9", "x0");
             ctx.emitter.instruction("ldr x10, [x0]");                           // preserve selected signal count
-            abi::emit_store_to_sp(ctx.emitter, "x9", WAIT_SIGNALS_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "x10", WAIT_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x9", SignalWaitField::Signals.offset());
+            abi::emit_store_to_sp(ctx.emitter, "x10", SignalWaitField::Count.offset());
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("lea r9, [rax + 24]");                      // preserve indexed signal payload
+            elephc_memoir::values::packed_slots::emit_packed_payload_x86_64(ctx.emitter, "r9", "rax");
             ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // preserve selected signal count
-            abi::emit_store_to_sp(ctx.emitter, "r9", WAIT_SIGNALS_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "r10", WAIT_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "r9", SignalWaitField::Signals.offset());
+            abi::emit_store_to_sp(ctx.emitter, "r10", SignalWaitField::Count.offset());
         }
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", WAIT_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", WAIT_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalWaitField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalWaitField::Count.offset());
             ctx.emitter.instruction("mov x2, #0");                              // synchronous waits reject an empty signal set
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", WAIT_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", WAIT_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalWaitField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalWaitField::Count.offset());
             ctx.emitter.instruction("xor edx, edx");                            // synchronous waits reject an empty signal set
         }
     }
-    emit_validate_signal_set(ctx, name, 1, normalized.then_some(WAIT_NORMALIZED_OFFSET));
+    emit_validate_signal_set(ctx, name, 1, normalized.then_some(SignalWaitField::Normalized.offset()));
     if timed {
         load_optional_int(ctx, inst.operands.get(2).copied(), 0, name)?;
         abi::emit_store_to_sp(
             ctx.emitter,
             abi::int_result_reg(ctx.emitter),
-            WAIT_SECONDS_OFFSET,
+            SignalWaitField::Seconds.offset(),
         );
         load_optional_int(ctx, inst.operands.get(3).copied(), 0, name)?;
         abi::emit_store_to_sp(
             ctx.emitter,
             abi::int_result_reg(ctx.emitter),
-            WAIT_NANOSECONDS_OFFSET,
+            SignalWaitField::Nanoseconds.offset(),
         );
         emit_validate_sigtimedwait_timeout(
             ctx,
-            normalized.then_some(WAIT_NORMALIZED_OFFSET),
+            normalized.then_some(SignalWaitField::Normalized.offset()),
         );
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", WAIT_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", WAIT_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalWaitField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalWaitField::Count.offset());
             ctx.emitter.instruction("mov x2, sp");                              // C arg2 = stable siginfo record
             if timed {
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", WAIT_SECONDS_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", WAIT_NANOSECONDS_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", SignalWaitField::Seconds.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", SignalWaitField::Nanoseconds.offset());
             }
             ctx.emitter.bl_c(if timed {
                 "elephc_pcntl_sigtimedwait"
             } else {
                 "elephc_pcntl_sigwaitinfo"
             });
-            abi::emit_store_to_sp(ctx.emitter, "x0", WAIT_RESULT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x0", SignalWaitField::Result.offset());
             ctx.emitter.instruction("cmp x0, #-1");                             // detect a failed or timed-out signal wait
             ctx.emitter.instruction(&format!("b.eq {failure}"));                // return false without siginfo writeback
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", WAIT_SIGNALS_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", WAIT_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalWaitField::Signals.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalWaitField::Count.offset());
             ctx.emitter.instruction("mov rdx, rsp");                            // C arg2 = stable siginfo record
             if timed {
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rcx", WAIT_SECONDS_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "r8", WAIT_NANOSECONDS_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rcx", SignalWaitField::Seconds.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "r8", SignalWaitField::Nanoseconds.offset());
             }
             ctx.emitter.bl_c(if timed {
                 "elephc_pcntl_sigtimedwait"
             } else {
                 "elephc_pcntl_sigwaitinfo"
             });
-            abi::emit_store_to_sp(ctx.emitter, "rax", WAIT_RESULT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", SignalWaitField::Result.offset());
             ctx.emitter.instruction("cmp rax, -1");                             // detect a failed or timed-out signal wait
             ctx.emitter.instruction(&format!("je {failure}"));                  // return false without siginfo writeback
         }
     }
-    release_normalized_signal_array(ctx, normalized, WAIT_NORMALIZED_OFFSET);
+    release_normalized_signal_array(ctx, normalized, SignalWaitField::Normalized.offset());
     if let Some(slot) = info_slot {
         match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.emitter.instruction("mov x0, sp"),             // pass the stable siginfo record to the array builder
@@ -262,17 +250,17 @@ pub(super) fn lower_signal_wait(
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        WAIT_RESULT_OFFSET,
+        SignalWaitField::Result.offset(),
     );
-    abi::emit_release_temporary_stack(ctx.emitter, WAIT_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, SignalWaitFrame::BYTES);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),         // bypass the boxed false failure result
         Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),        // bypass the boxed false failure result
     }
     ctx.emitter.label(&failure);
-    release_normalized_signal_array(ctx, normalized, WAIT_NORMALIZED_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, WAIT_FRAME_BYTES);
+    release_normalized_signal_array(ctx, normalized, SignalWaitField::Normalized.offset());
+    abi::emit_release_temporary_stack(ctx.emitter, SignalWaitFrame::BYTES);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
     ctx.emitter.label(&done);
@@ -374,10 +362,10 @@ fn emit_validate_sigtimedwait_timeout(
     let valid = ctx.next_label("pcntl_sigtimedwait_valid_timeout");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", WAIT_SECONDS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", SignalWaitField::Seconds.offset());
             ctx.emitter.instruction("cmp x9, #0");                              // reject negative seconds supplied through dynamic storage
             ctx.emitter.instruction(&format!("b.lt {invalid_seconds}"));        // raise PHP's argument-three ValueError
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", WAIT_NANOSECONDS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", SignalWaitField::Nanoseconds.offset());
             ctx.emitter.instruction("cmp x10, #0");                             // reject negative nanoseconds
             ctx.emitter.instruction(&format!("b.lt {invalid_nanoseconds}"));    // raise PHP's argument-four ValueError
             abi::emit_load_int_immediate(ctx.emitter, "x11", 1_000_000_000);
@@ -388,10 +376,10 @@ fn emit_validate_sigtimedwait_timeout(
             ctx.emitter.instruction(&format!("b {valid}"));                     // continue to the bridge with validated values
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", WAIT_SECONDS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", SignalWaitField::Seconds.offset());
             ctx.emitter.instruction("cmp r9, 0");                               // reject negative seconds supplied through dynamic storage
             ctx.emitter.instruction(&format!("jl {invalid_seconds}"));          // raise PHP's argument-three ValueError
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", WAIT_NANOSECONDS_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", SignalWaitField::Nanoseconds.offset());
             ctx.emitter.instruction("cmp r10, 0");                              // reject negative nanoseconds
             ctx.emitter.instruction(&format!("jl {invalid_nanoseconds}"));      // raise PHP's argument-four ValueError
             ctx.emitter.instruction("cmp r10, 1000000000");                     // enforce the exclusive one-billion nanosecond bound
@@ -462,39 +450,49 @@ fn emit_indexed_int_array_from_stack(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", count_offset);
-            ctx.emitter.instruction("mov x1, #8");                              // indexed integer slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", count_offset);
             abi::emit_temporary_stack_address(ctx.emitter, "x11", buffer_offset);
-            ctx.emitter.instruction("add x12, x0, #24");                        // destination array payload
             ctx.emitter.instruction("mov x13, #0");                             // copy index
             ctx.emitter.label(&copy_loop);
             ctx.emitter.instruction("cmp x13, x10");                            // test whether every signal was copied
             ctx.emitter.instruction(&format!("b.ge {copy_done}"));              // finish at the bridge-reported count
             ctx.emitter.instruction("ldr x14, [x11, x13, lsl #3]");             // load one stable signal number
-            ctx.emitter.instruction("str x14, [x12, x13, lsl #3]");             // append the signal to the PHP array payload
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x13",
+                "x14",
+                "x12",
+            );
             ctx.emitter.instruction("add x13, x13, #1");                        // advance the copy index
             ctx.emitter.instruction(&format!("b {copy_loop}"));                 // copy the next signal number
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("str x10, [x0]");                           // publish logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x10");
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", count_offset);
-            ctx.emitter.instruction("mov rsi, 8");                              // indexed integer slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", count_offset);
             abi::emit_temporary_stack_address(ctx.emitter, "r11", buffer_offset);
-            ctx.emitter.instruction("lea r8, [rax + 24]");                      // destination array payload
             ctx.emitter.instruction("xor ecx, ecx");                            // copy index
             ctx.emitter.label(&copy_loop);
             ctx.emitter.instruction("cmp rcx, r10");                            // test whether every signal was copied
             ctx.emitter.instruction(&format!("jge {copy_done}"));               // finish at the bridge-reported count
             ctx.emitter.instruction("mov r9, QWORD PTR [r11 + rcx * 8]");       // load one stable signal number
-            ctx.emitter.instruction("mov QWORD PTR [r8 + rcx * 8], r9");        // append the signal to the PHP array payload
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "rax",
+                "rcx",
+                "r9",
+                "r8",
+            );
             ctx.emitter.instruction("add rcx, 1");                              // advance the copy index
             ctx.emitter.instruction(&format!("jmp {copy_loop}"));               // copy the next signal number
             ctx.emitter.label(&copy_done);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // publish logical length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r10");
         }
     }
 }

@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_base64_encode(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_base64_encode_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_base64_encode_result(operands[0], values)
+    })
 }
 
 /// Converts one eval value through PHP string conversion and returns Base64 text.

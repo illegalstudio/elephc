@@ -8,10 +8,10 @@
 //! Key details:
 //! - Exception matching and unwinding must keep handler-stack, call-frame cleanup, and class metadata invariants aligned.
 
+use elephc_memoir::handler_owners::TerminalExceptionOwners;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::try_handlers::TRY_HANDLER_JMP_BUF_OFFSET;
+use elephc_memoir::activation_records::{self, TryRecord};
 use crate::codegen_support::{abi, emit::Emitter};
-use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 
 /// Emits `__rt_throw_current`, the runtime helper that propagates an exception upward through
 /// the handler stack. Saves callee-saved registers, retrieves the top handler record from
@@ -47,16 +47,16 @@ fn emit_instr_throw_hook(emitter: &mut Emitter) {
         abi::emit_load_symbol_to_reg(emitter, "rax", &slot, 0);
         emitter.instruction("test rax, rax");                                   // is the exact profiler linked into this binary?
         emitter.instruction(&format!("jz {skip}"));                             // no capability: skip the hook entirely
-        abi::emit_load_symbol_to_reg(emitter, "rdi", "_gc_allocs", 0);          // arg 0: allocations so far, sampled at the throw
-        abi::emit_load_symbol_to_reg(emitter, "rsi", "_gc_frees", 0);           // arg 1: frees so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "rdi", elephc_memoir::memory::HeapMetric::Allocations); // arg 0: allocations so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "rsi", elephc_memoir::memory::HeapMetric::Frees); // arg 1: frees so far, sampled at the throw
         emitter.instruction("call rax");                                        // record that an unwind started, and where the counters stood
     } else {
         abi::emit_load_symbol_to_reg(emitter, "x9", &slot, 0);
         emitter.instruction(&format!("cbz x9, {skip}"));                        // no capability: skip the hook entirely
         // Both AArch64 symbol loads borrow x9, which is holding the slot.
         emitter.instruction("mov x10, x9");                                     // keep the hook address clear of the loads below
-        abi::emit_load_symbol_to_reg(emitter, "x0", "_gc_allocs", 0);           // arg 0: allocations so far, sampled at the throw
-        abi::emit_load_symbol_to_reg(emitter, "x1", "_gc_frees", 0);            // arg 1: frees so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "x0", elephc_memoir::memory::HeapMetric::Allocations); // arg 0: allocations so far, sampled at the throw
+        elephc_memoir::memory::emit_load_metric(emitter, "x1", elephc_memoir::memory::HeapMetric::Frees); // arg 1: frees so far, sampled at the throw
         emitter.instruction("blr x10");                                         // record that an unwind started, and where the counters stood
     }
     emitter.label(skip);
@@ -95,23 +95,20 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved registers that hold handler metadata
     emitter.instruction("add x29, sp, #32");                                    // install the throw helper's frame pointer
     emit_instr_throw_hook(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_exc_handler_top", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
-    emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
-    emitter.instruction("orr x11, x19, #1");                                    // tag the handler top so an empty stack still compares non-zero
-    emitter.instruction("cmp x10, x11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("b.ne __rt_throw_current_no_debuginfo");                // a newer handler (a `try` inside the method) catches it as usual
-    emitter.instruction("b __rt_report_debuginfo_exception");                   // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x19");
+    elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
+        emitter, "x19", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",
+    );
     emitter.label("__rt_throw_current_no_debuginfo");
     if web {
         emit_web_exit_target(emitter);
     }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
-    emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
+    activation_records::emit_load_surviving_activation(emitter, "x0", "x19");
     emitter.instruction("bl __rt_exception_cleanup_frames");                    // run cleanup callbacks for every unwound activation frame
-    abi::emit_store_reg_to_symbol(emitter, "xzr", "_concat_off", 0);
-    emitter.instruction(&format!("add x0, x19, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // x0 = jmp_buf base stored inside the active handler record
+    elephc_memoir::strings::concat_cursor::emit_write(emitter, "xzr");
+    TryRecord::Address("x19").emit_jump_buffer_argument(emitter);
     emitter.instruction("mov x1, #1");                                          // longjmp return value = 1 to indicate exceptional control flow
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
@@ -138,14 +135,10 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("push r13");                                            // preserve the scratch callee-saved register used for the fatal path
     emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
     emit_instr_throw_hook(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_exc_handler_top", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
-    emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?
-    emitter.instruction("jz __rt_throw_current_no_debuginfo");                  // no: ordinary dispatch
-    emitter.instruction("mov r11, r12");                                        // copy the handler top
-    emitter.instruction("or r11, 1");                                           // tag it so an empty stack still compares non-zero
-    emitter.instruction("cmp r10, r11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("je __rt_report_debuginfo_exception");                  // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
+    elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r12");
+    elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
+        emitter, "r12", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",
+    );
     emitter.label("__rt_throw_current_no_debuginfo");
     if web {
         emit_web_exit_target(emitter);
@@ -153,10 +146,10 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
-    emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // rdi = activation record that should survive this catch
+    activation_records::emit_load_surviving_activation(emitter, "rdi", "r12");
     emitter.instruction("call __rt_exception_cleanup_frames");                  // run cleanup callbacks for every unwound activation frame
-    abi::emit_store_zero_to_symbol(emitter, "_concat_off", 0);
-    emitter.instruction(&format!("lea rdi, [r12 + {}]", TRY_HANDLER_JMP_BUF_OFFSET)); // rdi = jmp_buf base stored inside the active handler record
+    elephc_memoir::strings::concat_cursor::emit_reset(emitter);
+    TryRecord::Address("r12").emit_jump_buffer_argument(emitter);
     emitter.instruction("mov esi, 1");                                          // longjmp return value = 1 to indicate exceptional control flow
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
@@ -222,53 +215,21 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
 /// Emits the AArch64 terminal dispatcher for a registered PHP exception handler.
 fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_php_exception_handler_callable", 0);
-    emitter.instruction("cbnz x19, 1f");                                        // dispatch through the PHP handler when one is active
+    let owners = TerminalExceptionOwners::new(Arch::AArch64);
+    owners.emit_load_descriptor(emitter);
+    emitter.instruction(&format!("cbnz {}, 1f", owners.descriptor));            // dispatch through the PHP handler when one is active
     emitter.instruction("b __rt_report_uncaught_exception");                    // preserve the ordinary fatal report through a linkable branch
     emitter.label("1");
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x22", "_php_exception_handler_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x21", "_exc_value", 0);
+    owners.emit_take_and_box_arguments(emitter);
 
-    emitter.instruction("mov x0, #6");                                          // runtime tag 6 boxes the thrown object for the handler argument
-    emitter.instruction("mov x1, x21");                                         // pass the active Throwable payload
-    emitter.instruction("mov x2, #0");                                          // object values have no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // create the boxed Throwable argument
-    emitter.instruction("mov x20, x0");                                         // preserve the argument cell across array allocation
-    emitter.instruction("mov x0, #1");                                          // allocate one visible handler argument slot
-    emitter.instruction("mov x1, #8");                                          // indexed array elements begin with the generic runtime shape
-    emitter.instruction("bl __rt_array_new");                                   // create the descriptor invoker argument array
-    emitter.instruction("mov x1, x20");                                         // append the boxed Throwable cell
-    emitter.instruction("bl __rt_array_push_refcounted");                       // the array retains its own argument-cell owner
-    emitter.instruction("mov x21, x0");                                         // preserve the completed raw argument array
-    emitter.instruction("mov x0, x20");                                         // release the construction-time Mixed owner
-    emitter.instruction("bl __rt_decref_mixed");                                // leave ownership solely with the array
-    emitter.instruction("mov x0, #4");                                          // runtime tag 4 boxes the indexed argument array
-    emitter.instruction("mov x1, x21");                                         // pass the raw array payload
-    emitter.instruction("mov x2, #0");                                          // arrays have no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the argument container for the uniform invoker ABI
-    emitter.instruction("mov x20, x0");                                         // keep the boxed container across raw-array release
-    emitter.instruction("mov x0, x21");                                         // drop the raw array's construction owner
-    emitter.instruction("bl __rt_decref_any");                                  // the boxed container now owns the array
-
-    emitter.instruction(&format!("ldr x9, [x19, #{CALLABLE_DESC_INVOKER_OFFSET}]")); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", owners.descriptor);
     emitter.instruction("cbnz x9, 2f");                                         // continue only with a valid uniform invoker
     emitter.instruction("b __rt_report_uncaught_exception");                    // fall back to the safe fatal report through a linkable branch
     emitter.label("2");
-    emitter.instruction("mov x0, x19");                                         // invoker argument 0 is the callable descriptor
-    emitter.instruction("mov x1, x20");                                         // invoker argument 1 is the boxed argument array
+    abi::emit_reg_move(emitter, "x0", owners.descriptor);
+    abi::emit_reg_move(emitter, "x1", owners.arguments);
     emitter.instruction("blr x9");                                              // execute the user exception handler exactly once
-    emitter.instruction("bl __rt_decref_mixed");                                // release the handler's boxed return value
-    emitter.instruction("mov x0, x20");                                         // release the boxed argument container
-    emitter.instruction("bl __rt_decref_mixed");                                // deep-release its retained Throwable argument
-    emitter.instruction("mov x0, x19");                                         // release the normalized handler descriptor owner
-    emitter.instruction("bl __rt_callable_descriptor_release");                 // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov x0, x22");                                         // release the PHP-visible callback cell retained at registration
-    emitter.instruction("bl __rt_decref_mixed");                                // drop the callback value after terminal dispatch
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    owners.emit_retire_after_call(emitter);
     // php-src keeps calling the shutdown functions after the handler, even when the exception
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
@@ -280,52 +241,18 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
 fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
     emitter.instruction("and rsp, -16");                                        // establish SysV call alignment on the terminal path
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_php_exception_handler_callable", 0);
-    emitter.instruction("test r12, r12");                                       // is a PHP exception handler registered?
-    emitter.instruction("jz __rt_report_uncaught_exception");                   // no, preserve the ordinary uncaught fatal report
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r13", "_php_exception_handler_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r15", "_exc_value", 0);
+    let owners = TerminalExceptionOwners::new(Arch::X86_64);
+    owners.emit_load_descriptor(emitter);
+    abi::emit_branch_if_zero_wide(emitter, owners.descriptor, "__rt_report_uncaught_exception");
+    owners.emit_take_and_box_arguments(emitter);
 
-    emitter.instruction("mov rax, 6");                                          // runtime tag 6 boxes the thrown object
-    emitter.instruction("mov rdi, r15");                                        // pass the active Throwable payload
-    emitter.instruction("xor esi, esi");                                        // object values have no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // create the boxed Throwable argument
-    emitter.instruction("mov r14, rax");                                        // preserve the argument cell across array allocation
-    emitter.instruction("mov edi, 1");                                          // allocate one visible handler argument slot
-    emitter.instruction("mov esi, 8");                                          // indexed array elements begin with the generic runtime shape
-    emitter.instruction("call __rt_array_new");                                 // create the descriptor invoker argument array
-    emitter.instruction("mov rdi, rax");                                        // append into the new raw array
-    emitter.instruction("mov rsi, r14");                                        // append the boxed Throwable cell
-    emitter.instruction("call __rt_array_push_refcounted");                     // the array retains its own argument-cell owner
-    emitter.instruction("mov r15, rax");                                        // preserve the completed raw argument array
-    emitter.instruction("mov rax, r14");                                        // release the construction-time Mixed owner
-    emitter.instruction("call __rt_decref_mixed");                              // leave ownership solely with the array
-    emitter.instruction("mov rax, 4");                                          // runtime tag 4 boxes the indexed argument array
-    emitter.instruction("mov rdi, r15");                                        // pass the raw array payload
-    emitter.instruction("xor esi, esi");                                        // arrays have no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the argument container for the uniform invoker ABI
-    emitter.instruction("mov r14, rax");                                        // keep the boxed container across raw-array release
-    emitter.instruction("mov rax, r15");                                        // drop the raw array's construction owner
-    emitter.instruction("call __rt_decref_any");                                // the boxed container now owns the array
-
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {CALLABLE_DESC_INVOKER_OFFSET}]")); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", owners.descriptor);
     emitter.instruction("test r10, r10");                                       // reject malformed descriptors without an invoker
     emitter.instruction("jz __rt_report_uncaught_exception");                   // fall back to the safe fatal report
-    emitter.instruction("mov rdi, r12");                                        // invoker argument 0 is the callable descriptor
-    emitter.instruction("mov rsi, r14");                                        // invoker argument 1 is the boxed argument array
+    abi::emit_reg_move(emitter, "rdi", owners.descriptor);
+    abi::emit_reg_move(emitter, "rsi", owners.arguments);
     emitter.instruction("call r10");                                            // execute the user exception handler exactly once
-    emitter.instruction("call __rt_decref_mixed");                              // release the handler's boxed return value
-    emitter.instruction("mov rax, r14");                                        // release the boxed argument container
-    emitter.instruction("call __rt_decref_mixed");                              // deep-release its retained Throwable argument
-    emitter.instruction("mov rax, r12");                                        // release the normalized handler descriptor owner
-    emitter.instruction("call __rt_callable_descriptor_release");               // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov rax, r13");                                        // release the PHP-visible callback cell retained at registration
-    emitter.instruction("call __rt_decref_mixed");                              // drop the callback value after terminal dispatch
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    owners.emit_retire_after_call(emitter);
     // php-src keeps calling the shutdown functions after the handler, even when the exception
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);

@@ -32,6 +32,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits every `strtr()` runtime helper for the active target.
 pub fn emit_strtr(emitter: &mut Emitter) {
@@ -317,7 +318,7 @@ fn emit_strtr_hash_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_strtr_hash_measure_done");
 
     emitter.instruction("ldr x0, [sp, #48]");                                   // request exactly the measured result size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the replaced result
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the replaced result
     emitter.instruction("str x0, [sp, #56]");                                   // save the reservation start
     emitter.instruction("str x0, [sp, #48]");                                   // the destination cursor starts at the reservation
     emitter.instruction("str xzr, [sp, #64]");                                  // restart the scan for the writing pass
@@ -373,14 +374,7 @@ fn emit_strtr_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #56]");                                   // the replaced result starts at the reservation
     emitter.instruction("ldr x12, [sp, #48]");                                  // reload the final destination cursor
     emitter.instruction("sub x2, x12, x1");                                     // the written byte count is the result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("bl __rt_str_persist");                                 // hand back owned heap storage, matching the Fresh ownership contract
-    emitter.instruction("str x1, [sp, #72]");                                   // save the owned result pointer across the reservation release
-    emitter.instruction("str x2, [sp, #80]");                                   // save the owned result length across the reservation release
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the superseded reservation
-    emitter.instruction("bl __rt_heap_free_safe");                              // release a heap-backed reservation; concat-scratch pointers are skipped
-    emitter.instruction("ldr x1, [sp, #72]");                                   // restore the owned result pointer
-    emitter.instruction("ldr x2, [sp, #80]");                                   // restore the owned result length
+    elephc_memoir::strings::concat_scratch::emit_finish_owned(emitter, 56, 72);
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #128");                                    // release the replacement frame
     emitter.instruction("ret");                                                 // return the replaced string as a PHP string pair
@@ -676,7 +670,7 @@ fn emit_strtr_hash_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_strtr_hash_measure_done_x86");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // request exactly the measured result size
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the replaced result
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the replaced result
     emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // save the reservation start
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // the destination cursor starts at the reservation
     emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // restart the scan for the writing pass
@@ -735,14 +729,7 @@ fn emit_strtr_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // the replaced result starts at the reservation
     emitter.instruction("mov rdx, QWORD PTR [rbp - 80]");                       // reload the final destination cursor
     emitter.instruction("sub rdx, rax");                                        // the written byte count is the result length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("call __rt_str_persist");                               // hand back owned heap storage, matching the Fresh ownership contract
-    emitter.instruction("mov QWORD PTR [rbp - 104], rax");                      // save the owned result pointer across the reservation release
-    emitter.instruction("mov QWORD PTR [rbp - 112], rdx");                      // save the owned result length across the reservation release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // reload the superseded reservation
-    emitter.instruction("call __rt_heap_free_safe");                            // release a heap-backed reservation; concat-scratch pointers are skipped
-    emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // restore the owned result pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 112]");                      // restore the owned result length
+    elephc_memoir::strings::concat_scratch::emit_finish_owned(emitter, 88, 104);
     emitter.instruction("add rsp, 112");                                        // release the replacement frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the replaced string as a PHP string pair

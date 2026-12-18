@@ -58,23 +58,11 @@ pub(super) fn eval_closure_from_callable(
         }
         Err(status) => return Err(status),
     };
-    let callable = callable.into_callable_transferring_receiver();
-    let valid = eval_validate_closure_from_callable_callback(&callable, context, values);
-    let mut target = eval_closure_object_target_from_callable(callable);
-    let receiver = target.receiver_mut().copied();
-    let result = valid.and_then(|()| eval_closure_object_from_target(target, context, values));
-    let cleanup = match receiver {
-        Some(receiver) => release_expr_result(receiver, context, values),
-        None => Ok(()),
-    };
-    match (result, cleanup) {
-        (Err(status), _) => Err(status),
-        (Ok(object), Err(status)) => {
-            let _ = eval_release_value(context, values, object);
-            Err(status)
-        }
-        (Ok(object), Ok(())) => Ok(object),
-    }
+    callable.transfer_to_closure(context, values, |callable, context, values| {
+        eval_validate_closure_from_callable_callback(&callable, context, values)?;
+        let target = eval_closure_object_target_from_callable(callable);
+        eval_closure_object_from_target(target, context, values)
+    })
 }
 
 /// Converts a normalized callable target into the storage used by eval Closure objects.
@@ -274,7 +262,7 @@ pub(super) fn eval_closure_target_arg(
 /// The generated code knows the closure only as a callback-adapter descriptor, so it hands the
 /// boxed `Closure` object back here. The scope stays the closure's own: the runtime has no
 /// class-scope operand to forward yet, which is the same limit its native `$this`-only rebinding
-/// has. The receiver is an OWNED boxed object the bound closure takes over.
+/// has. The bridge owns the boxed receiver until the bound closure retains its own edge.
 pub(in crate::interpreter) fn eval_closure_bind_this_for_ffi(
     closure: RuntimeCellHandle,
     new_this: RuntimeCellHandle,

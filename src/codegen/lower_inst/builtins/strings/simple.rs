@@ -7,6 +7,7 @@
 //! Key details:
 //! - Direct runtime calls share coercion helpers while specialized results retain PHP boxing.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 
 
@@ -332,10 +333,7 @@ pub(super) fn box_grapheme_strrev_result(ctx: &mut FunctionContext<'_>) {
             crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip false boxing after a successful grapheme reversal
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("mov x1, #0");                              // false payload = 0 for grapheme_strrev() failure
-            ctx.emitter.instruction("mov x2, #0");                              // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool false
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
@@ -344,10 +342,7 @@ pub(super) fn box_grapheme_strrev_result(ctx: &mut FunctionContext<'_>) {
             crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip false boxing after a successful grapheme reversal
             ctx.emitter.label(&false_label);
-            ctx.emitter.instruction("xor edi, edi");                            // false payload = 0 for grapheme_strrev() failure
-            ctx.emitter.instruction("xor esi, esi");                            // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = bool false
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
             ctx.emitter.label(&done_label);
         }
     }

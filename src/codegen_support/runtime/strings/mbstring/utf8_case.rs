@@ -880,9 +880,9 @@ fn emit_stripos(emitter: &mut Emitter) {
     a.store(t0, RESULT);
     a.label("done");
     a.load(ret, FOLDED);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.load(ret, KEY);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.load(ret, RESULT);
     abi::emit_frame_restore(a.e, SEARCH_FRAME);
     abi::emit_return(a.e);

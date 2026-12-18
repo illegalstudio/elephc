@@ -48,18 +48,14 @@ pub(in crate::interpreter) fn eval_builtin_string_position_named(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (haystack, needle, offset) = match args {
-        [haystack, needle] => (haystack, needle, None),
-        [haystack, needle, offset] => (haystack, needle, Some(offset)),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    let haystack = eval_expr(haystack, context, scope, values)?;
-    let needle = eval_expr(needle, context, scope, values)?;
-    let offset = match offset {
-        Some(offset) => Some(eval_expr(offset, context, scope, values)?),
-        None => None,
-    };
-    eval_string_position_named_result(name, haystack, needle, offset, values)
+    if !(2..=3).contains(&args.len()) {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
+        eval_string_position_named_result(
+            name, operands[0], operands[1], operands.get(2).copied(), values,
+        )
+    })
 }
 
 /// Returns the first or last byte offset of a converted needle, or PHP `false`.

@@ -28,14 +28,14 @@ use crate::interpreter::RuntimeValueOps;
 use crate::runtime_hooks::{self, ElephcRuntimeOps};
 #[cfg(not(test))]
 use crate::value::{RuntimeCell, RuntimeCellHandle};
-use std::collections::HashMap;
+use elephc_memoir::object_owners::WeakIdentityOwners;
 use std::sync::{Mutex, OnceLock};
 
-static DYNAMIC_DESTRUCTOR_CONTEXTS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+static DYNAMIC_DESTRUCTOR_CONTEXTS: OnceLock<Mutex<WeakIdentityOwners>> = OnceLock::new();
 
 /// Returns the process-local dynamic object to eval context registry.
-fn dynamic_destructor_contexts() -> &'static Mutex<HashMap<u64, usize>> {
-    DYNAMIC_DESTRUCTOR_CONTEXTS.get_or_init(|| Mutex::new(HashMap::new()))
+fn dynamic_destructor_contexts() -> &'static Mutex<WeakIdentityOwners> {
+    DYNAMIC_DESTRUCTOR_CONTEXTS.get_or_init(|| Mutex::new(WeakIdentityOwners::default()))
 }
 
 /// Reports whether a raw object identity belongs to a live eval-declared class.
@@ -72,7 +72,7 @@ pub(crate) fn register_dynamic_object_context(identity: u64, context: *mut Eleph
         return;
     }
     if let Ok(mut contexts) = dynamic_destructor_contexts().lock() {
-        contexts.insert(identity, context as usize);
+        contexts.register(identity, context as usize);
     }
 }
 
@@ -82,7 +82,7 @@ pub(crate) fn unregister_dynamic_object(identity: u64) {
         return;
     }
     if let Ok(mut contexts) = dynamic_destructor_contexts().lock() {
-        contexts.remove(&identity);
+        contexts.take(identity);
     }
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn unregister_dynamic_objects_for_context(context: *mut ElephcEvalCon
     }
     let context = context as usize;
     if let Ok(mut contexts) = dynamic_destructor_contexts().lock() {
-        contexts.retain(|_, owner| *owner != context);
+        contexts.untrack_context(context);
     }
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn unregister_dynamic_objects_for_context(context: *mut ElephcEvalCon
 #[cfg(not(test))]
 pub(crate) fn dynamic_object_owner_context(identity: u64) -> Option<*mut ElephcEvalContext> {
     let contexts = dynamic_destructor_contexts().lock().ok()?;
-    let context = *contexts.get(&identity)?;
+    let context = contexts.owner(identity)?;
     Some(context as *mut ElephcEvalContext)
 }
 
@@ -126,43 +126,43 @@ pub unsafe extern "C" fn __elephc_eval_dynamic_object_forget(object: *mut Runtim
     forget_released_object(object as u64);
 }
 
-/// Lifts an escaping eval Throwable out of a bridge result, retaining a borrowed one.
-///
-/// Split out so the cleanup below can run even when taking or retaining the Throwable fails.
-/// Returning `Err` from inside the `escaped` expression itself used to skip both the pending-throw
-/// restore and the receiver release.
+/// Runs a dynamic bridge callback and keeps its output and saved Throwable rooted through cleanup.
 #[cfg(not(test))]
-fn take_escaping_throwable<T>(
-    result: &Result<T, EvalStatus>,
+fn with_bridge_ownership(
+    object: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut ElephcRuntimeOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if !matches!(result, Err(EvalStatus::UncaughtThrowable)) {
-        return Ok(None);
-    }
-    let thrown = context.take_pending_throw().ok_or(EvalStatus::RuntimeFatal)?;
-    Ok(Some(if thrown.is_borrowed() { values.retain(thrown)? } else { thrown }))
-}
+    invoke: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut ElephcRuntimeOps)
+        -> Result<(u64, Option<RuntimeCellHandle>), EvalStatus>,
+) -> Result<(u64, Option<RuntimeCellHandle>), EvalStatus> {
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, finish_owner_cleanup};
 
-/// Restores the caller's pending throw and retires the bridge's own receiver box, unconditionally.
-///
-/// Both steps run before either failure is propagated, so no bridge exit path can drop the
-/// caller's pending throw or leak the boxed `$this` the bridge made for the operation.
-#[cfg(not(test))]
-fn finish_bridge_ownership(
-    escaped: Result<Option<RuntimeCellHandle>, EvalStatus>,
-    previous_throw: Option<RuntimeCellHandle>,
-    object_cell: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut ElephcRuntimeOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if let Some(previous) = previous_throw {
-        context.set_pending_throw(previous);
-    }
-    let released = values.release(object_cell);
-    let escaped = escaped?;
-    released?;
-    Ok(escaped)
+    let receiver = RuntimeOwnerSlot::new(object);
+    let previous = RuntimeOwnerSlot::empty();
+    previous.replace(context.take_pending_throw());
+    let outgoing = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&receiver, &(&previous, &outgoing)), || {
+        let outcome = invoke(receiver.borrowed(), context, values).or_else(|status| {
+            if status != EvalStatus::UncaughtThrowable { return Err(status); }
+            let thrown = context.take_pending_throw().ok_or(EvalStatus::RuntimeFatal)?;
+            let thrown = if thrown.is_borrowed() { values.retain(thrown)? } else { thrown };
+            Ok((2, Some(thrown)))
+        });
+        let outcome = outcome.map(|(status, owner)| {
+            outgoing.replace(owner);
+            status
+        });
+        if let Some(thrown) = previous.take_optional() { context.set_pending_throw(thrown); }
+        let status = finish_owner_cleanup(
+            outcome, [&receiver], CleanupErrorPolicy::First, values,
+            |values, receiver| values.release(receiver.take()),
+            |values, _| {
+                if let Some(owner) = outgoing.take_optional() { let _ = values.release(owner); }
+            },
+        )?;
+        Ok((status, outgoing.take_optional()))
+    })
 }
 
 /// Runs an eval destructor, returning zero for a miss, one for success, or two with an owned Throwable.
@@ -199,10 +199,9 @@ unsafe fn dynamic_object_destruct_inner(
     object: *mut RuntimeCell,
     throwable_out: *mut *mut RuntimeCell,
 ) -> Result<u64, EvalStatus> {
-    if throwable_out.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    unsafe { *throwable_out = std::ptr::null_mut(); }
+    let throwable_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(throwable_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() {
         return Ok(0);
     }
@@ -229,19 +228,13 @@ unsafe fn dynamic_object_destruct_inner(
 
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     let object_cell = ElephcRuntimeOps::object_from_raw(object)?;
-    let previous_throw = context.take_pending_throw();
-    let destruct_result =
-        eval_dynamic_destructor_for_object_cell(identity, object_cell, context, &mut values);
-    let escaped = take_escaping_throwable(&destruct_result, context, &mut values);
-    let escaped =
-        finish_bridge_ownership(escaped, previous_throw, object_cell, context, &mut values)?;
-    // The collector can still retain or resurrect the receiver. Final runtime
-    // release, not destructor execution, retires its class and property metadata.
-    if let Some(thrown) = escaped {
-        unsafe { *throwable_out = thrown.as_ptr(); }
-        return Ok(2);
-    }
-    destruct_result.map(u64::from)
+    let (status, thrown) = with_bridge_ownership(object_cell, context, &mut values, |object, context, values| {
+        eval_dynamic_destructor_for_object_cell(identity, object, context, values)
+            .map(|handled| (u64::from(handled), None))
+    })?;
+    // Final release retires class metadata after the receiver can no longer be resurrected.
+    throwable_out.publish_optional(thrown);
+    Ok(status)
 }
 
 /// Writes a property on an eval-declared object under eval's visibility and `__set` rules.
@@ -308,12 +301,9 @@ unsafe fn dynamic_object_property_set_inner(
     scope_ptr: *const u8,
     scope_len: u64,
 ) -> Result<u64, EvalStatus> {
-    if value_block.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    let throwable_out = value_block;
-    let value = unsafe { *value_block.add(2) };
-    unsafe { *throwable_out = std::ptr::null_mut(); }
+    use elephc_memoir::owner_layout::EvalPropertyWriteWords;
+    let (value, throwable_out) = unsafe { EvalPropertyWriteWords::prepare(value_block) }
+        .ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() || value.is_null() {
         return Ok(0);
     }
@@ -331,25 +321,15 @@ unsafe fn dynamic_object_property_set_inner(
     let scope = crate::ffi::util::abi_name_to_string(scope_ptr, scope_len)?;
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     let object_cell = ElephcRuntimeOps::object_from_raw(object)?;
-    let previous_throw = context.take_pending_throw();
-    // An empty name reads back as "no class scope", which is the free-function answer.
-    context.push_class_scope(scope);
-    let written = crate::interpreter::eval_property_set_for_ffi(
-        object_cell,
-        &name,
-        RuntimeCellHandle::from_raw(value).borrowed(),
-        context,
-        &mut values,
-    );
-    context.pop_class_scope();
-    let escaped = take_escaping_throwable(&written, context, &mut values);
-    let escaped =
-        finish_bridge_ownership(escaped, previous_throw, object_cell, context, &mut values)?;
-    if let Some(thrown) = escaped {
-        unsafe { *throwable_out = thrown.as_ptr(); }
-        return Ok(2);
-    }
-    written.map(|()| 1)
+    let (status, thrown) = with_bridge_ownership(object_cell, context, &mut values, |object, context, values| {
+        // An empty name selects free-function lexical scope.
+        context.push_class_scope(scope);
+        let written = crate::interpreter::eval_property_set_for_ffi(object, &name, value, context, values);
+        context.pop_class_scope();
+        written.map(|()| (1, None))
+    })?;
+    throwable_out.publish_optional(thrown);
+    Ok(status)
 }
 
 /// Clones an eval-owned object, returning zero for a miss, one for success, or two with an owned Throwable.
@@ -404,13 +384,12 @@ unsafe fn dynamic_object_clone_inner(
     clone_out: *mut *mut RuntimeCell,
     throwable_out: *mut *mut RuntimeCell,
 ) -> Result<u64, EvalStatus> {
-    if clone_out.is_null() || throwable_out.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    unsafe {
-        *clone_out = std::ptr::null_mut();
-        *throwable_out = std::ptr::null_mut();
-    }
+    let clone_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(clone_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
+    let throwable_out = unsafe {
+        elephc_memoir::runtime_owner_out::RuntimeOwnerOut::prepare(throwable_out)
+    }.ok_or(EvalStatus::RuntimeFatal)?;
     if object.is_null() {
         return Ok(0);
     }
@@ -438,29 +417,15 @@ unsafe fn dynamic_object_clone_inner(
     // The override array stays owned by the caller for the whole call.
     let overrides =
         (!properties.is_null()).then(|| RuntimeCellHandle::from_raw(properties).borrowed());
-    let previous_throw = context.take_pending_throw();
-    // PHP checks `__clone()` visibility against the INVOCATION scope, so the caller's lexical
-    // AOT class is pushed for the operation instead of letting it observe global scope.
-    if let Some(scope) = scope.as_deref() {
-        context.push_class_scope(scope);
-    }
-    let clone_result =
-        eval_object_clone_with_properties_for_ffi(object_cell, overrides, None, context, &mut values);
-    if scope.is_some() {
-        context.pop_class_scope();
-    }
-    let escaped = take_escaping_throwable(&clone_result, context, &mut values);
-    let escaped =
-        finish_bridge_ownership(escaped, previous_throw, object_cell, context, &mut values)?;
-    if let Some(thrown) = escaped {
-        // The operation already released its own unfinished clone before unwinding, so the
-        // Throwable box is the only owner handed back.
-        unsafe { *throwable_out = thrown.as_ptr(); }
-        return Ok(2);
-    }
-    let clone = clone_result?;
-    unsafe { *clone_out = clone.as_ptr(); }
-    Ok(1)
+    let (status, output) = with_bridge_ownership(object_cell, context, &mut values, |object, context, values| {
+        if let Some(scope) = scope.as_deref() { context.push_class_scope(scope); }
+        let cloned = eval_object_clone_with_properties_for_ffi(object, overrides, None, context, values);
+        if scope.is_some() { context.pop_class_scope(); }
+        cloned.map(|clone| (1, Some(clone)))
+    })?;
+    let target = if status == 2 { throwable_out } else { clone_out };
+    target.publish_optional(output);
+    Ok(status)
 }
 
 /// Reads the caller's lexical AOT class name, treating an empty name as global scope.
@@ -473,6 +438,6 @@ unsafe fn aot_invocation_scope(scope_ptr: *const u8, scope_len: u64) -> Option<S
         return None;
     }
     let scope_len = usize::try_from(scope_len).ok()?;
-    let bytes = unsafe { std::slice::from_raw_parts(scope_ptr, scope_len) };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(scope_ptr, scope_len) }?;
     String::from_utf8(bytes.to_vec()).ok().filter(|scope| !scope.is_empty())
 }

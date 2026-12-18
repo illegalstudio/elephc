@@ -9,6 +9,7 @@
 //! - Boxing copies strings or retains arrays, then consumes the temporary native owner.
 //! - The returned cell uses the same boxed-value ABI as Magician runtime hooks.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 /// Emits the common result boxer for the current supported target architecture.
@@ -33,20 +34,29 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #16]");                                   // save the native heap pointer across allocation
     emitter.instruction("mov x1, x0");                                          // pass the scalar or string pointer as the low boxed payload
     emitter.instruction(&format!("cmp x3, #{}", RESULT_STRING));                // select the string tag independently of optional ownership
-    emitter.instruction("cset x0, eq");                                         // map integer and string outcomes to runtime tags zero and one
-    emitter.instruction("mov x9, #8");                                          // prepare the runtime null tag
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        "x0",
+        "x9",
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "eq",
+        "e",
+    );
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // prepare the runtime null tag
     emitter.instruction(&format!("cmp x3, #{}", RESULT_NULL));                  // distinguish null from false and integer zero
     emitter.instruction("csel x0, x9, x0, eq");                                 // retain the PHP null identity in the boxed result
-    emitter.instruction("mov x9, #3");                                          // prepare the runtime boolean tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // prepare the runtime boolean tag
     emitter.instruction(&format!("cmp x3, #{}", RESULT_BOOL));                  // recognize PHP boolean outcomes independently of their values
     emitter.instruction("csel x0, x9, x0, eq");                                 // select the boolean tag while preserving other scalar kinds
-    emitter.instruction("mov x9, #4");                                          // prepare the runtime indexed-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // prepare the runtime indexed-array tag
     emitter.instruction(&format!("cmp x3, #{}", RESULT_STRING_ARRAY));          // recognize a successful array result
     emitter.instruction("csel x0, x9, x0, eq");                                 // select array ownership while preserving scalar tags
-    emitter.instruction("mov x9, #5");                                          // select the concrete associative-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // select the concrete associative-array tag
     emitter.instruction(&format!("cmp x3, #{}", RESULT_ARRAY));                 // recognize the restored graph storage representation
     emitter.instruction("csel x0, x9, x0, eq");                                 // preserve associative metadata in the boxed result
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate one owned cell and copy strings or retain the array payload
+    // Allocate one owned cell and copy strings or retain the array payload
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #24]");                                   // retain the fresh cell while consuming its source heap value
     emitter.instruction("ldr x0, [sp, #16]");                                   // load optional native heap ownership
     emitter.instruction("bl __rt_decref_any");                                  // release the source owner after the cell owns its required storage
@@ -72,21 +82,29 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmove r10, rax");                                      // consume either heap-result owner after boxing
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // save the source heap value across cell allocation
     emitter.instruction(&format!("cmp r8, {}", RESULT_STRING));                 // select the string tag independently of optional ownership
-    emitter.instruction("sete al");                                             // map integer and string outcomes to runtime tags zero and one
-    emitter.instruction("movzx eax, al");                                       // clear previous payload bits from the runtime tag
-    emitter.instruction("mov r10d, 8");                                         // prepare the runtime null tag
+    elephc_memoir::emit_select_value_tag(
+        emitter,
+        "rax",
+        "r10",
+        elephc_memoir::ValueTag::STRING,
+        elephc_memoir::ValueTag::INT,
+        "eq",
+        "e",
+    );
+    elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::NULL);                                         // prepare the runtime null tag
     emitter.instruction(&format!("cmp r8, {}", RESULT_NULL));                   // distinguish null from false and integer zero
     emitter.instruction("cmove rax, r10");                                      // retain the PHP null identity in the boxed result
-    emitter.instruction("mov r10d, 3");                                         // prepare the runtime boolean tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::BOOL);                                         // prepare the runtime boolean tag
     emitter.instruction(&format!("cmp r8, {}", RESULT_BOOL));                   // recognize PHP boolean outcomes independently of their values
     emitter.instruction("cmove rax, r10");                                      // select the boolean tag while preserving other scalar kinds
-    emitter.instruction("mov r10d, 4");                                         // prepare the runtime indexed-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // prepare the runtime indexed-array tag
     emitter.instruction(&format!("cmp r8, {}", RESULT_STRING_ARRAY));           // recognize a successful array result
     emitter.instruction("cmove rax, r10");                                      // select array ownership while preserving scalar tags
-    emitter.instruction("mov r10d, 5");                                         // select the concrete associative-array tag
+    elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // select the concrete associative-array tag
     emitter.instruction(&format!("cmp r8, {}", RESULT_ARRAY));                  // recognize the restored graph storage representation
     emitter.instruction("cmove rax, r10");                                      // preserve associative metadata in the boxed result
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate one owned cell and copy strings or retain the array payload
+    // Allocate one owned cell and copy strings or retain the array payload
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // retain the fresh cell while consuming its source heap value
     emitter.instruction("mov rax, QWORD PTR [rsp]");                            // load optional native heap ownership
     emitter.instruction("call __rt_decref_any");                                // release the source owner after the cell owns its required storage

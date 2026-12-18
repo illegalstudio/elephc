@@ -59,8 +59,10 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, #0");                                          // an absent default filename cannot identify a source location
     emitter.instruction("csel x3, xzr, x3, eq");                                // require a default filename unless an override establishes a location
     // -- decode an explicit tokenizer source-buffer location --
-    emitter.instruction("tbz x0, #63, __rt_location_native_source");            // ordinary source lines have no scanned-buffer flag
-    emitter.instruction(&format!("and x0, x0, #{}", !crate::codegen_support::sentinels::THROWABLE_SCANNED_LOCATION_FLAG)); // remove private metadata from the PHP-visible line
+    elephc_memoir::values::throwable_storage::emit_branch_if_native_creation_line(
+        emitter, "x0", "__rt_location_native_source",
+    );
+    elephc_memoir::values::throwable_storage::emit_clear_scanned_creation_line(emitter, "x0");
     emitter.instruction("mov x2, #0");                                          // tokenized buffers have an explicitly empty filename
     emitter.instruction("mov x3, #1");                                          // the parser supplied a known buffer location
     emitter.instruction("b __rt_location_return");                              // tokenizer ParseErrors have no ErrorException overrides
@@ -70,7 +72,7 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x12", "_class_gc_desc_count");
     emitter.instruction("ldr x12, [x12]");                                      // bound the ancestry walk before indexing parent metadata
     abi::emit_symbol_address(emitter, "x13", "_class_parent_ids");
-    emitter.instruction("ldr x10, [x9]");                                       // begin ancestry lookup at the receiver's runtime class
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x9");
     emitter.label("__rt_location_ancestry");
     emitter.instruction("cmp x10, x12");                                        // negative parents and absent ids are outside the emitted table
     emitter.instruction("b.hs __rt_location_return");                           // ordinary roots retain the default location
@@ -84,14 +86,14 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x9, #72]");                                  // borrow the optional boxed filename
     emitter.instruction("cbz x10, __rt_location_line_override");                // an absent cell preserves the default filename
     emitter.instruction("ldr x11, [x10]");                                      // inspect the nullable filename tag
-    emitter.instruction("cmp x11, #8");                                         // null requests the original source filename
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::NULL); // null requests the original source filename
     emitter.instruction("b.eq __rt_location_line_override");                    // preserve the default filename for null
     emitter.instruction("ldr x1, [x10, #8]");                                   // borrow explicit filename bytes from the live receiver
     emitter.instruction("ldr x2, [x10, #16]");                                  // preserve an explicitly empty filename length
     emitter.instruction("mov x3, #1");                                          // an explicit filename establishes a location even when empty
     emitter.label("__rt_location_line_override");
     emitter.instruction("ldr x10, [x9, #96]");                                  // inspect the nullable scalar line tag
-    emitter.instruction("cmp x10, #8");                                         // null requests the original construction line
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::NULL); // null requests the original construction line
     emitter.instruction("b.eq __rt_location_return");                           // preserve the default line for null
     emitter.instruction("ldr x0, [x9, #88]");                                   // return the explicit line, including zero or a negative integer
     emitter.instruction("mov x3, #1");                                          // distinguish explicit zero from an unknown synthesized origin
@@ -116,9 +118,10 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rdx, rdx");                                       // an absent default filename cannot identify a source location
     emitter.instruction("cmovz r8, r11");                                       // require a default filename unless an override establishes a location
     // -- decode an explicit tokenizer source-buffer location --
-    emitter.instruction("test rcx, rcx");                                       // the private scanned-buffer bit is the sign bit
-    emitter.instruction("jns __rt_location_native_source");                     // ordinary source lines are nonnegative u32 values
-    emitter.instruction("btr rcx, 63");                                         // remove private metadata from the PHP-visible line
+    elephc_memoir::values::throwable_storage::emit_branch_if_native_creation_line(
+        emitter, "rcx", "__rt_location_native_source",
+    );
+    elephc_memoir::values::throwable_storage::emit_clear_scanned_creation_line(emitter, "rcx");
     emitter.instruction("xor edx, edx");                                        // tokenized buffers have an explicitly empty filename
     emitter.instruction("mov r8, 1");                                           // the parser supplied a known buffer location
     emitter.instruction("jmp __rt_location_return");                            // tokenizer ParseErrors have no ErrorException overrides
@@ -128,7 +131,7 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rdi", "_class_gc_desc_count");
     emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // bound the ancestry walk before indexing parent metadata
     abi::emit_symbol_address(emitter, "rsi", "_class_parent_ids");
-    emitter.instruction("mov r9, QWORD PTR [r10]");                             // begin ancestry lookup at the receiver's runtime class
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r10");
     emitter.label("__rt_location_ancestry");
     emitter.instruction("cmp r9, rdi");                                         // negative parents and absent ids are outside the emitted table
     emitter.instruction("jae __rt_location_return");                            // ordinary roots retain the default location
@@ -142,13 +145,13 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [r10 + 72]");                        // borrow the optional boxed filename
     emitter.instruction("test r9, r9");                                         // absent cells preserve the default filename
     emitter.instruction("jz __rt_location_line_override");                      // continue with the independent line override
-    emitter.instruction("cmp QWORD PTR [r9], 8");                               // null requests the original source filename
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r9]", elephc_memoir::ValueTag::NULL); // null requests the original source filename
     emitter.instruction("je __rt_location_line_override");                      // preserve the default filename for null
     emitter.instruction("mov rax, QWORD PTR [r9 + 8]");                         // borrow explicit filename bytes from the live receiver
     emitter.instruction("mov rdx, QWORD PTR [r9 + 16]");                        // preserve an explicitly empty filename length
     emitter.instruction("mov r8, 1");                                           // an explicit filename establishes a location even when empty
     emitter.label("__rt_location_line_override");
-    emitter.instruction("cmp QWORD PTR [r10 + 96], 8");                         // null requests the original construction line
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [r10 + 96]", elephc_memoir::ValueTag::NULL); // null requests the original construction line
     emitter.instruction("je __rt_location_return");                             // preserve the default line for null
     emitter.instruction("mov rcx, QWORD PTR [r10 + 88]");                       // return the explicit line, including zero or a negative integer
     emitter.instruction("mov r8, 1");                                           // distinguish explicit zero from an unknown synthesized origin
@@ -172,23 +175,33 @@ pub(crate) fn emit_creation_line_load(
     let done = format!("{stem}_line_loaded");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction(&format!("ldurb {scratch_w}, [{object}, #-8]", scratch_w = scratch.replacen('x', "w", 1))); // inspect the physical layout without GC metadata bits
-            emitter.instruction(&format!("cmp {scratch}, #6"));                 // compact runtime Throwables retain their fixed metadata word
+            elephc_memoir::heap_kind::emit_load_kind_byte(emitter, &scratch.replacen('x', "w", 1), object);
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, scratch, elephc_memoir::layout::THROWABLE_KIND); // compact runtime Throwables retain their fixed metadata word
             emitter.instruction(&format!("b.eq {compact}"));                    // select the compact payload layout
-            emitter.instruction(&format!("ldr {scratch}, [{object}]"));         // resolve the ordinary class id
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                emitter,
+                scratch,
+                object,
+            );
             abi::emit_symbol_address(emitter, result, "_class_throwable_line_offsets");
             emitter.instruction(&format!("ldr {result}, [{result}, {scratch}, lsl #3]")); // locate metadata beyond PHP property and hash storage
             emitter.instruction(&format!("cbz {result}, {done}"));              // absent metadata reports an unknown origin
             emitter.instruction(&format!("ldr {result}, [{object}, {result}]")); // read the ordinary object's dedicated creation line
             emitter.instruction(&format!("b {done}"));                          // skip the compact payload read
             emitter.label(&compact);
-            emitter.instruction(&format!("ldr {result}, [{object}, #32]"));     // read the compact Throwable creation line
+            elephc_memoir::values::throwable_storage::emit_load_creation_line(
+                emitter, result, object,
+            );
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("movzx {scratch}, BYTE PTR [{object} - 8]")); // inspect the heap kind without GC or magic bits
-            emitter.instruction(&format!("cmp {scratch}, 6"));                  // compact runtime Throwables retain their fixed metadata word
+            elephc_memoir::heap_kind::emit_load_kind_byte(emitter, scratch, object);
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, scratch, elephc_memoir::layout::THROWABLE_KIND); // compact runtime Throwables retain their fixed metadata word
             emitter.instruction(&format!("je {compact}"));                      // select the compact payload layout
-            emitter.instruction(&format!("mov {scratch}, QWORD PTR [{object}]")); // resolve the ordinary class id
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                emitter,
+                scratch,
+                object,
+            );
             abi::emit_symbol_address(emitter, result, "_class_throwable_line_offsets");
             emitter.instruction(&format!("mov {result}, QWORD PTR [{result} + {scratch} * 8]")); // locate metadata beyond PHP property and hash storage
             emitter.instruction(&format!("test {result}, {result}"));           // test whether this layout reserves construction metadata
@@ -196,7 +209,9 @@ pub(crate) fn emit_creation_line_load(
             emitter.instruction(&format!("mov {result}, QWORD PTR [{object} + {result}]")); // read the ordinary object's dedicated creation line
             emitter.instruction(&format!("jmp {done}"));                        // skip the compact payload read
             emitter.label(&compact);
-            emitter.instruction(&format!("mov {result}, QWORD PTR [{object} + 32]")); // read the compact Throwable creation line
+            elephc_memoir::values::throwable_storage::emit_load_creation_line(
+                emitter, result, object,
+            );
         }
     }
     emitter.label(&done);

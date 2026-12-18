@@ -51,6 +51,8 @@
 //!   owned cell stays published in a cleanup record of the helper's frame meanwhile, so the
 //!   unwinder releases it.
 
+use elephc_memoir::exception_state::ACTIVE_EXCEPTION;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::runtime::exceptions::{emit_protected, UNCAUGHT_WARNING_MODE};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -291,7 +293,7 @@ fn box_constant(a: &mut Asm<'_>, tag: i64, payload: i64) {
     a.li(kind, tag);
     a.li(low, payload);
     a.li(high, 0);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
 }
 
 /// Sends `count` bytes at the data symbol `symbol` as a diagnostic fragment.
@@ -327,7 +329,7 @@ fn emit_reset(emitter: &mut Emitter) {
         a.li(t0, 0);
         a.store_word(t0, t1, 16 * index);
         a.store_word(t0, t1, 16 * index + 8);
-        a.call("__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     }
     a.note("-- RSHUTDOWN drops the callback --");
     a.symbol(t1, "_assert_callback");
@@ -391,7 +393,7 @@ fn box_text(a: &mut Asm<'_>, prefix: &str) {
     a.mov(high, length);
     a.mov(low, t0);
     a.li(kind, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     abi::emit_jump(a.e, &boxed);
     a.bind(&null);
     box_constant(a, TAG_NULL, 0);
@@ -605,7 +607,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.load(high, S_TEXT_LEN);
     a.load(low, S_TEXT);
     a.li(kind, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.symbol(t1, "_assert_callback");
     a.store_word(ret, t1, 0);
     mark_callback_pending(&mut a);
@@ -643,7 +645,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     box_text(&mut a, "__rt_ini_assert_set_old");
     a.store(ret, S_RESULT);
     a.load(ret, S_OLD);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.load(ret, S_RESULT);
     a.jmp("done");
     a.label("answer_startup");
@@ -661,7 +663,7 @@ fn emit_ini_set(emitter: &mut Emitter) {
     a.note("-- the change is complete: what the error handler threw leaves the call now --");
     a.call("__rt_decref_mixed");
     a.load(t0, S_THROWN);
-    a.symbol(t1, "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(a.e, t1);
     a.store_word(t0, t1, 0);
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_jump(a.e, "__rt_throw_current");
@@ -699,7 +701,7 @@ fn release_callback(a: &mut Asm<'_>, tag: &str) {
 /// fresh local label name.
 fn wait_thrown(a: &mut Asm<'_>, skip: &str) {
     let [t0, t1, t2, ..] = a.t;
-    a.symbol(t1, "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(a.e, t1);
     a.load_word(t0, t1, 0);
     a.li(t2, 0);
     a.store_word(t2, t1, 0);
@@ -721,7 +723,7 @@ fn wait_thrown(a: &mut Asm<'_>, skip: &str) {
 /// destructor that releasing the `Mixed` cell runs throws.
 fn release_body(emitter: &mut Emitter) {
     let ret = abi::int_result_reg(emitter);
-    abi::emit_load_temporary_stack_slot(emitter, ret, 224);
+    elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(emitter, 0, ret);
     abi::emit_call_label(emitter, "__rt_decref_mixed");
 }
 
@@ -747,7 +749,7 @@ fn unbind_current(a: &mut Asm<'_>, tag: &str) {
 /// `__rt_assert_callback_drop(which)` that answers 2 when a destructor it runs throws.
 fn unbind_body(emitter: &mut Emitter) {
     let which = abi::int_arg_reg_name(emitter.target, 0);
-    abi::emit_load_temporary_stack_slot(emitter, which, 224);
+    ProtectedCallbackFrame::emit_load_argument(emitter, 0, which);
     abi::emit_call_label(emitter, "__rt_assert_callback_drop");
 }
 
@@ -779,7 +781,7 @@ fn deprecate_body(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_ini_assert_deprecate");
     let [t0, ..] = a.t;
     send_symbol(&mut a, "_rt_deprecated_prefix", "Deprecated: ".len());
-    abi::emit_load_temporary_stack_slot(a.e, t0, 240);
+    elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(a.e, 2, t0);
     a.bri(Cond::Eq, t0, MODE_RESTORE, "restore");
     send_symbol(&mut a, "_assert_ini_set", text_len("_assert_ini_set"));
     a.jmp("name");
@@ -787,8 +789,8 @@ fn deprecate_body(emitter: &mut Emitter) {
     send_symbol(&mut a, "_assert_ini_restore", text_len("_assert_ini_restore"));
     a.label("name");
     let [pointer, length] = a.message;
-    abi::emit_load_temporary_stack_slot(a.e, pointer, 224);
-    abi::emit_load_temporary_stack_slot(a.e, length, 232);
+    elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(a.e, 0, pointer);
+    elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(a.e, 1, length);
     a.call("__rt_diag_warning_fragment");
     raise_with(&mut a, "_assert_deprecated");
 }
@@ -817,7 +819,7 @@ fn release_description(a: &mut Asm<'_>) {
     a.load(t0, A_MESSAGE_OWNED);
     a.branch_const(Cond::Eq, t0, 0, &kept);
     a.load(ret, A_MESSAGE);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.li(t0, 0);
     a.store(t0, A_MESSAGE_OWNED);
     a.bind(&kept);
@@ -843,22 +845,7 @@ fn build_throwable(
 ) {
     let [t0, t1, t2, ..] = a.t;
     let ret = a.ret;
-    a.li(ret, 56);
-    a.call("__rt_heap_alloc");
-    match a.e.target.arch {
-        Arch::AArch64 => {
-            a.e.instruction("mov x9, #6");                                      // heap kind 6 = object instance
-            a.e.instruction("str x9, [x0, #-8]");                               // stamp the allocation as a runtime object
-        }
-        Arch::X86_64 => {
-            a.e.instruction(&format!(
-                "mov r10, 0x{:x}",
-                crate::codegen_support::sentinels::x86_64_heap_kind_word(6)
-            ));                                                                 // the canonical x86_64 heap-kind word for an object
-            a.e.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp the allocation as a runtime object
-        }
-    }
-    a.call("__rt_object_handle_acquire");
+    elephc_memoir::values::throwable_storage::emit_allocate(a.e);
     a.store(ret, payload_slot);
     let known = a.fresh("class_known");
     a.symbol(t1, class_symbol);
@@ -878,7 +865,7 @@ fn build_throwable(
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(a.e, t2);
     a.li(t0, 0);
     a.store_word(t0, t2, 40);
-    a.symbol(t1, "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(a.e, t1);
     a.store_word(t2, t1, 0);
 }
 
@@ -904,12 +891,9 @@ fn mark_callback_pending(a: &mut Asm<'_>) {
 
 /// Moves the throwable the unwinder published in `_exc_value` into `A_PENDING`.
 fn take_exception(a: &mut Asm<'_>) {
-    let [t0, t1, ..] = a.t;
-    a.symbol(t1, "_exc_value");
-    a.load_word(t0, t1, 0);
+    let t0 = a.t[0];
+    ACTIVE_EXCEPTION.emit_take(a.e, t0);
     a.store(t0, A_PENDING);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
 }
 
 /// Appends the `Mixed` cell in the result register to the argument array in `A_ARGS`.
@@ -1223,7 +1207,7 @@ fn emit_assert(emitter: &mut Emitter) {
     a.call("__rt_incref");
     release_description(&mut a);
     a.load(t0, A_THROWABLE);
-    a.symbol(t1, "_exc_value");
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(a.e, t1);
     a.store_word(t0, t1, 0);
     throw_current(&mut a, A_FRAME);
 
@@ -1326,8 +1310,7 @@ fn emit_assert(emitter: &mut Emitter) {
     a.load_word(t2, t1, 0);
     a.bri(Cond::Eq, t2, 0, "bail_hidden");
     a.note("-- zend_exception_error(E_WARNING) reports the callback's exception, then the exit --");
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     a.li(t0, UNCAUGHT_WARNING_MODE);
     a.symbol(t1, "_uncaught_report_mode");
     a.store_word(t0, t1, 0);
@@ -1345,8 +1328,7 @@ fn emit_assert(emitter: &mut Emitter) {
     a.load(t0, A_PENDING);
     a.bri(Cond::Eq, t0, 0, "answer_false");
     a.note("-- the callback's exception propagates once assert() returned --");
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     throw_current(&mut a, A_FRAME);
     a.label("answer_false");
     a.li(ret, 0);
@@ -1425,7 +1407,7 @@ fn emit_assert_options(emitter: &mut Emitter) {
     a.bri(Cond::Ne, t0, TAG_OBJECT, "release_value");
     a.label("free_text");
     a.load(ret, O_TEXT);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.label("release_value");
     a.load(ret, O_CELL);
     a.call("__rt_decref_mixed");
@@ -1434,7 +1416,7 @@ fn emit_assert_options(emitter: &mut Emitter) {
     a.load(low, O_OLD);
     a.li(kind, TAG_INT);
     a.li(high, 0);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.jmp("done");
 
     a.label("callback");
@@ -1530,7 +1512,7 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     a.li(t0, 0);
     a.store_word(t0, t1, BINDING_ERROR);
     a.store_word(t0, t1, BINDING_ERROR_LEN);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     abi::emit_frame_restore(a.e, B_FRAME);
     abi::emit_return(a.e);
 
@@ -1623,8 +1605,7 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     let zero = a.t[2];
     a.li(zero, 0);
     a.store_word(zero, t1, 0);
-    a.symbol(t1, "_exc_value");
-    a.store_word(t0, t1, 0);
+    ACTIVE_EXCEPTION.emit_publish(a.e, t0);
     abi::emit_jump(a.e, "__rt_throw_current");
     a.label("none");
     abi::emit_return(a.e);
@@ -1641,22 +1622,12 @@ fn emit_callback_call(emitter: &mut Emitter) {
 
 /// Invokes the callback with the inputs `emit_protected` kept and releases its result.
 fn callback_call_body(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x0, [sp, #224]");                          // the retained descriptor, consumed by the call
-            emitter.instruction("ldr x1, [sp, #232]");                          // the boxed argument array, consumed by the call
-            emitter.instruction("ldr x2, [sp, #240]");                          // the scope word of the site that bound the callback
-            emitter.instruction("bl __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
-            emitter.instruction("bl __rt_decref_mixed");                        // php-src discards the callback's return value
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // the retained descriptor, consumed by the call
-            emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // the boxed argument array, consumed by the call
-            emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // the scope word of the site that bound the callback
-            emitter.instruction("call __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
-            emitter.instruction("call __rt_decref_mixed");                      // php-src discards the callback's return value
-        }
+    for index in 0..3 {
+        let reg = abi::int_arg_reg_name(emitter.target, index);
+        ProtectedCallbackFrame::emit_load_argument(emitter, index, reg);
     }
+    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_descriptor_args");
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
 }
 
 #[cfg(test)]

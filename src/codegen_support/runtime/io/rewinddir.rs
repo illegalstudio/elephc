@@ -12,6 +12,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::interop::glob_storage;
 
 /// rewinddir: rewind a directory stream to its first entry.
 /// Input:  AArch64 x0 = directory descriptor / x86_64 rdi = directory descriptor
@@ -30,16 +31,14 @@ pub fn emit_rewinddir(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // -- glob:// path takes precedence: probe _glob_handles[fd] first --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (NULL past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("cbz x10, __rt_rewinddir_libc");                        // no glob handle: fall through to libc rewinddir
-    emitter.instruction("str xzr, [x10, #16]");                                 // reset the glob iteration index to 0
+    glob_storage::emit_rewind(emitter, "x10");
     emitter.instruction("b __rt_rewinddir_done");                               // skip the libc path
 
     emitter.label("__rt_rewinddir_libc");
     // -- look up the DIR* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (NULL past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("cbz x10, __rt_rewinddir_done");                        // nothing recorded: nothing to rewind
     emitter.instruction("mov x0, x10");                                         // DIR* argument for rewinddir
     emitter.bl_c("rewinddir");
@@ -60,17 +59,15 @@ fn emit_rewinddir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
     // -- glob:// path takes precedence: probe _glob_handles[fd] first --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // glob_state* = _glob_handles[fd] (NULL past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // glob handle present?
     emitter.instruction("jz __rt_rewinddir_libc_x86");                          // no glob handle: fall through to libc rewinddir
-    emitter.instruction("mov QWORD PTR [r10 + 16], 0");                         // reset the glob iteration index to 0
+    glob_storage::emit_rewind(emitter, "r10");
     emitter.instruction("jmp __rt_rewinddir_done_x86");                         // skip the libc path
 
     emitter.label("__rt_rewinddir_libc_x86");
     // -- look up the DIR* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // DIR* = _dir_handles[fd] (NULL past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // was a DIR* recorded for this descriptor?
     emitter.instruction("jz __rt_rewinddir_done_x86");                          // nothing recorded: nothing to rewind
     emitter.instruction("mov rdi, r10");                                        // DIR* argument for rewinddir

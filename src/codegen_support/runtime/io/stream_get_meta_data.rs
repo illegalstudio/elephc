@@ -19,9 +19,10 @@
 //!   and the canonical `php://memory` / `php://temp` URI; `TEMP` omits the
 //!   `timed_out` / `blocked` / `eof` keys exactly like php-src.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
+use elephc_memoir::buffers::stream_tables::{self, ZipMetadataString};
+
 use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// stream_get_meta_data: build the metadata hash for a stream descriptor.
 /// Input:  AArch64 x0 = descriptor / x86_64 rdi = descriptor
@@ -57,11 +58,10 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         emitter.instruction("cmp x10, #256");                                   // is the synthetic slot in range?
         emitter.instruction("b.ge __rt_sgmd_regular");                          // out-of-range descriptors use the regular path
         emitter.instruction("str x10, [sp, #72]");                              // save the handle slot
-        abi::emit_symbol_address(emitter, "x9", "_zip_stream_kind");
-        emitter.instruction("ldrb w11, [x9, x10]");                             // kind = _zip_stream_kind[slot]
+        stream_tables::emit_load_zip_kind(emitter, "w11", "x10", "x9");      // load the synthetic stream kind
         emitter.instruction("str w11, [sp, #64]");                              // save the wrapper kind
         emitter.instruction("mov x0, #16");                                     // initial capacity
-        emitter.instruction("mov x1, #7");                                      // value type = mixed
+        elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                      // value type = mixed
         emitter.instruction("bl __rt_hash_new");                                // allocate the metadata hash
         emitter.instruction("str x0, [sp, #8]");                                // save the hash pointer
         emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
@@ -80,10 +80,10 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_zip", 11);
         emitter.label("__rt_sgmd_zip_no_wrapper");
         emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_zip", 3);
-        emit_set_wrapper_str_aarch64(emitter, "_meta_key_mode", 4, "_zip_stream_mode", 4, "_zip_stream_mode_len");
+        emit_set_wrapper_str_aarch64(emitter, "_meta_key_mode", 4, ZipMetadataString::Mode);
         emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
         emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
-        emit_set_wrapper_str_aarch64(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
+        emit_set_wrapper_str_aarch64(emitter, "_meta_key_uri", 3, ZipMetadataString::Uri);
         emitter.instruction("b __rt_sgmd_synth_done");                          // return the completed hash
 
         emitter.label("__rt_sgmd_pgsql");
@@ -96,10 +96,10 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
         emitter.label("__rt_sgmd_synth_generic");
         emit_set_str_const(emitter, "_meta_key_stream_type", 11, "_meta_stype_userspace", 10);
         emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_userspace", 10);
-        emit_set_wrapper_str_aarch64(emitter, "_meta_key_mode", 4, "_zip_stream_mode", 4, "_zip_stream_mode_len");
+        emit_set_wrapper_str_aarch64(emitter, "_meta_key_mode", 4, ZipMetadataString::Mode);
         emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
         emit_set_bool_const(emitter, "_meta_key_seekable", 8, 1);
-        emit_set_wrapper_str_aarch64(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
+        emit_set_wrapper_str_aarch64(emitter, "_meta_key_uri", 3, ZipMetadataString::Uri);
         emitter.label("__rt_sgmd_synth_done");
         emitter.instruction("ldr x0, [sp, #8]");                                // load the final hash pointer
         emitter.instruction("ldp x29, x30, [sp, #80]");                         // restore frame pointer and return address
@@ -110,14 +110,11 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.label("__rt_sgmd_regular");
     // -- directory handles and php://memory / php://temp report their own shapes --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9", "x10");
     emitter.instruction("cbnz x10, __rt_sgmd_glob");                            // opendir(glob://...) handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9", "x10");
     emitter.instruction("cbnz x10, __rt_sgmd_dir");                             // opendir() handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // php:// origin stamp for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::StreamOrigin, "x0", "w10", "x9", "x10");
     emitter.instruction("cbnz w10, __rt_sgmd_php");                             // php://memory or php://temp stream
 
     emitter.label("__rt_sgmd_probe");
@@ -179,15 +176,14 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "x0", "w10", "x9", "x10");
     emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("bl __rt_hash_new");                                    // allocate the hash; x0 = hash pointer
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
 
@@ -233,13 +229,12 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("str x9, [sp, #40]");                                   // save the mode pointer
     emitter.instruction("str x11, [sp, #48]");                                  // save the mode length
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "x0", "w10", "x9", "x10");
     emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the origin stamp
@@ -277,7 +272,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
 /// PHP reports `eof` as false for directory streams even after `readdir()` is exhausted.
 fn emit_dir_shape_aarch64(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the metadata hash
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
     emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
@@ -295,17 +290,19 @@ fn emit_dir_shape_aarch64(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len:
 /// The per-handle source buffers are reused when the handle slot is recycled, so the
 /// value is persisted before insertion; `__rt_hash_set` copies the key, not a borrowed
 /// string value, and saved metadata must keep its original bytes.
-fn emit_set_wrapper_str_aarch64(emitter: &mut Emitter, key_sym: &str, key_len: i64, table: &str, shift: i64, len_table: &str) {
+fn emit_set_wrapper_str_aarch64(
+    emitter: &mut Emitter,
+    key_sym: &str,
+    key_len: i64,
+    field: ZipMetadataString,
+) {
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the handle slot
-    abi::emit_symbol_address(emitter, "x1", table);                             // value buffer base
-    emitter.instruction(&format!("lsl x11, x10, #{}", shift));                  // slot stride
-    emitter.instruction("add x1, x1, x11");                                     // value pointer
-    abi::emit_symbol_address(emitter, "x9", len_table);                         // value length table
-    emitter.instruction("ldr x2, [x9, x10, lsl #3]");                           // stored value length
+    stream_tables::emit_zip_string_slot_address(emitter, field, "x1", "x10", "x11");
+    stream_tables::emit_load_zip_string_length(emitter, field, "x2", "x10", "x9");
     emitter.instruction("bl __rt_str_persist");                                 // copy into owned storage
     emitter.instruction("mov x3, x1");                                          // value_lo = owned pointer
     emitter.instruction("mov x4, x2");                                          // value_hi = length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -322,7 +319,7 @@ fn emit_hash_put_aarch64(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_bool_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, value: i64) {
     emitter.instruction(&format!("mov x3, #{}", value));                        // value_lo = boolean payload
     emitter.instruction("mov x4, #0");                                          // value_hi unused for booleans
-    emitter.instruction("mov x5, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -330,7 +327,7 @@ fn emit_set_bool_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, value
 fn emit_set_bool_slot(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: i64) {
     emitter.instruction(&format!("ldr x3, [sp, #{}]", slot));                   // value_lo = computed boolean
     emitter.instruction("mov x4, #0");                                          // value_hi unused for booleans
-    emitter.instruction("mov x5, #3");                                          // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::BOOL);                                          // value tag = bool
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -338,7 +335,7 @@ fn emit_set_bool_slot(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: 
 fn emit_set_int_const(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
     emitter.instruction("mov x3, #0");                                          // value_lo = 0 (elephc keeps no read buffer)
     emitter.instruction("mov x4, #0");                                          // value_hi unused for integers
-    emitter.instruction("mov x5, #0");                                          // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                          // value tag = int
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -346,7 +343,7 @@ fn emit_set_int_const(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_str_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sym: &str, val_len: i64) {
     abi::emit_symbol_address(emitter, "x3", val_sym);                           // load page of the value literal
     emitter.instruction(&format!("mov x4, #{}", val_len));                      // value_hi = string length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -354,7 +351,7 @@ fn emit_set_str_const(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sy
 fn emit_set_str_slots(emitter: &mut Emitter, key_sym: &str, key_len: i64, ptr_slot: i64, len_slot: i64) {
     emitter.instruction(&format!("ldr x3, [sp, #{}]", ptr_slot));               // value_lo = string pointer
     emitter.instruction(&format!("ldr x4, [sp, #{}]", len_slot));               // value_hi = string length
-    emitter.instruction("mov x5, #1");                                          // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     emit_hash_put_aarch64(emitter, key_sym, key_len);
 }
 
@@ -385,11 +382,10 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         emitter.instruction("cmp r10, 256");                                    // is the synthetic slot in range?
         emitter.instruction("jge __rt_sgmd_regular_x86");                       // out-of-range descriptors use the regular path
         emitter.instruction("mov QWORD PTR [rbp - 88], r10");                   // save the handle slot
-        abi::emit_symbol_address(emitter, "r11", "_zip_stream_kind");
-        emitter.instruction("movzx eax, BYTE PTR [r11 + r10]");                 // kind = _zip_stream_kind[slot]
+        stream_tables::emit_load_zip_kind(emitter, "eax", "r10", "r11");     // load the synthetic stream kind
         emitter.instruction("mov QWORD PTR [rbp - 80], rax");                   // save the wrapper kind
         emitter.instruction("mov rdi, 16");                                     // initial capacity
-        emitter.instruction("mov rsi, 7");                                      // value type = mixed
+        elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                      // value type = mixed
         emitter.instruction("call __rt_hash_new");                              // allocate the metadata hash
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // save the hash pointer
         emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
@@ -408,10 +404,10 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_zip", 11);
         emitter.label("__rt_sgmd_zip_no_wrapper_x86");
         emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_zip", 3);
-        emit_set_wrapper_str_x86(emitter, "_meta_key_mode", 4, "_zip_stream_mode", 4, "_zip_stream_mode_len");
+        emit_set_wrapper_str_x86(emitter, "_meta_key_mode", 4, ZipMetadataString::Mode);
         emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
         emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
-        emit_set_wrapper_str_x86(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
+        emit_set_wrapper_str_x86(emitter, "_meta_key_uri", 3, ZipMetadataString::Uri);
         emitter.instruction("jmp __rt_sgmd_synth_done_x86");                    // return the completed hash
 
         emitter.label("__rt_sgmd_pgsql_x86");
@@ -424,10 +420,10 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
         emitter.label("__rt_sgmd_synth_generic_x86");
         emit_set_str_const_x86(emitter, "_meta_key_stream_type", 11, "_meta_stype_userspace", 10);
         emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_userspace", 10);
-        emit_set_wrapper_str_x86(emitter, "_meta_key_mode", 4, "_zip_stream_mode", 4, "_zip_stream_mode_len");
+        emit_set_wrapper_str_x86(emitter, "_meta_key_mode", 4, ZipMetadataString::Mode);
         emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
         emit_set_bool_const_x86(emitter, "_meta_key_seekable", 8, 1);
-        emit_set_wrapper_str_x86(emitter, "_meta_key_uri", 3, "_zip_stream_uri", 8, "_zip_stream_uri_len");
+        emit_set_wrapper_str_x86(emitter, "_meta_key_uri", 3, ZipMetadataString::Uri);
         emitter.label("__rt_sgmd_synth_done_x86");
         emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                   // load the final hash pointer
         emitter.instruction("add rsp, 96");                                     // release the metadata spill slots
@@ -438,14 +434,13 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.label("__rt_sgmd_regular_x86");
     // -- directory handles and php://memory / php://temp report their own shapes --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "rdi", "r10", "r11");
-    emitter.instruction("cmp QWORD PTR [r10], 0");                              // glob_state* = _glob_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "rdi", "r11", "r10", "r11");
+    emitter.instruction("test r11, r11");                                       // is a directory owner present?
     emitter.instruction("jne __rt_sgmd_glob_x86");                              // opendir(glob://...) handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r10", "r11");
-    emitter.instruction("cmp QWORD PTR [r10], 0");                              // DIR* = _dir_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "rdi", "r11", "r10", "r11");
+    emitter.instruction("test r11, r11");                                       // is a directory owner present?
     emitter.instruction("jne __rt_sgmd_dir_x86");                               // opendir() handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11d, BYTE PTR [r10]");                          // php:// origin stamp for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::StreamOrigin, "rdi", "r11d", "r10", "r11");
     emitter.instruction("test r11d, r11d");                                     // is this a php://memory or php://temp stream?
     emitter.instruction("jnz __rt_sgmd_php_x86");                               // build the php:// shape
 
@@ -505,8 +500,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 
     // -- end-of-file flag from the _eof_flags table --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11, BYTE PTR [r10]");                           // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // has end-of-file been observed?
     emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word
@@ -514,7 +508,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 
     // -- create the metadata hash (capacity 16, value type = mixed) --
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type = mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the hash; rax = hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
 
@@ -560,14 +554,13 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the mode pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save the mode length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11, BYTE PTR [r10]");                           // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // has end-of-file been observed?
     emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the eof flag
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reload the origin stamp
@@ -603,7 +596,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
 /// Builds php-src's directory-stream metadata (no `uri` key) into a fresh hash at `[rbp - 16]`.
 fn emit_dir_shape_x86(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64, stype_sym: &str, stype_len: i64) {
     emitter.instruction("mov rdi, 16");                                         // initial capacity
-    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("call __rt_hash_new");                                  // allocate the metadata hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the hash pointer
     emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
@@ -617,19 +610,20 @@ fn emit_dir_shape_x86(emitter: &mut Emitter, wrapper_sym: &str, wrapper_len: i64
 }
 
 /// Stores one synthetic-wrapper string as an owned hash value on x86_64.
-fn emit_set_wrapper_str_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, table: &str, shift: i64, len_table: &str) {
+fn emit_set_wrapper_str_x86(
+    emitter: &mut Emitter,
+    key_sym: &str,
+    key_len: i64,
+    field: ZipMetadataString,
+) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reload the handle slot
-    abi::emit_symbol_address(emitter, "rcx", table);                            // value buffer base
-    emitter.instruction("mov r11, r10");                                        // copy the slot index
-    emitter.instruction(&format!("shl r11, {}", shift));                        // slot stride
-    emitter.instruction("add rcx, r11");                                        // value pointer
-    abi::emit_symbol_address(emitter, "r11", len_table);                        // value length table
-    emitter.instruction("mov rdx, QWORD PTR [r11 + r10 * 8]");                  // stored value length
+    stream_tables::emit_zip_string_slot_address(emitter, field, "rcx", "r10", "r11");
+    stream_tables::emit_load_zip_string_length(emitter, field, "rdx", "r10", "r11");
     emitter.instruction("mov rax, rcx");                                        // persist the borrowed pointer
     emitter.instruction("call __rt_str_persist");                               // copy into owned storage
     emitter.instruction("mov rcx, rax");                                        // value_lo = owned pointer
     emitter.instruction("mov r8, rdx");                                         // value_hi = length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -646,7 +640,7 @@ fn emit_hash_put_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_bool_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, value: i64) {
     emitter.instruction(&format!("mov rcx, {}", value));                        // value_lo = boolean payload
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for booleans
-    emitter.instruction("mov r9, 3");                                           // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // value tag = bool
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -654,7 +648,7 @@ fn emit_set_bool_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, v
 fn emit_set_bool_slot_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, slot: i64) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {}]", slot));       // value_lo = computed boolean
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for booleans
-    emitter.instruction("mov r9, 3");                                           // value tag = bool
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // value tag = bool
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -662,7 +656,7 @@ fn emit_set_bool_slot_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, sl
 fn emit_set_int_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
     emitter.instruction("xor ecx, ecx");                                        // value_lo = 0 (elephc keeps no read buffer)
     emitter.instruction("xor r8d, r8d");                                        // value_hi unused for integers
-    emitter.instruction("xor r9d, r9d");                                        // value tag = int
+    elephc_memoir::emit_load_value_tag(emitter, "r9d", elephc_memoir::ValueTag::INT);
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -670,7 +664,7 @@ fn emit_set_int_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64) {
 fn emit_set_str_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, val_sym: &str, val_len: i64) {
     abi::emit_symbol_address(emitter, "rcx", val_sym);                          // value_lo = string pointer
     emitter.instruction(&format!("mov r8, {}", val_len));                       // value_hi = string length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }
 
@@ -678,6 +672,6 @@ fn emit_set_str_const_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, va
 fn emit_set_str_slots_x86(emitter: &mut Emitter, key_sym: &str, key_len: i64, ptr_slot: i64, len_slot: i64) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {}]", ptr_slot));   // value_lo = string pointer
     emitter.instruction(&format!("mov r8, QWORD PTR [rbp - {}]", len_slot));    // value_hi = string length
-    emitter.instruction("mov r9, 1");                                           // value tag = string
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     emit_hash_put_x86(emitter, key_sym, key_len);
 }

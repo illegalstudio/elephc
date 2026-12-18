@@ -8,9 +8,7 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
 use super::*;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET,
-};
+use elephc_memoir::{FrameOffset, activation_records::{self, TryRecord}};
 
 /// Lowers expression-form `throw` through the same runtime path as throw terminators.
 pub(super) fn lower_throw_exception(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -53,24 +51,8 @@ pub(super) fn lower_try_push_handler(ctx: &mut FunctionContext<'_>, inst: &Instr
     let scratch = abi::temp_int_reg(ctx.emitter.target);
 
     ctx.emitter.comment("push EIR exception handler");
-    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_exc_handler_top", 0);
-    abi::store_at_offset(ctx.emitter, scratch, handler_offset);
-    // The catch resumes in this activation; only younger frames may be abandoned.
-    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_exc_call_frame_top", 0);
-    abi::store_at_offset(ctx.emitter, scratch, handler_offset - 8);
-    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_rt_diag_suppression", 0);
-    abi::store_at_offset(
-        ctx.emitter,
-        scratch,
-        handler_offset - TRY_HANDLER_DIAG_DEPTH_OFFSET,
-    );
-    abi::emit_frame_slot_address(ctx.emitter, scratch, handler_offset);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        handler_offset - TRY_HANDLER_JMP_BUF_OFFSET,
-    );
+    elephc_memoir::activation_records::emit_save_frame_try_prefix(ctx.emitter, scratch, handler_offset);
+    TryRecord::Frame(FrameOffset::new(handler_offset)).emit_publish_and_address_buffer(ctx.emitter);
     ctx.emitter.save_exception_handler();
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &handler_label);
     Ok(())
@@ -82,25 +64,14 @@ pub(super) fn lower_try_pop_handler(ctx: &mut FunctionContext<'_>, inst: &Instru
     let handler_offset = ctx.try_handler_offset(token)?;
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     ctx.emitter.comment("pop EIR exception handler");
-    abi::load_at_offset(ctx.emitter, scratch, handler_offset);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_handler_top", 0);
-    abi::load_at_offset(
-        ctx.emitter,
-        scratch,
-        handler_offset - TRY_HANDLER_DIAG_DEPTH_OFFSET,
-    );
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_diag_suppression", 0);
+    activation_records::emit_restore_frame_try_handler(ctx.emitter, scratch, handler_offset);
     Ok(())
 }
 
 /// Loads the currently active exception object from the runtime exception slot.
 pub(super) fn lower_catch_current(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    abi::emit_load_symbol_to_reg(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        "_exc_value",
-        0,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result);
     store_if_result(ctx, inst)
 }
 
@@ -109,10 +80,10 @@ pub(super) fn lower_catch_bind(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("catch_bind missing owned result"))?;
-    let result_ty = ctx.value_php_type(result)?;
-    abi::emit_load_symbol_to_result(ctx.emitter, "_exc_value", &result_ty);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(ctx.emitter, result_reg);
     ctx.store_result_value(result)?;
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(ctx.emitter);
     Ok(())
 }
 
@@ -130,21 +101,18 @@ pub(super) fn lower_guard_owned(ctx: &mut FunctionContext<'_>, inst: &Instructio
         (Arch::AArch64, _) => "x0",
         (Arch::X86_64, _) => "rax",
     };
-    abi::store_at_offset(ctx.emitter, owner,
-        offset - crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET);
     let cleanup = if matches!(ty, PhpType::Callable { .. }) {
         "__rt_exception_release_callable"
     } else {
         "__rt_exception_release_owned"
     };
     let scratch = abi::temp_int_reg(ctx.emitter.target);
-    abi::emit_symbol_address(ctx.emitter, scratch, cleanup);
-    abi::store_at_offset(ctx.emitter, scratch, offset - 8);
+    let record = elephc_memoir::FrameOffset::new(offset);
+    elephc_memoir::guarded_owners::emit_prepare_anchored(ctx.emitter, record, owner, cleanup, scratch);
     let anchor = expect_operand(inst, 1)?;
     ctx.load_value_to_result(anchor)?;
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), abi::int_result_reg(ctx.emitter));
-    abi::emit_frame_slot_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), offset);
-    abi::emit_call_label(ctx.emitter, "__rt_exception_guard_owned");
+    elephc_memoir::guarded_owners::emit_link_anchored(ctx.emitter, record);
     store_if_result(ctx, inst)
 }
 
@@ -152,7 +120,7 @@ pub(super) fn lower_guard_owned(ctx: &mut FunctionContext<'_>, inst: &Instructio
 pub(super) fn lower_unguard_owned(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let token = expect_operand(inst, 0)?;
     load_value_to_first_int_arg(ctx, token)?;
-    abi::emit_call_label(ctx.emitter, "__rt_exception_unguard_owned");
+    elephc_memoir::guarded_owners::emit_detach_addressed(ctx.emitter);
     Ok(())
 }
 
@@ -163,7 +131,6 @@ pub(super) fn lower_update_array_guard(ctx: &mut FunctionContext<'_>, inst: &Ins
     let register = match ctx.emitter.target.arch { Arch::AArch64 => "x10", Arch::X86_64 => "r10" };
     ctx.load_value_to_reg(token, register)?;
     ctx.load_value_to_result(array)?;
-    abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), register,
-        crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET);
+    elephc_memoir::activation_records::emit_update_guard_owner(ctx.emitter, register, abi::int_result_reg(ctx.emitter));
     Ok(())
 }

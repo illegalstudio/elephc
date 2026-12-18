@@ -12,6 +12,10 @@
 
 use super::*;
 use crate::context::EvalFunctionArgsFrame;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result,
+    with_mutable_runtime_owners, with_runtime_owners,
+};
 
 /// Bound arguments plus the activation metadata needed by PHP's `func_*` family.
 pub(in crate::interpreter) struct BoundEvalFunctionArgs {
@@ -38,6 +42,11 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundEvalFunctionArgs, EvalStatus> {
+    use crate::runtime_hooks::owner_frames::with_runtime_owners;
+    use elephc_memoir::runtime_owners::{
+        CleanupErrorPolicy, ReleaseOrder, StagedRuntimeOwners,
+    };
+
     let source_variadic_index = parameter_is_variadic
         .iter()
         .position(|is_variadic| *is_variadic);
@@ -51,60 +60,75 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
 
     // Surplus arguments are activation metadata, never synthetic PHP parameters.
     // Retain their snapshot before binding can coerce or alias the source arguments.
-    let mut surplus = Vec::with_capacity(positional_surplus_count);
-    for arg in evaluated_args.iter().filter(|arg| source_variadic_index.is_none() && arg.name.is_none()).skip(regular_count) {
-        match values.retain(arg.value) {
-            Ok(value) => surplus.push(value),
-            Err(status) => {
-                for cell in surplus { let _ = eval_release_value(context, values, cell); }
-                return Err(status);
+    let surplus = StagedRuntimeOwners::default();
+    with_runtime_owners(&surplus, || {
+        let result = (|| {
+            for arg in evaluated_args
+                .iter()
+                .filter(|arg| source_variadic_index.is_none() && arg.name.is_none())
+                .skip(regular_count)
+            {
+                surplus.stage(values.retain(arg.value)?);
             }
-        }
-    }
-    let args = match bind_evaluated_method_args_with_ref_mode(
-        callee,
-        default_site,
-        params,
-        parameter_types,
-        parameter_defaults,
-        parameter_is_by_ref,
-        parameter_is_variadic,
-        evaluated_args,
-        by_ref_mode,
-        context,
-        values,
-    ) {
-        Ok(args) => args,
-        Err(status) => {
-            for cell in surplus { let _ = eval_release_value(context, values, cell); }
-            return Err(status);
-        }
-    };
-    if let Some(index) = source_variadic_index {
-        let snapshot = (|| {
-            for position in 0..positional_surplus_count {
-                let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-                let value = values.array_get(args[index].value, key);
-                let released = values.release(key);
-                // Keep any successfully read owner in the cleanup list before propagating errors.
-                if let Ok(value) = value { surplus.push(value); }
-                value?;
-                released?;
+            let args = bind_evaluated_method_args_with_ref_mode(
+                callee,
+                default_site,
+                params,
+                parameter_types,
+                parameter_defaults,
+                parameter_is_by_ref,
+                parameter_is_variadic,
+                evaluated_args,
+                by_ref_mode,
+                context,
+                values,
+            )?;
+            if let Some(index) = source_variadic_index {
+                let snapshot = with_runtime_owners(&args, || {
+                    (|| {
+                        for position in 0..positional_surplus_count {
+                            let key = values.int(
+                                i64::try_from(position)
+                                    .map_err(|_| EvalStatus::RuntimeFatal)?,
+                            )?;
+                            crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+                                key, values, |values, key| {
+                                    surplus.stage(values.array_get(args[index].value, key)?);
+                                    Ok(())
+                                },
+                                RuntimeValueOps::release,
+                            )?;
+                        }
+                        Ok(())
+                    })()
+                });
+                if let Err(status) = snapshot {
+                    let _ = release_native_bound_args(&args, context, values);
+                    return Err(status);
+                }
             }
-            Ok(())
-        })();
-        if let Err(status) = snapshot {
-            for cell in surplus { let _ = eval_release_value(context, values, cell); }
-            let _ = release_native_bound_args(&args, context, values);
-            return Err(status);
-        }
-    }
 
-    Ok(BoundEvalFunctionArgs {
-        params: params.to_vec(),
-        parameter_is_by_ref: parameter_is_by_ref.to_vec(),
-        args,
-        frame: EvalFunctionArgsFrame::new(regular_params, actual_count, surplus),
+            Ok(BoundEvalFunctionArgs {
+                params: params.to_vec(),
+                parameter_is_by_ref: parameter_is_by_ref.to_vec(),
+                args,
+                frame: EvalFunctionArgsFrame::new(
+                    regular_params,
+                    actual_count,
+                    surplus.take_all(),
+                ),
+            })
+        })();
+        if result.is_err() {
+            let _ = crate::interpreter::scope_cells::retire_eval_owner_batch(
+                surplus.take_all(),
+                ReleaseOrder::Forward,
+                CleanupErrorPolicy::Ignore,
+                context,
+                values,
+            );
+        }
+        result
     })
 }
 
@@ -114,20 +138,13 @@ pub(in crate::interpreter) fn release_function_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let cells = context.pop_function_args();
-    let mut released = Ok(());
-    for cell in cells {
-        let cleanup = eval_release_value(context, values, cell);
-        if released.is_ok() { released = cleanup; }
-    }
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = eval_release_value(context, values, value);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    let result = result.map(elephc_memoir::runtime_owners::RuntimeOwnerSlot::new);
+    let owners = context.pop_function_args().into_iter()
+        .map(elephc_memoir::runtime_owners::RuntimeOwnerSlot::new)
+        .collect::<Vec<_>>();
+    finish_eval_argument_slots(result, &owners, context, values, |owner, context, values| {
+        eval_release_value(context, values, owner.take())
+    })
 }
 
 /// Computes PHP's `func_num_args()` count and positional surplus length before binding.
@@ -177,7 +194,7 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
     let mut evaluated_args = evaluated_args;
     for arg in &mut evaluated_args { arg.value = arg.value.borrowed(); }
     let mut bound_args = vec![None; params.len()];
-    let binding_result = (|| {
+    let binding_result = with_mutable_runtime_owners(&mut bound_args, |bound_args| (|| {
         let variadic_index = parameter_is_variadic
             .iter()
             .position(|is_variadic| *is_variadic);
@@ -214,7 +231,7 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                     parameter_is_by_ref,
                     variadic_index,
                     next_variadic_index,
-                    &mut bound_args,
+                    bound_args,
                     &mut staged_variadic,
                     &name,
                     arg.value,
@@ -226,7 +243,7 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
             } else {
                 bind_dynamic_positional_method_arg(
                     params,
-                    &mut bound_args,
+                    bound_args,
                     &mut staged_variadic,
                     parameter_is_by_ref,
                     variadic_index,
@@ -240,11 +257,11 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
             }
         }
 
-        for (position, value) in bound_args.iter_mut().enumerate() {
+        for position in 0..bound_args.len() {
             if Some(position) == variadic_index {
                 continue;
             }
-            if value.is_none() {
+            if bound_args[position].is_none() {
                 if position < required_count {
                     let message = missing_argument_message(
                         callee,
@@ -258,23 +275,26 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                 let Some(Some(default)) = parameter_defaults.get(position) else {
                     return Err(EvalStatus::RuntimeFatal);
                 };
-                *value = Some(BoundMethodArg {
-                    value: eval_method_parameter_default_at(
-                        default,
-                        &format!("{default_site}#{position}"),
-                        context,
-                        values,
-                    )?,
+                let default_value = eval_method_parameter_default_at(
+                    default,
+                    &format!("{default_site}#{position}"),
+                    context,
+                    values,
+                )?;
+                bound_args[position] = Some(BoundMethodArg {
+                    value: default_value,
                     ref_target: None,
                     variadic_ref_targets: Vec::new(),
                 });
             }
             if let Some(param_type) = parameter_types.get(position).and_then(Option::as_ref) {
-                let bound = value.as_mut().ok_or(EvalStatus::RuntimeFatal)?;
-                let previous = bound.value;
+                let previous = bound_args[position]
+                    .as_ref()
+                    .ok_or(EvalStatus::RuntimeFatal)?
+                    .value;
                 eval_reject_null_object_argument(callee, position + 1, Some(&params[position]),
                     param_type, previous, context, values)?;
-                bound.value = eval_method_parameter_value_or_throw(
+                let replacement = eval_method_parameter_value_or_throw(
                     callee,
                     position + 1,
                     Some(&params[position]),
@@ -283,14 +303,18 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                     context,
                     values,
                 )?;
-                if bound.value != previous { release_expr_result(previous, context, values)?; }
+                bound_args[position]
+                    .as_mut()
+                    .ok_or(EvalStatus::RuntimeFatal)?
+                    .value = replacement;
+                if replacement != previous { release_expr_result(previous, context, values)?; }
             }
         }
         bind_dynamic_variadic_args(callee, parameter_types, variadic_index, staged_variadic,
-            &mut bound_args, context, values)?;
+            bound_args, context, values)?;
 
         Ok(())
-    })();
+    })());
     if let Err(status) = binding_result {
         let prepared = bound_args.into_iter().flatten().collect::<Vec<_>>();
         let _ = release_native_bound_args(&prepared, context, values);
@@ -555,16 +579,36 @@ fn bind_dynamic_variadic_args(
                 callee, number, None, param_type, original, context, values,
             )?
         } else { original };
-        let inserted = (|| {
-            let key = match arg.name {
-                Some(name) => values.string(&name)?,
-                None => values.int(i64::try_from(number.checked_sub(index + 1)
-                    .ok_or(EvalStatus::RuntimeFatal)?).map_err(|_| EvalStatus::RuntimeFatal)?)?,
+        let value_owner = RuntimeOwnerSlot::new(if value != original {
+            value
+        } else {
+            value.borrowed()
+        });
+        with_runtime_owners(&value_owner, || {
+            let inserted = (|| {
+                let key = match arg.name {
+                    Some(name) => values.string(&name)?,
+                    None => values.int(i64::try_from(
+                        number.checked_sub(index + 1).ok_or(EvalStatus::RuntimeFatal)?,
+                    )
+                    .map_err(|_| EvalStatus::RuntimeFatal)?)?,
+                };
+                bind_dynamic_variadic_arg(
+                    bound_args,
+                    variadic_index,
+                    key,
+                    value.borrowed(),
+                    arg.ref_target,
+                    values,
+                )
+            })();
+            let released = if value != original {
+                release_expr_result(value_owner.take(), context, values)
+            } else {
+                Ok(())
             };
-            bind_dynamic_variadic_arg(bound_args, variadic_index, key, value, arg.ref_target, values)
-        })();
-        let released = if value != original { release_expr_result(value, context, values) } else { Ok(()) };
-        inserted.and(released)?;
+            inserted.and(released)
+        })?;
     }
     Ok(())
 }
@@ -591,14 +635,21 @@ fn bind_dynamic_variadic_arg(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let index = variadic_index.ok_or(EvalStatus::RuntimeFatal)?;
-    let bound = bound_args[index].as_mut().ok_or(EvalStatus::RuntimeFatal)?;
-    let inserted = values.array_set(bound.value, key, value);
-    if ref_target.is_none() || inserted.is_err() { values.release(key)?; }
-    bound.value = inserted?;
-    if let Some(ref_target) = ref_target {
-        bound.variadic_ref_targets.push((key, ref_target));
-    }
-    Ok(())
+    let array = bound_args[index].as_ref().ok_or(EvalStatus::RuntimeFatal)?.value;
+    let key = RuntimeOwnerSlot::new(key);
+    with_runtime_owners(&key, || {
+        let inserted = values.array_set(array, key.borrowed(), value);
+        if ref_target.is_none() || inserted.is_err() {
+            values.release(key.take())?;
+        }
+        let array = inserted?;
+        let bound = bound_args[index].as_mut().ok_or(EvalStatus::RuntimeFatal)?;
+        bound.value = array;
+        if let Some(ref_target) = ref_target {
+            bound.variadic_ref_targets.push((key.take(), ref_target));
+        }
+        Ok(())
+    })
 }
 
 /// Applies one eval method parameter type to a bound runtime value.
@@ -830,12 +881,7 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
             values.cast_string(value).map(Some)
         }
         EvalParameterTypeVariant::String if tag == EVAL_TAG_OBJECT => {
-            let coerced = eval_dynamic_object_string_context_value(value, context, values)?;
-            if values.type_tag(coerced)? == EVAL_TAG_STRING {
-                Ok(Some(coerced))
-            } else {
-                Ok(None)
-            }
+            eval_dynamic_object_string_context_value(value, context, values).map(Some)
         }
         _ => Ok(None),
     }
@@ -1057,12 +1103,22 @@ fn eval_tostring_result_to_string(
     result: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if values.type_tag(result)? == EVAL_TAG_STRING {
-        return Ok(result);
-    }
-    let coerced = values.cast_string(result)?;
-    values.release(result)?;
-    Ok(coerced)
+    let source = RuntimeOwnerSlot::new(result);
+    with_runtime_owners(&source, || {
+        let tag = values.type_tag(source.borrowed());
+        if tag == Ok(EVAL_TAG_STRING) {
+            return Ok(source.take());
+        }
+        let coerced = tag.and_then(|_| values.cast_string(source.borrowed()));
+        finish_runtime_result(
+            coerced, ResultErrorPrecedence::Operation, values,
+            |values| {
+                source.take_optional().filter(|cell| !cell.is_borrowed())
+                    .map_or(Ok(()), |cell| values.release(cell))
+            },
+            |values, result| values.release(result),
+        )
+    })
 }
 
 /// Returns whether a runtime tag can be weakly coerced to string/bool parameters.

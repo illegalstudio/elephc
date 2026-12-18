@@ -26,10 +26,10 @@
 //!   warning can run a user error handler that throws, which would strand the box. A lossy
 //!   float-string buffers the string into the diagnostic before the box goes.
 
+use elephc_memoir::{ValueTag, values::throwable_storage};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::sentinels::{emit_throwable_creation_line_unknown, x86_64_heap_kind_word};
 
 /// `SplFixedArray` offset rules: canonical integer strings only, null is a type error.
 pub(crate) const SPL_OFFSET_MODE_FIXED: i64 = 0;
@@ -38,9 +38,11 @@ pub(crate) const SPL_OFFSET_MODE_LIST: i64 = 1;
 /// Linked-list rules for `offsetSet()`, where a null offset is reported so it can append.
 pub(crate) const SPL_OFFSET_MODE_LIST_NULLABLE: i64 = 2;
 /// Status for a converted integer index; equal to the int tag the callers already compare against.
-pub(crate) const SPL_OFFSET_STATUS_INT: i64 = 0;
+pub(crate) const SPL_OFFSET_STATUS_INT: ValueTag = ValueTag::INT;
+/// Status for a rejected offset; equal to the string tag because the payload names its type.
+pub(crate) const SPL_OFFSET_STATUS_TYPE_ERROR: ValueTag = ValueTag::STRING;
 /// Status for a null offset under `SPL_OFFSET_MODE_LIST_NULLABLE`; equal to the null tag.
-pub(crate) const SPL_OFFSET_STATUS_NULL: i64 = 8;
+pub(crate) const SPL_OFFSET_STATUS_NULL: ValueTag = ValueTag::NULL;
 
 /// The type names a rejected offset can carry, in `_spl_offset_type_rows` order, as
 /// `(data symbol of the name, name length)`.
@@ -100,28 +102,28 @@ fn emit_convert_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // read the offset's tag and payload words
     emitter.instruction("stp x1, x2, [sp, #24]");                               // keep the payload across the classification calls
     // -- classify the unboxed offset without changing its payload --
-    emitter.instruction("cmp x0, #0");                                          // an int is already an index
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT); // an int is already an index
     emitter.instruction("b.eq __rt_spl_offset_convert_int");                    // use the int payload as is
-    emitter.instruction("cmp x0, #3");                                          // a bool is the index 0 or 1
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // a bool is the index 0 or 1
     emitter.instruction("b.eq __rt_spl_offset_convert_int");                    // its payload is already 0 or 1
-    emitter.instruction("cmp x0, #1");                                          // a string needs PHP's string rules
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // a string needs PHP's string rules
     emitter.instruction("b.eq __rt_spl_offset_convert_string");                 // classify the string
-    emitter.instruction("cmp x0, #2");                                          // a float truncates
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // a float truncates
     emitter.instruction("b.eq __rt_spl_offset_convert_float");                  // convert it after releasing the box
-    emitter.instruction("cmp x0, #8");                                          // null depends on the container
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // null depends on the container
     emitter.instruction("b.eq __rt_spl_offset_convert_null");                   // apply the mode's null rule
-    emitter.instruction("cmp x0, #6");                                          // an object names its class
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // an object names its class
     emitter.instruction("b.eq __rt_spl_offset_convert_object");                 // look up the class name row
     emitter.instruction("mov x10, #2");                                         // packed and associative arrays are both "array"
-    emitter.instruction("cmp x0, #4");                                          // an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // an indexed array?
     emitter.instruction("b.eq __rt_spl_offset_convert_named");                  // report "array"
-    emitter.instruction("cmp x0, #5");                                          // an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // an associative array?
     emitter.instruction("b.eq __rt_spl_offset_convert_named");                  // report "array"
     emitter.instruction(&format!("mov x10, #{}", ROW_RESOURCE));                // a resource
-    emitter.instruction("cmp x0, #9");                                          // is the offset a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // is the offset a resource?
     emitter.instruction("b.eq __rt_spl_offset_convert_named");                  // report "resource"
     emitter.instruction(&format!("mov x10, #{}", ROW_CLOSURE));                 // callables are Closure objects in PHP
-    emitter.instruction("cmp x0, #10");                                         // is the offset a callable?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                         // is the offset a callable?
     emitter.instruction("b.eq __rt_spl_offset_convert_named");                  // report "Closure"
     emitter.instruction(&format!("mov x10, #{}", ROW_OBJECT));                  // anything else is reported as an object
     emitter.instruction("b __rt_spl_offset_convert_named");                     // report the fallback name
@@ -209,7 +211,7 @@ fn emit_convert_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_offset_convert_float_rejected");
     abi::emit_symbol_address(emitter, "x1", "_spl_offset_type_rows");
     emitter.instruction(&format!("add x1, x1, #{}", ROW_FLOAT * 16));           // report the float type name
-    emitter.instruction("mov x0, #1");                                          // status: type error
+    elephc_memoir::emit_load_value_tag(emitter, "x0", SPL_OFFSET_STATUS_TYPE_ERROR); // status: type error
     emitter.instruction("b __rt_spl_offset_convert_return");                    // the box is already released
 
     // -- preserve the different fixed-array and linked-list null rules --
@@ -235,13 +237,18 @@ fn emit_convert_aarch64(emitter: &mut Emitter) {
     // -- look up the rejected object class name --
     emitter.label("__rt_spl_offset_convert_object");
     emitter.instruction("ldr x13, [sp, #24]");                                  // the object pointer
-    emitter.instruction("ldr x13, [x13]");                                      // its class id, kept outside the symbol helper's x9 scratch
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_class_name_count", 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x13", "x13");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x10");
     emitter.instruction("cmp x13, x10");                                        // is the class id within the dense name table?
     emitter.instruction("b.hs __rt_spl_offset_convert_object_fallback");        // malformed ids use the generic spelling
-    abi::emit_symbol_address(emitter, "x11", "_class_name_entries");
-    emitter.instruction("add x11, x11, x13, lsl #4");                           // select the 16-byte class-name row
-    emitter.instruction("ldr x12, [x11, #8]");                                  // its byte length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x11", "x11", "x13", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_field(
+        emitter,
+        "x12",
+        "x11",
+        elephc_memoir::values::class_metadata::ClassNameField::NameLength,
+    );
     emitter.instruction("cbz x12, __rt_spl_offset_convert_object_fallback");    // a nameless class reads as "object"
     emitter.instruction("str x11, [sp, #40]");                                  // the class-name row is the result
     emitter.instruction("b __rt_spl_offset_convert_rejected");                  // record the type error
@@ -254,7 +261,7 @@ fn emit_convert_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x11, x11, x10, lsl #4");                           // select the type-name row
     emitter.instruction("str x11, [sp, #40]");                                  // the row is the result
     emitter.label("__rt_spl_offset_convert_rejected");
-    emitter.instruction("mov x9, #1");                                          // status: type error
+    elephc_memoir::emit_load_value_tag(emitter, "x9", SPL_OFFSET_STATUS_TYPE_ERROR); // status: type error
     emitter.instruction("str x9, [sp, #16]");                                   // record the status
 
     // -- consume the offset box and return status plus index or name --
@@ -289,30 +296,15 @@ fn emit_throw_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // left operand pointer: the prefix
     emitter.instruction("ldp x3, x4, [x9]");                                    // right operand: the type or class name
     emitter.instruction("bl __rt_concat");                                      // build `<prefix><name>`
-    emitter.instruction("str x1, [sp, #32]");                                   // preserve the first concat allocation until the final message is stable
-    emitter.instruction("ldp x3, x4, [sp, #16]");                               // right operand: the suffix
-    emitter.instruction("bl __rt_concat");                                      // append it
-    emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
-    emitter.instruction("stp x1, x2, [sp]");                                    // keep the message pair across the allocation
-    // -- release the intermediate concat after persisting the final message --
-    emitter.instruction("ldr x0, [sp, #32]");                                   // recover the first concatenation buffer
-    emitter.instruction("bl __rt_heap_free");                                   // release heap-backed storage; concat scratch is ignored
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 32, 16, 0);
     // -- create the canonical Throwable object with owned message storage --
-    emitter.instruction("mov x0, #56");                                         // canonical Throwable payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Throwable object payload
-    emitter.instruction("mov x9, #6");                                          // heap kind 6 identifies a throwable object
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the allocation as a runtime object
-    emitter.instruction("bl __rt_object_handle_acquire");                       // bind the Throwable to its PHP object handle
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
-    emitter.instruction("str x9, [x0]");                                        // stamp the TypeError class id
+    throwable_storage::emit_allocate(emitter);
+    throwable_storage::emit_class_id(emitter, "_spl_type_error_class_id");
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
-    emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
-    emit_throwable_creation_line_unknown(emitter, "x0");
-    emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
+    throwable_storage::emit_message_pair(emitter, "x10", "x11");
+    throwable_storage::emit_default_fields(emitter, "x0");
     // -- publish the error and unwind after retiring the construction frame --
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
@@ -338,28 +330,28 @@ fn emit_convert_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // keep the payload low word
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // keep the payload high word
     // -- classify the unboxed offset without changing its payload --
-    emitter.instruction("cmp rax, 0");                                          // an int is already an index
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT); // an int is already an index
     emitter.instruction("je __rt_spl_offset_convert_int_x");                    // use the int payload as is
-    emitter.instruction("cmp rax, 3");                                          // a bool is the index 0 or 1
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // a bool is the index 0 or 1
     emitter.instruction("je __rt_spl_offset_convert_int_x");                    // its payload is already 0 or 1
-    emitter.instruction("cmp rax, 1");                                          // a string needs PHP's string rules
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // a string needs PHP's string rules
     emitter.instruction("je __rt_spl_offset_convert_string_x");                 // classify the string
-    emitter.instruction("cmp rax, 2");                                          // a float truncates
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // a float truncates
     emitter.instruction("je __rt_spl_offset_convert_float_x");                  // convert it after releasing the box
-    emitter.instruction("cmp rax, 8");                                          // null depends on the container
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // null depends on the container
     emitter.instruction("je __rt_spl_offset_convert_null_x");                   // apply the mode's null rule
-    emitter.instruction("cmp rax, 6");                                          // an object names its class
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // an object names its class
     emitter.instruction("je __rt_spl_offset_convert_object_x");                 // look up the class name row
     emitter.instruction(&format!("mov r10, {}", ROW_ARRAY));                    // packed and associative arrays are both "array"
-    emitter.instruction("cmp rax, 4");                                          // an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // an indexed array?
     emitter.instruction("je __rt_spl_offset_convert_named_x");                  // report "array"
-    emitter.instruction("cmp rax, 5");                                          // an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // an associative array?
     emitter.instruction("je __rt_spl_offset_convert_named_x");                  // report "array"
     emitter.instruction(&format!("mov r10, {}", ROW_RESOURCE));                 // a resource
-    emitter.instruction("cmp rax, 9");                                          // is the offset a resource?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // is the offset a resource?
     emitter.instruction("je __rt_spl_offset_convert_named_x");                  // report "resource"
     emitter.instruction(&format!("mov r10, {}", ROW_CLOSURE));                  // callables are Closure objects in PHP
-    emitter.instruction("cmp rax, 10");                                         // is the offset a callable?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                                         // is the offset a callable?
     emitter.instruction("je __rt_spl_offset_convert_named_x");                  // report "Closure"
     emitter.instruction(&format!("mov r10, {}", ROW_OBJECT));                   // anything else is reported as an object
     emitter.instruction("jmp __rt_spl_offset_convert_named_x");                 // report the fallback name
@@ -444,7 +436,7 @@ fn emit_convert_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_offset_convert_float_rejected_x");
     emitter.instruction("lea rdi, [rip + _spl_offset_type_rows]");              // the type-name rows
     emitter.instruction(&format!("add rdi, {}", ROW_FLOAT * 16));               // report the float type name
-    emitter.instruction("mov rax, 1");                                          // status: type error
+    emitter.instruction(&format!("mov rax, {}", SPL_OFFSET_STATUS_TYPE_ERROR)); // status: type error
     emitter.instruction("jmp __rt_spl_offset_convert_return_x");                // the box is already released
 
     // -- preserve the different fixed-array and linked-list null rules --
@@ -467,13 +459,18 @@ fn emit_convert_x86_64(emitter: &mut Emitter) {
     // -- look up the rejected object class name --
     emitter.label("__rt_spl_offset_convert_object_x");
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // the object pointer
-    emitter.instruction("mov r11, QWORD PTR [r11]");                            // its class id
-    emitter.instruction("cmp r11, QWORD PTR [rip + _class_name_count]");        // is the class id within the dense name table?
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r11");
+    elephc_memoir::values::class_metadata::emit_cmp_class_id_to_name_count(emitter, "r11"); // is the class id within the dense name table?
     emitter.instruction("jae __rt_spl_offset_convert_object_fallback_x");       // malformed ids use the generic spelling
-    emitter.instruction("lea r10, [rip + _class_name_entries]");                // dense class-name metadata table
-    emitter.instruction("shl r11, 4");                                          // scale the class id to the 16-byte row
-    emitter.instruction("add r10, r11");                                        // select the class-name row
-    emitter.instruction("cmp QWORD PTR [r10 + 8], 0");                          // is the name non-empty?
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r11", "r9");
+    elephc_memoir::values::class_metadata::emit_load_class_name_field(
+        emitter,
+        "r9",
+        "r10",
+        elephc_memoir::values::class_metadata::ClassNameField::NameLength,
+    );
+    emitter.instruction("test r9, r9");                                         // is the name non-empty?
     emitter.instruction("je __rt_spl_offset_convert_object_fallback_x");        // a nameless class reads as "object"
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // the class-name row is the result
     emitter.instruction("jmp __rt_spl_offset_convert_rejected_x");              // record the type error
@@ -487,7 +484,10 @@ fn emit_convert_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r11, r10");                                        // select the type-name row
     emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // the row is the result
     emitter.label("__rt_spl_offset_convert_rejected_x");
-    emitter.instruction("mov QWORD PTR [rbp - 24], 1");                         // status: type error
+    emitter.instruction(&format!(
+        "mov QWORD PTR [rbp - 24], {}",
+        SPL_OFFSET_STATUS_TYPE_ERROR
+    ));                                                                         // status: type error
 
     // -- consume the offset box and return status plus index or name --
     emitter.label("__rt_spl_offset_convert_release_x");
@@ -523,33 +523,16 @@ fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // right operand pointer: the type or class name
     emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // right operand length
     abi::emit_call_label(emitter, "__rt_concat");                               // build `<prefix><name>`
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the first concat allocation until the final message is stable
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // right operand pointer: the suffix
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // right operand length
-    abi::emit_call_label(emitter, "__rt_concat");                               // append it
-    abi::emit_call_label(emitter, "__rt_str_persist");                          // give the Throwable stable message ownership
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the message pointer across the allocation
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // keep the message byte length
-    // -- release the intermediate concat after persisting the final message --
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // recover the first concatenation buffer
-    abi::emit_call_label(emitter, "__rt_heap_free");                            // release heap-backed storage; concat scratch is ignored
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 40, 8, 24);
     // -- create the canonical Throwable object with owned message storage --
-    emitter.instruction("mov rax, 56");                                         // canonical Throwable payload size
-    abi::emit_call_label(emitter, "__rt_heap_alloc");                           // allocate the Throwable object payload (rax = payload)
-    emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(6))); // magic + kind 6 identifies a throwable object
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the uniform heap header
-    abi::emit_call_label(emitter, "__rt_object_handle_acquire");                // bind the Throwable to its PHP object handle
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_type_error_class_id", 0);
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the TypeError class id
+    throwable_storage::emit_allocate(emitter);
+    throwable_storage::emit_class_id(emitter, "_spl_type_error_class_id");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
-    emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
-    emit_throwable_creation_line_unknown(emitter, "rax");
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
+    throwable_storage::emit_message_pair(emitter, "r10", "r11");
+    throwable_storage::emit_default_fields(emitter, "rax");
     // -- publish the error and unwind after retiring the construction frame --
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_throw_current");                              // unwind, or report it uncaught and exit like PHP

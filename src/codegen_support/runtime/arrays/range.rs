@@ -72,12 +72,11 @@ pub fn emit_range(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #16]");                                   // save count
     emitter.instruction("str x7, [sp, #8]");                                    // save step (reuse end slot, no longer needed)
     emitter.instruction("mov x0, x2");                                          // x0 = capacity = count
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size = 8 (integers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("str x0, [sp, #24]");                                   // save new array pointer
 
     // -- fill array with values from start, stepping by the signed traversal step --
-    emitter.instruction("add x3, x0, #24");                                     // x3 = data base of new array
     emitter.instruction("ldr x4, [sp, #0]");                                    // x4 = current value = start
     emitter.instruction("ldr x5, [sp, #16]");                                   // x5 = count
     emitter.instruction("ldr x7, [sp, #8]");                                    // x7 = signed traversal step
@@ -86,7 +85,7 @@ pub fn emit_range(emitter: &mut Emitter) {
     emitter.label("__rt_range_loop");
     emitter.instruction("cmp x6, x5");                                          // compare i with count
     emitter.instruction("b.ge __rt_range_done");                                // if i >= count, filling complete
-    emitter.instruction("str x4, [x3, x6, lsl #3]");                            // data[i] = current value
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "x0", "x6", "x4", "x3");
     emitter.instruction("add x4, x4, x7");                                      // current value += the signed traversal step
     emitter.instruction("add x6, x6, #1");                                      // i += 1
     emitter.instruction("b __rt_range_loop");                                   // continue loop
@@ -95,7 +94,7 @@ pub fn emit_range(emitter: &mut Emitter) {
     emitter.label("__rt_range_done");
     emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = new array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // x9 = count
-    emitter.instruction("str x9, [x0]");                                        // set array length = count
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9"); // set array length = count
 
     // -- tear down stack frame and return --
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -157,10 +156,9 @@ fn emit_range_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the final integer range length as the destination indexed-array capacity to the constructor
     emitter.instruction("cmp rdi, 0");                                          // an inclusive range always holds at least one element
     emitter.instruction("jle __rt_range_size_fail");                            // a non-positive count means the interval overflowed
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the range helper produces an indexed array of integers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination integer range array through the shared x86_64 indexed-array constructor
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the destination integer range array pointer while the fill loop writes payload slots
-    emitter.instruction("lea r8, [rax + 24]");                                  // compute the destination integer range payload base address once before entering the fill loop
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the current integer value from the inclusive range start before entering the fill loop
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the final integer range element count before entering the fill loop
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the signed traversal step before entering the fill loop
@@ -168,14 +166,14 @@ fn emit_range_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_range_loop_x86");
     emitter.instruction("cmp rcx, r10");                                        // compare the current range fill loop index against the final element count
     emitter.instruction("jge __rt_range_done_x86");                             // stop once every destination integer payload slot has been initialized
-    emitter.instruction("mov QWORD PTR [r8 + rcx * 8], r9");                    // store the current integer value into the selected destination range payload slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "rax", "rcx", "r9", "r8");
     emitter.instruction("add r9, r11");                                         // advance the current integer value by the preserved signed traversal step for the next payload slot
     emitter.instruction("add rcx, 1");                                          // advance the range fill loop index after initializing one destination payload slot
     emitter.instruction("jmp __rt_range_loop_x86");                             // continue filling integer range payload slots until the inclusive interval is exhausted
     emitter.label("__rt_range_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the destination integer range array pointer before publishing the final logical length
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the computed integer range element count before publishing the final logical length
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // publish the final logical length in the destination integer range array header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r10");
     emitter.instruction("add rsp, 48");                                         // release the range-construction spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return the constructed integer range array pointer in rax

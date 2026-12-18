@@ -9,10 +9,11 @@
 //! - Numeric arithmetic uses the shared overflow-promoting Mixed helpers.
 //! - PHP 8.3 warnings do not change the legacy fallback for strings and resources.
 
+use elephc_memoir::values::{mixed_boxing, mixed_transfer, mixed_unbox};
+use elephc_memoir::{cleanup::NativeOwnerRelease, exception_state, frame_owners};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
-};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
 
 const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 144;
 const HANDLER: usize = FRAME - 16;
@@ -53,8 +54,8 @@ pub fn emit_array_numeric_aggregate(emitter: &mut Emitter) {
 fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     let prefix = if product { "__rt_array_product_boxed" } else { "__rt_array_sum_boxed" };
     let result = abi::int_result_reg(emitter);
-    let low = low_reg(emitter);
-    let high = high_reg(emitter);
+    let low = mixed_unbox::payload_low_result_reg(emitter.target.arch);
+    let high = mixed_unbox::payload_high_result_reg(emitter.target.arch);
     let arg0 = abi::int_arg_reg_name(emitter.target, 0);
     let arg1 = abi::int_arg_reg_name(emitter.target, 1);
     emitter.blank();
@@ -64,8 +65,13 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     abi::store_at_offset(emitter, arg1, WARNINGS);
     abi::emit_reg_move(emitter, result, arg0);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    ins(emitter, "sub x10, x0, #4", "lea r10, [rax - 4]");
-    ins(emitter, "cmp x10, #1", "cmp r10, 1");
+    let normalized_tag = abi::secondary_scratch_reg(emitter);
+    elephc_memoir::emit_compare_value_tag_range(
+        emitter,
+        normalized_tag,
+        result,
+        elephc_memoir::ARRAY_VALUE_TAGS,
+    );
     branch(emitter, "hi", "a", &format!("{prefix}_invalid"));
     sentinels::emit_branch_if_null_container(emitter, low, abi::secondary_scratch_reg(emitter), &format!("{prefix}_invalid"));
     abi::store_at_offset(emitter, low, PAYLOAD);
@@ -75,16 +81,12 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     }
     install_boundary(emitter, prefix);
     abi::load_at_offset(emitter, result, BORROWED);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("mov rsi, rdx");                                    // adapt the snapshot constructor's high-word argument
-    }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_from_value::emit_snapshot_borrowed_cell(emitter);
     abi::store_at_offset(emitter, result, SOURCE);
-    abi::emit_load_int_immediate(emitter, result, 0);
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::INT);
     abi::emit_load_int_immediate(emitter, low, i64::from(product));
     abi::emit_load_int_immediate(emitter, if emitter.target.arch == Arch::AArch64 { "x2" } else { "rsi" }, 0);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, CARRY);
 
     emitter.label(&format!("{prefix}_loop"));
@@ -117,39 +119,22 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     emitter.label(&format!("{prefix}_object"));
     if emitter.target.arch == Arch::AArch64 {
         abi::load_at_offset(emitter, "x0", ENTRY - 8);                        // load the object pointer from the unboxed entry payload
-        emitter.instruction("ldr x9, [x0]");                                    // load the object's runtime class id
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
         abi::emit_symbol_address(emitter, "x10", "_class_to_number_ptrs");     // resolve the per-class numeric cast table
         emitter.instruction("ldr x10, [x10, x9, lsl #3]");                      // read this class's numeric cast adapter
         emitter.instruction(&format!("cbz x10, {prefix}_unsupported"));         // classes without a cast keep the warning path
         emitter.instruction("blr x10");                                         // x0 = boxed int-or-float PHP number
-        emitter.instruction("str x0, [sp, #-16]!");                             // park the number box and keep the stack aligned
-        emitter.instruction("bl __rt_mixed_unbox");                             // x0=tag, x1=lo, x2=hi for the cast value
-        abi::store_at_offset(emitter, "x0", ENTRY);                           // store the cast tag into the entry cell
-        abi::store_at_offset(emitter, "x1", ENTRY - 8);                       // store the cast low payload word into the entry cell
-        abi::store_at_offset(emitter, "x2", ENTRY - 16);                      // store the cast high payload word into the entry cell
-        emitter.instruction("ldr x0, [sp], #16");                               // recover the number box after the entry cell is written
-        emitter.instruction("bl __rt_decref_mixed");                            // release the temporary cast box
-        abi::emit_jump(emitter, &format!("{prefix}_combine"));                 // add the cast number to the running total
     } else {
         emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                   // load the object pointer from the unboxed entry payload
-        emitter.instruction("mov r9, QWORD PTR [rdi]");                         // load the object's runtime class id
+        elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rdi");
         abi::emit_symbol_address(emitter, "r10", "_class_to_number_ptrs");     // resolve the per-class numeric cast table
         emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");               // read this class's numeric cast adapter
         emitter.instruction("test r10, r10");                                   // does this class provide a numeric cast?
         emitter.instruction(&format!("jz {prefix}_unsupported"));               // classes without a cast keep the warning path
         emitter.instruction("call r10");                                        // rax = boxed int-or-float PHP number
-        emitter.instruction("sub rsp, 16");                                     // reserve an aligned slot for the number box
-        emitter.instruction("mov QWORD PTR [rsp], rax");                        // park the number box across the unbox call
-        emitter.instruction("mov rdi, rax");                                    // pass the boxed number to the unbox helper
-        emitter.instruction("call __rt_mixed_unbox");                           // rax=tag, rdi=lo, rdx=hi for the cast value
-        emitter.instruction("mov QWORD PTR [rbp - 64], rax");                   // store the cast tag into the entry cell
-        emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                   // store the cast low payload word into the entry cell
-        emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                   // store the cast high payload word into the entry cell
-        emitter.instruction("mov rax, QWORD PTR [rsp]");                        // recover the number box after the entry cell is written
-        emitter.instruction("add rsp, 16");                                     // release the temporary box slot
-        emitter.instruction("call __rt_decref_mixed");                          // release the temporary cast box
-        emitter.instruction(&format!("jmp {prefix}_combine"));                  // add the cast number to the running total
     }
+    mixed_transfer::emit_unbox_owned_numeric_to_frame(emitter, FrameOffset::new(ENTRY));
+    abi::emit_jump(emitter, &format!("{prefix}_combine"));
 
     emitter.label(&format!("{prefix}_scalar"));
     abi::emit_frame_slot_address(emitter, result, ENTRY);
@@ -184,7 +169,7 @@ fn emit_aggregate(emitter: &mut Emitter, product: bool) {
     abi::emit_frame_slot_address(emitter, low, ENTRY);
     abi::emit_call_label(emitter, if product { "__rt_mixed_numeric_mul" } else { "__rt_mixed_numeric_add" });
     abi::store_at_offset(emitter, result, NEXT);
-    release_slot(emitter, CARRY);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CARRY), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, NEXT);
     clear_slot(emitter, NEXT);
     abi::store_at_offset(emitter, result, CARRY);
@@ -210,36 +195,43 @@ fn emit_packed_int_sum_fast_path(emitter: &mut Emitter, prefix: &str) {
     abi::load_at_offset(emitter, abi::int_result_reg(emitter), PAYLOAD);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x0, #-8]");                           // load the packed array metadata
-            emitter.instruction("and w9, w9, #0xff");                           // isolate the storage kind
-            emitter.instruction("cmp w9, #2");                                  // kind 2 = indexed packed array
+            elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+            elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "w9", "w9");
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "w9", elephc_memoir::layout::ARRAY_KIND);                                  // kind 2 = indexed packed array
             emitter.instruction(&format!("b.ne {generic}"));                    // other storage keeps the generic fold
-            emitter.instruction("ldr x9, [x0, #-8]");                           // reload the metadata for the value type
-            emitter.instruction("ubfx x9, x9, #8, #7");                         // isolate the element value type
+            elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x9", "x9");
             emitter.instruction(&format!("cbnz x9, {generic}"));                // only int-shaped slots take the fast path
-            emitter.instruction("ldr x9, [x0, #16]");                           // load the element size
-            emitter.instruction("cmp x9, #8");                                  // int slots are one 8-byte word
+            elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+                emitter,
+                "x0",
+                "x9",
+                elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction(&format!("b.ne {generic}"));                    // widened slots keep the generic fold
-            emitter.instruction("ldr x2, [x0]");                                // exclusive end = array length
+            elephc_memoir::values::packed_slots::emit_load_length(emitter, "x2", "x0"); // exclusive end = array length
             emitter.instruction("mov x1, #0");                                  // start at the first element
             emitter.instruction("mov x3, #0");                                  // the empty seed is int zero
             abi::emit_call_label(emitter, "__rt_array_sum_int_i64");
         }
         Arch::X86_64 => {
-            emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // load the packed array metadata
-            emitter.instruction("and r10d, 0xff");                              // isolate the storage kind
-            emitter.instruction("cmp r10d, 2");                                 // kind 2 = indexed packed array
+            elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
+            elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "r10d", "r10d");
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "r10d", elephc_memoir::layout::ARRAY_KIND);                                 // kind 2 = indexed packed array
             emitter.instruction(&format!("jne {generic}"));                     // other storage keeps the generic fold
-            emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // reload the metadata for the value type
-            emitter.instruction("shr r10, 8");                                  // move the value type into the low bits
-            emitter.instruction("and r10d, 0x7f");                              // ignore the persistent COW flag
+            elephc_memoir::heap_kind::emit_load_metadata(emitter, "r10", "rax");
+            elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(emitter, "r10", "r10d");
             emitter.instruction(&format!("jnz {generic}"));                     // only int-shaped slots take the fast path
-            emitter.instruction("mov r10, QWORD PTR [rax + 16]");               // load the element size
-            emitter.instruction("cmp r10, 8");                                  // int slots are one 8-byte word
+            elephc_memoir::values::packed_slots::emit_compare_stride_to_slot_width(
+                emitter,
+                "rax",
+                "r10",
+                elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction(&format!("jne {generic}"));                     // widened slots keep the generic fold
             emitter.instruction("mov rdi, rax");                                // pass the packed array
             emitter.instruction("xor esi, esi");                                // start at the first element
-            emitter.instruction("mov rdx, QWORD PTR [rax]");                    // exclusive end = array length
+            elephc_memoir::values::packed_slots::emit_load_length(emitter, "rdx", "rax"); // exclusive end = array length
             emitter.instruction("xor ecx, ecx");                                // the empty seed is int zero
             abi::emit_call_label(emitter, "__rt_array_sum_int_i64");
         }
@@ -268,17 +260,25 @@ fn emit_unsupported_warning(emitter: &mut Emitter, prefix: &str, product: bool) 
     branch(emitter, "ne", "ne", &fallback);
     abi::load_at_offset(emitter, result, ENTRY - 8);
     ins(emitter, "ldr x13, [x0]", "mov r8, QWORD PTR [rax]");
-    abi::emit_load_symbol_to_reg(emitter, result, "_class_name_count", 0);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count_with_abi_scratch(emitter, result);
     ins(emitter, "cmp x13, x0", "cmp r8, rax");
     branch(emitter, "hs", "ae", &fallback);
-    abi::emit_symbol_address(emitter, abi::secondary_scratch_reg(emitter), "_class_name_entries");
-    ins(emitter, "add x10, x10, x13, lsl #4", "shl r8, 4");
-    if emitter.target.arch == Arch::X86_64 {
-        emitter.instruction("add r10, r8");                                     // address the current object's dense class-name row
-    }
+    let table = abi::secondary_scratch_reg(emitter);
     let (ptr, len) = warning_regs(emitter);
-    abi::emit_load_from_address(emitter, ptr, abi::secondary_scratch_reg(emitter), 0);
-    abi::emit_load_from_address(emitter, len, abi::secondary_scratch_reg(emitter), 8);
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, table);
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(
+        emitter,
+        table,
+        table,
+        if emitter.target.arch == Arch::AArch64 { "x13" } else { "r8" },
+        ptr,
+    );
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(
+        emitter,
+        ptr,
+        len,
+        table,
+    );
     abi::emit_reg_move(emitter, result, len);
     abi::emit_branch_if_int_result_zero(emitter, &fallback);
     abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
@@ -302,52 +302,43 @@ fn emit_message(emitter: &mut Emitter, index: usize, complete: bool) {
 fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
     let result = abi::int_result_reg(emitter);
     emitter.label(&format!("{prefix}_cleanup"));
-    release_slot(emitter, NEXT);
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_release_source"));
-    release_slot(emitter, CARRY);
-    emitter.label(&format!("{prefix}_release_source"));
-    release_slot(emitter, SOURCE);
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(NEXT), NativeOwnerRelease::Boxed);
+    frame_owners::emit_retire_local_if_nonzero(
+        emitter, FrameOffset::new(PENDING), FrameOffset::new(CARRY),
+        NativeOwnerRelease::Boxed, &format!("{prefix}_release_source"),
+    );
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Boxed);
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_maybe_escape"));
-    abi::load_at_offset(emitter, low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_resume_with_previous(
+        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
+    );
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(&format!("{prefix}_maybe_escape"));
     abi::load_at_offset(emitter, result, ESCAPED);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{prefix}_return"));
-    release_slot(emitter, CARRY);
-    abi::load_at_offset(emitter, low_reg(emitter), PREVIOUS);
-    clear_slot(emitter, PREVIOUS);
-    abi::emit_load_int_immediate(emitter, result, 0);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    frame_owners::emit_retire_local(emitter, FrameOffset::new(CARRY), NativeOwnerRelease::Boxed);
+    exception_state::emit_chain_host_escape(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
     emitter.label(&format!("{prefix}_return"));
-    abi::load_at_offset(emitter, result, PREVIOUS);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
+    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
     restore_boundary(emitter);
     abi::load_at_offset(emitter, result, CARRY);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
     emitter.label(&format!("{prefix}_caught"));
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    exception_state::ACTIVE_EXCEPTION.emit_take(emitter, result);
     let caught_object = format!("{prefix}_caught_object");
     abi::emit_branch_if_int_result_nonzero(emitter, &caught_object);
     abi::emit_load_int_immediate(emitter, result, 1);
     abi::store_at_offset(emitter, result, ESCAPED);
     abi::emit_load_int_immediate(emitter, result, 0);
     emitter.label(&caught_object);
-    abi::load_at_offset(emitter, low_reg(emitter), PENDING);
-    abi::store_at_offset(emitter, result, PENDING);
-    abi::emit_call_label(emitter, "__rt_exception_chain");
+    exception_state::emit_replace_frame_pending(emitter, elephc_memoir::FrameOffset::new(PENDING));
     abi::emit_jump(emitter, &format!("{prefix}_cleanup"));
     emitter.label(&format!("{prefix}_invalid"));
     abi::emit_load_int_immediate(emitter, result, 0);
@@ -357,54 +348,21 @@ fn emit_cleanup(emitter: &mut Emitter, prefix: &str) {
 
 /// Installs a resumable owner boundary before allocation or warning dispatch.
 fn install_boundary(emitter: &mut Emitter, prefix: &str) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, slot) in [
-        ("_exc_value", PREVIOUS), ("_exc_handler_top", HANDLER),
-        ("_exc_call_frame_top", HANDLER - 8),
-        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
-    ] {
-        abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
-        abi::store_at_offset(emitter, result, slot);
-    }
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    abi::emit_frame_slot_address(emitter, result, HANDLER);
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
-    abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // preserve the snapshot and partial number when a warning handler throws
-    abi::emit_branch_if_int_result_nonzero(emitter, &format!("{prefix}_caught"));
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_install_with_previous(
+        emitter,
+        FrameOffset::new(PREVIOUS),
+        &format!("{prefix}_caught"),
+    );
 }
 
 /// Restores the enclosing exception handler and diagnostic depth.
 fn restore_boundary(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    for (symbol, slot) in [("_exc_handler_top", HANDLER), ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET)] {
-        abi::load_at_offset(emitter, result, slot);
-        abi::emit_store_reg_to_symbol(emitter, result, symbol, 0);
-    }
+    CleanupBoundary::new(FrameOffset::new(HANDLER)).emit_restore(emitter);
 }
 
 /// Clears one root without clobbering a loaded owner or exception-chain argument.
 fn clear_slot(emitter: &mut Emitter, slot: usize) {
-    let scratch = abi::secondary_scratch_reg(emitter);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    abi::store_at_offset(emitter, scratch, slot);
-}
-
-/// Retires a boxed owner after clearing its root, including when cleanup later resumes.
-fn release_slot(emitter: &mut Emitter, slot: usize) {
-    abi::load_at_offset(emitter, abi::int_result_reg(emitter), slot);
-    clear_slot(emitter, slot);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-}
-
-/// Returns the low payload register of the Mixed unbox ABI.
-fn low_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }
-}
-
-/// Returns the high payload register of the Mixed unbox ABI.
-fn high_reg(emitter: &Emitter) -> &'static str {
-    if emitter.target.arch == Arch::AArch64 { "x2" } else { "rdx" }
+    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(slot));
 }
 
 /// Returns the borrowed byte-pair arguments used by diagnostic dispatch.

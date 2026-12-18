@@ -8,16 +8,21 @@
 //! - Constructor visibility, without-constructor allocation, and attribute argument materialization align with PHP.
 
 use super::*;
+use crate::interpreter::builtins::collection_builder::{
+    EvalArrayBuilder, with_collection_call, with_collection_cells, with_collection_result,
+};
+use crate::runtime_hooks::owner_frames::StagedRuntimeOwners;
 
 /// Returns the runtime-visible class name for a non-eval object receiver.
 pub(in crate::interpreter) fn runtime_object_class_name(
     object: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
-    let class_name = values.object_class_name(object)?;
-    let bytes = values.string_bytes(class_name);
-    values.release(class_name)?;
-    String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)
+    let bytes = with_collection_cells(values, |values, owners| {
+        let class_name = owners.stage(values.object_class_name(object)?);
+        values.string_bytes(class_name.borrowed())
+    })?;
+    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Instantiates the class named by a materialized eval `ReflectionClass` object.
@@ -105,15 +110,17 @@ fn eval_reflection_class_instantiate(
             callable_name: &constructor_name,
         };
         let instance = values.new_object(&class_name)?;
-        eval_native_constructor_with_evaluated_args_and_ref_mode(
-            &class_name,
-            instance,
-            constructor_args,
-            by_ref_mode,
-            context,
-            values,
-        )?;
-        Ok(Some(instance))
+        with_initialized_eval_cell(instance, context, values, |instance, context, values| {
+            eval_native_constructor_with_evaluated_args_and_ref_mode(
+                &class_name,
+                instance,
+                constructor_args,
+                by_ref_mode,
+                context,
+                values,
+            )
+        })
+        .map(Some)
     })
 }
 
@@ -238,35 +245,36 @@ pub(super) fn eval_reflection_attribute_new_instance_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let args = eval_reflection_attribute_evaluated_args(attribute, values)?;
-    if let Some(class) = context.class(attribute.name()).cloned() {
-        let mut scope = ElephcEvalScope::new();
-        return eval_dynamic_class_new_object(&class, args, context, &mut scope, values);
-    }
-    let class_name = context
-        .resolve_class_name(attribute.name())
-        .unwrap_or_else(|| attribute.name().trim_start_matches('\\').to_string());
-    if !values.class_exists(&class_name)? {
-        return values.null();
-    }
-    let object = values.new_object(&class_name)?;
-    if let Err(err) = eval_native_constructor_with_evaluated_args(
-        &class_name,
-        object,
-        args,
-        context,
-        values,
-    ) {
-        let _ = values.release(object);
-        return Err(err);
-    }
-    Ok(object)
+    with_collection_call(context, values, |context, values, owners, result| {
+        let args = eval_reflection_attribute_evaluated_args(attribute, values, owners)?;
+        let object = if let Some(class) = context.class(attribute.name()).cloned() {
+            let mut scope = ElephcEvalScope::new();
+            eval_dynamic_class_new_object(&class, args, context, &mut scope, values)?
+        } else {
+            let class_name = context
+                .resolve_class_name(attribute.name())
+                .unwrap_or_else(|| attribute.name().trim_start_matches('\\').to_string());
+            if values.class_exists(&class_name)? {
+                with_collection_result(values, |values, object| {
+                    object.publish(values.new_object(&class_name)?);
+                    eval_native_constructor_with_evaluated_args(
+                        &class_name, object.borrowed(), args, context, values,
+                    )
+                })?
+            } else {
+                values.null()?
+            }
+        };
+        result.publish(object);
+        Ok(())
+    })
 }
 
-/// Materializes eval attribute literal arguments as evaluated constructor args.
-pub(super) fn eval_reflection_attribute_evaluated_args(
+/// Publishes each materialized literal before preparing the next constructor argument.
+fn eval_reflection_attribute_evaluated_args(
     attribute: &EvalAttribute,
     values: &mut impl RuntimeValueOps,
+    owners: &StagedRuntimeOwners,
 ) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
     let Some(args) = attribute.args() else {
         return Err(EvalStatus::RuntimeFatal);
@@ -276,7 +284,7 @@ pub(super) fn eval_reflection_attribute_evaluated_args(
             Ok(EvaluatedCallArg {
                 evaluation_owner: None,
                 name: arg.name().map(str::to_string),
-                value: eval_reflection_attribute_arg_value(arg.value(), values)?,
+                value: owners.stage(eval_reflection_attribute_arg_value(arg.value(), values)?).borrowed(),
                 ref_target: None,
             })
         })
@@ -313,19 +321,20 @@ pub(super) fn eval_reflection_attribute_array_arg_value(
         .iter()
         .any(|element| element.name().is_some() || element.int_key().is_some())
     {
-        values.assoc_new(elements.len())?
+        EvalArrayBuilder::assoc(values, elements.len())?
     } else {
-        values.array_new(elements.len())?
+        EvalArrayBuilder::indexed(values, elements.len())?
     };
     for (index, element) in elements.iter().enumerate() {
-        let key = match element.name() {
-            Some(name) => values.string(name)?,
-            None => values.int(element.int_key().unwrap_or(index as i64))?,
-        };
-        let value = eval_reflection_attribute_arg_value(element.value(), values)?;
-        result = values.array_set(result, key, value)?;
+        result.entry_key_first(
+            |values| match element.name() {
+                Some(name) => values.string(name),
+                None => values.int(element.int_key().unwrap_or(index as i64)),
+            },
+            |values| eval_reflection_attribute_arg_value(element.value(), values),
+        )?;
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 /// Resolves the method metadata visible from the current class scope.

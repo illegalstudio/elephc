@@ -27,12 +27,6 @@ void elephc_php_native_object_root(const void *object, bool rooted)
 
 #define EP_HOST_PREDECESSOR_LIMIT 64
 
-typedef struct ep_allocation {
-    struct ep_allocation *next;
-    max_align_t alignment;
-    unsigned char bytes[];
-} ep_allocation;
-
 typedef struct ep_host_predecessor {
     const uintptr_t *root;
     const uintptr_t *tail;
@@ -101,9 +95,7 @@ typedef struct ep_call {
     ep_parked_host_exception *parked_host_exceptions;
     zend_object *ambient_prev_exception;
     zend_object *nested_prev_exception;
-    char *output;
-    size_t output_len;
-    size_t output_capacity;
+    ep_host_output output;
     uintptr_t stack_floor;
     zend_fiber_context *fiber_context;
     unsigned char *snapshot;
@@ -115,7 +107,6 @@ typedef struct ep_call {
     size_t discarded_host_exception_depth;
     bool discard_chain_transient;
     zend_string *warning;
-    char *parked_warning_buffer;
     zval pending_exception;
     const HashTable *ancestors[64];
 #ifdef ELEPHC_PHPEXT_OBJECTS
@@ -131,133 +122,33 @@ typedef struct ep_call {
 #endif
 } ep_call;
 
-/* Set once at MINIT, before requests can allocate transport or native snapshots. */
-static size_t ep_state_size;
-
-/* Allocate independently of emalloc: native code cannot cross a Zend bailout frame. */
+/* Keeps host error reporting and transport group selection in the Zend adapter. */
 static void *ep_alloc(ep_call *call, size_t size)
 {
-    if (size > SIZE_MAX - offsetof(ep_allocation, bytes)) {
-        call->error = "PHP extension transport allocation overflow";
-        return NULL;
-    }
-    size_t bytes = offsetof(ep_allocation, bytes) + size;
-    if (call->transport_bytes > ep_state_size || bytes > ep_state_size - call->transport_bytes) {
-        call->error = "PHP extension transport allocation budget exceeded";
-        return NULL;
-    }
-    ep_allocation *allocation = calloc(1, bytes);
-    if (!allocation) {
-        call->error = "PHP extension transport allocation failed";
-        return NULL;
-    }
+    ep_allocation **owners = &call->allocations;
+    size_t *group_bytes = NULL;
 #ifdef ELEPHC_PHPEXT_OBJECTS
     if (call->object_transport) {
-        allocation->next = call->object_allocations;
-        call->object_allocations = allocation;
-        call->object_transport_bytes += bytes;
-    } else
+        owners = &call->object_allocations;
+        group_bytes = &call->object_transport_bytes;
+    }
 #endif
-    {
-        allocation->next = call->allocations;
-        call->allocations = allocation;
+    void *result;
+    switch (ep_transport_allocate(size, ep_state_size, &call->transport_bytes,
+        owners, group_bytes, &result)) {
+        case EP_TRANSPORT_OK:
+            return result;
+        case EP_TRANSPORT_SIZE_OVERFLOW:
+            call->error = "PHP extension transport allocation overflow";
+            break;
+        case EP_TRANSPORT_BUDGET_EXCEEDED:
+            call->error = "PHP extension transport allocation budget exceeded";
+            break;
+        case EP_TRANSPORT_ALLOCATION_FAILED:
+            call->error = "PHP extension transport allocation failed";
+            break;
     }
-    call->transport_bytes += bytes;
-    return allocation->bytes;
-}
-
-/* Also safe after a fatal has abandoned Zend frames and their request-owned values. */
-static void ep_call_free_storage(ep_call *call)
-{
-#ifdef ELEPHC_PHPEXT_OBJECTS
-    ep_objects_reset_transport(call);
-#endif
-    ep_allocation *allocation = call->allocations;
-    while (allocation) {
-        ep_allocation *next = allocation->next;
-        free(allocation);
-        allocation = next;
-    }
-    free(call->checkpoint);
-    free(call->parked_warning_buffer);
-    free(call->output);
-    free(call);
-}
-
-/* Fatal teardown cannot invoke request-owned Zend destructors. */
-static void ep_retired_host_exceptions_abandon(ep_retired_host_exception *retired)
-{
-    while (retired) {
-        ep_retired_host_exception *next = retired->next;
-        free(retired);
-        retired = next;
-    }
-}
-
-/* Fatal teardown cannot invoke parked request-owned Zend destructors either. */
-static void ep_parked_host_exceptions_abandon(ep_parked_host_exception *parked)
-{
-    while (parked) {
-        ep_parked_host_exception *next = parked->next;
-        free(parked);
-        parked = next;
-    }
-}
-
-/* Retire every partial input/result copy after normal returns, exceptions and bailouts. */
-static void ep_call_destroy(ep_call *call)
-{
-    zval pending = call->pending_exception;
-    ep_retired_host_exception *retired = call->retired_host_exceptions;
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    zval host_predecessors[EP_HOST_PREDECESSOR_LIMIT];
-    size_t host_predecessor_count = 0;
-    for (size_t i = 0; i < call->host_predecessor_count; i++) {
-        if (!Z_ISUNDEF(call->host_predecessors[i].exception)) {
-            host_predecessors[host_predecessor_count++] = call->host_predecessors[i].exception;
-        }
-    }
-#ifdef ELEPHC_PHPEXT_OBJECTS
-    uint64_t object_identity = call->object_identity;
-#endif
-    ep_call_free_storage(call);
-#ifdef ELEPHC_PHPEXT_OBJECTS
-    ep_objects_retire(object_identity);
-    ep_objects_finish_broken();
-#endif
-    if (!Z_ISUNDEF(pending)) { zval_ptr_dtor(&pending); }
-    for (size_t i = 0; i < host_predecessor_count; i++) {
-        zval_ptr_dtor(&host_predecessors[i]);
-    }
-    while (retired) {
-        ep_retired_host_exception *next = retired->next;
-        zval exception = retired->exception;
-        free(retired);
-        zval_ptr_dtor(&exception);
-        retired = next;
-    }
-    while (parked) {
-        ep_parked_host_exception *next = parked->next;
-        zval exception = parked->exception;
-        free(parked);
-        zval_ptr_dtor(&exception);
-        parked = next;
-    }
-#ifdef ELEPHC_PHPEXT_OBJECTS
-    ep_objects_shutdown();
-#endif
-}
-
-/* Fatal request termination can skip Fiber destructors, leaving parked calls in this chain. */
-static void ep_call_abandon_chain(ep_call *call)
-{
-    while (call) {
-        ep_call *parent = call->parent;
-        ep_retired_host_exceptions_abandon(call->retired_host_exceptions);
-        ep_parked_host_exceptions_abandon(call->parked_host_exceptions);
-        ep_call_free_storage(call);
-        call = parent;
-    }
+    return NULL;
 }
 
 /* Copy binary bytes into a transport string, using only the shared zend_string value layout. */

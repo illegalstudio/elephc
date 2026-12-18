@@ -904,10 +904,20 @@ fn emit_aarch64_store_static_property_slot(
         }
         PhpType::TaggedScalar => emit_aarch64_store_tagged_scalar_static_property(emitter, slot),
         PhpType::Array(_) => {
-            emit_aarch64_store_heap_static_property_slot(emitter, slot, 4, fail_label);
+            emit_aarch64_store_heap_static_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_aarch64_store_heap_static_property_slot(emitter, slot, 5, fail_label);
+            emit_aarch64_store_heap_static_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Object(class_name) => {
             emit_aarch64_store_object_static_property_slot(
@@ -957,10 +967,20 @@ fn emit_x86_64_store_static_property_slot(
         }
         PhpType::TaggedScalar => emit_x86_64_store_tagged_scalar_static_property(emitter, slot),
         PhpType::Array(_) => {
-            emit_x86_64_store_heap_static_property_slot(emitter, slot, 4, fail_label);
+            emit_x86_64_store_heap_static_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::INDEXED_ARRAY,
+                fail_label,
+            );
         }
         PhpType::AssocArray { .. } => {
-            emit_x86_64_store_heap_static_property_slot(emitter, slot, 5, fail_label);
+            emit_x86_64_store_heap_static_property_slot(
+                emitter,
+                slot,
+                elephc_memoir::ValueTag::ASSOC_ARRAY,
+                fail_label,
+            );
         }
         PhpType::Object(class_name) => {
             emit_x86_64_store_object_static_property_slot(
@@ -984,13 +1004,12 @@ fn emit_x86_64_store_static_property_slot(
 /// Persists converted text and retires the previous string payload before replacing its pair.
 fn emit_owned_static_string_store(module: &Module, emitter: &mut Emitter, slot: &EvalStaticPropertySlot) {
     let label = slot_body_label(module, slot, "set");
-    abi::emit_owned_mixed_string(emitter, &format!("{label}_string_payload"), &format!("{label}_string_persist"));
+    abi::emit_owned_mixed_string(emitter, &format!("{label}_string_owned"));
     abi::emit_store_result_to_symbol(emitter, &slot.symbol, &slot.ty, true);
 }
 
 /// Publishes a retained heap owner before releasing the displaced value and its destructors.
 fn emit_publish_owned_static_property_slot(emitter: &mut Emitter, slot: &EvalStaticPropertySlot) {
-    let result = abi::int_result_reg(emitter);
     if slot.ty.codegen_repr() == PhpType::Mixed {
         let prefix = slot_body_label_raw(slot, "set_reference");
         crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(
@@ -998,15 +1017,12 @@ fn emit_publish_owned_static_property_slot(emitter: &mut Emitter, slot: &EvalSta
         );
         return;
     }
-    abi::emit_push_reg(emitter, result);
-    abi::emit_load_symbol_to_reg(emitter, result, &slot.symbol, 0);
-    abi::emit_push_reg(emitter, result);
-    abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_store_reg_to_symbol(emitter, result, &slot.symbol, 0);
-    clear_uninitialized_marker_after_static_store(emitter, slot);
-    abi::emit_pop_reg(emitter, result);
-    abi::emit_decref_if_refcounted(emitter, &slot.ty.codegen_repr());
-    abi::emit_release_temporary_stack(emitter, 16);
+    elephc_memoir::symbol_owners::emit_replace_result_owner(
+        emitter,
+        &slot.symbol,
+        |emitter| clear_uninitialized_marker_after_static_store(emitter, slot),
+        |emitter| abi::emit_decref_if_refcounted(emitter, &slot.ty.codegen_repr()),
+    );
 }
 
 /// Emits an ARM64 scalar static-property store after Mixed coercion.
@@ -1052,13 +1068,12 @@ fn emit_static_pointer_array_conversion(emitter: &mut Emitter, slot_ty: &PhpType
 fn emit_aarch64_store_heap_static_property_slot(
     emitter: &mut Emitter,
     slot: &EvalStaticPropertySlot,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
 ) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed eval value for heap payload inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the assigned heap value tag and payload pointer
-    abi::emit_load_int_immediate(emitter, "x10", expected_tag);
-    emitter.instruction("cmp x0, x10");                                         // compare the assigned value tag with the static-property ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", expected_tag);         // compare the assigned value tag with the static-property ABI
     emitter.instruction(&format!("b.ne {}", fail_label));                       // reject heap values with an incompatible ABI shape
     emitter.instruction("mov x0, x1");                                          // move the unboxed heap pointer into the retained-result register
     abi::emit_incref_if_refcounted(emitter, &slot.ty.codegen_repr());
@@ -1085,20 +1100,24 @@ fn emit_aarch64_store_object_static_property_slot(
         abi::emit_call_label(emitter, &is_a_symbol);
         emitter.instruction(&format!("cbz x0, {}", fail_label));                // reject values that fail the object static-property type hint
     }
-    emit_aarch64_store_heap_static_property_slot(emitter, slot, 6, fail_label);
+    emit_aarch64_store_heap_static_property_slot(
+        emitter,
+        slot,
+        elephc_memoir::ValueTag::OBJECT,
+        fail_label,
+    );
 }
 
 /// Stores a boxed x86_64 eval heap value into an array-like static property symbol.
 fn emit_x86_64_store_heap_static_property_slot(
     emitter: &mut Emitter,
     slot: &EvalStaticPropertySlot,
-    expected_tag: i64,
+    expected_tag: elephc_memoir::ValueTag,
     fail_label: &str,
 ) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval value for heap payload inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the assigned heap value tag and payload pointer
-    abi::emit_load_int_immediate(emitter, "r10", expected_tag);
-    emitter.instruction("cmp rax, r10");                                        // compare the assigned value tag with the static-property ABI
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", expected_tag);        // compare the assigned value tag with the static-property ABI
     emitter.instruction(&format!("jne {}", fail_label));                        // reject heap values with an incompatible ABI shape
     emitter.instruction("mov rax, rdi");                                        // move the unboxed heap pointer into the retained-result register
     abi::emit_incref_if_refcounted(emitter, &slot.ty.codegen_repr());
@@ -1126,7 +1145,12 @@ fn emit_x86_64_store_object_static_property_slot(
         emitter.instruction("test rax, rax");                                   // check whether the value satisfied the static-property hint
         emitter.instruction(&format!("je {}", fail_label));                     // reject values that fail the object static-property type hint
     }
-    emit_x86_64_store_heap_static_property_slot(emitter, slot, 6, fail_label);
+    emit_x86_64_store_heap_static_property_slot(
+        emitter,
+        slot,
+        elephc_memoir::ValueTag::OBJECT,
+        fail_label,
+    );
 }
 
 /// Stores a boxed eval value into an ARM64 nullable-int static property symbol.
@@ -1144,7 +1168,7 @@ fn emit_aarch64_store_tagged_scalar_static_property(
     );
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed eval value for nullable-int inspection
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the assigned value tag and payload words
-    emitter.instruction("cmp x0, #8");                                          // runtime tag 8 means the assigned value is null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the assigned value is null
     emitter.instruction(&format!("b.eq {}", null_label));                       // materialize a tagged null for null static-property writes
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed eval value for integer coercion
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce non-null eval values to a PHP int payload
@@ -1172,7 +1196,7 @@ fn emit_x86_64_store_tagged_scalar_static_property(
     );
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval value for nullable-int inspection
     emitter.instruction("call __rt_mixed_unbox");                               // expose the assigned value tag and payload words
-    emitter.instruction("cmp rax, 8");                                          // runtime tag 8 means the assigned value is null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 means the assigned value is null
     emitter.instruction(&format!("je {}", null_label));                         // materialize a tagged null for null static-property writes
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed eval value for integer coercion
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce non-null eval values to a PHP int payload

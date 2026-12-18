@@ -117,7 +117,7 @@ fn emit_core(emitter: &mut Emitter) {
     a.li(low, 0);
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.label("done");
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
@@ -136,19 +136,6 @@ fn split_flags(a: &mut Asm<'_>) {
     a.store(t0, SECTIONS);
 }
 
-/// Frees an input handed over by the caller (`OWNED`), once nothing reads it any more.
-fn release_owned_input(a: &mut Asm<'_>, kept: &str) {
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    a.load(t0, OWNED);
-    a.bri(Cond::Eq, t0, 0, kept);
-    a.load(ret, INPUT);
-    a.call("__rt_heap_free_safe");
-    a.li(t0, 0);
-    a.store(t0, OWNED);
-    a.label(kept);
-}
-
 /// `init_ini_scanner()`: the `(int)` mode must name a scanner mode.
 fn check_mode(a: &mut Asm<'_>) {
     let [t0, t1, t2, ..] = a.t;
@@ -159,7 +146,9 @@ fn check_mode(a: &mut Asm<'_>) {
     a.bri(Cond::Le, t0, MODE_TYPED, "mode_checked");
     a.label("invalid_mode");
     a.note("-- the warning's handler can throw: an input handed over is freed first --");
-    release_owned_input(a, "invalid_mode_input_kept");
+    elephc_memoir::buffers::ini_arena::emit_release_transferred_input(
+        a, INPUT, OWNED, "invalid_mode_input_kept",
+    );
     send_text(a, "_rt_warning_prefix", "Warning: ".len());
     a.note("-- the closing newline completes the warning --");
     send_ini_text(a, "_ini_text_scanner_mode");
@@ -192,77 +181,23 @@ fn truncate_at_nul(a: &mut Asm<'_>) {
     a.label("nul_scanned");
 }
 
-/// Allocates `size` (in `ret`) bytes of heap and stores the block at the context word `word`.
-fn allocate_into(a: &mut Asm<'_>, word: usize) {
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    a.call("__rt_heap_alloc");
-    a.load(t0, CTX);
-    a.store_word(ret, t0, word);
-}
-
 /// Allocates and fills the context: the input copy with its zero padding, the scanner's state
 /// stack, the parser's stacks and the result.
 fn allocate_context(a: &mut Asm<'_>) {
-    let [t0, t1, t2, t3, t4, t5] = a.t;
-    let ret = a.ret;
-    a.li(ret, C_SIZE as i64);
-    a.call("__rt_heap_alloc");
-    a.store(ret, CTX);
-    a.li(t0, 0);
-    for word in (0..C_SIZE).step_by(8) {
-        a.store_word(t0, ret, word);
-    }
-
-    a.note("-- the input, then zero bytes the scanner may look at past its end --");
-    a.load(ret, LEN);
-    a.addi(ret, PAD as u32);
-    allocate_into(a, C_BUF);
-    a.load(t0, CTX);
-    a.load_word(t0, t0, C_BUF);
-    a.li(t1, 0);
-    a.load(t3, INPUT);
-    a.load(t2, LEN);
-    a.append_bytes(t0, t1, t3, t2, [t4, t5]);
-    a.li(t2, 0);
-    a.li(t3, 0);
-    a.label("pad");
-    a.strb(t2, t0, t1);
-    a.addi(t1, 1);
-    a.addi(t3, 1);
-    a.bri(Cond::Lo, t3, PAD as i64, "pad");
-    a.note("-- the copy is made: an input handed over is not needed any more --");
-    release_owned_input(a, "copied_input_kept");
-
-    a.note("-- the scanner's state stack: one byte per nested state --");
-    a.load(ret, LEN);
-    a.addi(ret, 16);
-    allocate_into(a, C_SSTACK);
-
-    a.note("-- the parser's stacks: min(YYMAXDEPTH, 4 * len + 16) entries --");
-    a.load(t0, LEN);
-    a.shl(t0, 2);
-    a.addi(t0, 16);
-    a.li(t1, tables::YYMAXDEPTH);
-    a.br(Cond::Ls, t0, t1, "capacity");
-    a.mov(t0, t1);
-    a.label("capacity");
-    a.store(t0, INDEX);
-    a.mov(ret, t0);
-    a.shl(ret, 3);
-    allocate_into(a, C_SS);
-    a.note("-- one more value entry: a reduction of an empty rule reads $1 past the top --");
-    a.load(ret, INDEX);
-    a.addi(ret, 1);
-    a.shl(ret, VALUE_SHIFT);
-    allocate_into(a, C_VS);
+    let [t0, t1, t2, ..] = a.t;
+    let storage = memory::layout();
+    elephc_memoir::buffers::ini_arena::emit_allocate_context(a, C_SIZE);
+    elephc_memoir::buffers::ini_arena::emit_copy_padded_input(a, storage, INPUT, LEN, OWNED, PAD);
+    elephc_memoir::buffers::ini_arena::emit_allocate_scanner_stack(a, LEN, storage);
+    elephc_memoir::buffers::ini_arena::emit_allocate_parser_stacks(
+        a, storage, LEN, INDEX, tables::YYMAXDEPTH, VALUE_SHIFT,
+    );
 
     let (capacity, value_type) = (a.arg(0), a.arg(1));
     a.li(capacity, 8);
     a.li(value_type, HASH_VALUE_MIXED);
     a.call("__rt_hash_new");
-    a.load(t0, CTX);
-    a.store_word(ret, t0, C_RESULT);
+    elephc_memoir::buffers::ini_arena::emit_publish_result(a, storage);
 
     a.load(t0, CTX);
     a.load(t1, LEN);
@@ -293,45 +228,33 @@ fn run(a: &mut Asm<'_>) {
     let ret = a.ret;
     let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
     a.note("-- a warning's error handler can throw: the record releases the context then --");
-    a.area(t0, GUARD);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, UNWIND);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    elephc_memoir::owner_records::publish_cleanup_stack(
+        a.e, frame, FRAME - 16 - GUARD,
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), UNWIND,
+    );
     let context = a.arg(0);
     a.load(context, CTX);
     a.call(parser::PARSE);
     a.store(ret, STATUS);
     let record = a.arg(0);
     a.area(record, GUARD);
-    a.call("__rt_exception_unguard_owned");
+    elephc_memoir::guarded_owners::emit_detach_addressed(a.e);
 
     a.load(t0, STATUS);
     a.bri(Cond::Ne, t0, 0, "failed");
     a.note("-- the caller takes the result; the box holds its own reference --");
-    a.load(t0, CTX);
-    a.load_word(t1, t0, C_RESULT);
-    a.store(t1, RESULT);
-    a.li(t2, 0);
-    a.store_word(t2, t0, C_RESULT);
+    elephc_memoir::buffers::ini_arena::emit_take_result(a, memory::layout(), RESULT);
     let context = a.arg(0);
-    a.mov(context, t0);
+    a.load(context, CTX);
     a.call(memory::RELEASE);
     let [tag, low, high] = a.boxed;
     a.load(low, RESULT);
     a.li(high, 0);
     a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.load(ret, RESULT);
-    a.call("__rt_decref_hash");
+    elephc_memoir::buffers::ini_arena::emit_release_result_hash(a.e);
     a.load(ret, BOX);
     a.jmp("done");
 

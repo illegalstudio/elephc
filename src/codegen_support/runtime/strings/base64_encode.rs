@@ -10,6 +10,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_base64_encode` runtime helper for PHP's `base64_encode()`.
 ///
@@ -46,7 +47,7 @@ pub fn emit_base64_encode(emitter: &mut Emitter) {
     emitter.instruction("b.cs __rt_b64enc_size_overflow");                      // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("adds x0, x0, #4");                                     // add the padded final quantum so short inputs still fit the bound
     emitter.instruction("b.cs __rt_b64enc_size_overflow");                      // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the encoded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -145,7 +146,7 @@ pub fn emit_base64_encode(emitter: &mut Emitter) {
     emitter.label("__rt_b64enc_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the base64 encoder frame
     emitter.instruction("ret");                                                 // return
@@ -176,7 +177,7 @@ fn emit_base64_encode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jc __rt_b64enc_size_overflow_linux_x86_64");           // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("add rax, 4");                                          // add the padded final quantum so short inputs still fit the bound
     emitter.instruction("jc __rt_b64enc_size_overflow_linux_x86_64");           // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the encoded result
     emitter.instruction("mov r9, rax");                                         // compute the destination pointer at the reserved result start
     emitter.instruction("mov r10, r9");                                         // preserve the encoded string start pointer for the return value
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // copy the source byte count into a decrementing loop counter
@@ -283,7 +284,7 @@ fn emit_base64_encode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r10");                                        // return the encoded string start pointer in the standard x86_64 string result register
     emitter.instruction("mov rdx, r9");                                         // copy the destination cursor into the length scratch register
     emitter.instruction("sub rdx, r10");                                        // compute the encoded string length from the written byte count
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the base64 encoder spill slots before returning the encoded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the encoded string
     emitter.instruction("ret");                                                 // return the encoded string through the standard x86_64 string result registers

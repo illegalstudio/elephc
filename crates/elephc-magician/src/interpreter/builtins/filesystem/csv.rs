@@ -17,6 +17,9 @@
 //!   escape byte precedes them.
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::{
+    EvalArrayBuilder, stage_collection_entry, with_collection_cells,
+};
 
 /// Validated CSV control bytes; `escape` is `None` for PHP's empty-string escape.
 #[derive(Clone, Copy)]
@@ -229,18 +232,14 @@ pub(in crate::interpreter) fn eval_csv_fields_array(
     fields: &[Option<Vec<u8>>],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(fields.len())?;
+    let mut result = EvalArrayBuilder::indexed(values, fields.len())?;
     for (index, field) in fields.iter().enumerate() {
-        result = match field {
-            Some(field) => super::scandir::eval_array_set_indexed_bytes(result, index, field, values)?,
-            None => {
-                let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-                let null = values.null()?;
-                values.array_set(result, key, null)?
-            }
-        };
+        result.index(index, |values| match field {
+            Some(field) => values.string_bytes_value(field),
+            None => values.null(),
+        })?;
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 /// Appends one CSV field, enclosing it only when php-src would.
@@ -286,10 +285,12 @@ pub(in crate::interpreter) fn eval_format_csv_record(
         if position > 0 {
             output.push(controls.separator);
         }
-        let key = values.array_iter_key(fields, position)?;
-        let value = values.array_get(fields, key)?;
-        let bytes = values.string_bytes(value)?;
-        eval_append_csv_field(&mut output, &bytes, controls);
+        with_collection_cells(values, |values, owners| {
+            let (_, value) = stage_collection_entry(fields, position, values, owners)?;
+            let bytes = values.string_bytes(value)?;
+            eval_append_csv_field(&mut output, &bytes, controls);
+            Ok(())
+        })?;
     }
     output.extend_from_slice(eol);
     Ok(output)

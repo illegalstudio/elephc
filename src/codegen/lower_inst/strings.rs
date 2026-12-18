@@ -17,6 +17,7 @@ use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::ir::{Immediate, Instruction, Op};
 use crate::types::PhpType;
+use elephc_memoir::values::class_metadata::ClassNameTable;
 
 use super::super::context::FunctionContext;
 use super::{
@@ -54,11 +55,11 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
         .ok_or_else(|| CodegenIrError::missing_entry("class data", data_id.as_raw()))?
         .clone();
     if class_name == "static" {
-        lower_late_static_class_name(ctx, "_class_name_entries")?;
+        lower_late_static_class_name(ctx, ClassNameTable::Visible)?;
         return store_if_result(ctx, inst);
     }
     if class_name == crate::ir::LATE_STATIC_IDENTITY_CLASS {
-        lower_late_static_class_name(ctx, "_class_identity_name_entries")?;
+        lower_late_static_class_name(ctx, ClassNameTable::Identity)?;
         return store_if_result(ctx, inst);
     }
     let (label, len) = ctx.intern_class_name_data(data_id)?;
@@ -70,7 +71,7 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
 
 /// Lowers `static::class` by resolving the forwarded called-class id at runtime through the
 /// class-id indexed name `table`.
-fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_late_static_class_name_arm64(ctx, table),
         Arch::X86_64 => lower_late_static_class_name_x86_64(ctx, table),
@@ -78,44 +79,40 @@ fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> R
 }
 
 /// Emits the AArch64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
     emit_late_static_class_id_to_reg(ctx, "x12")?;
-    abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_name_count", 0);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "x10");
     ctx.emitter.instruction("cmp x12, x10");                                    // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("b.hs {}", missing));                      // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "x11", table);
-    ctx.emitter.instruction("lsl x12, x12, #4");                                // convert class id to a 16-byte class-name table offset
-    ctx.emitter.instruction("add x11, x11, x12");                               // select the class-name table row for the called class
-    ctx.emitter.instruction("ldr x1, [x11]");                                   // load the called class name pointer into the string result
-    ctx.emitter.instruction("ldr x2, [x11, #8]");                               // load the called class name length into the string result
+    table.emit_class_name_table_address(ctx.emitter, "x11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "x11", "x11", "x12", "x13");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "x1", "x2", "x11");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the missing-metadata fallback
     ctx.emitter.label(&missing);
-    abi::emit_symbol_address(ctx.emitter, "x1", "_class_name_missing");
+    elephc_memoir::values::class_metadata::emit_missing_class_name_address(ctx.emitter, "x1");
     ctx.emitter.instruction("mov x2, #0");                                      // missing metadata stringifies to an empty class name
     ctx.emitter.label(&done);
     Ok(())
 }
 
 /// Emits the x86_64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
     emit_late_static_class_id_to_reg(ctx, "r8")?;
-    abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_class_name_count", 0);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "r9");
     ctx.emitter.instruction("cmp r8, r9");                                      // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("jae {}", missing));                       // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "r10", table);
-    ctx.emitter.instruction("shl r8, 4");                                       // convert class id to a 16-byte class-name table offset
-    ctx.emitter.instruction("add r10, r8");                                     // select the class-name table row for the called class
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10]");                        // load the called class name pointer into the string result
-    ctx.emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                    // load the called class name length into the string result
+    table.emit_class_name_table_address(ctx.emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "r10", "r10", "r8", "r11");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "rax", "rdx", "r10");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the missing-metadata fallback
     ctx.emitter.label(&missing);
-    abi::emit_symbol_address(ctx.emitter, "rax", "_class_name_missing");
+    elephc_memoir::values::class_metadata::emit_missing_class_name_address(ctx.emitter, "rax");
     ctx.emitter.instruction("mov rdx, 0");                                      // missing metadata stringifies to an empty class name
     ctx.emitter.label(&done);
     Ok(())
@@ -304,7 +301,7 @@ pub(super) fn lower_str_char_at(ctx: &mut FunctionContext<'_>, inst: &Instructio
                 abi::emit_call_label(ctx.emitter, "__rt_warn_string_offset");
                 abi::emit_pop_reg(ctx.emitter, "x1");
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, "x1", crate::codegen::NULL_SENTINEL);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x1");
             }
             ctx.emitter.instruction("mov x2, #0");                              // a missing offset has no string bytes
             ctx.emitter.label(&end);
@@ -333,7 +330,7 @@ pub(super) fn lower_str_char_at(ctx: &mut FunctionContext<'_>, inst: &Instructio
                 abi::emit_call_label(ctx.emitter, "__rt_warn_string_offset");
                 abi::emit_pop_reg(ctx.emitter, "rax");
             } else {
-                abi::emit_load_int_immediate(ctx.emitter, "rax", crate::codegen::NULL_SENTINEL);
+                elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "rax");
             }
             ctx.emitter.instruction("mov rdx, 0");                              // a missing offset has no string bytes
             ctx.emitter.label(&end);

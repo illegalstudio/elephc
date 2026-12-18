@@ -47,7 +47,7 @@ pub fn emit_mixed_intval_base(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp]");                                        // keep the boxed pointer for the non-string fallback
     emitter.instruction("str x3, [sp, #8]");                                    // keep the requested base across the unbox call
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
-    emitter.instruction("cmp x0, #1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("b.ne __rt_mixed_intval_base_cast");                    // every other payload ignores PHP's $base argument
     emitter.instruction("ldr x3, [sp, #8]");                                    // restore the requested base for the string parser
     emitter.instruction("bl __rt_str_to_int_base");                             // parse the unboxed string payload in the requested base
@@ -84,7 +84,7 @@ fn emit_mixed_intval_base_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp], rax");                            // keep the boxed pointer for the non-string fallback
     emitter.instruction("mov QWORD PTR [rsp + 8], rcx");                        // keep the requested base across the unbox call
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // return the mixed runtime tag in rax and payload words in rdi/rdx
-    emitter.instruction("cmp rax, 1");                                          // does the mixed payload hold a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // does the mixed payload hold a string?
     emitter.instruction("jne __rt_mixed_intval_base_cast_linux_x86_64");        // every other payload ignores PHP's $base argument
     emitter.instruction("mov rsi, rdx");                                        // move the unboxed string length into the parser's second argument
     emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // restore the requested base for the string parser

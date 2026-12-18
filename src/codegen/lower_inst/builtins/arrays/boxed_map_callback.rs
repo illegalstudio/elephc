@@ -25,11 +25,11 @@ pub(super) fn lower_array_map_mixed_callback(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // a null callback returns the single source array unchanged
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL); // a null callback returns the single source array unchanged
             abi::emit_branch_if_equal_wide(ctx.emitter, &identity);             // bypass callable resolution and its runtime-name case tables
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // a null callback returns the single source array unchanged
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL); // a null callback returns the single source array unchanged
             ctx.emitter.instruction(&format!("je {identity}"));                 // bypass callable resolution for the identity form
         }
     }

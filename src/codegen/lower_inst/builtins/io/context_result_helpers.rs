@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::buffers::stream_context_owners::STORE_OPTIONS;
 
 /// Verifies that a builtin call has a lowered operand count within an inclusive range.
 pub(super) fn ensure_arg_count_between(inst: &Instruction, name: &str, min: usize, max: usize) -> Result<()> {
@@ -79,10 +80,10 @@ pub(super) fn store_stream_context_options(
     }
     ctx.load_value_to_result(options)?;
     if ctx.module.web_application { normalize_application_options(ctx); }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => store_stream_context_options_aarch64(ctx, clear_on_null),
-        Arch::X86_64 => store_stream_context_options_x86_64(ctx, clear_on_null),
-    }
+    let done = ctx.next_label("stream_context_options_stored");
+    if !clear_on_null { abi::emit_branch_if_int_result_zero(ctx.emitter, &done); }
+    abi::emit_call_label(ctx.emitter, STORE_OPTIONS);
+    ctx.emitter.label(&done);
     Ok(())
 }
 
@@ -97,11 +98,11 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #5");                              // heap kind five denotes Mixed storage, independently of its PHP value tag
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::MIXED_KIND);                              // heap kind five denotes Mixed storage, independently of its PHP value tag
             ctx.emitter.instruction(&format!("b.eq {boxed}"));                  // unwrap managed Mixed cells before storing options
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 5");                              // distinguish Mixed heap cells from concrete containers
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::MIXED_KIND);                              // distinguish Mixed heap cells from concrete containers
             ctx.emitter.instruction(&format!("je {boxed}"));                    // leave raw packed and associative storage unchanged
         }
     }
@@ -110,18 +111,13 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&boxed);
     abi::emit_pop_reg(ctx.emitter, value);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    for tag in [4, 5, 8] {
-        let label = if tag == 8 { &null } else { &array };
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp x0, #{tag}"));            // accept arrays and the optional null default
-                ctx.emitter.instruction(&format!("b.eq {label}"));              // select the payload representation
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp rax, {tag}"));            // inspect the unboxed PHP value tag
-                ctx.emitter.instruction(&format!("je {label}"));                // distinguish array payloads from null
-            }
-        }
+    for (tag, label) in [
+        (elephc_memoir::ValueTag::INDEXED_ARRAY, &array),
+        (elephc_memoir::ValueTag::ASSOC_ARRAY, &array),
+        (elephc_memoir::ValueTag::NULL, &null),
+    ] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag); // accept arrays and the optional null default
+        abi::emit_branch_if_equal_wide(ctx.emitter, label);                      // select the payload representation
     }
     crate::codegen::lower_inst::exceptions::emit_type_error(ctx, "Stream context options must be of type array");
     ctx.emitter.label(&array);
@@ -133,87 +129,10 @@ fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&done);
 }
 
-/// Stores the loaded AArch64 options pointer into `_stream_context_options`.
-pub(super) fn store_stream_context_options_aarch64(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    if ctx.module.web_application {
-        store_application_context_options(ctx, clear_on_null);
-        return;
-    }
-    let skip_label = ctx.next_label("sctx_store_done");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero");
-        ctx.emitter.instruction(&format!("cbz x0, {}", zero_label));            // clear the context slot when a null options value is passed
-        abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-        ctx.emitter.instruction("str x0, [x9]");                                // persist the options heap pointer globally
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("b {}", skip_label));                  // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
-    }
-    ctx.emitter.instruction(&format!("cbz x0, {}", skip_label));                // leave the context slot unchanged for null options
-    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-    ctx.emitter.instruction("str x0, [x9]");                                    // persist the options heap pointer globally
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&skip_label);
-}
-
-/// Stores the loaded x86_64 options pointer into `_stream_context_options`.
-pub(super) fn store_stream_context_options_x86_64(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    if ctx.module.web_application {
-        store_application_context_options(ctx, clear_on_null);
-        return;
-    }
-    let skip_label = ctx.next_label("sctx_store_done_x86");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero_x86");
-        ctx.emitter.instruction("test rax, rax");                               // check whether the options pointer is null
-        ctx.emitter.instruction(&format!("jz {}", zero_label));                 // clear the context slot when a null options value is passed
-        abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-        ctx.emitter.instruction("mov QWORD PTR [r9], rax");                     // persist the options heap pointer globally
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the options pointer to incref
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("jmp {}", skip_label));                // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
-    }
-    ctx.emitter.instruction("test rax, rax");                                   // check whether the options pointer is null
-    ctx.emitter.instruction(&format!("jz {}", skip_label));                     // leave the context slot unchanged for null options
-    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-    ctx.emitter.instruction("mov QWORD PTR [r9], rax");                         // persist the options heap pointer globally
-    ctx.emitter.instruction("mov rdi, rax");                                    // pass the options pointer to incref
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.label(&skip_label);
-}
-
-/// Clears the runtime's single stream-context options slot.
-pub(super) fn clear_stream_context_options(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web_application {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        abi::emit_call_label(ctx.emitter, "__rt_web_context_options_store");
-        return;
-    }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-            ctx.emitter.instruction("str xzr, [x9]");                           // clear the persisted stream-context options pointer
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // clear the persisted stream-context options pointer
-        }
-    }
-}
-
-/// Publishes application-mode context options while balancing the previous ambient owner.
-fn store_application_context_options(ctx: &mut FunctionContext<'_>, clear_on_null: bool) {
-    let done = ctx.next_label("application_context_options_stored");
-    if !clear_on_null { abi::emit_branch_if_int_result_zero(ctx.emitter, &done); }
-    abi::emit_call_label(ctx.emitter, "__rt_web_context_options_store");
-    ctx.emitter.label(&done);
+/// Clears the ambient options owner, releasing the former storage after publication.
+fn clear_stream_context_options(ctx: &mut FunctionContext<'_>) {
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, STORE_OPTIONS);
 }
 
 /// Emits an empty associative hash with Mixed values as the current result.
@@ -221,11 +140,11 @@ pub(super) fn emit_empty_mixed_hash(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, #1");                              // pass the empty hash's initial capacity
-            ctx.emitter.instruction("mov x1, #7");                              // select Mixed values for the empty hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::MIXED); // select Mixed values for the empty hash
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov edi, 1");                              // pass the empty hash's initial capacity
-            ctx.emitter.instruction("mov esi, 7");                              // select Mixed values for the empty hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "esi", elephc_memoir::ValueTag::MIXED); // select Mixed values for the empty hash
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
@@ -237,11 +156,11 @@ pub(super) fn emit_static_string_array(ctx: &mut FunctionContext<'_>, names: &[&
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

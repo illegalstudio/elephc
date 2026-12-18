@@ -30,6 +30,7 @@ use super::html_translation_data::{
 };
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
+use elephc_memoir::buffers::owned_bytes;
 
 const T_HTML401: &str = "_html_entities_html401";
 const T_HTML5: &str = "_html_entities_html5";
@@ -39,6 +40,7 @@ const T_CHARSET_NAMES: &str = "_html_charset_names";
 const T_CHARSET_MAPS: &str = "_html_charset_maps";
 const W_CHARSET: (&str, &str) = ("_html_w_charset", "Warning: get_html_translation_table(): Charset \"");
 const W_ASSUMING: (&str, &str) = ("_html_w_assuming", "\" is not supported, assuming UTF-8\n");
+const WARNING_CLEANUP: &str = "__rt_get_html_translation_table_release_warning";
 
 /// Returns the data symbols and bytes `__rt_get_html_translation_table` reads.
 pub fn html_translation_tables() -> Vec<(&'static str, Vec<u8>)> {
@@ -145,7 +147,7 @@ pub fn emit_get_html_translation_table(emitter: &mut Emitter) {
     a.label("unsupported");
     a.load(ret, ENCODING_LEN);
     a.addi(ret, (W_CHARSET.1.len() + W_ASSUMING.1.len()) as u32);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.store(ret, MESSAGE);
     a.load(t0, MESSAGE);
     a.li(t1, 0);
@@ -154,12 +156,14 @@ pub fn emit_get_html_translation_table(emitter: &mut Emitter) {
     a.load(t3, ENCODING_LEN);
     a.append_bytes(t0, t1, t2, t3, [t4, t5]);
     a.append_symbol(t0, t1, W_ASSUMING.0, W_ASSUMING.1.len(), [t2, t3, t4]);
+    a.store(t1, NAME_LEN);
+    a.load(ret, MESSAGE);
+    owned_bytes::emit_guard(a.e, WARNING_CLEANUP);
     let [message, message_len] = a.message;
-    a.mov(message_len, t1);
+    a.load(message_len, NAME_LEN);
     a.load(message, MESSAGE);
     a.call("__rt_diag_warning");
-    a.load(ret, MESSAGE);
-    a.call("__rt_heap_free");
+    owned_bytes::emit_guarded_release(a.e);
     a.li(t1, i64::from(CHARSET_UTF8));
     a.label("charset");
     a.store(t1, CHARSET);
@@ -321,6 +325,7 @@ pub fn emit_get_html_translation_table(emitter: &mut Emitter) {
     a.load(ret, RESULT);
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
+    owned_bytes::emit_unwind_release(a.e, WARNING_CLEANUP);
 }
 
 /// Reads the entity at the record slot into the name length, first and second code point

@@ -4668,10 +4668,15 @@ fn decl_stmt_bootstrap_1() -> Stmt {
                     .private()
                     .body(vec![
                         s_if(
-                            e_binop(e_this_prop("__elephc_handle"), BinOp::StrictNotEq, e_int(0)),
+                            e_binop(
+                                e_call("isset", vec![e_this_prop("__elephc_handle")]),
+                                BinOp::And,
+                                e_binop(e_this_prop("__elephc_handle"), BinOp::StrictNotEq, e_int(0)),
+                            ),
                             vec![
-                                s_expr(e_call("elephc_ffi_release_cdata", vec![e_this_prop("__elephc_handle")])),
+                                s_assign("handle", e_this_prop("__elephc_handle")),
                                 s_prop_assign(e_this(), "__elephc_handle", e_int(0)),
+                                s_expr(e_call("elephc_ffi_release_cdata", vec![e_var("handle")])),
                             ],
                             vec![],
                             None,

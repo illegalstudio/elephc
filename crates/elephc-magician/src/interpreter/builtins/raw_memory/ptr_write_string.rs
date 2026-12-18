@@ -7,8 +7,6 @@
 //! Key details:
 //! - Copies PHP string bytes into raw memory and returns the byte count written.
 
-use std::ptr;
-
 use super::super::super::*;
 
 
@@ -53,8 +51,8 @@ fn eval_ptr_write_string_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let address = super::ptr::eval_non_null_pointer(pointer, values)?;
     let bytes = values.string_bytes(string)?;
-    unsafe {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), address.cast::<u8>(), bytes.len());
+    if !unsafe { elephc_memoir::runtime_bytes::write(address.cast::<u8>(), &bytes) } {
+        return Err(EvalStatus::RuntimeFatal);
     }
     values.int(i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?)
 }

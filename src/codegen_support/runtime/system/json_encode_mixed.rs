@@ -44,49 +44,48 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
     emitter.label_global("__rt_json_encode_mixed");
 
     emitter.instruction("cbz x0, __rt_json_encode_mixed_null");                 // null mixed pointers encode as JSON null
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime value_tag
-    emitter.instruction("cmp x9, #7");                                          // nested Mixed wrappers expose their current referenced value
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.eq __rt_json_encode_mixed_nested");                  // peel the wrapper without changing its ownership
-    emitter.instruction("cmp x9, #11");                                         // descriptor-invoker markers point at caller storage
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("b.eq __rt_json_encode_mixed_invoker");                 // encode the current caller value instead of null
-    emitter.instruction("cmp x9, #0");                                          // is the boxed value an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);
     emitter.instruction("b.eq __rt_json_encode_mixed_int");                     // encode integers via itoa
-    emitter.instruction("cmp x9, #1");                                          // is the boxed value a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.eq __rt_json_encode_mixed_str");                     // encode strings with JSON escaping
-    emitter.instruction("cmp x9, #2");                                          // is the boxed value a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("b.eq __rt_json_encode_mixed_float");                   // encode floats via ftoa
-    emitter.instruction("cmp x9, #3");                                          // is the boxed value a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("b.eq __rt_json_encode_mixed_bool");                    // encode bools via json_encode_bool
-    emitter.instruction("cmp x9, #4");                                          // is the boxed value an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_json_encode_mixed_array");                   // encode nested arrays via the indexed-array helpers
-    emitter.instruction("cmp x9, #5");                                          // is the boxed value an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_json_encode_mixed_assoc");                   // encode nested associative arrays recursively
-    emitter.instruction("cmp x9, #6");                                          // is the boxed value an object instance?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_json_encode_mixed_object");                  // encode objects via the public-property descriptor walker
-    emitter.instruction("cmp x9, #8");                                          // is the boxed value null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);
     emitter.instruction("b.eq __rt_json_encode_mixed_null");                    // encode null via json_encode_null
     emitter.instruction("b __rt_json_encode_mixed_null");                       // remaining tags (resource, ...) currently encode as null
 
     emitter.label("__rt_json_encode_mixed_nested");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // borrow the wrapped Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("b __rt_json_encode_mixed");                            // redispatch until the value is concrete
 
     emitter.label("__rt_json_encode_mixed_invoker");
-    emitter.instruction("ldr x9, [x0, #16]");                                   // load the caller storage representation
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the caller storage address
-    emitter.instruction("ldr x0, [x10]");                                       // borrow its current low payload or Mixed cell
-    emitter.instruction("cmp x9, #7");                                          // a boxed caller already supplies a complete cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x10", "x9", "x0");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x0", "x10");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.eq __rt_json_encode_mixed");                         // encode the borrowed box directly
     emitter.instruction("sub sp, sp, #48");                                     // reserve a borrowed stack cell and return-address pair
     emitter.instruction("stp x29, x30, [sp, #32]");                             // preserve the caller frame and return address across encoding
-    emitter.instruction("str x9, [sp]");                                        // materialize the borrowed runtime tag
-    emitter.instruction("str x0, [sp, #8]");                                    // materialize the borrowed low payload
+    elephc_memoir::layout::emit_store_mixed_tag(emitter, "x9", "sp");
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "x0", "sp");
     emitter.instruction("mov x11, #0");                                         // ordinary scalar and heap values have no high payload
-    emitter.instruction("cmp x9, #1");                                          // string storage also carries its current length
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.ne __rt_json_encode_mixed_invoker_ready");           // only strings need a high payload word
-    emitter.instruction("ldr x11, [x10, #8]");                                  // borrow the current caller string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "x11", "x10");
     emitter.label("__rt_json_encode_mixed_invoker_ready");
-    emitter.instruction("str x11, [sp, #16]");                                  // complete the borrowed stack cell
+    elephc_memoir::layout::emit_store_mixed_high(emitter, "x11", "sp");
     emitter.instruction("mov x0, sp");                                          // pass the borrowed cell through ordinary JSON dispatch
     emitter.instruction("bl __rt_json_encode_mixed");                           // encode without retaining or releasing the caller payload
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the caller frame and return address
@@ -94,44 +93,43 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // preserve the returned JSON pointer and length
 
     emitter.label("__rt_json_encode_mixed_int");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed integer payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("b __rt_itoa");                                         // tail-call to integer JSON encoding
 
     emitter.label("__rt_json_encode_mixed_str");
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the boxed string pointer
-    emitter.instruction("ldr x2, [x0, #16]");                                   // load the boxed string length
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x0");
     emitter.instruction("b __rt_json_encode_str");                              // tail-call to string JSON encoding
 
     emitter.label("__rt_json_encode_mixed_float");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the boxed float bits
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("fmov d0, x9");                                         // move the boxed float bits into the FP argument register
     emitter.instruction("b __rt_json_encode_float");                            // tail-call the Inf/NaN-checking float JSON encoder
 
     emitter.label("__rt_json_encode_mixed_bool");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed bool payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("b __rt_json_encode_bool");                             // tail-call to bool JSON encoding
 
     emitter.label("__rt_json_encode_mixed_array");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_encode_mixed_null");
     emitter.instruction("b __rt_json_encode_array_dynamic");                    // tail-call to the dynamic indexed-array JSON encoder
 
     emitter.label("__rt_json_encode_mixed_assoc");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed associative-array pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_encode_mixed_null");
     emitter.instruction("b __rt_json_encode_assoc");                            // tail-call to associative-array JSON encoding
 
     emitter.label("__rt_json_encode_mixed_object");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed object pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_encode_mixed_null");
     // stdClass instances do not have static property descriptors; encode them
-    // through the assoc-array path using the dynamic-property hash at obj+8.
-    emitter.instruction("ldr x9, [x0]");                                        // load class_id from the object header
+    // through the assoc-array path using their trailing dynamic-property hash.
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_stdclass_class_id");
     emitter.instruction("ldr x10, [x10]");                                      // load the compile-time stdClass class_id sentinel
     emitter.instruction("cmp x9, x10");                                         // is the receiver a stdClass instance?
     emitter.instruction("b.ne __rt_json_encode_mixed_object_regular");          // no → fall through to the standard property-walking encoder
-    emitter.instruction("ldr x0, [x0, #8]");                                    // yes → load the dynamic-property hash from obj+8
+    elephc_memoir::values::object_storage::emit_load_dynamic_hash(emitter, "x0", "x0", 0);
     emitter.instruction("b __rt_json_encode_stdclass");                         // tail-call to the stdClass-aware encoder so empty hashes render as `{}`
 
     emitter.label("__rt_json_encode_mixed_object_regular");
@@ -166,91 +164,89 @@ fn emit_json_encode_mixed_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("test rax, rax");                                       // null mixed boxes encode as the JSON null literal immediately
     emitter.instruction("jz __rt_json_encode_mixed_null");                      // branch to the shared null encoder when no mixed box exists
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the boxed runtime value tag from the mixed cell header
-    emitter.instruction("cmp r10, 7");                                          // nested Mixed wrappers expose their current referenced value
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("je __rt_json_encode_mixed_nested");                    // peel the wrapper without changing its ownership
-    emitter.instruction("cmp r10, 11");                                         // descriptor-invoker markers point at caller storage
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::REFERENCE_CELL);
     emitter.instruction("je __rt_json_encode_mixed_invoker");                   // encode the current caller value instead of null
-    emitter.instruction("cmp r10, 0");                                          // is the boxed payload an integer?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INT);
     emitter.instruction("je __rt_json_encode_mixed_int");                       // encode integers through the decimal integer helper
-    emitter.instruction("cmp r10, 1");                                          // is the boxed payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
     emitter.instruction("je __rt_json_encode_mixed_str");                       // encode strings through the JSON string helper
-    emitter.instruction("cmp r10, 2");                                          // is the boxed payload a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("je __rt_json_encode_mixed_float");                     // encode floats through the decimal float helper
-    emitter.instruction("cmp r10, 3");                                          // is the boxed payload a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("je __rt_json_encode_mixed_bool");                      // encode bools through the JSON bool helper
-    emitter.instruction("cmp r10, 4");                                          // is the boxed payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_json_encode_mixed_array");                     // encode nested indexed arrays recursively
-    emitter.instruction("cmp r10, 5");                                          // is the boxed payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_json_encode_mixed_assoc");                     // encode nested associative arrays recursively
-    emitter.instruction("cmp r10, 6");                                          // is the boxed payload an object instance?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("je __rt_json_encode_mixed_object");                    // encode objects via the public-property descriptor walker
-    emitter.instruction("cmp r10, 8");                                          // is the boxed payload null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::NULL);
     emitter.instruction("je __rt_json_encode_mixed_null");                      // encode explicit null payloads through the shared helper
     emitter.instruction("jmp __rt_json_encode_mixed_null");                     // remaining tags (resource, ...) currently encode as null on x86_64 too
 
     emitter.label("__rt_json_encode_mixed_nested");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // borrow the wrapped Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_json_encode_mixed");                          // redispatch until the value is concrete
 
     emitter.label("__rt_json_encode_mixed_invoker");
-    emitter.instruction("mov r10, QWORD PTR [rax + 16]");                       // load the caller storage representation
-    emitter.instruction("mov r11, QWORD PTR [rax + 8]");                        // load the caller storage address
-    emitter.instruction("mov rax, QWORD PTR [r11]");                            // borrow its current low payload or Mixed cell
-    emitter.instruction("cmp r10, 7");                                          // a boxed caller already supplies a complete cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "r11", "r10", "rax");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "rax", "r11");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("je __rt_json_encode_mixed");                           // encode the borrowed box directly
     emitter.instruction("sub rsp, 40");                                         // reserve a borrowed stack cell and align the recursive call
-    emitter.instruction("mov QWORD PTR [rsp], r10");                            // materialize the borrowed runtime tag
-    emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // materialize the borrowed low payload
+    elephc_memoir::layout::emit_store_mixed_tag(emitter, "r10", "rsp");
+    elephc_memoir::layout::emit_store_mixed_low(emitter, "rax", "rsp");
     emitter.instruction("xor edx, edx");                                        // ordinary scalar and heap values have no high payload
-    emitter.instruction("cmp r10, 1");                                          // string storage also carries its current length
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::STRING);
     emitter.instruction("jne __rt_json_encode_mixed_invoker_ready");            // only strings need a high payload word
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // borrow the current caller string length
+    elephc_memoir::reference_cells::emit_load_high(emitter, "rdx", "r11");
     emitter.label("__rt_json_encode_mixed_invoker_ready");
-    emitter.instruction("mov QWORD PTR [rsp + 16], rdx");                       // complete the borrowed stack cell
+    elephc_memoir::layout::emit_store_mixed_high(emitter, "rdx", "rsp");
     emitter.instruction("mov rax, rsp");                                        // pass the borrowed cell through ordinary JSON dispatch
     emitter.instruction("call __rt_json_encode_mixed");                         // encode without retaining or releasing the caller payload
     emitter.instruction("add rsp, 40");                                         // discard the non-owning stack cell
     emitter.instruction("ret");                                                 // preserve the returned JSON pointer and length
 
     emitter.label("__rt_json_encode_mixed_int");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed integer payload into the standard integer result register
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_itoa");                                       // tail-call to the integer JSON encoder
 
     emitter.label("__rt_json_encode_mixed_str");
-    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // load the boxed string length into the paired x86_64 string result register
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed string pointer into the leading x86_64 string result register
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rax", "rdx", "rax");
     emitter.instruction("jmp __rt_json_encode_str");                            // tail-call to the JSON string encoder
 
     emitter.label("__rt_json_encode_mixed_float");
-    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the boxed float bit-pattern from the mixed cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rax");
     emitter.instruction("movq xmm0, r10");                                      // move the boxed float bits into the x86_64 floating-point argument register
     emitter.instruction("jmp __rt_json_encode_float");                          // tail-call the Inf/NaN-checking float JSON encoder
 
     emitter.label("__rt_json_encode_mixed_bool");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed bool payload into the standard integer result register
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_json_encode_bool");                           // tail-call to the JSON bool encoder
 
     emitter.label("__rt_json_encode_mixed_array");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed indexed-array pointer from the mixed cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_encode_mixed_null");
     emitter.instruction("jmp __rt_json_encode_array_dynamic");                  // tail-call to the dynamic indexed-array JSON encoder
 
     emitter.label("__rt_json_encode_mixed_assoc");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed associative-array pointer from the mixed cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_encode_mixed_null");
     emitter.instruction("jmp __rt_json_encode_assoc");                          // tail-call to the associative-array JSON encoder
 
     emitter.label("__rt_json_encode_mixed_object");
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed object pointer from the mixed cell payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rax", "rax");
     emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_encode_mixed_null");
     // stdClass instances do not have static property descriptors; encode them
-    // through the assoc-array path using the dynamic-property hash at obj+8.
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load class_id from the object header
+    // through the assoc-array path using their trailing dynamic-property hash.
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
     abi::emit_load_symbol_to_reg(emitter, "r11", "_stdclass_class_id", 0);      // load the compile-time stdClass class_id sentinel
     emitter.instruction("cmp r10, r11");                                        // is the receiver a stdClass instance?
     emitter.instruction("jne __rt_json_encode_mixed_object_regular");           // no → fall through to the standard property-walking encoder
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // yes → load the dynamic-property hash from obj+8
+    elephc_memoir::values::object_storage::emit_load_dynamic_hash(emitter, "rax", "rax", 0);
     emitter.instruction("jmp __rt_json_encode_stdclass");                       // tail-call to the stdClass-aware encoder so empty hashes render as `{}`
 
     emitter.label("__rt_json_encode_mixed_object_regular");

@@ -240,7 +240,7 @@ pub(super) fn emit_uninitialized_typed_property_uncaught_fatal_if_no_handler(
     let throw_label = ctx.next_label("typed_property_throw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "x9");
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // keep typed-property errors catchable when a handler is active
             abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);          // load the specific uninitialized typed-property fatal text
             ctx.emitter.instruction(&format!("mov x2, #{}", fatal_len));        // pass the fatal diagnostic byte length to write()
@@ -249,7 +249,7 @@ pub(super) fn emit_uninitialized_typed_property_uncaught_fatal_if_no_handler(
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
+            elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(ctx.emitter, "r10");
             ctx.emitter.instruction("test r10, r10");                           // is there an active handler that can catch the Error?
             ctx.emitter.instruction(&format!("jne {}", throw_label));           // keep typed-property errors catchable when a handler is active
             abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);          // load the specific uninitialized typed-property fatal text

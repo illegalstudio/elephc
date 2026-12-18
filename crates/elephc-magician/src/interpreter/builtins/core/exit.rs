@@ -81,7 +81,7 @@ pub(in crate::interpreter) fn eval_process_exit(
     status: i64,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     // SAFETY: a plain word read; the host stores it once, before any eval runs.
-    if unsafe { core::ptr::read_volatile(core::ptr::addr_of!(elephc_eval_exit_unwinds)) } != 0 {
+    if unsafe { elephc_memoir::runtime_pointer::read_volatile_i64(core::ptr::addr_of!(elephc_eval_exit_unwinds).cast()) } != 0 {
         return Err(EvalStatus::Exit);
     }
     let status = i32::try_from(status).unwrap_or_else(|_| {

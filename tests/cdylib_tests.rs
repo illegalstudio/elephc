@@ -1310,6 +1310,352 @@ fn test_cdylib_owned_string_boundary_is_binary_safe_and_recoverable() {
     );
 }
 
+/// An exhausted Memoir heap must close the open native file before returning to the C host.
+#[test]
+fn test_cdylib_file_get_contents_closes_fd_on_allocation_failure() {
+    let dir = make_test_dir("elephc_cdylib_file_read");
+    fs::write(
+        dir.join("file_read.php"),
+        r#"<?php
+#[Export]
+function read_local_file(string $path): string {
+    return (string) file_get_contents($path);
+}
+
+#[Export]
+function read_remote_file(string $url): string {
+    return (string) file_get_contents($url);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("small.bin"), b"abc").unwrap();
+    fs::File::create(dir.join("oversize.bin"))
+        .unwrap()
+        .set_len(131_072)
+        .unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        while socket.read(&mut byte).unwrap_or(0) == 1 {
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 131072\r\n\r\n")
+            .unwrap();
+        socket.write_all(&vec![b'x'; 131_072]).unwrap();
+    });
+    let ftp_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let ftp_port = ftp_listener.local_addr().unwrap().port();
+    let ftp_server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut control, _) = ftp_listener.accept().unwrap();
+        control.write_all(b"220 ready\r\n").unwrap();
+        let mut data_listener = None;
+        loop {
+            let mut command = Vec::new();
+            let mut byte = [0u8; 1];
+            while control.read(&mut byte).unwrap_or(0) == 1 {
+                command.push(byte[0]);
+                if command.ends_with(b"\r\n") {
+                    break;
+                }
+            }
+            if command.is_empty() {
+                break;
+            }
+            match command.split(|&byte| byte == b' ' || byte == b'\r').next().unwrap() {
+                b"USER" => control.write_all(b"331 password required\r\n").unwrap(),
+                b"PASS" => control.write_all(b"230 logged in\r\n").unwrap(),
+                b"TYPE" => control.write_all(b"200 type set\r\n").unwrap(),
+                b"PASV" => {
+                    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    control
+                        .write_all(format!("227 Entering Passive Mode (127,0,0,1,{},{})\r\n", port >> 8, port & 255).as_bytes())
+                        .unwrap();
+                    data_listener = Some(listener);
+                }
+                b"RETR" => {
+                    control.write_all(b"150 opening data connection\r\n").unwrap();
+                    let (mut data, _) = data_listener.take().unwrap().accept().unwrap();
+                    let _ = data.write_all(&vec![b'x'; 131_072]);
+                    drop(data);
+                    let _ = control.write_all(b"226 transfer complete\r\n");
+                    break;
+                }
+                b"QUIT" => break,
+                _ => control.write_all(b"200 ok\r\n").unwrap(),
+            }
+        }
+    });
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--heap-size=65536", "file_read.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "file-read cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libfile_read.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    char *result = NULL;
+    size_t length = 0;
+    if (elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (read_local_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "abc", 3) != 0) return 2;
+    elephc_free(result);
+
+    int next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 3;
+    if (read_local_file("oversize.bin", 12, &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 4;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked descriptor %d after exhaustion\n", next_fd);
+        return 5;
+    }
+
+    if (read_local_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "abc", 3) != 0) return 6;
+    elephc_free(result);
+
+    next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 7;
+    if (read_remote_file(argv[1], strlen(argv[1]), &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 8;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked HTTP descriptor %d after exhaustion\n", next_fd);
+        return 9;
+    }
+
+    next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 10;
+    if (read_remote_file(argv[2], strlen(argv[2]), &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 11;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked FTP descriptor %d after exhaustion\n", next_fd);
+        return 12;
+    }
+    if (fcntl(next_fd + 1, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "file_get_contents leaked FTP descriptor %d after exhaustion\n", next_fd + 1);
+        return 13;
+    }
+
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "file-read-host",
+        "file_read",
+    );
+    let run = Command::new(&host)
+        .arg(format!("http://127.0.0.1:{port}/oversize"))
+        .arg(format!("ftp://127.0.0.1:{ftp_port}/pub/oversize"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "file-read C host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    server.join().unwrap();
+    ftp_server.join().unwrap();
+}
+
+/// A runtime php://filter read must retire its open descriptor if decoding exhausts the heap.
+#[test]
+fn test_cdylib_runtime_php_filter_closes_fd_on_allocation_failure() {
+    let dir = make_test_dir("elephc_cdylib_filter_read_fd");
+    fs::write(
+        dir.join("filter_read.php"),
+        r#"<?php
+#[Export]
+function read_filtered_file(string $path): string {
+    return (string) file_get_contents("php://filter/read=string.toupper/resource=" . $path);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("small.bin"), b"abc").unwrap();
+    fs::File::create(dir.join("oversize.bin"))
+        .unwrap()
+        .set_len(9_000_000)
+        .unwrap();
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--heap-size=65536", "filter_read.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "filter-read cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libfilter_read.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    char *result = NULL;
+    size_t length = 0;
+    if (elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (read_filtered_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "ABC", 3) != 0) return 2;
+    elephc_free(result);
+
+    int next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 3;
+    if (read_filtered_file("oversize.bin", 12, &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 4;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "runtime php filter leaked descriptor %d after exhaustion\n", next_fd);
+        return 5;
+    }
+    if (read_filtered_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "ABC", 3) != 0) return 6;
+    elephc_free(result);
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "filter-read-host",
+        "filter_read",
+    );
+    let run = Command::new(&host).current_dir(&dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "filter-read C host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// A throwing HTTP notification must retire the live socket or response file before returning to C.
+#[test]
+fn test_cdylib_http_notification_throw_closes_native_descriptors() {
+    let dir = make_test_dir("elephc_cdylib_http_notify_fd");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(
+        dir.join("http_notify.php"),
+        r#"<?php
+#[Export]
+function open_http_with_throw(int $milestone): int {
+    $context = stream_context_create([], ['notification' => function($code) use ($milestone) {
+        if ($code === $milestone) { throw new Exception('notification'); }
+    }]);
+    try {
+        $stream = fopen('http://127.0.0.1:HTTP_TEST_PORT/notify', 'r', false, $context);
+        if ($stream !== false) { fclose($stream); }
+    } catch (Exception $error) {
+        return 1;
+    }
+    return 0;
+}
+"#
+        .replace("HTTP_TEST_PORT", &port.to_string()),
+    )
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while socket.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            if request.ends_with(b"\r\n\r\n") {
+                socket.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            }
+        }
+    });
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "http_notify.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "HTTP notification cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libhttp_notify.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 1 || elephc_init() != ELEPHC_STATUS_OK) return 1;
+    for (int milestone = 2; milestone <= 8; milestone += 6) {
+        int next_fd = open("/dev/null", O_RDONLY);
+        if (next_fd < 0 || close(next_fd) != 0) return 2;
+        int caught = open_http_with_throw(milestone);
+        if (caught != 1) {
+            fprintf(stderr, "HTTP notification %d returned %d (status %d: %s)\n",
+                milestone, caught, elephc_last_status(), elephc_last_error());
+            return 3;
+        }
+        if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+            fprintf(stderr, "HTTP notification %d leaked descriptor %d\n", milestone, next_fd);
+            return 4;
+        }
+    }
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "http-notify-host",
+        "http_notify",
+    );
+    let run = Command::new(&host)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "HTTP notification C host failed (exit {:?}):\nstdout:\n{}\nstderr:\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    server.join().unwrap();
+}
+
 /// Constrains the host stack independently of runner defaults, arms the floor through
 /// `elephc_init()`, and proves deep recursion returns without killing the C host.
 #[test]

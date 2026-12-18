@@ -33,7 +33,7 @@ pub(crate) fn lower_unlink(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     if can_be_phar {
         emit_unlink_maybe_phar_dispatch(ctx);
     } else {
-        emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+        emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", UserWrapperMethod::Unlink);
     }
     store_if_result(ctx, inst)
 }
@@ -45,7 +45,7 @@ pub(crate) fn lower_mkdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
 
 /// Lowers `rmdir(path)` through the target-aware runtime helper.
 pub(crate) fn lower_rmdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_single_path_wrapper_op(ctx, inst, "rmdir", "__rt_rmdir", STREAM_WRAPPER_RMDIR_SLOT)
+    lower_single_path_wrapper_op(ctx, inst, "rmdir", "__rt_rmdir", UserWrapperMethod::Rmdir)
 }
 
 /// Lowers `chdir(path)` through the target-aware runtime helper.

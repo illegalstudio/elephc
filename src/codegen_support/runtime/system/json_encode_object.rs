@@ -9,6 +9,10 @@
 //! - Public-property walking and JsonSerializable dispatch depend on emitted per-class JSON descriptors.
 //! - A serializer returning its enum receiver walks its persistent properties once.
 
+use elephc_memoir::strings::concat_checkpoint::PrefixCheckpoint;
+use elephc_memoir::values::property_descriptor::{
+    self, JsonHeaderField, JsonPropertyField,
+};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
@@ -75,7 +79,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer the helper call clobbered
 
     // -- bounds-check the class id and resolve the JSON descriptor --
-    emitter.instruction("ldr x12, [x0]");                                       // load class_id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x0");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x13", "_class_gc_desc_count");
     emitter.instruction("ldr x13, [x13]");                                      // load the total number of registered class descriptors
     emitter.instruction("cmp x12, x13");                                        // is the class_id within the descriptor table?
@@ -86,20 +90,19 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("str x13, [sp, #24]");                                  // save the descriptor pointer for downstream loads
 
     // -- check the JsonSerializable flag --
-    emitter.instruction("ldr x12, [x13]");                                      // load the class JSON descriptor flags word
+    property_descriptor::emit_load_json_header_field(emitter, "x12", "x13", JsonHeaderField::Flags);
     emitter.instruction("tst x12, #1");                                         // is JsonSerializable bit set on the descriptor?
     emitter.instruction("b.eq __rt_json_obj_walk_props");                       // ordinary classes walk public properties directly
-    emitter.instruction("ldr x14, [x13, #8]");                                  // load the jsonSerialize method symbol from the descriptor
+    property_descriptor::emit_load_json_header_field(
+        emitter,
+        "x14",
+        "x13",
+        JsonHeaderField::ProjectionTarget,
+    );
     emitter.instruction("cbz x14, __rt_json_obj_walk_props");                   // missing method targets fall through to the property walker
     emitter.instruction("str x14, [sp, #32]");                                  // park the jsonSerialize target across helper calls that clobber x14
-    // The user method's body resets _concat_off and writes scratch at the
-    // beginning of concat_buf, which would trash any caller prefix already
-    // there (e.g. an enclosing assoc/array encoder's `{"key":` bytes).
-    // Persist the caller's prefix to heap, run jsonSerialize, then copy the
-    // prefix back before re-establishing concat_off and encoding the result.
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // capture the caller-visible concat-buffer offset before the user method runs
-    emitter.instruction("str x10, [sp, #24]");                                  // save the captured offset (= prefix length) across the user method invocation
+    let prefix = PrefixCheckpoint { length: "[sp, #24]", owner: "[sp, #40]" };
+    prefix.emit_capture(emitter);
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_last_error");
     emitter.instruction("ldr x10, [x9]");                                       // capture the outer JSON error state before user code can run nested JSON calls
     emitter.instruction("str x10, [sp, #80]");                                  // save _json_last_error across jsonSerialize()
@@ -115,38 +118,12 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_depth_limit");
     emitter.instruction("ldr x10, [x9]");                                       // capture the outer JSON depth limit before user code can change it
     emitter.instruction("str x10, [sp, #72]");                                  // save _json_depth_limit across jsonSerialize()
-    emitter.instruction("str xzr, [sp, #40]");                                  // default the saved prefix heap pointer to null for empty prefixes
-    emitter.instruction("ldr x10, [sp, #24]");                                  // recover the prefix length after saving unrelated JSON state
-    emitter.instruction("cbz x10, __rt_json_obj_jsonserialize_invoke");         // skip the prefix copy when there is no caller-visible prefix to preserve
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_concat_buf");
-    emitter.instruction("mov x2, x10");                                         // copy the prefix length into the str_persist length register
-    emitter.instruction("bl __rt_str_persist");                                 // duplicate the caller prefix into a heap-owned buffer
-    emitter.instruction("str x1, [sp, #40]");                                   // remember the heap-owned prefix pointer for the post-call restore
-    emitter.label("__rt_json_obj_jsonserialize_invoke");
+    prefix.emit_save(emitter, "__rt_json_obj_jsonserialize_invoke");
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the receiver object pointer for the method call
     emitter.instruction("ldr x14, [sp, #32]");                                  // reload the saved jsonSerialize method target
     emitter.instruction("blr x14");                                             // invoke jsonSerialize on the receiver and capture the boxed mixed result
     emitter.instruction("str x0, [sp, #48]");                                   // park the boxed mixed return value across the prefix-restore loop
-    // Copy the heap-owned prefix back into concat_buf[0..prefix_len].
-    emitter.instruction("ldr x10, [sp, #24]");                                  // reload the saved prefix length
-    emitter.instruction("cbz x10, __rt_json_obj_jsonserialize_after_restore");  // skip the prefix restore when no prefix was preserved
-    emitter.instruction("ldr x11, [sp, #40]");                                  // reload the heap-owned prefix pointer
-    emitter.instruction("cbz x11, __rt_json_obj_jsonserialize_after_restore");  // defensive null guard for the heap-owned prefix pointer
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_concat_buf");
-    emitter.instruction("mov x13, #0");                                         // initialize the prefix copy index
-    emitter.label("__rt_json_obj_prefix_restore");
-    emitter.instruction("cmp x13, x10");                                        // have we copied every prefix byte back?
-    emitter.instruction("b.ge __rt_json_obj_jsonserialize_after_restore");      // exit once the entire prefix is restored
-    emitter.instruction("ldrb w14, [x11, x13]");                                // load the next prefix byte from the heap-owned copy
-    emitter.instruction("strb w14, [x12, x13]");                                // restore the byte into concat_buf at the original offset
-    emitter.instruction("add x13, x13, #1");                                    // advance the prefix copy index
-    emitter.instruction("b __rt_json_obj_prefix_restore");                      // continue the prefix restore loop
-    emitter.label("__rt_json_obj_jsonserialize_after_restore");
-    emitter.instruction("ldr x0, [sp, #40]");                                   // load the owned prefix copy after its bytes have been restored
-    emitter.instruction("bl __rt_decref_any");                                  // release the temporary string copy, including the null-prefix case
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [sp, #24]");                                  // reload the saved pre-call concat-buffer offset
-    emitter.instruction("str x10, [x9]");                                       // restore the concat-buffer offset so encode_mixed appends at our intended slot
+    prefix.emit_restore(emitter, "__rt_json_obj_prefix_restore", "__rt_json_obj_jsonserialize_after_restore");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_last_error");
     emitter.instruction("ldr x10, [sp, #80]");                                  // reload the outer JSON error state after user code returns
     emitter.instruction("str x10, [x9]");                                       // restore _json_last_error before encoding the serialized value
@@ -165,20 +142,20 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #48]");                                   // restore the boxed mixed return value before encoding it
     // -- expose persistent enum properties once on a serializer self return --
     emitter.instruction("cbz x0, __rt_json_obj_jsonserialize_mixed");           // null returns retain the ordinary mixed encoder
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the boxed result tag
-    emitter.instruction("cmp x9, #6");                                          // only object results can be the receiver
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT); // only object results can be the receiver
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // other values retain recursive encoding
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the returned object identity
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emitter.instruction("ldr x10, [sp, #0]");                                   // load the original receiver identity
     emitter.instruction("cmp x9, x10");                                         // did jsonSerialize return its own receiver?
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // distinct objects retain recursive encoding
-    emitter.instruction("ldr x12, [x10]");                                      // load the receiver class id after identity comparison
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x10");
     abi::emit_symbol_address(emitter, "x13", "_class_enum_kinds");
     emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // identify persistent enum receivers
     emitter.instruction("cbz x13, __rt_json_obj_jsonserialize_mixed");          // ordinary classes retain their existing recursive path
     emitter.instruction("bl __rt_decref_mixed");                                // retire the owned result box while its enum receiver remains persistent
     emitter.instruction("ldr x12, [sp, #0]");                                   // reload the still-owned receiver after cleanup
-    emitter.instruction("ldr x12, [x12]");                                      // recover its class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
     abi::emit_symbol_address(emitter, "x13", "_class_json_desc_ptrs");
     emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // recover the descriptor overwritten by prefix storage
     emitter.instruction("str x13, [sp, #24]");                                  // restore the descriptor for the property walker
@@ -211,7 +188,12 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // -- walk public properties from the descriptor --
     emitter.label("__rt_json_obj_walk_props");
     emitter.instruction("ldr x13, [sp, #24]");                                  // reload the descriptor pointer
-    emitter.instruction("ldr x14, [x13, #16]");                                 // load the public property count
+    property_descriptor::emit_load_json_header_field(
+        emitter,
+        "x14",
+        "x13",
+        JsonHeaderField::PropertyCount,
+    );
     emitter.instruction("str x14, [sp, #40]");                                  // save the public property count for the loop guard
 
     emitter.instruction("add x0, sp, #128");                                    // address of the output-buffer descriptor
@@ -231,18 +213,29 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x14");                                        // are there more properties to encode?
     emitter.instruction("b.ge __rt_json_obj_close");                            // emit the closing brace once every property is encoded
 
-    // Compute descriptor entry address: descriptor + 24 + index * 32
     emitter.instruction("ldr x13, [sp, #24]");                                  // reload the descriptor pointer for the current iteration
-    emitter.instruction("add x13, x13, #24");                                   // skip the leading flags / jsonSerialize / count words
-    emitter.instruction("mov x9, #32");                                         // each descriptor entry occupies 32 bytes
-    emitter.instruction("mul x9, x10, x9");                                     // compute the byte offset of the current entry
-    emitter.instruction("add x13, x13, x9");                                    // advance to the requested property descriptor entry
+    property_descriptor::emit_json_property_row_address(emitter, "x13", "x13", "x10", "x9");
 
     // Save name_ptr / name_len / prop_index / type_tag in scratch slots
-    emitter.instruction("ldr x14, [x13]");                                      // load the property name pointer
-    emitter.instruction("ldr x15, [x13, #8]");                                  // load the property name length
-    emitter.instruction("ldr x16, [x13, #16]");                                 // load the property runtime slot index
-    emitter.instruction("ldr x17, [x13, #24]");                                 // load the property compile-time type tag
+    property_descriptor::emit_load_json_property_field(emitter, "x14", "x13", JsonPropertyField::Name);
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "x15",
+        "x13",
+        JsonPropertyField::NameLength,
+    );
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "x16",
+        "x13",
+        JsonPropertyField::ObjectIndex,
+    );
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "x17",
+        "x13",
+        JsonPropertyField::ValueTag,
+    );
     emitter.instruction("str x16, [sp, #48]");                                  // save the property slot index for value loading
     emitter.instruction("str x17, [sp, #56]");                                  // save the property type tag for runtime dispatch
     property_presence::emit_skip_uninitialized(emitter);
@@ -274,11 +267,15 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // legally contain JSON-significant control or escape chars). The append grows
     // the buffer first, so a long name cannot run past it.
     emitter.instruction("ldr x13, [sp, #24]");                                  // reload the descriptor pointer
-    emitter.instruction("add x13, x13, #24");                                   // skip the leading flags / jsonSerialize / count words
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload the property loop index
-    emitter.instruction("add x13, x13, x10, lsl #5");                           // advance to the current 32-byte property descriptor entry
-    emitter.instruction("ldr x1, [x13]");                                       // property name pointer
-    emitter.instruction("ldr x2, [x13, #8]");                                   // property name length
+    property_descriptor::emit_json_property_row_address(emitter, "x13", "x13", "x10", "x9");
+    property_descriptor::emit_load_json_property_field(emitter, "x1", "x13", JsonPropertyField::Name);
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "x2",
+        "x13",
+        JsonPropertyField::NameLength,
+    );
     emitter.instruction("add x0, sp, #128");                                    // address of the output-buffer descriptor
     emitter.instruction("bl __rt_json_buf_append");                             // copy the name to the cursor; x11 = advanced cursor
     emitter.instruction("mov w12, #34");                                        // ASCII '"'
@@ -294,30 +291,28 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("add x0, sp, #128");                                    // address of the output-buffer descriptor
     emitter.instruction("bl __rt_strbuf_sync");                                 // publish the scratch offset for nested value encoders
 
-    // Load property value from the object instance.
-    // Property slot offset = 8 + prop_index * 16
+    // Load the declared property slot selected by its runtime index.
     emitter.instruction("ldr x16, [sp, #48]");                                  // reload the property runtime slot index
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver object pointer
-    emitter.instruction("mov x9, #16");                                         // each property slot occupies 16 bytes
-    emitter.instruction("mul x9, x16, x9");                                     // compute the property slot byte offset within the instance
-    emitter.instruction("add x9, x9, #8");                                      // skip the leading class_id field at offset 0
-    emitter.instruction("add x9, x0, x9");                                      // resolve the absolute address of the property slot
+    elephc_memoir::values::object_storage::emit_indexed_slot_address(
+        emitter, "x9", "x0", "x16",
+    );
     emitter.instruction("ldr x17, [sp, #56]");                                  // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_direct_payload", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // ordinary properties already point at their payload words
-    emitter.instruction("ldr x9, [x9]");                                        // follow the reference cell without acquiring another owner
-    emitter.instruction("ldr x14, [x9]");                                       // provide the low word for canonical scalar payload resolution
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x9", "x9");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "x14", "x9");
     crate::codegen_support::runtime::reference_cells::resolve_scalar_property(
         emitter, "x9", "x17", "x14", "__rt_json_obj_scalar",
     );
     emitter.label("__rt_json_obj_direct_payload");
-    emitter.instruction("and x17, x17, #255");                                  // leave the concrete PHP tag for value encoding
+    elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "x17", "x17");
     emitter.instruction("str x17, [sp, #56]");                                  // preserve the resolved tag across nested encoding
     // x14, not x18: Apple AArch64 reserves x18 for the OS, which is free to overwrite it at
     // any point — the load and the store below are two instructions apart, and that is enough.
     // x14 carries nothing across this whole region, and x15 already served the same purpose
     // for the high word to avoid clobbering the caller's x19.
-    emitter.instruction("ldr x14, [x9]");                                       // load the property low payload word
-    emitter.instruction("ldr x15, [x9, #8]");                                   // load the property high payload word without clobbering caller x19
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x14", "x9");
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x15", "x9");
     emitter.instruction("str x14, [sp, #64]");                                  // save the property low payload across the encoder dispatch
     emitter.instruction("str x15, [sp, #72]");                                  // save the property high payload across the encoder dispatch
 
@@ -325,21 +320,21 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // result in x1=ptr, x2=len so the shared copy code can append it.
     emitter.instruction("ldr x17, [sp, #56]");                                  // reload the saved property type tag
     emit_resolve_tagged_scalar_property_tag(emitter, "x17", "x15");
-    emitter.instruction("cmp x17, #0");                                         // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::INT);                                         // tag 0 = integer
     emitter.instruction("b.eq __rt_json_obj_val_int");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #1");                                         // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::STRING);                                         // tag 1 = string
     emitter.instruction("b.eq __rt_json_obj_val_str");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #2");                                         // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::FLOAT);                                         // tag 2 = float
     emitter.instruction("b.eq __rt_json_obj_val_float");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #3");                                         // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::BOOL);                                         // tag 3 = bool
     emitter.instruction("b.eq __rt_json_obj_val_bool");                         // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #4");                                         // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::INDEXED_ARRAY);                                         // tag 4 = indexed array
     emitter.instruction("b.eq __rt_json_obj_val_array");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #5");                                         // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // tag 5 = associative array
     emitter.instruction("b.eq __rt_json_obj_val_assoc");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #6");                                         // tag 6 = nested object
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::OBJECT);                                         // tag 6 = nested object
     emitter.instruction("b.eq __rt_json_obj_val_object");                       // branch on the current JSON object encoder condition
-    emitter.instruction("cmp x17, #7");                                         // tag 7 = boxed mixed
+    elephc_memoir::emit_compare_value_tag(emitter, "x17", elephc_memoir::ValueTag::MIXED);                                         // tag 7 = boxed mixed
     emitter.instruction("b.eq __rt_json_obj_val_mixed");                        // branch on the current JSON object encoder condition
     emitter.instruction("b __rt_json_obj_val_null");                            // every other tag (null, resource, ...) falls back to JSON null
 
@@ -489,7 +484,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
 
     // Bounds-check the class id and resolve the JSON descriptor.
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver for descriptor lookup
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load class_id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rax");
     abi::emit_load_symbol_to_reg(emitter, "rdi", "_class_gc_desc_count", 0);    // load the total number of registered class descriptors
     emitter.instruction("cmp rcx, rdi");                                        // is the class_id within the descriptor table?
     emitter.instruction("jae __rt_json_obj_open_only_x");                       // an out-of-range class_id falls back to an empty object literal
@@ -498,19 +493,25 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // save the descriptor pointer for downstream loads
 
     // Check the JsonSerializable flag.
-    emitter.instruction("mov rcx, QWORD PTR [rdi]");                            // load the class JSON descriptor flags word
+    property_descriptor::emit_load_json_header_field(
+        emitter,
+        "rcx",
+        "rdi",
+        JsonHeaderField::Flags,
+    );
     emitter.instruction("test rcx, 1");                                         // is JsonSerializable bit set?
     emitter.instruction("je __rt_json_obj_walk_props_x");                       // ordinary classes walk public properties directly
-    emitter.instruction("mov rdx, QWORD PTR [rdi + 8]");                        // load the jsonSerialize method symbol from the descriptor
+    property_descriptor::emit_load_json_header_field(
+        emitter,
+        "rdx",
+        "rdi",
+        JsonHeaderField::ProjectionTarget,
+    );
     emitter.instruction("test rdx, rdx");                                       // is the method target populated?
     emitter.instruction("je __rt_json_obj_walk_props_x");                       // missing method targets fall through to the property walker
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // park the jsonSerialize target across helper calls that clobber rdx
-    // The user method's body resets _concat_off and writes scratch at the
-    // beginning of concat_buf, which would trash any caller prefix already
-    // there. Persist the caller's prefix to heap, run jsonSerialize, then
-    // copy the prefix back before re-establishing concat_off and encoding.
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_concat_off", 0);             // capture the caller-visible concat-buffer offset before the user method runs
-    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save the captured offset (= prefix length) across the user method invocation
+    let prefix = PrefixCheckpoint { length: "[rbp - 32]", owner: "[rbp - 64]" };
+    prefix.emit_capture(emitter);
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_last_error", 0);        // capture the outer JSON error state before user code can run nested JSON calls
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // save _json_last_error across jsonSerialize()
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_active_flags", 0);      // capture the outer JSON flag bitmask before user code can change it
@@ -521,40 +522,12 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 88], r10");                       // save _json_indent_depth across jsonSerialize()
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_depth_limit", 0);       // capture the outer JSON depth limit before user code can change it
     emitter.instruction("mov QWORD PTR [rbp - 96], r10");                       // save _json_depth_limit across jsonSerialize()
-    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // default the saved prefix heap pointer to null for empty prefixes
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover the prefix length after saving unrelated JSON state
-    emitter.instruction("test r10, r10");                                       // is there any caller-visible prefix to preserve?
-    emitter.instruction("jz __rt_json_obj_jsonserialize_invoke_x");             // skip the prefix copy when the prefix is empty
-    abi::emit_symbol_address(emitter, "rax", "_concat_buf");                    // materialize the concat-buffer base for the str_persist input
-    emitter.instruction("mov rdx, r10");                                        // copy the prefix length into the str_persist length register
-    emitter.instruction("call __rt_str_persist");                               // duplicate the caller prefix into a heap-owned buffer
-    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // remember the heap-owned prefix pointer for the post-call restore
-    emitter.label("__rt_json_obj_jsonserialize_invoke_x");
+    prefix.emit_save(emitter, "__rt_json_obj_jsonserialize_invoke_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the receiver object pointer as the SysV $this argument
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the saved jsonSerialize method target
     emitter.instruction("call rdx");                                            // invoke jsonSerialize on the receiver and capture the boxed mixed result
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the boxed mixed return value across the prefix-restore loop
-    // Copy the heap-owned prefix back into concat_buf[0..prefix_len].
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the saved prefix length
-    emitter.instruction("test r10, r10");                                       // anything to restore?
-    emitter.instruction("jz __rt_json_obj_jsonserialize_after_restore_x");      // skip restore for empty prefixes
-    emitter.instruction("mov r11, QWORD PTR [rbp - 64]");                       // reload the heap-owned prefix pointer
-    emitter.instruction("test r11, r11");                                       // defensive null guard for the heap-owned prefix pointer
-    emitter.instruction("jz __rt_json_obj_jsonserialize_after_restore_x");      // skip restore when no heap copy was made
-    abi::emit_symbol_address(emitter, "r9", "_concat_buf");                     // materialize the concat-buffer base for the prefix restore loop
-    emitter.instruction("xor rcx, rcx");                                        // initialize the prefix copy index
-    emitter.label("__rt_json_obj_prefix_restore_x");
-    emitter.instruction("cmp rcx, r10");                                        // have we copied every prefix byte back?
-    emitter.instruction("jae __rt_json_obj_jsonserialize_after_restore_x");     // exit once the entire prefix is restored
-    emitter.instruction("mov dl, BYTE PTR [r11 + rcx]");                        // load the next prefix byte from the heap-owned copy
-    emitter.instruction("mov BYTE PTR [r9 + rcx], dl");                         // restore the byte into concat_buf at the original offset
-    emitter.instruction("add rcx, 1");                                          // advance the prefix copy index
-    emitter.instruction("jmp __rt_json_obj_prefix_restore_x");                  // continue the prefix restore loop
-    emitter.label("__rt_json_obj_jsonserialize_after_restore_x");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // load the owned prefix copy after its bytes have been restored
-    emitter.instruction("call __rt_decref_any");                                // release the temporary string copy, including the null-prefix case
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the saved pre-call concat-buffer offset
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_concat_off", 0);            // restore the concat-buffer offset so encode_mixed appends at our intended slot
+    prefix.emit_restore(emitter, "__rt_json_obj_prefix_restore_x", "__rt_json_obj_jsonserialize_after_restore_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the outer JSON error state after user code returns
     abi::emit_store_reg_to_symbol(emitter, "r10", "_json_last_error", 0);       // restore _json_last_error before encoding the serialized value
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the outer JSON flag bitmask after user code returns
@@ -569,18 +542,19 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // -- expose persistent enum properties once on a serializer self return --
     emitter.instruction("test rax, rax");                                       // null returns retain the ordinary mixed encoder
     emitter.instruction("je __rt_json_obj_jsonserialize_mixed_x");              // skip object inspection for a null result
-    emitter.instruction("cmp QWORD PTR [rax], 6");                              // only object results can be the receiver
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // only object results can be the receiver
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // other values retain recursive encoding
-    emitter.instruction("mov rcx, QWORD PTR [rax + 8]");                        // load the returned object identity
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "rax");
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 8]");                        // compare against the original receiver identity
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // distinct objects retain recursive encoding
-    emitter.instruction("mov rcx, QWORD PTR [rcx]");                            // load the receiver class id after identity comparison
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rcx");
     abi::emit_symbol_address(emitter, "rdi", "_class_enum_kinds");
     emitter.instruction("cmp QWORD PTR [rdi + rcx*8], 0");                      // identify persistent enum receivers
     emitter.instruction("je __rt_json_obj_jsonserialize_mixed_x");              // ordinary classes retain their existing recursive path
     emitter.instruction("call __rt_decref_mixed");                              // retire the owned result box while its enum receiver remains persistent
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the still-owned receiver after cleanup
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // recover its class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rax");
     abi::emit_symbol_address(emitter, "rdi", "_class_json_desc_ptrs");
     emitter.instruction("mov rdi, QWORD PTR [rdi + rcx*8]");                    // recover the descriptor overwritten by prefix storage
     emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // restore the descriptor for the property walker
@@ -612,7 +586,12 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_obj_walk_props_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the descriptor pointer
-    emitter.instruction("mov rcx, QWORD PTR [rdi + 16]");                       // load the public property count
+    property_descriptor::emit_load_json_header_field(
+        emitter,
+        "rcx",
+        "rdi",
+        JsonHeaderField::PropertyCount,
+    );
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the public property count for the loop guard
 
     emitter.instruction("lea rdi, [rbp - 128]");                                // address of the output-buffer descriptor
@@ -631,18 +610,29 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, rdx");                                        // are there more properties to encode?
     emitter.instruction("jae __rt_json_obj_close_x");                           // emit the closing brace once every property is encoded
 
-    // Compute descriptor entry address: descriptor + 24 + index * 32
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the descriptor pointer for the current iteration
-    emitter.instruction("add rdi, 24");                                         // skip the leading flags / jsonSerialize / count words
-    emitter.instruction("mov rax, rcx");                                        // copy the loop index for the byte-offset computation
-    emitter.instruction("shl rax, 5");                                          // multiply the index by 32 (entry stride)
-    emitter.instruction("add rdi, rax");                                        // advance to the requested property descriptor entry
+    property_descriptor::emit_json_property_row_address(emitter, "rdi", "rdi", "rcx", "rax");
 
     // Save name_ptr / name_len / prop_index / type_tag in scratch slots.
-    emitter.instruction("mov rsi, QWORD PTR [rdi]");                            // load the property name pointer
-    emitter.instruction("mov rdx, QWORD PTR [rdi + 8]");                        // load the property name length
-    emitter.instruction("mov r8, QWORD PTR [rdi + 16]");                        // load the property runtime slot index
-    emitter.instruction("mov r9, QWORD PTR [rdi + 24]");                        // load the property compile-time type tag
+    property_descriptor::emit_load_json_property_field(emitter, "rsi", "rdi", JsonPropertyField::Name);
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "rdx",
+        "rdi",
+        JsonPropertyField::NameLength,
+    );
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "r8",
+        "rdi",
+        JsonPropertyField::ObjectIndex,
+    );
+    property_descriptor::emit_load_json_property_field(
+        emitter,
+        "r9",
+        "rdi",
+        JsonPropertyField::ValueTag,
+    );
     emitter.instruction("mov QWORD PTR [rbp - 88], rsi");                       // save the property name pointer for the key copy loop
     emitter.instruction("mov QWORD PTR [rbp - 96], rdx");                       // save the property name length for the key copy loop
     emitter.instruction("mov QWORD PTR [rbp - 56], r8");                        // save the property slot index for value loading
@@ -684,47 +674,47 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rdi, [rbp - 128]");                                // address of the output-buffer descriptor
     emitter.instruction("call __rt_strbuf_sync");                               // publish the scratch offset for nested value encoders
 
-    // Load property value from the object instance (slot offset = 8 + prop_index * 16).
+    // Load the declared property slot selected by its runtime index.
     emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // reload the property runtime slot index
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver object pointer
-    emitter.instruction("mov rcx, r8");                                         // copy the slot index for the offset computation
-    emitter.instruction("shl rcx, 4");                                          // multiply by 16 (slot stride)
-    emitter.instruction("add rcx, 8");                                          // skip the leading class_id field at offset 0
-    emitter.instruction("add rax, rcx");                                        // resolve the absolute address of the property slot
+    elephc_memoir::values::object_storage::emit_indexed_slot_address(
+        emitter, "rcx", "rax", "r8",
+    );
+    emitter.instruction("mov rax, rcx");                                        // use the selected property slot as the value address
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("test r9, {JSON_REFERENCE_PROPERTY_FLAG}"));   // distinguish indirect reference storage from ordinary payload words
     emitter.instruction("jz __rt_json_obj_direct_payload_x");                   // ordinary properties already address their payload
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // follow the reference cell without acquiring another owner
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // provide the low word for canonical scalar payload resolution
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rax", "rax");
+    elephc_memoir::reference_cells::emit_load_low(emitter, "rcx", "rax");
     crate::codegen_support::runtime::reference_cells::resolve_scalar_property(
         emitter, "rax", "r9", "rcx", "__rt_json_obj_scalar_x",
     );
     emitter.label("__rt_json_obj_direct_payload_x");
-    emitter.instruction("and r9, 255");                                         // leave the concrete PHP tag for value encoding
+    elephc_memoir::values::property_descriptor::emit_extract_value_tag(emitter, "r9", "r9");
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // preserve the resolved tag across nested encoding
-    emitter.instruction("mov rdx, QWORD PTR [rax]");                            // load the property low payload word
-    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the property high payload word
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rdx", "rax");
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rsi", "rax");
     emitter.instruction("mov QWORD PTR [rbp - 72], rdx");                       // save the property low payload across the encoder dispatch
     emitter.instruction("mov QWORD PTR [rbp - 80], rsi");                       // save the property high payload across the encoder dispatch
 
     // Dispatch on the property type tag.
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // reload the saved property type tag
     emit_resolve_tagged_scalar_property_tag(emitter, "r9", "rsi");
-    emitter.instruction("cmp r9, 0");                                           // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                           // tag 0 = integer
     emitter.instruction("je __rt_json_obj_val_int_x");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 1");                                           // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // tag 1 = string
     emitter.instruction("je __rt_json_obj_val_str_x");                          // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 2");                                           // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // tag 2 = float
     emitter.instruction("je __rt_json_obj_val_float_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 3");                                           // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // tag 3 = bool
     emitter.instruction("je __rt_json_obj_val_bool_x");                         // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 4");                                           // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                           // tag 4 = indexed array
     emitter.instruction("je __rt_json_obj_val_array_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 5");                                           // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                           // tag 5 = associative array
     emitter.instruction("je __rt_json_obj_val_assoc_x");                        // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 6");                                           // tag 6 = nested object
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::OBJECT);                                           // tag 6 = nested object
     emitter.instruction("je __rt_json_obj_val_object_x");                       // branch on the current JSON object encoder condition
-    emitter.instruction("cmp r9, 7");                                           // tag 7 = boxed mixed
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // tag 7 = boxed mixed
     emitter.instruction("je __rt_json_obj_val_mixed_x");                        // branch on the current JSON object encoder condition
     emitter.instruction("jmp __rt_json_obj_val_null_x");                        // every other tag falls back to JSON null
 

@@ -199,7 +199,12 @@ fn emit_literal_php_filter_fopen_result(
         return Ok(());
     };
     emit_literal_fopen_result(ctx, inst, &resource)?;
+    // Give the boxed resource its EIR value home before a filter table may grow.
+    store_if_result(ctx, inst)?;
     if mode_bits != 0 {
+        if let Some(result) = inst.result {
+            ctx.load_value_to_result(result)?;
+        }
         emit_php_filter_table_stamps(ctx, mode_bits, filter_id);
     }
     Ok(())

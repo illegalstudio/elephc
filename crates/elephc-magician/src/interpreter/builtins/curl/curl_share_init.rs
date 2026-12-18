@@ -61,5 +61,5 @@ fn eval_curl_share_init_result(
     let table_id = context
         .stream_resources_mut()
         .open_curl_share_handle(raw, false);
-    values.curl_handle(table_id)
+    box_new_curl_handle(table_id, context, values)
 }

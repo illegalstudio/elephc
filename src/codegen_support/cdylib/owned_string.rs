@@ -329,46 +329,16 @@ fn emit_copy_owned_result(
     layout: &OwnedStringBoundaryLayout,
     labels: &OwnedStringLabels,
 ) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::load_at_offset(emitter, "x0", layout.result_len_offset);
-            emitter.instruction("add x0, x0, #1");                              // include one byte for the optional trailing NUL
-            emitter.instruction("bl __rt_heap_alloc");                          // allocate caller-owned result storage
-            abi::store_at_offset(emitter, "x0", layout.owned_ptr_offset);
-            abi::load_at_offset(emitter, "x9", layout.result_ptr_offset);
-            abi::load_at_offset(emitter, "x10", layout.result_len_offset);
-            emitter.instruction("mov x11, x0");                                 // retain the owned output base across the copy loop
-            emitter.instruction("mov x12, #0");                                 // initialize the binary copy cursor
-            emitter.label(&labels.copy);
-            emitter.instruction("cmp x12, x10");                                // compare the cursor with the authoritative byte length
-            emitter.instruction(&format!("b.hs {}", labels.copied));            // finish after every result byte is copied
-            emitter.instruction("ldrb w13, [x9, x12]");                         // load one binary result byte
-            emitter.instruction("strb w13, [x11, x12]");                        // copy one byte into caller-owned storage
-            emitter.instruction("add x12, x12, #1");                            // advance the binary copy cursor
-            emitter.instruction(&format!("b {}", labels.copy));                 // continue the result copy loop
-            emitter.label(&labels.copied);
-            emitter.instruction("strb wzr, [x11, x10]");                        // append a non-authoritative trailing NUL
-        }
-        Arch::X86_64 => {
-            abi::load_at_offset(emitter, "rax", layout.result_len_offset);
-            emitter.instruction("add rax, 1");                                  // include one byte for the optional trailing NUL
-            emitter.instruction("call __rt_heap_alloc");                        // allocate caller-owned result storage
-            abi::store_at_offset(emitter, "rax", layout.owned_ptr_offset);
-            abi::load_at_offset(emitter, "r8", layout.result_ptr_offset);
-            abi::load_at_offset(emitter, "r9", layout.result_len_offset);
-            emitter.instruction("mov r10, rax");                                // retain the owned output base across the copy loop
-            emitter.instruction("xor r11d, r11d");                              // initialize the binary copy cursor
-            emitter.label(&labels.copy);
-            emitter.instruction("cmp r11, r9");                                 // compare the cursor with the authoritative byte length
-            emitter.instruction(&format!("jae {}", labels.copied));             // finish after every result byte is copied
-            emitter.instruction("movzx eax, BYTE PTR [r8 + r11]");              // load one binary result byte
-            emitter.instruction("mov BYTE PTR [r10 + r11], al");                // copy one byte into caller-owned storage
-            emitter.instruction("add r11, 1");                                  // advance the binary copy cursor
-            emitter.instruction(&format!("jmp {}", labels.copy));               // continue the result copy loop
-            emitter.label(&labels.copied);
-            emitter.instruction("mov BYTE PTR [r10 + r9], 0");                  // append a non-authoritative trailing NUL
-        }
-    }
+    elephc_memoir::interop::exported_bytes::emit_copy(
+        emitter,
+        elephc_memoir::interop::exported_bytes::Slots {
+            source: layout.result_ptr_offset,
+            length: layout.result_len_offset,
+            destination: layout.owned_ptr_offset,
+        },
+        &labels.copy,
+        &labels.copied,
+    );
 }
 
 /// Releases a runtime-owned result unless it aliases one of the host's borrowed strings.
@@ -378,35 +348,11 @@ fn emit_release_result_unless_borrowed(
     layout: &OwnedStringBoundaryLayout,
     skip_release: &str,
 ) {
-    let result = abi::int_result_reg(emitter);
-    abi::load_at_offset(emitter, result, layout.result_ptr_offset);
-    for ((_, ty), offsets) in export
-        .source_sig
-        .params
-        .iter()
-        .zip(&layout.param_offsets)
-    {
-        if *ty != PhpType::Str {
-            continue;
-        }
-        match emitter.target.arch {
-            Arch::AArch64 => {
-                abi::load_at_offset(emitter, "x9", offsets[0]);
-                emitter.instruction("cmp x0, x9");                              // compare the result with one borrowed host string
-                emitter.instruction(&format!("b.eq {skip_release}"));           // preserve storage still owned by the host
-            }
-            Arch::X86_64 => {
-                abi::load_at_offset(emitter, "r10", offsets[0]);
-                emitter.instruction("cmp rax, r10");                            // compare the result with one borrowed host string
-                emitter.instruction(&format!("je {skip_release}"));             // preserve storage still owned by the host
-            }
-        }
-    }
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("bl __rt_heap_free_safe"),         // release runtime-owned result storage when present
-        Arch::X86_64 => emitter.instruction("call __rt_heap_free_safe"),        // release runtime-owned result storage when present
-    }
-    emitter.label(skip_release);
+    let borrowed = export.source_sig.params.iter().zip(&layout.param_offsets)
+        .filter_map(|((_, ty), offsets)| (*ty == PhpType::Str).then_some(offsets[0]));
+    elephc_memoir::interop::exported_bytes::emit_release_unless_borrowed(
+        emitter, layout.result_ptr_offset, borrowed, skip_release,
+    );
 }
 
 /// Publishes caller-owned result storage and its authoritative byte length.
@@ -439,7 +385,7 @@ fn emit_classify_escape(emitter: &mut Emitter, labels: &OwnedStringLabels) {
             emitter.instruction(&format!("cmp x9, #{STATUS_ALLOCATION_FAILURE}")); // distinguish allocation failure from other escapes
             emitter.instruction(&format!("b.eq {}", labels.allocation));        // report a recoverable allocation failure
             emitter.instruction(&format!("cbnz x9, {}", labels.runtime));       // report a non-Throwable runtime escape
-            abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
             emitter.instruction(&format!("cbnz x9, {}", labels.exception));     // capture an escaping Throwable diagnostic
             emitter.instruction(&format!("b {}", labels.runtime));              // report a generic runtime escape
         }
@@ -449,7 +395,7 @@ fn emit_classify_escape(emitter: &mut Emitter, labels: &OwnedStringLabels) {
             emitter.instruction(&format!("je {}", labels.allocation));          // report a recoverable allocation failure
             emitter.instruction("test r10, r10");                               // distinguish Throwable propagation from status escapes
             emitter.instruction(&format!("jne {}", labels.runtime));            // report a non-Throwable runtime escape
-            abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
             emitter.instruction("test r10, r10");                               // check whether a Throwable escaped the PHP body
             emitter.instruction(&format!("jne {}", labels.exception));          // capture an escaping Throwable diagnostic
             emitter.instruction(&format!("jmp {}", labels.runtime));            // report a generic runtime escape
@@ -461,19 +407,21 @@ fn emit_classify_escape(emitter: &mut Emitter, labels: &OwnedStringLabels) {
 fn emit_capture_exception(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x0, [x9, #8]");                            // load the escaping Throwable message pointer
-            emitter.instruction("ldr x1, [x9, #16]");                           // load the escaping Throwable message length
+            elephc_memoir::values::throwable_storage::emit_load_message_pair(
+                emitter, "x0", "x1", "x9",
+            );
             emitter.instruction("bl __rt_cdylib_set_error");                    // copy the diagnostic into stable boundary storage
-            abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-            abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("bl __rt_decref_any");                          // release the consumed escaping Throwable object
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                // load the escaping Throwable message pointer
-            emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");               // load the escaping Throwable message length
+            elephc_memoir::values::throwable_storage::emit_load_message_pair(
+                emitter, "rdi", "rsi", "r10",
+            );
             emitter.instruction("call __rt_cdylib_set_error");                  // copy the diagnostic into stable boundary storage
-            abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-            abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
+            elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
             emitter.instruction("call __rt_decref_any");                        // release the consumed escaping Throwable object
         }
     }

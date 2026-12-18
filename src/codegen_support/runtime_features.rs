@@ -110,6 +110,8 @@ pub struct RuntimeFeatures {
     /// `globfree` and `close`. Those three plus `pclose` were every libc import a trivial program
     /// had apart from the `getrlimit` stack probe.
     pub directory_resource: bool,
+    /// True when lowered code can box a process handle that needs bridge cleanup.
+    pub process_resource: bool,
     /// True when native code can push, pop, inspect, or restore a PHP error or exception
     /// handler registration. The linked-stack helpers are otherwise omitted from the runtime.
     pub handler_state: bool,
@@ -177,8 +179,9 @@ impl RuntimeFeatures {
             | ((self.user_stream_wrapper as u64) << 19)
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
-            | ((self.ffi as u64) << 22)
-            | ((self.mb_case as u64) << 23)
+            | ((self.process_resource as u64) << 22)
+            | ((self.ffi as u64) << 23)
+            | ((self.mb_case as u64) << 24)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -200,6 +203,7 @@ impl RuntimeFeatures {
             popen_resource: false,
             pgsql_legacy_resources: false,
             directory_resource: false,
+            process_resource: false,
             handler_state: false,
             object_clone: false,
             native_reference_validation: false,
@@ -231,6 +235,7 @@ impl RuntimeFeatures {
             popen_resource: true,
             pgsql_legacy_resources: true,
             directory_resource: true,
+            process_resource: true,
             handler_state: true,
             object_clone: true,
             native_reference_validation: true,
@@ -1449,6 +1454,22 @@ mod tests {
             eval_bridge: true, ..features
         });
         assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
+    }
+
+    /// The branch-specific resource flag and upstream runtime flags select distinct cache entries.
+    #[test]
+    fn test_ffi_and_process_resource_use_distinct_runtime_cache_bits() {
+        let process = RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() };
+        let ffi = RuntimeFeatures { ffi: true, ..RuntimeFeatures::none() };
+        let case = RuntimeFeatures { mb_case: true, ..RuntimeFeatures::none() };
+        let combined = RuntimeFeatures { ffi: true, mb_case: true, ..process };
+        assert_eq!(process.cache_key_bits(), 1 << 22);
+        assert_eq!(ffi.cache_key_bits(), 1 << 23);
+        assert_eq!(case.cache_key_bits(), 1 << 24);
+        assert_eq!(
+            combined.cache_key_bits(),
+            process.cache_key_bits() | ffi.cache_key_bits() | case.cache_key_bits(),
+        );
     }
 
     /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge

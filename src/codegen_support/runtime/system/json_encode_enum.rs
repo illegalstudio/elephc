@@ -18,7 +18,7 @@ pub(super) fn emit_dispatch(emitter: &mut Emitter) {
     }
 
     // -- recognize enums before entering object recursion depth --
-    emitter.instruction("ldr x12, [x0]");                                       // load the receiver class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x0");
     abi::emit_load_symbol_to_reg(emitter, "x10", "_class_gc_desc_count", 0);
     emitter.instruction("cmp x12, x10");                                        // bounds-check the class id
     emitter.instruction("b.hs __rt_json_enum_ordinary");                        // unknown classes use the ordinary object encoder
@@ -36,10 +36,11 @@ pub(super) fn emit_dispatch(emitter: &mut Emitter) {
     emitter.instruction("add x10, x0, x10");                                    // address the backing scalar inside the enum instance
     emitter.instruction("cmp x13, #2");                                         // distinguish integer and string backing values
     emitter.instruction("b.ne __rt_json_enum_string");                          // strings use the ordinary escaping and flags
-    emitter.instruction("ldr x0, [x10]");                                       // load the integer backing value
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x0", "x10");
     emitter.instruction("b __rt_itoa");                                         // encode the backing integer without entering object depth
     emitter.label("__rt_json_enum_string");
-    emitter.instruction("ldp x1, x2, [x10]");                                   // load the backing string pointer and length
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x1", "x10");
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x2", "x10");
     emitter.instruction("b __rt_json_encode_str");                              // encode the backing string with the active flags
     emitter.label("__rt_json_enum_unit");
     abi::emit_load_symbol_to_reg(emitter, "x9", "_json_active_flags", 0);
@@ -60,7 +61,7 @@ pub(super) fn emit_dispatch(emitter: &mut Emitter) {
 
 /// Emits equivalent enum dispatch using the x86_64 internal runtime ABI.
 fn emit_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the receiver class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
     abi::emit_load_symbol_to_reg(emitter, "r11", "_class_gc_desc_count", 0);
     emitter.instruction("cmp r10, r11");                                        // bounds-check the class id
     emitter.instruction("jae __rt_json_enum_ordinary_x");                       // unknown classes use the ordinary object encoder
@@ -78,11 +79,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, QWORD PTR [r11 + r10*8]");                    // address the backing property using its checked offset
     emitter.instruction("cmp r9, 2");                                           // distinguish integer and string backing values
     emitter.instruction("jne __rt_json_enum_string_x");                         // strings use the ordinary escaping and flags
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // load the integer backing value
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_itoa");                                       // encode the backing integer without entering object depth
     emitter.label("__rt_json_enum_string_x");
-    emitter.instruction("mov rdx, QWORD PTR [rax + 8]");                        // load the backing string length
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // load the backing string pointer
+    elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rdx", "rax");
+    elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rax", "rax");
     emitter.instruction("jmp __rt_json_encode_str");                            // encode the backing string with the active flags
     emitter.label("__rt_json_enum_unit_x");
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_active_flags", 0);

@@ -50,24 +50,16 @@ pub(in crate::interpreter) fn eval_builtin_html_entity_named(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let accepts_options = matches!(name, "htmlspecialchars" | "htmlentities");
-    let (value, flags) = match args {
-        [value] => (value, None),
-        [value, flags] | [value, flags, _] if accepts_options => (value, Some(flags)),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    let value = eval_expr(value, context, scope, values)?;
-    let flags = match flags {
-        Some(flags) => Some(eval_expr(flags, context, scope, values)?),
-        None => None,
-    };
-    if let [_, _, encoding] = args {
-        eval_expr(encoding, context, scope, values)?;
+    if !matches!(args.len(), 1) && !(accepts_options && matches!(args.len(), 2 | 3)) {
+        return Err(EvalStatus::RuntimeFatal);
     }
-    let flags = match flags {
-        Some(flags) => eval_int_value(flags, values)?,
-        None => ENT_DEFAULT_FLAGS,
-    };
-    eval_html_entity_named_result(name, value, flags, values)
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
+        let flags = match operands.get(1) {
+            Some(flags) => eval_int_value(*flags, values)?,
+            None => ENT_DEFAULT_FLAGS,
+        };
+        eval_html_entity_named_result(name, operands[0], flags, values)
+    })
 }
 
 /// Applies the eval-supported HTML entity transform for one PHP string value.

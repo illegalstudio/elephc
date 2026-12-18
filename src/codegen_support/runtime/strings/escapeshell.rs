@@ -32,6 +32,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Data symbol caching `sysconf(_SC_ARG_MAX)`; zero until the first escape call.
 pub const CMD_MAX_LEN_SYMBOL: &str = "_rt_cmd_max_len";
@@ -203,7 +204,7 @@ fn emit_aarch64(e: &mut Emitter, mode: Mode) {
         }
         Mode::Cmd => e.instruction("lsl x0, x20, #1"),                          // every byte may gain a backslash
     }
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);
     e.instruction("mov x22, x0");                                               // destination cursor
     e.instruction("mov x23, x0");                                               // result start
     match mode {
@@ -261,12 +262,12 @@ fn emit_aarch64(e: &mut Emitter, mode: Mode) {
     e.instruction("cmp x2, x9");                                                // is the result longer?
     e.instruction(&format!("b.hi {s}_fail_result"));                            // yes: a ValueError
     e.instruction("mov x1, x23");                                               // result pointer
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);
     e.instruction(&format!("mov x0, #{}", EscapeStatus::Ok as u8));             // report success
     e.instruction(&format!("b {s}_return"));                                    // restore the saved registers
     e.label(&format!("{s}_fail_result"));
     e.instruction("mov x0, x23");                                               // the reservation
-    e.instruction("bl __rt_heap_free_safe");                                    // is released when heap-backed; scratch is ignored
+    concat_scratch::emit_abandon_reservation(e);
     e.instruction(&format!("mov x0, #{}", EscapeStatus::ResultTooLong as u8));  // report the oversized result
     e.instruction(&format!("b {s}_return"));                                    // restore the saved registers
     e.label(&format!("{s}_fail_nul"));
@@ -385,7 +386,7 @@ fn emit_x86_64(e: &mut Emitter, mode: Mode) {
         Mode::Arg => e.instruction("lea rax, [r12 * 4 + 2]"),                   // every byte may become '\'' between two quotes
         Mode::Cmd => e.instruction("lea rax, [r12 + r12]"),                     // every byte may gain a backslash
     }
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);
     e.instruction("mov r14, rax");                                              // destination cursor
     e.instruction("mov r15, rax");                                              // result start
     match mode {
@@ -448,12 +449,12 @@ fn emit_x86_64(e: &mut Emitter, mode: Mode) {
     e.instruction("cmp rdx, rcx");                                              // is the result longer?
     e.instruction(&format!("ja {s}_fail_result{x}"));                           // yes: a ValueError
     e.instruction("mov rax, r15");                                              // result pointer
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);
     e.instruction(&format!("mov ecx, {}", EscapeStatus::Ok as u8));             // report success
     e.instruction(&format!("jmp {s}_return{x}"));                               // restore the saved registers
     e.label(&format!("{s}_fail_result{x}"));
     e.instruction("mov rax, r15");                                              // the reservation
-    e.instruction("call __rt_heap_free_safe");                                  // is released when heap-backed; scratch is ignored
+    concat_scratch::emit_abandon_reservation(e);
     e.instruction(&format!("mov ecx, {}", EscapeStatus::ResultTooLong as u8));  // report the oversized result
     e.instruction(&format!("jmp {s}_return{x}"));                               // restore the saved registers
     e.label(&format!("{s}_fail_nul{x}"));

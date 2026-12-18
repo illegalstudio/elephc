@@ -8,7 +8,25 @@
 //! - Tokens model separate modules and storage reused after unloading an image.
 
 use super::*;
+use crate::context::catalog_ready_live_native_context;
 use crate::ffi::{__elephc_eval_context_free, __elephc_eval_register_declared_class_name};
+
+/// Catching a Rust unwind leaves no registered transient context behind.
+#[test]
+fn transient_reflection_context_is_released_during_unwind() {
+    assert!(unsafe { catalog_ready_live_native_context() }.is_none());
+    let unwind = std::panic::catch_unwind(|| {
+        let mut token = 0;
+        let context = unsafe { transient_reflection_context(&mut token) }
+            .expect("new transient context");
+        let pointer = context.as_ptr();
+        assert_eq!(unsafe { __elephc_eval_context_publish_native_catalog(pointer) }, 1);
+        assert_eq!(unsafe { catalog_ready_live_native_context() }, Some(pointer));
+        panic!("reflection unwind");
+    });
+    assert_eq!(unwind.unwrap_err().downcast_ref::<&str>(), Some(&"reflection unwind"));
+    assert!(unsafe { catalog_ready_live_native_context() }.is_none());
+}
 
 /// Repeated activations hit; distinct or newly loaded module generations miss.
 #[test]

@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 
 /// Evaluates PHP `str_split(...)` over one string and optional chunk length.
 pub(in crate::interpreter) fn eval_builtin_str_split(
@@ -25,13 +26,14 @@ pub(in crate::interpreter) fn eval_builtin_str_split(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_str_split_result(value, None, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_str_split_result(operands[0], None, values)
+            })
         }
         [value, length] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_str_split_result(value, Some(length), values)
+            with_eval_operands(&[value, length], context, scope, values, |operands, _, _, values| {
+                eval_str_split_result(operands[0], Some(operands[1]), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -52,12 +54,9 @@ pub(in crate::interpreter) fn eval_str_split_result(
         return Err(EvalStatus::RuntimeFatal);
     }
     let length = usize::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let mut result = values.array_new(0)?;
+    let mut result = EvalArrayBuilder::indexed(values, 0)?;
     for (index, chunk) in bytes.chunks(length).enumerate() {
-        let index = i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?;
-        let key = values.int(index)?;
-        let value = values.string_bytes_value(chunk)?;
-        result = values.array_set(result, key, value)?;
+        result.index(index, |values| values.string_bytes_value(chunk))?;
     }
-    Ok(result)
+    Ok(result.finish())
 }

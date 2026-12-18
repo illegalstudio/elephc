@@ -17,15 +17,17 @@ pub(crate) fn emit_phpext_exports(
     emitter: &mut Emitter, data: &mut DataSection, target: Target,
     exports: &[&ExportedFunction], heap_debug: bool, startup: Option<&str>,
 ) {
+    elephc_memoir::heap_refcount::emit_c_owner_count(emitter, "elephc_phpext_native_owner_count", true);
+    elephc_memoir::values::throwable_storage::emit_c_projection(emitter);
+    elephc_memoir::values::object_storage::emit_c_class_id(emitter);
+    REPLACEMENT_OWNER_STORAGE.emit_c_pin_count(emitter, emit_replacement_owners_address);
+    elephc_memoir::stacks::emit_phpext_stack_floor_setter(emitter);
     reserve_boundary_data(data);
     data.add_comm("_elephc_phpext_pack_depth".into(), 8);
     data.add_comm("_elephc_phpext_root_scan".into(), 8);
-    data.add_comm(PHPEXT_REPLACEMENT_OWNER_COUNT.into(), 8);
-    data.add_comm(PHPEXT_REPLACEMENT_OWNER_BASE.into(), 8);
-    data.add_comm(
-        PHPEXT_REPLACEMENT_OWNERS.into(),
-        PHPEXT_REPLACEMENT_OWNER_LIMIT * 8,
-    );
+    for storage in REPLACEMENT_OWNER_STORAGE.storage(PHPEXT_REPLACEMENT_OWNERS) {
+        data.add_static_storage(storage);
+    }
     let error = data.add_string(b"elephc PHP extension runtime failure");
     emit_error_helpers(emitter, target);
     lifecycle::emit(emitter, target, heap_debug, startup, (&error.0, error.1), None);
@@ -94,16 +96,13 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     }
     abi::emit_load_symbol_to_reg(emitter, result, BOUNDARY_STATUS, 0);
     abi::store_at_offset(emitter, result, saved_boundary_status);
-    abi::emit_load_symbol_to_reg(emitter, result, PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-    abi::store_at_offset(emitter, result, replacement_owner_base);
-    abi::emit_load_symbol_to_reg(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
-    abi::store_at_offset(emitter, result, saved_replacement_owner_base);
-    abi::load_at_offset(emitter, result, replacement_owner_base);
-    abi::emit_store_reg_to_symbol(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_begin_export(
+        emitter, elephc_memoir::FrameOffset::new(replacement_owner_base),
+        elephc_memoir::FrameOffset::new(saved_replacement_owner_base),
+    );
     boundary::emit_initialize_hidden_collector_owner(emitter, hidden);
     emitter.bl_c("elephc_php_stack_floor");                                      // use the current PHP thread or Fiber boundary instead of process stack limits
-    abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit", 0);
-    abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit_main", 0);
+    elephc_memoir::stacks::emit_publish_main_floor(emitter, result);
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     if heap_debug { abi::emit_enable_heap_debug_flag(emitter); }
     emit_clear_error_inline(emitter);
@@ -172,7 +171,8 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     emitter.label(&escaped);
     // The internal unwinder already detached the hidden collector's cleanup record.
     abi::emit_store_zero_to_local_slot(emitter, hidden.unwrap_or(status));
-    abi::emit_load_symbol_to_reg(emitter, abi::int_arg_reg_name(emitter.target, 0), "_exc_value", 0);
+    let exception = abi::int_arg_reg_name(emitter.target, 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, exception);
     abi::emit_load_symbol_to_reg(emitter, abi::int_arg_reg_name(emitter.target, 1), BOUNDARY_STATUS, 0);
     emitter.bl_c("elephc_php_exception");
     match emitter.target.arch {
@@ -184,7 +184,7 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     }
     let copy_previous = format!("L_{name}_copy_exception_previous");
     let copied_previous = format!("L_{name}_copied_exception_previous");
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     abi::emit_call_label(emitter, "__rt_throwable_previous");
     emitter.label(&copy_previous);
     abi::emit_branch_if_int_result_zero(emitter, &copied_previous);
@@ -202,13 +202,13 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     abi::emit_call_label(emitter, "__rt_throwable_previous");
     abi::emit_jump(emitter, &copy_previous);
     emitter.label(&copied_previous);
-    abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     abi::emit_call_label(emitter, "__rt_decref_any");
     abi::emit_jump(emitter, &record_error);
     // -- defer partial native allocation cleanup to request-image rollback --
     emitter.label(&rollback);
-    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     for slot in boxes.iter().copied().chain([saved_result]) {
         abi::emit_store_zero_to_local_slot(emitter, slot);
     }
@@ -226,9 +226,11 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
         abi::load_at_offset(emitter, result, slot);
         abi::emit_call_label(emitter, "__rt_decref_mixed");
     }
-    emit_release_replacement_owners(emitter, replacement_owner_base, &name);
-    abi::load_at_offset(emitter, result, saved_replacement_owner_base);
-    abi::emit_store_reg_to_symbol(emitter, result, PHPEXT_REPLACEMENT_OWNER_BASE, 0);
+    REPLACEMENT_OWNER_STORAGE.emit_end_export(
+        emitter, elephc_memoir::FrameOffset::new(replacement_owner_base),
+        elephc_memoir::FrameOffset::new(saved_replacement_owner_base), &name,
+        emit_replacement_owners_address,
+    );
     boundary::emit_leave_boundary(emitter, concat);
     abi::load_at_offset(emitter, result, saved_boundary_status);
     abi::emit_store_reg_to_symbol(emitter, result, BOUNDARY_STATUS, 0);
@@ -236,42 +238,6 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     for (reg, offset) in &preserved { abi::load_at_offset(emitter, reg, *offset); }
     abi::emit_frame_restore(emitter, frame);
     abi::emit_return(emitter);
-}
-
-/// Releases every native replacement pin added by this export, including nested failures.
-fn emit_release_replacement_owners(emitter: &mut Emitter, base: usize, suffix: &str) {
-    let loop_label = format!("L_{suffix}_release_replacement_owner");
-    let done = format!("L_{suffix}_released_replacement_owners");
-    emitter.label(&loop_label);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::load_at_offset(emitter, "x10", base);
-            abi::emit_load_symbol_to_reg(emitter, "x9", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-            emitter.instruction("cmp x9, x10");                                 // retire only pins acquired below this export boundary
-            emitter.instruction(&format!("b.ls {done}"));                       // stop at the owner count saved by this export
-            emitter.instruction("sub x9, x9, #1");                              // claim the newest replacement pin for release
-            abi::emit_store_reg_to_symbol(emitter, "x9", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-            abi::emit_extern_symbol_address(emitter, "x10", PHPEXT_REPLACEMENT_OWNERS);
-            emitter.instruction("ldr x0, [x10, x9, lsl #3]");                   // consume the last retained replacement owner
-            emitter.instruction("str xzr, [x10, x9, lsl #3]");                  // make an escaping destructor path idempotent
-            abi::emit_call_label(emitter, "__rt_decref_any");
-            emitter.instruction(&format!("b {loop_label}"));                    // retire every pin acquired by this export
-        }
-        Arch::X86_64 => {
-            abi::load_at_offset(emitter, "r11", base);
-            abi::emit_load_symbol_to_reg(emitter, "r10", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-            emitter.instruction("cmp r10, r11");                                // retire only pins acquired below this export boundary
-            emitter.instruction(&format!("jbe {done}"));                        // stop at the owner count saved by this export
-            emitter.instruction("sub r10, 1");                                  // claim the newest replacement pin for release
-            abi::emit_store_reg_to_symbol(emitter, "r10", PHPEXT_REPLACEMENT_OWNER_COUNT, 0);
-            abi::emit_extern_symbol_address(emitter, "r11", PHPEXT_REPLACEMENT_OWNERS);
-            emitter.instruction("mov rax, QWORD PTR [r11 + r10*8]");            // consume the last retained replacement owner
-            emitter.instruction("mov QWORD PTR [r11 + r10*8], 0");              // make an escaping destructor path idempotent
-            abi::emit_call_label(emitter, "__rt_decref_any");
-            emitter.instruction(&format!("jmp {loop_label}"));                  // retire every pin acquired by this export
-        }
-    }
-    emitter.label(&done);
 }
 
 /// Materializes physical EIR arguments, including boxed arrays and nullable scalars.

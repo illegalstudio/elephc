@@ -120,13 +120,13 @@ pub(super) fn lower_dynamic_array_search(
             ctx.emitter.instruction(&format!("cbz x0, {miss}"));                // zero reports that no element was equal
             ctx.emitter.instruction("cmn x2, #1");                              // a high word of -1 marks an integer key
             ctx.emitter.instruction(&format!("b.ne {string_key}"));             // string keys box with the string tag
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer key
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INT);                              // runtime tag 0 = integer key
             ctx.emitter.instruction("mov x2, xzr");                             // integer Mixed payloads do not use a high word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("b {done}"));                      // skip the string and miss boxing paths
             ctx.emitter.label(&string_key);
-            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 = string key, x1/x2 = pointer/length
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string key, x1/x2 = pointer/length
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("b {done}"));                      // skip the miss boxing path
         }
         Arch::X86_64 => {
@@ -135,13 +135,13 @@ pub(super) fn lower_dynamic_array_search(
             ctx.emitter.instruction("cmp rdx, -1");                             // a high word of -1 marks an integer key
             ctx.emitter.instruction(&format!("jne {string_key}"));              // string keys box with the string tag
             ctx.emitter.instruction("xor esi, esi");                            // integer Mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer key, rdi = key
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::INT);                            // runtime tag 0 = integer key, rdi = key
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the string and miss boxing paths
             ctx.emitter.label(&string_key);
             ctx.emitter.instruction("mov rsi, rdx");                            // move the string-key length into the Mixed high word
-            ctx.emitter.instruction("mov eax, 1");                              // runtime tag 1 = string key, rdi = pointer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::STRING);                              // runtime tag 1 = string key, rdi = pointer
+            elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
             ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the miss boxing path
         }
     }
@@ -177,7 +177,7 @@ pub(crate) fn store_borrowed_cell(ctx: &mut FunctionContext<'_>, value: ValueId,
         abi::emit_store_to_sp(ctx.emitter, scalar_tag, offset);
         return Ok(());
     }
-    abi::emit_load_int_immediate(ctx.emitter, tag, crate::codegen::runtime_value_tag(&ty) as i64);
+    elephc_memoir::emit_load_value_tag(ctx.emitter, tag, crate::codegen::runtime_value_tag(&ty));
     if ty == PhpType::Iterable || matches!(&ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed) {
         let ready = ctx.next_label("borrowed_array_tag_ready");
         abi::emit_load_int_immediate(ctx.emitter, tag, 4);
@@ -186,29 +186,29 @@ pub(crate) fn store_borrowed_cell(ctx: &mut FunctionContext<'_>, value: ValueId,
         );
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x11, [x0, #-8]");                  // inspect the actual container heap kind
-                ctx.emitter.instruction("and x11, x11, #255");                  // discard element tags and persistence flags
-                ctx.emitter.instruction("cmp x11, #3");                         // promoted arrays use hash storage
-                ctx.emitter.instruction("mov x11, #5");                         // the Mixed runtime tag for a hash payload
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x11", "x0");
+                elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x11", "x11");
+                elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x11", elephc_memoir::layout::HASH_KIND);                         // promoted arrays use hash storage
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "x11", elephc_memoir::ValueTag::ASSOC_ARRAY);                         // the Mixed runtime tag for a hash payload
                 ctx.emitter.instruction("csel x10, x11, x10, eq");              // preserve packed storage unless this is a hash
                 if ty == PhpType::Iterable {
-                    ctx.emitter.instruction("ldr x11, [x0, #-8]");              // iterable payloads can also be iterator objects
-                    ctx.emitter.instruction("and x11, x11, #255");              // extract the object's heap kind
-                    ctx.emitter.instruction("cmp x11, #4");                     // distinguish objects from array payloads
+                    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x11", "x0");
+                    elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x11", "x11");
+                    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x11", elephc_memoir::layout::OBJECT_KIND);                     // distinguish objects from array payloads
                     ctx.emitter.instruction("mov x11, #6");                     // retain object comparison semantics for iterators
                     ctx.emitter.instruction("csel x10, x11, x10, eq");          // select the concrete borrowed object tag
                 }
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("mov r11, QWORD PTR [rax - 8]");        // inspect the actual container heap kind
-                ctx.emitter.instruction("and r11, 255");                        // discard element tags and persistence flags
-                ctx.emitter.instruction("cmp r11, 3");                          // promoted arrays use hash storage
-                ctx.emitter.instruction("mov r11, 5");                          // the Mixed runtime tag for a hash payload
+                elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "rax");
+                elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r11", "r11");
+                elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r11", elephc_memoir::layout::HASH_KIND);                          // promoted arrays use hash storage
+                elephc_memoir::emit_load_value_tag(ctx.emitter, "r11", elephc_memoir::ValueTag::ASSOC_ARRAY);                          // the Mixed runtime tag for a hash payload
                 ctx.emitter.instruction("cmove r10, r11");                      // preserve packed storage unless this is a hash
                 if ty == PhpType::Iterable {
-                    ctx.emitter.instruction("mov r11, QWORD PTR [rax - 8]");    // iterable payloads can also be iterator objects
-                    ctx.emitter.instruction("and r11, 255");                    // extract the object's heap kind
-                    ctx.emitter.instruction("cmp r11, 4");                      // distinguish objects from array payloads
+                    elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "rax");
+                    elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r11", "r11");
+                    elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "r11", elephc_memoir::layout::OBJECT_KIND);                      // distinguish objects from array payloads
                     ctx.emitter.instruction("mov r11, 6");                      // retain object comparison semantics for iterators
                     ctx.emitter.instruction("cmove r10, r11");                  // select the concrete borrowed object tag
                 }

@@ -122,20 +122,15 @@ pub(super) fn eval_reflection_function_new(
     }
     if eval_builtin_uses_owned_arguments(&lookup_name) {
         let object = values.new_object("ReflectionFunction")?;
-        let result = eval_native_constructor_with_evaluated_args(
-            "ReflectionFunction", object, positional_args(args), context, values,
-        ).and_then(|()| values.object_identity(object));
-        return match result {
-            Ok(identity) => {
-                // Keep native reflection metadata while routing invocation through the shared eval binding.
-                context.register_eval_reflection_function(identity, &lookup_name);
-                Ok(Some(object))
-            }
-            Err(status) => {
-                let _ = eval_release_value(context, values, object);
-                Err(status)
-            }
-        };
+        return with_initialized_eval_cell(object, context, values, |object, context, values| {
+            eval_native_constructor_with_evaluated_args(
+                "ReflectionFunction", object, positional_args(args), context, values,
+            )?;
+            let identity = values.object_identity(object)?;
+            // Keep native reflection metadata while routing invocation through the shared eval binding.
+            context.register_eval_reflection_function(identity, &lookup_name);
+            Ok(())
+        }).map(Some);
     }
     if closure_target.is_some() {
         return eval_reflection_function_object_result(
@@ -197,9 +192,11 @@ pub(super) fn eval_reflection_attach_function_closure_target(
     let Some(closure_target) = closure_target else {
         return Ok(object);
     };
-    let identity = values.object_identity(object)?;
-    context.register_eval_reflection_function_closure_target(identity, closure_target);
-    Ok(object)
+    with_initialized_eval_cell(object, context, values, |object, context, values| {
+        let identity = values.object_identity(object)?;
+        context.register_eval_reflection_function_closure_target(identity, closure_target);
+        Ok(())
+    })
 }
 
 /// Returns parameter names for a registered native function, filling missing bridge names.

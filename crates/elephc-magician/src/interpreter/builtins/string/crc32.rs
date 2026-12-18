@@ -27,8 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_crc32(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_crc32_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_crc32_result(operands[0], values)
+    })
 }
 
 /// Computes PHP's non-negative CRC-32 integer over one converted byte string.

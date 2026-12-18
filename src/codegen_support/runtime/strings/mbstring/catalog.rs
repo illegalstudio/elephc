@@ -18,7 +18,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     let cached = if arm { "x9" } else { "r10" };
     emitter.label_global("__rt_mbstring_catalog");
     enter(emitter);
-    abi::emit_load_symbol_to_reg(emitter, cached, "_mbstring_catalog_array", 0);
+    elephc_memoir::strings::mbstring_catalog::emit_load(emitter, cached);
     if arm {
         emitter.instruction("cbnz x9, __rt_mbstring_catalog_cached");           // reuse the same payload identity for an initialized request
     } else {
@@ -32,7 +32,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("test rax, rax");                                   // check whether packed catalog materialization succeeded
         emitter.instruction("jz __rt_mbstring_catalog_done");                   // keep failed arrays out of request state
     }
-    abi::emit_store_reg_to_symbol(emitter, result, "_mbstring_catalog_array", 0);
+    elephc_memoir::strings::mbstring_catalog::emit_publish(emitter, result);
     emitter.instruction(if arm { "b __rt_mbstring_catalog_retain" } else { "jmp __rt_mbstring_catalog_retain" }); // reserve the freshly acquired owner for the cache
     emitter.label("__rt_mbstring_catalog_cached");
     emitter.instruction(&format!("mov {result}, {cached}"));                    // return the exact cached payload identity
@@ -47,8 +47,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     enter(emitter);
     abi::emit_call_label(emitter, "__rt_mbstring_release_deferred_captures");
     emitter.instruction(if arm { "str x0, [sp, #16]" } else { "mov QWORD PTR [rsp], rax" }); // retain pending cleanup failure while retiring native caches
-    abi::emit_load_symbol_to_reg(emitter, result, "_mbstring_catalog_array", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_mbstring_catalog_array", 0);
+    elephc_memoir::strings::mbstring_catalog::emit_take(emitter, result);
     abi::emit_call_label(emitter, "__rt_decref_any");
     abi::emit_call_label(emitter, "__rt_mbstring_ini_reset");
     emitter.instruction(if arm { "ldr x0, [sp, #16]" } else { "mov rax, QWORD PTR [rsp]" }); // recover whether a deferred destructor left an exception

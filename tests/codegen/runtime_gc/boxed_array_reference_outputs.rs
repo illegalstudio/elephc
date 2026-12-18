@@ -243,3 +243,107 @@ checkConditionalArray($argc < 0);
 "#;
     assert_eq!(compile_and_run(source), "0,added:1,7|old,added:2,7|0:1;0:1|old:2|0:1;");
 }
+
+/// Diagnostic callbacks can replace a receiver before local and call references acquire their cells.
+#[test]
+fn test_mixed_reference_receivers_survive_reentrant_key_diagnostics() {
+    let source = r#"<?php
+function referenceOwnerSource(): mixed {
+    return [str_repeat("first-", 8), str_repeat("second-", 8)];
+}
+function referenceOwnerBind(mixed &$items, mixed $key): void {
+    $selected =& $items[$key];
+    $selected = str_repeat("bound-", 8);
+}
+function referenceOwnerWrite(mixed &$value): void {
+    $value = str_repeat("called-", 8);
+}
+function referenceOwnerCall(mixed &$items, mixed $key): void {
+    referenceOwnerWrite($items[$key]);
+}
+for ($i = 0; $i < 3; $i++) {
+    $items = referenceOwnerSource();
+    set_error_handler(function(int $_level, string $_message) use (&$items): bool {
+        $items = [1 => "replacement", 7 => "after"];
+        return true;
+    });
+    referenceOwnerBind($items, 1.5);
+    echo json_encode($items), "|";
+    $items = referenceOwnerSource();
+    referenceOwnerCall($items, 1.5);
+    echo json_encode($items), "|";
+    restore_error_handler();
+    unset($items);
+
+    $items = referenceOwnerSource();
+    set_error_handler(function(int $_level, string $_message) use (&$items): bool {
+        $items = [1 => "throw replacement", 7 => "after"];
+        throw new RuntimeException("reference key rejected");
+    });
+    try { referenceOwnerBind($items, 1.5); } catch (RuntimeException $error) { echo "b|"; }
+    $items = referenceOwnerSource();
+    try { referenceOwnerCall($items, 1.5); } catch (RuntimeException $error) { echo "c|"; }
+    restore_error_handler();
+    echo json_encode($items), "|";
+    unset($items);
+}
+$items = referenceOwnerSource();
+$snapshot = $items;
+referenceOwnerBind($items, 1);
+echo strlen($items[1]), ":", strlen($snapshot[1]), "|";
+referenceOwnerCall($items, 0);
+echo strlen($items[0]), ":", strlen($snapshot[0]);
+unset($items, $snapshot);
+"#;
+    let expected = format!(
+        "{}48:56|56:48",
+        "{\"1\":\"replacement\",\"7\":\"after\"}|{\"1\":\"replacement\",\"7\":\"after\"}|b|c|{\"1\":\"throw replacement\",\"7\":\"after\"}|".repeat(3),
+    );
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, expected, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The receiver's callback lifetime does not depend on EIR optimization.
+#[test]
+fn test_mixed_reference_receivers_survive_reentrant_key_diagnostics_no_ir_opt() {
+    without_ir_opt(test_mixed_reference_receivers_survive_reentrant_key_diagnostics);
+}
+
+/// A later argument's exception releases a detached element before entering a same-frame catch.
+#[test]
+fn test_mixed_element_reference_retires_before_later_argument_catch() {
+    let source = r#"<?php
+class DetachedElement {
+    public function __destruct() { echo "released|"; }
+}
+function makeReferenceItems(): mixed {
+    return [new DetachedElement()];
+}
+function replaceItemsAndThrow(mixed &$items): int {
+    $items = [];
+    echo "throw|";
+    throw new RuntimeException("later argument");
+}
+function takeReferenceArgument(mixed &$value, int $_later): void {
+    $value = null;
+    echo "called|";
+}
+function catchReferenceArgumentFailure(mixed &$items, mixed $key): void {
+    try {
+        takeReferenceArgument($items[$key], replaceItemsAndThrow($items));
+    } catch (RuntimeException $_error) {
+        echo "caught|";
+    }
+    echo "still in frame|";
+}
+$items = makeReferenceItems();
+catchReferenceArgumentFailure($items, 0);
+echo "done";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "throw|released|caught|still in frame|done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

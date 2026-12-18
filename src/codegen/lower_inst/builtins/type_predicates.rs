@@ -77,21 +77,17 @@ pub(in crate::codegen::lower_inst) fn emit_tagged_scalar_int_predicate(
     value: ValueId,
 ) -> Result<()> {
     ctx.load_value_to_result(value)?;
+    let tag = elephc_memoir::values::scalar_storage::tagged_scalar_tag_reg(ctx.emitter);
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        tag,
+        crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL,
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            let cmp_inst = format!(
-                "cmp x1, #{}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction("cset x0, ne");                             // materialize true when the tagged scalar holds an integer
         }
         Arch::X86_64 => {
-            let cmp_inst = format!(
-                "cmp rdx, {}",
-                crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL
-            );
-            ctx.emitter.instruction(&cmp_inst);                                 // does the tagged scalar carry the runtime null tag?
             ctx.emitter.instruction("setne al");                                // materialize true when the tagged scalar holds an integer
             ctx.emitter.instruction("movzx rax, al");                           // widen the boolean byte into the integer result register
         }
@@ -151,21 +147,21 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_is_iterable(ctx: &mut FunctionC
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // check for a boxed indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // check for a boxed indexed-array payload
             ctx.emitter.instruction(&format!("b.eq {}", true_case));            // indexed arrays satisfy is_iterable
-            ctx.emitter.instruction("cmp x0, #5");                              // check for a boxed associative-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY); // check for a boxed associative-array payload
             ctx.emitter.instruction(&format!("b.eq {}", true_case));            // associative arrays satisfy is_iterable
-            ctx.emitter.instruction("cmp x0, #6");                              // check for a boxed object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check for a boxed object payload
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // objects need a Traversable interface check
             ctx.emitter.instruction("mov x0, #0");                              // all other Mixed payloads are not iterable
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the truthy result path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // check for a boxed indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // check for a boxed indexed-array payload
             ctx.emitter.instruction(&format!("je {}", true_case));              // indexed arrays satisfy is_iterable
-            ctx.emitter.instruction("cmp rax, 5");                              // check for a boxed associative-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY); // check for a boxed associative-array payload
             ctx.emitter.instruction(&format!("je {}", true_case));              // associative arrays satisfy is_iterable
-            ctx.emitter.instruction("cmp rax, 6");                              // check for a boxed object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check for a boxed object payload
             ctx.emitter.instruction(&format!("je {}", object_case));            // objects need a Traversable interface check
             ctx.emitter.instruction("mov rax, 0");                              // all other Mixed payloads are not iterable
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the truthy result path
@@ -376,11 +372,11 @@ fn emit_mixed_is_countable(ctx: &mut FunctionContext<'_>, value: ValueId) -> Res
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // check for a boxed indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // check for a boxed indexed-array payload
             ctx.emitter.instruction(&format!("b.eq {}", array_case));           // indexed arrays are countable
-            ctx.emitter.instruction("cmp x0, #5");                              // check for a boxed associative-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY); // check for a boxed associative-array payload
             ctx.emitter.instruction(&format!("b.eq {}", array_case));           // associative arrays are countable
-            ctx.emitter.instruction("cmp x0, #6");                              // check for a boxed object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check for a boxed object payload
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // objects need a Countable interface check
             ctx.emitter.instruction("mov x0, #0");                              // every other boxed payload is not countable
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the array and object result paths
@@ -388,11 +384,11 @@ fn emit_mixed_is_countable(ctx: &mut FunctionContext<'_>, value: ValueId) -> Res
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed object pointer to the interface matcher
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // check for a boxed indexed-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // check for a boxed indexed-array payload
             ctx.emitter.instruction(&format!("je {}", array_case));             // indexed arrays are countable
-            ctx.emitter.instruction("cmp rax, 5");                              // check for a boxed associative-array payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY); // check for a boxed associative-array payload
             ctx.emitter.instruction(&format!("je {}", array_case));             // associative arrays are countable
-            ctx.emitter.instruction("cmp rax, 6");                              // check for a boxed object payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check for a boxed object payload
             ctx.emitter.instruction(&format!("je {}", object_case));            // objects need a Countable interface check
             ctx.emitter.instruction("xor eax, eax");                            // every other boxed payload is not countable
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the array and object result paths
@@ -417,21 +413,21 @@ fn emit_iterable_is_countable(ctx: &mut FunctionContext<'_>, value: ValueId) -> 
     abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #2");                              // heap kind 2 identifies indexed arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed arrays
             ctx.emitter.instruction(&format!("b.eq {}", array_case));           // indexed arrays are countable
-            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 identifies associative arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative arrays
             ctx.emitter.instruction(&format!("b.eq {}", array_case));           // associative arrays are countable
-            ctx.emitter.instruction("cmp x0, #4");                              // heap kind 4 identifies object payloads
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 identifies object payloads
             ctx.emitter.instruction(&format!("b.eq {}", object_case));          // objects need a Countable interface check
             ctx.emitter.instruction("mov x0, #0");                              // any other heap kind is not countable
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the array and object result paths
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 2");                              // heap kind 2 identifies indexed arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::ARRAY_KIND);                              // heap kind 2 identifies indexed arrays
             ctx.emitter.instruction(&format!("je {}", array_case));             // indexed arrays are countable
-            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 identifies associative arrays
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                              // heap kind 3 identifies associative arrays
             ctx.emitter.instruction(&format!("je {}", array_case));             // associative arrays are countable
-            ctx.emitter.instruction("cmp rax, 4");                              // heap kind 4 identifies object payloads
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::OBJECT_KIND);                              // heap kind 4 identifies object payloads
             ctx.emitter.instruction(&format!("je {}", object_case));            // objects need a Countable interface check
             ctx.emitter.instruction("xor eax, eax");                            // any other heap kind is not countable
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the array and object result paths
@@ -456,7 +452,11 @@ pub(crate) fn lower_is_array(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     match ctx.value_php_type(value)? {
         PhpType::Array(_) | PhpType::AssocArray { .. } => emit_static_bool(ctx, true),
         PhpType::Mixed | PhpType::Union(_) => {
-            predicates::emit_mixed_tag_membership(ctx, value, &[4, 5])?;
+            predicates::emit_mixed_tag_membership(
+                ctx,
+                value,
+                &[elephc_memoir::ValueTag::INDEXED_ARRAY, elephc_memoir::ValueTag::ASSOC_ARRAY],
+            )?;
         }
         _ => emit_static_bool(ctx, false),
     }
@@ -486,7 +486,11 @@ pub(crate) fn lower_is_object(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             predicates::emit_closure_identity(ctx, value, &ty, true)?;
         }
         PhpType::Mixed | PhpType::Union(_) => {
-            predicates::emit_mixed_tag_membership(ctx, value, &[6, 10])?;
+            predicates::emit_mixed_tag_membership(
+                ctx,
+                value,
+                &[elephc_memoir::ValueTag::OBJECT, elephc_memoir::ValueTag::CALLABLE],
+            )?;
         }
         _ => emit_static_bool(ctx, false),
     }
@@ -505,7 +509,16 @@ pub(crate) fn lower_is_scalar(ctx: &mut FunctionContext<'_>, inst: &Instruction)
         }
         PhpType::TaggedScalar => emit_tagged_scalar_int_predicate(ctx, value)?,
         PhpType::Mixed | PhpType::Union(_) => {
-            predicates::emit_mixed_tag_membership(ctx, value, &[0, 1, 2, 3])?;
+            predicates::emit_mixed_tag_membership(
+                ctx,
+                value,
+                &[
+                    elephc_memoir::ValueTag::INT,
+                    elephc_memoir::ValueTag::STRING,
+                    elephc_memoir::ValueTag::FLOAT,
+                    elephc_memoir::ValueTag::BOOL,
+                ],
+            )?;
         }
         _ => emit_static_bool(ctx, false),
     }
@@ -513,12 +526,14 @@ pub(crate) fn lower_is_scalar(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 }
 
 /// Returns the runtime Mixed tag used by a supported type predicate.
-pub(in crate::codegen::lower_inst) fn mixed_type_predicate_tag(expected: &PhpType) -> Option<u8> {
+pub(in crate::codegen::lower_inst) fn mixed_type_predicate_tag(
+    expected: &PhpType,
+) -> Option<elephc_memoir::ValueTag> {
     match expected {
-        PhpType::Int => Some(0),
-        PhpType::Str => Some(1),
-        PhpType::Float => Some(2),
-        PhpType::Bool | PhpType::False => Some(3),
+        PhpType::Int => Some(elephc_memoir::ValueTag::INT),
+        PhpType::Str => Some(elephc_memoir::ValueTag::STRING),
+        PhpType::Float => Some(elephc_memoir::ValueTag::FLOAT),
+        PhpType::Bool | PhpType::False => Some(elephc_memoir::ValueTag::BOOL),
         _ => None,
     }
 }

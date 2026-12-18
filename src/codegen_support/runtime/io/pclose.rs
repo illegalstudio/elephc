@@ -30,19 +30,11 @@ pub fn emit_pclose(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
-    // -- the next stream on this fd number must not inherit EOF or a chunk size --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // clear this descriptor's EOF flag
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "x0", "x9", "x10");
-    emitter.instruction("str xzr, [x9]");                                       // clear this descriptor's chunk size
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
-    emitter.instruction("strb wzr, [x9]");                                      // clear this descriptor's php:// wrapper marker
+    fd_tables::emit_clear_pclosed_fd_state(emitter, "x0");
 
     // -- look up the FILE* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // FILE* = _popen_files[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::PopenFiles, "x0", "x10", "x9", "x11");
     emitter.instruction("cbz x10, __rt_pclose_plain");                          // no FILE* recorded: close directly
-    emitter.instruction("str xzr, [x9]");                                       // clear the fd->FILE* table entry
     emitter.instruction("mov x0, x10");                                         // FILE* argument for pclose
     emitter.bl_c("pclose");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
@@ -66,20 +58,12 @@ fn emit_pclose_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
-    // -- the next stream on this fd number must not inherit EOF or a chunk size --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r9", "r10");
-    emitter.instruction("mov BYTE PTR [r9], 0");                                // clear this descriptor's EOF flag
-    fd_tables::emit_fd_slot_address(emitter, FdTable::ChunkSize, "rdi", "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear this descriptor's chunk size
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rdi", "r9", "r10");
-    emitter.instruction("mov BYTE PTR [r9], 0");                                // clear this descriptor's php:// wrapper marker
+    fd_tables::emit_clear_pclosed_fd_state(emitter, "rdi");
 
     // -- look up the FILE* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::PopenFiles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // FILE* = _popen_files[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::PopenFiles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // was a FILE* recorded?
     emitter.instruction("jz __rt_pclose_plain_x86");                            // no FILE* recorded: close directly
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear the fd->FILE* table entry
     emitter.instruction("mov rdi, r10");                                        // FILE* argument for pclose
     emitter.bl_c("pclose");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

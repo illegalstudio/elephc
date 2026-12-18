@@ -430,5 +430,3 @@ pub(super) fn require_static_method_callback_param_types(
     }
     Ok(())
 }
-
-pub(super) const NO_CALLBACK_BOX_OFFSET: usize = usize::MAX;

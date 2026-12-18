@@ -1,0 +1,427 @@
+//! Purpose:
+//! Emits the `__rt_array_get_mixed_key` runtime helper for reads from a
+//! statically `Array(Mixed)` indexed local whose key is a boxed `Mixed` cell
+//! or a string — the read-side mirror of `__rt_array_set_mixed_key`.
+//!
+//! Called from:
+//! - The compiler runtime uses this helper to build owned values from packed or hash storage.
+//!
+//! Key details:
+//! - The key tag is only known at runtime. The helper tag-dispatches: an
+//!   integer/bool key reads from indexed storage (fast path), while a string
+//!   key normalizes and routes through `__rt_hash_get` if the array has already
+//!   been promoted to hash storage (kind 3). A string key on pure indexed
+//!   storage returns `Mixed(null)` with an undefined-key warning, matching PHP.
+//! - Inputs are array pointer, normalized key pair, and warning/fetch-mode flags. The result is
+//!   always a boxed `Mixed` pointer in the target result register (caller owns it).
+
+use super::mixed_boxing::{self, TagWidth};
+use super::packed_slots;
+use crate::reference_cells::invoker_marker::{self, INVOKER_ARG_REF_CELL_TAG};
+use crate::{Arch, Emitter};
+
+/// Emits the mixed-key indexed/hash array read helper for the current target.
+pub fn emit_array_get_mixed_key(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::X86_64 {
+        emit_array_get_mixed_key_linux_x86_64(emitter);
+        return;
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: array_get_mixed_key ---");
+    emitter.label_global("__rt_array_get_mixed_key");
+
+    // Stack:
+    //   [sp, #0]  = array_ptr
+    //   [sp, #8]  = key_lo
+    //   [sp, #16] = key_hi
+    //   [sp, #24] = flags (bit 0: warn_on_missing, bit 1: fetch_for_write)
+    //   [sp, #32] = saved x29
+    //   [sp, #40] = saved x30
+    emitter.instruction("sub sp, sp, #64");                                     // reserve frame: 4 inputs + saved fp/lr (16-byte aligned)
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish a helper frame pointer
+    emitter.instruction("str x0, [sp, #0]");                                    // save the incoming array pointer
+    emitter.instruction("str x1, [sp, #8]");                                    // save the key low word
+    emitter.instruction("str x2, [sp, #16]");                                   // save the key high word (sentinel)
+    emitter.instruction("str x3, [sp, #24]");                                   // save warning and fetch-for-write mode flags
+
+    emitter.instruction("cbz x0, __rt_array_get_mixed_key_null_receiver");      // null array → optional warning + Mixed(null)
+    crate::values::scalar_storage::emit_load_null_sentinel(emitter, "x9");
+    emitter.instruction("cmp x0, x9");                                          // does the receiver carry the in-band null-container sentinel?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_null_receiver");         // sentinel-null receivers from missed reads → optional warning + Mixed(null)
+
+    // -- dispatch on array storage kind --
+    crate::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+    crate::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::HASH_KIND);                                          // kind 3 = hash storage?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_hash");                  // route hash-storage arrays through hash_get
+    crate::heap_kind::emit_compare_kind(emitter, "x9", crate::layout::ARRAY_KIND);                                          // kind 2 = indexed storage?
+    emitter.instruction("b.ne __rt_array_get_mixed_key_null");                  // unknown kind → null
+
+    // -- indexed storage: dispatch on key tag --
+    emitter.label("__rt_array_get_mixed_key_indexed");
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // compare with -1 (int-key sentinel)
+    emitter.instruction("b.ne __rt_array_get_mixed_key_string_on_indexed");     // string key on indexed storage → warn + null
+
+    // -- integer key on indexed storage: inline bounds-checked read --
+    emitter.instruction("ldr x12, [sp, #8]");                                   // x12 = key_lo (int index)
+    crate::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = array length (header offset 0)
+    emitter.instruction("cmp x12, #0");                                         // negative index → null
+    emitter.instruction("b.lt __rt_array_get_mixed_key_int_missing");           // warn and return null for a negative indexed-array key
+    emitter.instruction("cmp x12, x9");                                         // index >= length → null
+    emitter.instruction("b.ge __rt_array_get_mixed_key_int_missing");           // warn and return null for an out-of-bounds indexed-array key
+    crate::heap_kind::emit_load_metadata(emitter, "x13", "x0");
+    crate::values::array_header::emit_extract_value_tag_aarch64(emitter, "x13", "x13");
+    crate::emit_compare_array_value_type(emitter, "x13", crate::ValueTag::MIXED);                                         // are indexed slots already boxed Mixed pointers?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_boxed");         // boxed slots are copied into a fresh zval cell before returning
+    crate::emit_compare_array_value_type(emitter, "x13", crate::ValueTag::STRING); // do indexed slots contain string pointer/length pairs?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_string");        // string slots need a 16-byte load before boxing
+    crate::emit_compare_array_value_type(emitter, "x13", crate::ValueTag::NULL); // do indexed slots represent null payloads?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_null");          // null slots have no payload to read
+    packed_slots::emit_load_indexed_word(emitter, "x0", "x12", "x1", "x10");
+    emitter.instruction("mov x2, #0");                                          // typed indexed slots use one payload word except strings
+    emitter.instruction("mov x0, x13");                                         // x0 = runtime value_type tag for the boxed result
+    // Box the typed indexed-array element into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_array_get_mixed_key_indexed_boxed");
+    packed_slots::emit_load_indexed_word(emitter, "x0", "x12", "x0", "x10");
+    emitter.instruction("cbz x0, __rt_array_get_mixed_key_null");               // empty slot → null Mixed
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
+    emitter.instruction("tbnz x9, #1, __rt_array_get_mixed_key_detach_indexed"); // split the selected zval after outer-array COW
+    emitter.label("__rt_array_get_mixed_key_clone_boxed");
+    crate::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    emitter.instruction(&format!("cmp x9, #{}", INVOKER_ARG_REF_CELL_TAG));     // is this slot a by-reference variadic marker?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_clone_ref_cell");        // dereference marker slots instead of returning the marker itself
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
+    emitter.instruction("tbnz x9, #1, __rt_array_get_mixed_key_retain_boxed");  // write fetches must preserve the stored mutable cell identity
+    emitter.instruction("bl __rt_mixed_clone");                                 // detach values while preserving shared PHP resource identity
+    emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // share the helper epilogue with ref-cell cloning
+
+    emitter.label("__rt_array_get_mixed_key_detach_indexed");
+    packed_slots::emit_clone_owned_packed_element_aarch64(emitter);
+    emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // return through the shared epilogue
+
+    emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
+    crate::layout::emit_load_mixed_pair(emitter, "x10", "x9", "x0");
+    crate::reference_cells::emit_load_low(emitter, "x1", "x10");
+    emitter.instruction("mov x2, #0");                                          // scalar ref-cells have no high payload word
+    invoker_marker::emit_tagged_scalar_ref_source(
+        emitter, "x9", "x10", "__rt_array_get_mixed_key_clone_ref_box",
+        "__rt_array_get_mixed_key_clone_ref_not_tagged_scalar",
+    );
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::MIXED);                                          // does the caller storage contain another boxed Mixed cell?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_clone_ref_mixed");       // unbox nested Mixed storage before cloning it
+    crate::emit_compare_value_tag(emitter, "x9", crate::ValueTag::STRING); // does the caller storage contain a string pair?
+    emitter.instruction("b.eq __rt_array_get_mixed_key_clone_ref_string");      // load the referenced string length before boxing
+    emitter.label("__rt_array_get_mixed_key_clone_ref_box");
+    emitter.instruction("mov x0, x9");                                          // x0 = referenced runtime value tag
+    // Box the current referenced scalar or pointer value
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // return through the shared helper epilogue
+    emitter.label("__rt_array_get_mixed_key_clone_ref_string");
+    crate::reference_cells::emit_load_high(emitter, "x2", "x10");
+    emitter.instruction("b __rt_array_get_mixed_key_clone_ref_box");            // box the referenced string pointer/length pair
+    emitter.label("__rt_array_get_mixed_key_clone_ref_mixed");
+    emitter.instruction("mov x0, x1");                                          // pass the referenced boxed Mixed handle to the unbox helper
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warning/fetch mode flags
+    emitter.instruction("tbnz x9, #1, __rt_array_get_mixed_key_retain_boxed");  // a referenced Mixed write must target the referenced cell itself
+    emitter.instruction("bl __rt_mixed_clone");                                 // clone the referenced value with resource-aware ownership
+    emitter.instruction("b __rt_array_get_mixed_key_clone_done");               // skip the retain-only path used by write fetches
+
+    emitter.label("__rt_array_get_mixed_key_retain_boxed");
+    emitter.instruction("bl __rt_incref");                                      // give the nested writer one owned reference to the stored cell
+
+    emitter.label("__rt_array_get_mixed_key_clone_done");
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_array_get_mixed_key_indexed_string");
+    packed_slots::emit_load_indexed_pair(emitter, "x0", "x12", "x1", "x2", "x10");
+    // Box the string indexed-array element into a Mixed cell
+    mixed_boxing::emit_string(emitter);
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_array_get_mixed_key_indexed_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_array_get_mixed_key_int_missing");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warn-on-missing flag
+    emitter.instruction("cbz x9, __rt_array_get_mixed_key_null");               // silent reads skip undefined-key warnings
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the missing integer key for the PHP warning
+    emitter.instruction("bl __rt_warn_undefined_array_key_int");                // emit or suppress the undefined-array-key warning
+    emitter.instruction("b __rt_array_get_mixed_key_null");                     // return boxed Mixed(null) after the warning
+
+    // -- string key on indexed storage: PHP returns null and may warn --
+    emitter.label("__rt_array_get_mixed_key_string_on_indexed");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warn-on-missing flag
+    emitter.instruction("cbz x9, __rt_array_get_mixed_key_null");               // silent reads skip undefined-key warnings
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the missing string key pointer
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the missing string key length
+    emitter.instruction("bl __rt_warn_undefined_array_key_str");                // emit or suppress the undefined string-key warning
+    emitter.instruction("b __rt_array_get_mixed_key_null");                     // return boxed Mixed(null) for a string key on indexed storage
+
+    // -- hash storage: delegate to __rt_hash_get ---
+    emitter.label("__rt_array_get_mixed_key_hash");
+    emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = key_lo
+    emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = key_hi
+    emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=value_lo, x2=value_hi, x3=value_tag
+    emitter.instruction("cbz x0, __rt_array_get_mixed_key_hash_missing");       // miss → optional warning + null
+    crate::emit_compare_value_tag(emitter, "x3", crate::ValueTag::MIXED);                                          // is the hash entry already a boxed Mixed?
+    emitter.instruction("b.ne __rt_array_get_mixed_key_hash_box");              // no → box (lo, hi, tag) into a fresh Mixed cell
+    emitter.instruction("mov x0, x1");                                          // yes → load the stored Mixed cell into the unbox input register
+    emitter.instruction("b __rt_array_get_mixed_key_clone_boxed");              // clone ordinary cells or dereference variadic ref-cell markers
+    emitter.label("__rt_array_get_mixed_key_hash_box");
+    emitter.instruction("mov x0, x3");                                          // x0 = value_tag (mixed_from_value first arg)
+    emitter.instruction("mov x1, x1");                                          // x1 = value_lo (already in place)
+    emitter.instruction("mov x2, x2");                                          // x2 = value_hi (already in place)
+    // Box the hash entry into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_array_get_mixed_key_hash_missing");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warn-on-missing flag
+    emitter.instruction("cbz x9, __rt_array_get_mixed_key_null");               // silent reads skip undefined-key warnings
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi to distinguish integer and string keys
+    emitter.instruction("cmn x11, #1");                                         // check whether the missing hash key is integer-keyed
+    emitter.instruction("b.eq __rt_array_get_mixed_key_hash_missing_int");      // integer keys use the decimal warning helper
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the missing string key pointer
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the missing string key length
+    emitter.instruction("bl __rt_warn_undefined_array_key_str");                // emit or suppress the undefined string-key warning
+    emitter.instruction("b __rt_array_get_mixed_key_null");                     // return boxed Mixed(null) after the string-key warning
+    emitter.label("__rt_array_get_mixed_key_hash_missing_int");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the missing integer key
+    emitter.instruction("bl __rt_warn_undefined_array_key_int");                // emit or suppress the undefined integer-key warning
+    emitter.instruction("b __rt_array_get_mixed_key_null");                     // return boxed Mixed(null) after the integer-key warning
+
+    // -- null receiver: direct reads warn, silent reads only return null --
+    emitter.label("__rt_array_get_mixed_key_null_receiver");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the warn-on-missing flag
+    emitter.instruction("cbz x9, __rt_array_get_mixed_key_null");               // silent reads suppress the null-receiver warning
+    emitter.instruction("bl __rt_warn_array_offset_on_null");                   // emit or suppress PHP's array-offset-on-null warning
+    emitter.instruction("b __rt_array_get_mixed_key_null");                     // return boxed Mixed(null) after the warning
+
+    // -- return Mixed(null) ---
+    emitter.label("__rt_array_get_mixed_key_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+}
+
+/// Emits the x86_64 variant of `__rt_array_get_mixed_key`.
+fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut impl Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_get_mixed_key ---");
+    emitter.label_global("__rt_array_get_mixed_key");
+
+    // Stack layout (16-byte aligned):
+    //   [rbp - 8]  = array_ptr
+    //   [rbp - 16] = key_lo
+    //   [rbp - 24] = key_hi
+    //   [rbp - 32] = flags (bit 0: warn_on_missing, bit 1: fetch_for_write)
+    emitter.instruction("push rbp");                                            // save caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish helper frame pointer
+    emitter.instruction("sub rsp, 48");                                         // reserve inputs plus write-detach spill slots (16-byte aligned)
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the incoming array pointer
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the key low word
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the key high word (sentinel)
+    emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save warning and fetch-for-write mode flags
+
+    emitter.instruction("test rdi, rdi");                                       // null array check
+    emitter.instruction("je __rt_array_get_mixed_key_null_receiver");           // null array → optional warning + Mixed(null)
+    crate::values::scalar_storage::emit_load_null_sentinel(emitter, "r9");
+    emitter.instruction("cmp rdi, r9");                                         // does the receiver carry the in-band null-container sentinel?
+    emitter.instruction("je __rt_array_get_mixed_key_null_receiver");           // sentinel-null receivers from missed reads → optional warning + Mixed(null)
+
+    // -- dispatch on array storage kind --
+    crate::heap_kind::emit_load_metadata(emitter, "r9", "rdi");
+    crate::heap_kind::emit_extract_kind_byte(emitter, "r9", "r9");
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::HASH_KIND);                                           // kind 3 = hash storage?
+    emitter.instruction("je __rt_array_get_mixed_key_hash");                    // route hash-storage arrays through hash_get
+    crate::heap_kind::emit_compare_kind(emitter, "r9", crate::layout::ARRAY_KIND);                                           // kind 2 = indexed storage?
+    emitter.instruction("jne __rt_array_get_mixed_key_null");                   // unknown kind → null
+
+    // -- indexed storage: dispatch on key tag --
+    emitter.label("__rt_array_get_mixed_key_indexed");
+    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload key_hi
+    emitter.instruction("cmp r11, -1");                                         // compare with -1 (int-key sentinel)
+    emitter.instruction("jne __rt_array_get_mixed_key_string_on_indexed");      // string key on indexed storage → warn + null
+
+    // -- integer key on indexed storage: inline bounds-checked read --
+    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // r8 = key_lo (int index); caller-saved scratch only
+    crate::values::packed_slots::emit_load_length(emitter, "r9", "rdi"); // r9 = array length (header offset 0)
+    emitter.instruction("test r8, r8");                                         // negative index → null
+    emitter.instruction("js __rt_array_get_mixed_key_int_missing");             // warn and return null for a negative indexed-array key
+    emitter.instruction("cmp r8, r9");                                          // index >= length → null
+    emitter.instruction("jge __rt_array_get_mixed_key_int_missing");            // warn and return null for an out-of-bounds indexed-array key
+    crate::heap_kind::emit_load_metadata(emitter, "r11", "rdi");
+    crate::values::array_header::emit_extract_value_tag_x86_64(emitter, "r11", "r11");
+    crate::emit_compare_array_value_type(emitter, "r11", crate::ValueTag::MIXED);                                          // are indexed slots already boxed Mixed pointers?
+    emitter.instruction("je __rt_array_get_mixed_key_indexed_boxed");           // boxed slots are copied into a fresh zval cell before returning
+    crate::emit_compare_array_value_type(emitter, "r11", crate::ValueTag::STRING); // do indexed slots contain string pointer/length pairs?
+    emitter.instruction("je __rt_array_get_mixed_key_indexed_string");          // string slots need a 16-byte load before boxing
+    crate::emit_compare_array_value_type(emitter, "r11", crate::ValueTag::NULL); // do indexed slots represent null payloads?
+    emitter.instruction("je __rt_array_get_mixed_key_indexed_null");            // null slots have no payload to read
+    packed_slots::emit_load_indexed_word(emitter, "rdi", "r8", "rdi", "r10");
+    emitter.instruction("xor rsi, rsi");                                        // typed indexed slots use one payload word except strings
+    emitter.instruction("mov rax, r11");                                        // rax = runtime value_type tag for the boxed result
+    // Box the typed indexed-array element into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_array_get_mixed_key_indexed_boxed");
+    packed_slots::emit_load_indexed_word(emitter, "rdi", "r8", "rax", "r10");
+    emitter.instruction("test rax, rax");                                       // empty slot → null Mixed
+    emitter.instruction("je __rt_array_get_mixed_key_null");                    // return null for an empty boxed slot
+    emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
+    emitter.instruction("jnz __rt_array_get_mixed_key_detach_indexed");         // split the selected zval after outer-array COW
+    emitter.label("__rt_array_get_mixed_key_clone_boxed");
+    crate::layout::emit_load_mixed_tag(emitter, "r11", "rax");
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is this slot a by-reference variadic marker?
+    emitter.instruction("je __rt_array_get_mixed_key_clone_ref_cell");          // dereference marker slots instead of returning the marker itself
+    emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
+    emitter.instruction("jnz __rt_array_get_mixed_key_retain_boxed");           // preserve the stored mutable cell identity for the writer
+    emitter.instruction("call __rt_mixed_clone");                               // detach values while preserving shared PHP resource identity
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // share the helper epilogue with ref-cell cloning
+
+    emitter.label("__rt_array_get_mixed_key_detach_indexed");
+    packed_slots::emit_clone_owned_packed_element_x86_64(emitter);
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // return through the shared epilogue
+
+    emitter.label("__rt_array_get_mixed_key_clone_ref_cell");
+    crate::layout::emit_load_mixed_pair(emitter, "r10", "r11", "rax");
+    crate::reference_cells::emit_load_low(emitter, "rdi", "r10");
+    emitter.instruction("xor rsi, rsi");                                        // scalar ref-cells have no high payload word
+    invoker_marker::emit_tagged_scalar_ref_source(
+        emitter, "r11", "r10", "__rt_array_get_mixed_key_clone_ref_box",
+        "__rt_array_get_mixed_key_clone_ref_not_tagged_scalar",
+    );
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::MIXED);                                          // does the caller storage contain another boxed Mixed cell?
+    emitter.instruction("je __rt_array_get_mixed_key_clone_ref_mixed");         // unbox nested Mixed storage before cloning it
+    crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::STRING); // does the caller storage contain a string pair?
+    emitter.instruction("je __rt_array_get_mixed_key_clone_ref_string");        // load the referenced string length before boxing
+    emitter.label("__rt_array_get_mixed_key_clone_ref_box");
+    emitter.instruction("mov rax, r11");                                        // rax = referenced runtime value tag
+    // Box the current referenced scalar or pointer value
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // return through the shared helper epilogue
+    emitter.label("__rt_array_get_mixed_key_clone_ref_string");
+    crate::reference_cells::emit_load_high(emitter, "rsi", "r10");
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_ref_box");          // box the referenced string pointer/length pair
+    emitter.label("__rt_array_get_mixed_key_clone_ref_mixed");
+    emitter.instruction("mov rax, rdi");                                        // pass the referenced boxed Mixed handle to the unbox helper
+    emitter.instruction("test QWORD PTR [rbp - 32], 2");                        // does this read feed an imminent nested write?
+    emitter.instruction("jnz __rt_array_get_mixed_key_retain_boxed");           // target the referenced cell itself instead of cloning it
+    emitter.instruction("call __rt_mixed_clone");                               // clone the referenced value with resource-aware ownership
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_done");             // skip the retain-only path used by write fetches
+
+    emitter.label("__rt_array_get_mixed_key_retain_boxed");
+    emitter.emit_push_reg("rax");
+    emitter.instruction("call __rt_incref");                                    // give the nested writer one owned reference to the stored cell
+    emitter.emit_pop_reg("rax");
+
+    emitter.label("__rt_array_get_mixed_key_clone_done");
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_array_get_mixed_key_indexed_string");
+    packed_slots::emit_load_indexed_pair(emitter, "rdi", "r8", "rdi", "rsi", "r10");
+    // Box the string indexed-array element into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, crate::ValueTag::STRING, TagWidth::Word64);
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_array_get_mixed_key_indexed_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_array_get_mixed_key_int_missing");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the warn-on-missing flag
+    emitter.instruction("test r10, r10");                                       // should this read emit undefined-key warnings?
+    emitter.instruction("jz __rt_array_get_mixed_key_null");                    // silent reads skip undefined-key warnings
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the missing integer key for the PHP warning
+    emitter.instruction("call __rt_warn_undefined_array_key_int");              // emit or suppress the undefined-array-key warning
+    emitter.instruction("jmp __rt_array_get_mixed_key_null");                   // return boxed Mixed(null) after the warning
+
+    // -- string key on indexed storage: PHP returns null and may warn --
+    emitter.label("__rt_array_get_mixed_key_string_on_indexed");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the warn-on-missing flag
+    emitter.instruction("test r10, r10");                                       // should this read emit undefined-key warnings?
+    emitter.instruction("jz __rt_array_get_mixed_key_null");                    // silent reads skip undefined-key warnings
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the missing string key pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the missing string key length
+    emitter.instruction("call __rt_warn_undefined_array_key_str");              // emit or suppress the undefined string-key warning
+    emitter.instruction("jmp __rt_array_get_mixed_key_null");                   // return boxed Mixed(null) for a string key on indexed storage
+
+    // -- hash storage: delegate to __rt_hash_get ---
+    emitter.label("__rt_array_get_mixed_key_hash");
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // rsi = key_lo
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // rdx = key_hi
+    emitter.instruction("call __rt_hash_get");                                  // rax=found, rdi=value_lo, rsi=value_hi, rcx=value_tag
+    emitter.instruction("test rax, rax");                                       // miss → null
+    emitter.instruction("je __rt_array_get_mixed_key_hash_missing");            // miss → optional warning + null
+    crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::MIXED);                                          // is the hash entry already a boxed Mixed?
+    emitter.instruction("jne __rt_array_get_mixed_key_hash_box");               // no → box (lo, hi, tag) into a fresh Mixed cell
+    emitter.instruction("mov rax, rdi");                                        // yes → load the stored Mixed cell into the unbox input register
+    emitter.instruction("jmp __rt_array_get_mixed_key_clone_boxed");            // clone ordinary cells or dereference variadic ref-cell markers
+    emitter.label("__rt_array_get_mixed_key_hash_box");
+    // rdi=value_lo, rsi=value_hi already sit in __rt_mixed_from_value's expected
+    // input registers straight out of __rt_hash_get — only the tag needs moving.
+    emitter.instruction("mov rax, rcx");                                        // rax = value_tag (mixed_from_value first arg)
+    // Box the hash entry into a Mixed cell
+    mixed_boxing::emit_prepared(emitter);
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_array_get_mixed_key_hash_missing");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the warn-on-missing flag
+    emitter.instruction("test r10, r10");                                       // should this read emit undefined-key warnings?
+    emitter.instruction("jz __rt_array_get_mixed_key_null");                    // silent reads skip undefined-key warnings
+    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload key_hi to distinguish integer and string keys
+    emitter.instruction("cmp r11, -1");                                         // check whether the missing hash key is integer-keyed
+    emitter.instruction("je __rt_array_get_mixed_key_hash_missing_int");        // integer keys use the decimal warning helper
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the missing string key pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the missing string key length
+    emitter.instruction("call __rt_warn_undefined_array_key_str");              // emit or suppress the undefined string-key warning
+    emitter.instruction("jmp __rt_array_get_mixed_key_null");                   // return boxed Mixed(null) after the string-key warning
+    emitter.label("__rt_array_get_mixed_key_hash_missing_int");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the missing integer key
+    emitter.instruction("call __rt_warn_undefined_array_key_int");              // emit or suppress the undefined integer-key warning
+    emitter.instruction("jmp __rt_array_get_mixed_key_null");                   // return boxed Mixed(null) after the integer-key warning
+
+    // -- null receiver: direct reads warn, silent reads only return null --
+    emitter.label("__rt_array_get_mixed_key_null_receiver");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the warn-on-missing flag
+    emitter.instruction("test r10, r10");                                       // should this read emit the null-receiver warning?
+    emitter.instruction("jz __rt_array_get_mixed_key_null");                    // silent reads suppress the null-receiver warning
+    emitter.instruction("call __rt_warn_array_offset_on_null");                 // emit or suppress PHP's array-offset-on-null warning
+    emitter.instruction("jmp __rt_array_get_mixed_key_null");                   // return boxed Mixed(null) after the warning
+
+    // -- return Mixed(null) ---
+    emitter.label("__rt_array_get_mixed_key_null");
+    crate::values::mixed_boxing::emit_null(emitter);
+    emitter.instruction("mov rsp, rbp");                                        // release the helper frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+}

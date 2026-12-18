@@ -8,6 +8,7 @@
 //! - C callbacks return statuses after all PHP exception propagation is contained.
 //! - Target helpers address aligned private frames; callback-specific owners have explicit guards.
 
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, runtime::exceptions::{emit_protected_status, guards}};
 
 mod resolve;
@@ -31,7 +32,10 @@ fn call_boundary(emitter: &mut Emitter) { boundary_body(emitter, "__rt_mbstring_
 
 /// Calls a private body while the shared handler owns every escaping PHP exception.
 fn boundary_body(emitter: &mut Emitter, label: &str) {
-    for (index, offset) in [(0, 224), (1, 232), (2, 240)] { load_arg(emitter, index, offset); }
+    for index in 0..3 {
+        let register = abi::int_arg_reg_name(emitter.target, index);
+        ProtectedCallbackFrame::emit_load_argument(emitter, index, register);
+    }
     abi::emit_call_label(emitter, label);
 }
 

@@ -363,3 +363,29 @@ fn hidden_collector_without_optional_regular_has_no_count_prefix() {
         }] if value == "tail"
     ));
 }
+
+/// Object-default allocation and constructor failures retire every staged Mixed owner.
+#[test]
+fn object_default_failure_paths_retire_staged_boxes_on_all_targets() {
+    let default = InvokerDefaultValue::Object {
+        class_name: "DefaultObject".to_string(),
+        args: Vec::new(),
+    };
+    for name in SUPPORTED_TARGETS {
+        let asm = emit_default_asm(name, &default);
+        let allocation_fail = asm
+            .find("invoker_object_default_allocation_fail")
+            .expect("allocation cleanup label");
+        let constructor_fail = asm
+            .find("invoker_object_default_constructor_fail")
+            .expect("constructor cleanup label");
+        let terminal_fail = asm
+            .find("invoker_object_default_fail")
+            .expect("terminal failure label");
+        assert!(allocation_fail < constructor_fail, "{name}: {asm}");
+        assert!(constructor_fail < terminal_fail, "{name}: {asm}");
+        assert_eq!(asm.matches("__rt_mixed_unbox").count(), 1, "{name}");
+        assert_eq!(asm.matches("__rt_incref").count(), 1, "{name}");
+        assert_eq!(asm.matches("__rt_decref_mixed").count(), 4, "{name}");
+    }
+}

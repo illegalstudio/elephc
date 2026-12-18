@@ -19,6 +19,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
+use elephc_memoir::values::container_header;
 
 /// Emits the `__rt_mixed_count` runtime helper for `count()` on a boxed Mixed receiver.
 /// Dispatches to the target-specific implementation.
@@ -55,25 +56,25 @@ fn emit_mixed_count_aarch64(emitter: &mut Emitter) {
 
     // x0 = Mixed* receiver. Output: x0 = count.
     emitter.instruction("cbz x0, __rt_mixed_count_zero");                       // null Mixed → 0
-    emitter.instruction("ldr x9, [x0]");                                        // load tag from mixed[0]
-    emitter.instruction("cmp x9, #4");                                          // tag = 4 (indexed array)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_mixed_count_payload");                       // share the payload-header read with the assoc path
-    emitter.instruction("cmp x9, #5");                                          // tag = 5 (associative array)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_mixed_count_payload");                       // share the payload-header read with the indexed path
-    emitter.instruction("cmp x9, #6");                                          // tag = 6 (object)?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_mixed_count_object");                        // runtime-managed Countable objects need object dispatch
     emitter.instruction("b __rt_mixed_count_zero");                             // any other tag → 0 (quiet PHP "not countable")
 
     emitter.label("__rt_mixed_count_payload");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the boxed payload pointer (array or hash)
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(emitter, "x9", "x10", "__rt_mixed_count_zero");
-    emitter.instruction("ldr x0, [x9]");                                        // count lives at offset 0 of both array and hash headers
+    container_header::emit_load_count(emitter, "x0", "x9");
     emitter.instruction("ret");                                                 // return count in x0
 
     emitter.label("__rt_mixed_count_object");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load object payload from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x11", "__rt_mixed_count_zero");
-    emitter.instruction("ldr x11, [x10]");                                      // load object class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x10");
     abi::emit_symbol_address(emitter, "x12", "_spl_fixed_array_class_id");
     emitter.instruction("ldr x12, [x12]");                                      // load SplFixedArray class id
     emitter.instruction("cmp x11, x12");                                        // is this a SplFixedArray object?
@@ -150,25 +151,25 @@ fn emit_mixed_count_x86_64(emitter: &mut Emitter) {
     // rax = Mixed* receiver (single-arg int-result ABI). Output: rax = count.
     emitter.instruction("test rax, rax");                                       // null Mixed → 0
     emitter.instruction("je __rt_mixed_count_zero");                            // branch on the current mixed count helper condition
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load tag from mixed[0]
-    emitter.instruction("cmp r10, 4");                                          // tag = 4 (indexed array)?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_mixed_count_payload");                         // branch on the current mixed count helper condition
-    emitter.instruction("cmp r10, 5");                                          // tag = 5 (associative array)?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_mixed_count_payload");                         // branch on the shared array/hash payload path
-    emitter.instruction("cmp r10, 6");                                          // tag = 6 (object)?
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("je __rt_mixed_count_object");                          // runtime-managed Countable objects need object dispatch
     emitter.instruction("jmp __rt_mixed_count_zero");                           // any other tag → 0
 
     emitter.label("__rt_mixed_count_payload");
-    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the boxed payload pointer
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rax");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_count_zero");
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // count lives at offset 0 of both array and hash headers
+    container_header::emit_load_count(emitter, "rax", "r10");
     emitter.instruction("ret");                                                 // return count in rax
 
     emitter.label("__rt_mixed_count_object");
-    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load object payload from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rax");
     emit_branch_if_null_container(emitter, "r10", "r11", "__rt_mixed_count_zero");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load object class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "r10");
     abi::emit_load_symbol_to_reg(emitter, "r12", "_spl_fixed_array_class_id", 0);
     emitter.instruction("cmp r11, r12");                                        // is this a SplFixedArray object?
     emitter.instruction("je __rt_mixed_count_spl_fixed");                       // count fixed-array storage through the SPL helper

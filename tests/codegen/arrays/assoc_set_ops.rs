@@ -456,17 +456,54 @@ echo "\n";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Repeated associative comparisons retire each temporary string and its source box.
+#[test]
+fn test_assoc_comparison_retires_temporary_strings() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+for ($i = 0; $i < 3; $i++) {
+    $a = ["same" => strtoupper("match" . $i), "different" => str_repeat("left", 2)];
+    $b = ["same" => strtoupper("match" . $i), "different" => str_repeat("right", 2)];
+    $d = array_diff_assoc($a, $b);
+    $m = array_intersect_assoc($a, $b);
+    echo $d["different"], ":", $m["same"], "|";
+    unset($a, $b, $d, $m);
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "leftleft:MATCH0|leftleft:MATCH1|leftleft:MATCH2|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A cast that throws retires the left string, the result and an indexed input's projected hash.
+#[test]
+fn test_assoc_comparison_releases_owners_when_the_second_cast_throws() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowAssocComparison {
+    public function __toString(): string { throw new Exception("cast"); }
+}
+for ($i = 0; $i < 3; $i++) {
+    $indexed = [18, 3];
+    $matches = ["other" => 2, 0 => 18, 1 => new ThrowAssocComparison()];
+    $differs = ["other" => 3, 0 => 19, 1 => new ThrowAssocComparison()];
+    try { array_intersect_assoc($indexed, $matches); }
+    catch (Exception $e) { echo $e->getMessage(), "|"; }
+    try { array_diff_assoc($indexed, $differs); }
+    catch (Exception $e) { echo $e->getMessage(), "|"; }
+    unset($indexed, $matches, $differs);
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "cast|".repeat(6));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Issue #1738: the array helpers that retain heap-backed elements must not leak when the
 /// retained element outlives an overwrite, reverse, or uniqueness filter. `array_unique`
 /// (indexed, nested-array elements), `array_reverse($a, true)`, `array_replace`, and
 /// `array_replace_recursive` all take the retain path (runtime value tags 4..7) and must
 /// leave a clean heap.
 ///
-/// `array_merge_recursive` and the assoc diff/intersect family are deliberately excluded:
-/// they already leak independently of the retain register (a pre-existing ownership bug
-/// outside this change, reproduced with correct registers on aarch64 and on `origin/main`),
-/// so a clean-heap assertion there would fail for a reason unrelated to #1738. The exact
-/// x86_64 register pin lives in
+/// The x86_64 retain register check lives in
 /// `codegen_support::runtime::arrays::incref_register_tests`.
 #[test]
 fn test_retaining_array_helpers_leave_a_clean_heap() {

@@ -9,6 +9,9 @@
 //! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// Executes a PHP `static $name = expr;` declaration in the current eval scope.
 pub(in crate::interpreter) fn execute_static_var_stmt(
@@ -20,9 +23,10 @@ pub(in crate::interpreter) fn execute_static_var_stmt(
 ) -> Result<(), EvalStatus> {
     let Some(function_name) = context.current_function().map(str::to_string) else {
         let value = eval_expr(init, context, scope, values)?;
-        if let Some(replaced) = scope.set(name.to_string(), value, ScopeCellOwnership::Owned) {
-            values.release(replaced)?;
-        }
+        let replaced = scope.set(name.to_string(), value, ScopeCellOwnership::Owned);
+        crate::interpreter::scope_cells::retire_replaced_scope_cells(
+            replaced, context, values,
+        )?;
         return Ok(());
     };
     if scope.contains_visible(name) {
@@ -35,9 +39,10 @@ pub(in crate::interpreter) fn execute_static_var_stmt(
         let _ = context.set_static_local(function_name.clone(), name.to_string(), value);
         value
     };
-    if let Some(replaced) = scope.set(name.to_string(), value, ScopeCellOwnership::Borrowed) {
-        values.release(replaced)?;
-    }
+    let replaced = scope.set(name.to_string(), value, ScopeCellOwnership::Borrowed);
+    crate::interpreter::scope_cells::retire_replaced_scope_cells(
+        replaced, context, values,
+    )?;
     Ok(())
 }
 
@@ -49,37 +54,72 @@ pub(in crate::interpreter) fn execute_switch_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let subject = eval_expr(expr, context, scope, values)?;
-    let mut default_index = None;
-    let mut matched_index = None;
-    for (index, case) in cases.iter().enumerate() {
-        let Some(condition) = &case.condition else {
-            if default_index.is_none() {
-                default_index = Some(index);
+    let subject = RuntimeOwnerSlot::new(eval_expr(expr, context, scope, values)?);
+    with_runtime_owners(&subject, || {
+        let executed = (|| {
+            let mut default_index = None;
+            let mut matched_index = None;
+            for (index, case) in cases.iter().enumerate() {
+                let Some(condition) = &case.condition else {
+                    if default_index.is_none() {
+                        default_index = Some(index);
+                    }
+                    continue;
+                };
+                let condition = RuntimeOwnerSlot::new(eval_expr(condition, context, scope, values)?);
+                let compared = with_runtime_owners(&condition, || {
+                    values.compare(
+                        EvalBinOp::LooseEq,
+                        subject.borrowed(),
+                        condition.borrowed(),
+                    )
+                });
+                let comparison = compared.map(RuntimeOwnerSlot::new);
+                let matches = with_runtime_owners(&comparison.as_ref().ok(), || {
+                    comparison
+                        .as_ref()
+                        .map_err(|status| *status)
+                        .and_then(|comparison| values.truthy(comparison.borrowed()))
+                });
+                let comparison_cleanup = comparison
+                    .as_ref()
+                    .ok()
+                    .map_or(Ok(()), |comparison| {
+                        release_expr_result(comparison.take(), context, values)
+                    });
+                let condition_cleanup =
+                    release_expr_result(condition.take(), context, values);
+                let matches = matches
+                    .and_then(|matches| comparison_cleanup.map(|()| matches))
+                    .and_then(|matches| condition_cleanup.map(|()| matches))?;
+                if matches {
+                    matched_index = Some(index);
+                    break;
+                }
             }
-            continue;
-        };
-        let condition = eval_expr(condition, context, scope, values)?;
-        let matches = values.compare(EvalBinOp::LooseEq, subject, condition)?;
-        if values.truthy(matches)? {
-            matched_index = Some(index);
-            break;
-        }
-    }
-    let Some(start_index) = matched_index.or(default_index) else {
-        return Ok(EvalControl::None);
-    };
-    for case in &cases[start_index..] {
-        match execute_statements(&case.body, context, scope, values)? {
-            EvalControl::None => {}
-            EvalControl::Break | EvalControl::Continue => break,
-            EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
-            EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
-            EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
-        }
-    }
-    Ok(EvalControl::None)
+            let Some(start_index) = matched_index.or(default_index) else {
+                return Ok(EvalControl::None);
+            };
+            for case in &cases[start_index..] {
+                match execute_statements(&case.body, context, scope, values)? {
+                    EvalControl::None => {}
+                    EvalControl::Break | EvalControl::Continue => break,
+                    EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
+                    EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
+                    EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
+                    EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
+                }
+            }
+            Ok(EvalControl::None)
+        })();
+        finish_runtime_result(
+            executed,
+            ResultErrorPrecedence::Operation,
+            &mut (context, values),
+            |(context, values)| release_expr_result(subject.take(), context, *values),
+            |(context, values), control| discard_loop_control(control, context, *values),
+        )
+    })
 }
 
 /// Executes a PHP `do/while` loop, evaluating the condition after every body run.
@@ -160,27 +200,37 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let array = eval_owned_expr(array, context, scope, values)?;
-    let result = (|| match values.type_tag(array)? {
+    let array = RuntimeOwnerSlot::new(eval_owned_expr(array, context, scope, values)?);
+    let result = with_runtime_owners(&array, || match values.type_tag(array.borrowed())? {
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => {
-            execute_foreach_array_stmt(array, key_name, value_name, body, context, scope, values)
+            execute_foreach_array_stmt(
+                array.borrowed(),
+                key_name,
+                value_name,
+                body,
+                context,
+                scope,
+                values,
+            )
         }
-        EVAL_TAG_OBJECT => {
-            execute_foreach_object_stmt(array, key_name, value_name, body, context, scope, values)
-        }
+        EVAL_TAG_OBJECT => execute_foreach_object_stmt(
+            array.borrowed(),
+            key_name,
+            value_name,
+            body,
+            context,
+            scope,
+            values,
+        ),
         _ => Err(EvalStatus::RuntimeFatal),
-    })();
-    let released = eval_release_value(context, values, array);
-    match (result, released) {
-        (Ok(control), Ok(())) => Ok(control),
-        (Err(status), _) => Err(status),
-        (Ok(control), Err(status)) => {
-            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                let _ = eval_release_value(context, values, value);
-            }
-            Err(status)
-        }
-    }
+    });
+    finish_runtime_result(
+        result,
+        ResultErrorPrecedence::Operation,
+        &mut (context, values),
+        |(context, values)| eval_release_value(context, *values, array.take()),
+        |(context, values), control| discard_loop_control(control, context, *values),
+    )
 }
 
 /// Executes `foreach` over a PHP array value using insertion-order runtime hooks.
@@ -195,33 +245,13 @@ pub(super) fn execute_foreach_array_stmt(
 ) -> Result<EvalControl, EvalStatus> {
     let len = values.array_len(array)?;
     for index in 0..len {
-        let key = values.array_iter_key(array, index)?;
-        let value = values.array_iter_value(array, index)?;
-        if let Some(key_name) = key_name {
-            for replaced in set_scope_cell(
-                context,
-                scope,
-                key_name.to_string(),
-                key,
-                ScopeCellOwnership::Owned,
-                values,
-            )? {
-                values.release(replaced)?;
-            }
-        } else {
-            values.release(key)?;
-        }
-        for replaced in set_scope_cell(
-            context,
-            scope,
-            value_name.to_string(),
-            value,
-            ScopeCellOwnership::Owned,
-            values,
-        )? {
-            values.release(replaced)?;
-        }
-        match execute_statements(body, context, scope, values)? {
+        bind_foreach_item(key_name, value_name, context, scope, values, |_, values, key, value| {
+            key.publish(values.array_iter_key(array, index)?);
+            value.publish(values.array_iter_value(array, index)?);
+            Ok(())
+        })?;
+        let control = execute_statements(body, context, scope, values)?;
+        match control {
             EvalControl::None | EvalControl::Continue => {}
             EvalControl::Break => break,
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
@@ -249,31 +279,66 @@ pub(super) fn execute_foreach_object_stmt(
         );
     }
     if eval_foreach_object_is_a(object, "IteratorAggregate", context, values)? {
-        let iterator = eval_method_call_result(object, "getIterator", Vec::new(), context, values)?;
-        let result = (|| match values.type_tag(iterator)? {
+        let iterator = RuntimeOwnerSlot::new(eval_method_call_result(
+            object,
+            "getIterator",
+            Vec::new(),
+            context,
+            values,
+        )?);
+        let result = with_runtime_owners(&iterator, || match values.type_tag(iterator.borrowed())? {
             EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => execute_foreach_array_stmt(
-                iterator, key_name, value_name, body, context, scope, values,
+                iterator.borrowed(),
+                key_name,
+                value_name,
+                body,
+                context,
+                scope,
+                values,
             ),
-            EVAL_TAG_OBJECT if eval_foreach_object_is_a(iterator, "Iterator", context, values)? => {
+            EVAL_TAG_OBJECT
+                if eval_foreach_object_is_a(
+                    iterator.borrowed(),
+                    "Iterator",
+                    context,
+                    values,
+                )? =>
+            {
                 execute_foreach_iterator_stmt(
-                    iterator, key_name, value_name, body, context, scope, values,
+                    iterator.borrowed(),
+                    key_name,
+                    value_name,
+                    body,
+                    context,
+                    scope,
+                    values,
                 )
             }
             _ => Err(EvalStatus::RuntimeFatal),
-        })();
-        let released = eval_release_value(context, values, iterator);
-        return match (result, released) {
-            (Ok(control), Ok(())) => Ok(control),
-            (Err(status), _) => Err(status),
-            (Ok(control), Err(status)) => {
-                if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                    let _ = eval_release_value(context, values, value);
-                }
-                Err(status)
-            }
-        };
+        });
+        return finish_runtime_result(
+            result,
+            ResultErrorPrecedence::Operation,
+            &mut (context, values),
+            |(context, values)| eval_release_value(context, *values, iterator.take()),
+            |(context, values), control| discard_loop_control(control, context, *values),
+        );
     }
     Err(EvalStatus::RuntimeFatal)
+}
+
+/// Retires a control value that could not escape its end-of-loop cleanup.
+fn discard_loop_control(
+    control: EvalControl,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    match control {
+        EvalControl::Return(value) | EvalControl::Throw(value) => {
+            release_expr_result(value, context, values)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Drives one Iterator object through PHP's `foreach` method-call sequence.
@@ -290,46 +355,17 @@ pub(super) fn execute_foreach_iterator_stmt(
     values.release(result)?;
     loop {
         let valid = eval_method_call_result(iterator, "valid", Vec::new(), context, values)?;
-        let is_valid = values.truthy(valid)?;
-        values.release(valid)?;
-        if !is_valid {
+        if !consume_eval_truthiness(valid, values)? {
             return Ok(EvalControl::None);
         }
 
-        let value = eval_method_call_result(iterator, "current", Vec::new(), context, values)?;
-        let key = if key_name.is_some() {
-            Some(eval_method_call_result(
-                iterator,
-                "key",
-                Vec::new(),
-                context,
-                values,
-            )?)
-        } else {
-            None
-        };
-        if let Some((key_name, key)) = key_name.zip(key) {
-            for replaced in set_scope_cell(
-                context,
-                scope,
-                key_name.to_string(),
-                key,
-                ScopeCellOwnership::Owned,
-                values,
-            )? {
-                values.release(replaced)?;
+        bind_foreach_item(key_name, value_name, context, scope, values, |context, values, key, value| {
+            value.publish(eval_method_call_result(iterator, "current", Vec::new(), context, values)?);
+            if key_name.is_some() {
+                key.publish(eval_method_call_result(iterator, "key", Vec::new(), context, values)?);
             }
-        }
-        for replaced in set_scope_cell(
-            context,
-            scope,
-            value_name.to_string(),
-            value,
-            ScopeCellOwnership::Owned,
-            values,
-        )? {
-            values.release(replaced)?;
-        }
+            Ok(())
+        })?;
 
         match execute_statements(body, context, scope, values)? {
             EvalControl::None | EvalControl::Continue => {
@@ -344,6 +380,42 @@ pub(super) fn execute_foreach_iterator_stmt(
             EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
+}
+
+/// Acquires an iteration pair in source order and binds it before the body runs.
+fn bind_foreach_item<V: RuntimeValueOps>(
+    key_name: Option<&str>, value_name: &str,
+    context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope, values: &mut V,
+    acquire: impl FnOnce(
+        &mut ElephcEvalContext, &mut V, &RuntimeOwnerSlot, &RuntimeOwnerSlot,
+    ) -> Result<(), EvalStatus>,
+) -> Result<(), EvalStatus> {
+    use elephc_memoir::runtime_owners::release_staged_cells;
+
+    let key = RuntimeOwnerSlot::empty();
+    let value = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&key, &value), || {
+        let operation = (|| {
+            acquire(context, values, &key, &value)?;
+            if let Some(key_name) = key_name {
+                let replaced = set_scope_cell(
+                    context, scope, key_name, key.take(), ScopeCellOwnership::Owned, values,
+                )?;
+                crate::interpreter::scope_cells::retire_replaced_scope_cells(
+                    replaced, context, values,
+                )?;
+            } else if let Some(key) = key.take_optional() {
+                values.release(key)?;
+            }
+            let replaced = set_scope_cell(
+                context, scope, value_name, value.take(), ScopeCellOwnership::Owned, values,
+            )?;
+            crate::interpreter::scope_cells::retire_replaced_scope_cells(replaced, context, values)
+        })();
+        release_staged_cells(operation, [&key, &value].into_iter().map(RuntimeOwnerSlot::take), |cell| {
+            eval_release_value(context, values, cell)
+        })
+    })
 }
 
 /// Shares iterator-interface detection between foreach and iterator builtins.

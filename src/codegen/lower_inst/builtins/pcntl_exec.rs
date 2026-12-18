@@ -9,6 +9,11 @@
 //!   are coerced with PHP string rules before the bridge copies them.
 //! - The third argument's presence selects `execve`; omission preserves the host environment.
 
+use elephc_memoir::{
+    pcntl_storage::{ExecField, ExecFrame},
+    values::packed_slots,
+};
+
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, CodegenIrError, Result};
@@ -19,14 +24,6 @@ use super::strings::load_value_as_string_to_regs;
 use super::{ensure_arg_count_between, expect_operand, store_if_result};
 use super::pcntl::{emit_pcntl_last_error_warning, PCNTL_WARNING_EXEC};
 
-const BUILDER_OFFSET: usize = 0;
-const CONTAINER_OFFSET: usize = 8;
-const CURSOR_OFFSET: usize = 16;
-const INDEX_OFFSET: usize = 24;
-const KEY_LOW_OFFSET: usize = 32;
-const KEY_HIGH_OFFSET: usize = 40;
-const EXEC_MIXED_CELL_OFFSET: usize = 48;
-const EXEC_FRAME_BYTES: usize = 80;
 
 /// Lowers one process-replacing `pcntl_exec()` call; only the failure path returns false.
 pub(super) fn lower_exec(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -38,7 +35,7 @@ pub(super) fn lower_exec(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
     let environment_value_nul = ctx.next_label("pcntl_exec_environment_value_nul");
     let failure = ctx.next_label("pcntl_exec_failure");
     let os_failure = ctx.next_label("pcntl_exec_os_failure");
-    abi::emit_reserve_temporary_stack(ctx.emitter, EXEC_FRAME_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, ExecFrame::BYTES);
     let path = expect_operand(inst, 0)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -54,7 +51,7 @@ pub(super) fn lower_exec(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        BUILDER_OFFSET,
+        ExecField::Builder.offset(),
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("cbz x0, {input_failure}")), // classify path NUL separately from allocation failure
@@ -130,14 +127,14 @@ pub(super) fn lower_exec(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
     emit_pcntl_last_error_warning(ctx, PCNTL_WARNING_EXEC);
     ctx.emitter.label(&failure);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_release_temporary_stack(ctx.emitter, EXEC_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, ExecFrame::BYTES);
     store_if_result(ctx, inst)
 }
 
 /// Releases the exec staging frame and throws one precise embedded-NUL `ValueError`.
 fn emit_exec_input_value_error(ctx: &mut FunctionContext<'_>, label: &str, message: &str) {
     ctx.emitter.label(label);
-    abi::emit_release_temporary_stack(ctx.emitter, EXEC_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, ExecFrame::BYTES);
     super::super::exceptions::emit_value_error(ctx, message);
 }
 
@@ -204,96 +201,121 @@ fn emit_indexed_string_array(
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CONTAINER_OFFSET,
+        ExecField::Container.offset(),
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        INDEX_OFFSET,
+        ExecField::Index.offset(),
     );
     ctx.emitter.label(&loop_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", CONTAINER_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", INDEX_OFFSET);
-            ctx.emitter.instruction("ldr x11, [x9]");                           // load the packed array's logical length
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", ExecField::Container.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", ExecField::Index.offset());
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x11", "x9"); // load the packed array's logical length
             ctx.emitter.instruction("cmp x10, x11");                            // compare the current index with the element count
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // finish after the final packed entry
-            let shift = if matches!(element.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
-                4
-            } else {
-                3
-            };
-            ctx.emitter.instruction(&format!("lsl x11, x10, #{shift}"));        // scale by the selected packed element width
-            ctx.emitter.instruction("add x11, x9, x11");                        // advance to the selected string slot
-            ctx.emitter.instruction("add x11, x11, #24");                       // skip the packed-array header
             if element.codegen_repr() == PhpType::Str {
-                ctx.emitter.instruction("ldp x3, x4, [x11]");                   // load the borrowed string pointer and length
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "x9",
+                    "x10",
+                    "x3",
+                    "x4",
+                    "x11",
+                );
             } else {
-                ctx.emitter.instruction("ldr x3, [x11]");                       // load one scalar or boxed Mixed array slot
                 if element.codegen_repr() == PhpType::TaggedScalar {
-                    ctx.emitter.instruction("ldr x5, [x11, #8]");               // load the inline nullable-scalar runtime tag
+                    packed_slots::emit_load_indexed_pair(
+                        ctx.emitter,
+                        "x9",
+                        "x10",
+                        "x3",
+                        "x5",
+                        "x11",
+                    );
+                } else {
+                    packed_slots::emit_load_indexed_word(
+                        ctx.emitter,
+                        "x9",
+                        "x10",
+                        "x3",
+                        "x11",
+                    );
                 }
                 emit_loaded_exec_value_as_string(ctx, value, element)?;
             }
             if environment {
                 ctx.emitter.instruction("mov x1, x10");                         // numeric environment key = packed index
                 ctx.emitter.instruction("mov x2, #-1");                         // key-high -1 marks an integer key
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_env");
             } else {
                 ctx.emitter.instruction("mov x1, x3");                          // argv value pointer
                 ctx.emitter.instruction("mov x2, x4");                          // argv value length
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_arg");
             }
             ctx.emitter.instruction(&format!("cbz x0, {failure}"));             // abort if copying or NUL validation failed
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", INDEX_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", ExecField::Index.offset());
             ctx.emitter.instruction("add x10, x10, #1");                        // advance to the next packed entry
-            abi::emit_store_to_sp(ctx.emitter, "x10", INDEX_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x10", ExecField::Index.offset());
             ctx.emitter.instruction(&format!("b {loop_label}"));                // stage the next packed entry
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", CONTAINER_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", INDEX_OFFSET);
-            ctx.emitter.instruction("mov r11, QWORD PTR [r9]");                 // load the packed array's logical length
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", ExecField::Container.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", ExecField::Index.offset());
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r9"); // load the packed array's logical length
             ctx.emitter.instruction("cmp r10, r11");                            // compare the current index with the element count
             ctx.emitter.instruction(&format!("jge {done}"));                    // finish after the final packed entry
-            ctx.emitter.instruction("mov r11, r10");                            // copy the index before scaling it
-            let shift = if matches!(element.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
-                4
-            } else {
-                3
-            };
-            ctx.emitter.instruction(&format!("shl r11, {shift}"));              // scale by the selected packed element width
-            ctx.emitter.instruction("add r11, r9");                             // advance to the selected string slot
-            ctx.emitter.instruction("add r11, 24");                             // skip the packed-array header
-            ctx.emitter.instruction("mov rcx, QWORD PTR [r11]");                // load the borrowed string pointer or scalar payload
             if element.codegen_repr() == PhpType::Str {
-                ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 8]");         // load the borrowed string length
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "r9",
+                    "r10",
+                    "rcx",
+                    "r8",
+                    "r11",
+                );
             } else {
                 if element.codegen_repr() == PhpType::TaggedScalar {
-                    ctx.emitter.instruction("mov r9, QWORD PTR [r11 + 8]");     // load the inline nullable-scalar runtime tag
+                    packed_slots::emit_load_indexed_pair(
+                        ctx.emitter,
+                        "r9",
+                        "r10",
+                        "rcx",
+                        "r9",
+                        "r11",
+                    );
+                } else {
+                    packed_slots::emit_load_indexed_word(
+                        ctx.emitter,
+                        "r9",
+                        "r10",
+                        "rcx",
+                        "r11",
+                    );
                 }
                 emit_loaded_exec_value_as_string(ctx, value, element)?;
             }
             if environment {
                 ctx.emitter.instruction("mov rsi, r10");                        // numeric environment key = packed index
                 ctx.emitter.instruction("mov rdx, -1");                         // key-high -1 marks an integer key
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_env");
             } else {
                 ctx.emitter.instruction("mov rsi, rcx");                        // argv value pointer
                 ctx.emitter.instruction("mov rdx, r8");                         // argv value length
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_arg");
             }
             ctx.emitter.instruction("test rax, rax");                           // did the bridge copy this entry?
             ctx.emitter.instruction(&format!("jz {failure}"));                  // abort if copying or NUL validation failed
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", INDEX_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", ExecField::Index.offset());
             ctx.emitter.instruction("add r10, 1");                              // advance to the next packed entry
-            abi::emit_store_to_sp(ctx.emitter, "r10", INDEX_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "r10", ExecField::Index.offset());
             ctx.emitter.instruction(&format!("jmp {loop_label}"));              // stage the next packed entry
         }
     }
@@ -315,26 +337,26 @@ fn emit_assoc_string_array(
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CONTAINER_OFFSET,
+        ExecField::Container.offset(),
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_store_to_sp(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        CURSOR_OFFSET,
+        ExecField::Cursor.offset(),
     );
     ctx.emitter.label(&loop_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", CONTAINER_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", CURSOR_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Container.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", ExecField::Cursor.offset());
             abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
             ctx.emitter.instruction("cmp x0, #-1");                             // has insertion-order iteration completed?
             ctx.emitter.instruction(&format!("b.eq {done}"));                   // finish after the terminal cursor
-            abi::emit_store_to_sp(ctx.emitter, "x0", CURSOR_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x0", ExecField::Cursor.offset());
             if environment {
-                abi::emit_store_to_sp(ctx.emitter, "x1", KEY_LOW_OFFSET);
-                abi::emit_store_to_sp(ctx.emitter, "x2", KEY_HIGH_OFFSET);
+                abi::emit_store_to_sp(ctx.emitter, "x1", ExecField::KeyLow.offset());
+                abi::emit_store_to_sp(ctx.emitter, "x2", ExecField::KeyHigh.offset());
             }
             if element.codegen_repr() != PhpType::Str {
                 if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
@@ -344,29 +366,29 @@ fn emit_assoc_string_array(
                 }
             }
             if environment {
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", KEY_LOW_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", KEY_HIGH_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", ExecField::KeyLow.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", ExecField::KeyHigh.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_env");
             } else {
                 ctx.emitter.instruction("mov x1, x3");                          // argv value pointer from the hash iterator
                 ctx.emitter.instruction("mov x2, x4");                          // argv value length from the hash iterator
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_arg");
             }
             ctx.emitter.instruction(&format!("cbz x0, {failure}"));             // abort if copying or NUL validation failed
             ctx.emitter.instruction(&format!("b {loop_label}"));                // stage the next insertion-ordered entry
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", CONTAINER_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", CURSOR_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Container.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", ExecField::Cursor.offset());
             abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
             ctx.emitter.instruction("cmp rax, -1");                             // has insertion-order iteration completed?
             ctx.emitter.instruction(&format!("je {done}"));                     // finish after the terminal cursor
-            abi::emit_store_to_sp(ctx.emitter, "rax", CURSOR_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", ExecField::Cursor.offset());
             if environment {
-                abi::emit_store_to_sp(ctx.emitter, "rdi", KEY_LOW_OFFSET);
-                abi::emit_store_to_sp(ctx.emitter, "rdx", KEY_HIGH_OFFSET);
+                abi::emit_store_to_sp(ctx.emitter, "rdi", ExecField::KeyLow.offset());
+                abi::emit_store_to_sp(ctx.emitter, "rdx", ExecField::KeyHigh.offset());
             }
             if element.codegen_repr() != PhpType::Str {
                 if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
@@ -376,14 +398,14 @@ fn emit_assoc_string_array(
                 }
             }
             if environment {
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", KEY_LOW_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", KEY_HIGH_OFFSET);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", ExecField::KeyLow.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", ExecField::KeyHigh.offset());
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_env");
             } else {
                 ctx.emitter.instruction("mov rsi, rcx");                        // argv value pointer from the hash iterator
                 ctx.emitter.instruction("mov rdx, r8");                         // argv value length from the hash iterator
-                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", BUILDER_OFFSET);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Builder.offset());
                 ctx.emitter.bl_c("elephc_pcntl_exec_add_arg");
             }
             ctx.emitter.instruction("test rax, rax");                           // did the bridge copy this entry?
@@ -445,11 +467,11 @@ fn emit_exec_tagged_scalar_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let done = ctx.next_label("pcntl_exec_tagged_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x5, #8");                              // check whether the nullable scalar carries PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x5", elephc_memoir::ValueTag::NULL);                              // check whether the nullable scalar carries PHP null
             ctx.emitter.instruction(&format!("b.eq {null}"));                   // null stringifies to the empty string
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp r9, 8");                               // check whether the nullable scalar carries PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "r9", elephc_memoir::ValueTag::NULL);                               // check whether the nullable scalar carries PHP null
             ctx.emitter.instruction(&format!("je {null}"));                     // null stringifies to the empty string
         }
     }
@@ -551,17 +573,17 @@ fn emit_exec_mixed_string(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resu
 fn emit_exec_assoc_mixed_string(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_temporary_stack_address(ctx.emitter, "x9", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("str x5, [x9]");                            // stage the hash iterator's runtime tag
-            ctx.emitter.instruction("str x3, [x9, #8]");                        // stage the hash iterator's low payload word
-            ctx.emitter.instruction("str x4, [x9, #16]");                       // stage the hash iterator's high payload word
+            abi::emit_temporary_stack_address(ctx.emitter, "x9", ExecField::MixedCell.offset());
+            elephc_memoir::layout::emit_store_mixed_tag(ctx.emitter, "x5", "x9");
+            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x3", "x9");
+            elephc_memoir::layout::emit_store_mixed_high(ctx.emitter, "x4", "x9");
             ctx.emitter.instruction("mov x0, x9");                              // pass the borrowed Mixed-shaped cell to shared dispatch
         }
         Arch::X86_64 => {
-            abi::emit_temporary_stack_address(ctx.emitter, "r10", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // stage the hash iterator's runtime tag
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rcx");            // stage the hash iterator's low payload word
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 16], r8");            // stage the hash iterator's high payload word
+            abi::emit_temporary_stack_address(ctx.emitter, "r10", ExecField::MixedCell.offset());
+            elephc_memoir::layout::emit_store_mixed_tag(ctx.emitter, "r9", "r10");
+            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "rcx", "r10");
+            elephc_memoir::layout::emit_store_mixed_high(ctx.emitter, "r8", "r10");
             ctx.emitter.instruction("mov rax, r10");                            // pass the borrowed Mixed-shaped cell to shared dispatch
         }
     }
@@ -578,18 +600,23 @@ fn emit_exec_assoc_mixed_string(ctx: &mut FunctionContext<'_>, value: ValueId) -
 fn emit_exec_object_string(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_temporary_stack_address(ctx.emitter, "x9", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov x10, #6");                             // runtime tag 6 = object
-            ctx.emitter.instruction("str x10, [x9]");                           // stage the borrowed object tag
-            ctx.emitter.instruction("str x3, [x9, #8]");                        // stage the borrowed object pointer
-            ctx.emitter.instruction("str xzr, [x9, #16]");                      // objects have no high payload word
+            abi::emit_temporary_stack_address(ctx.emitter, "x9", ExecField::MixedCell.offset());
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "x9",
+                elephc_memoir::ValueTag::OBJECT,
+                "x3",
+            );
             ctx.emitter.instruction("mov x0, x9");                              // pass the borrowed Mixed-shaped cell to string dispatch
         }
         Arch::X86_64 => {
-            abi::emit_temporary_stack_address(ctx.emitter, "r10", EXEC_MIXED_CELL_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [r10], 6");                  // runtime tag 6 = object
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rcx");            // stage the borrowed object pointer
-            ctx.emitter.instruction("mov QWORD PTR [r10 + 16], 0");             // objects have no high payload word
+            abi::emit_temporary_stack_address(ctx.emitter, "r10", ExecField::MixedCell.offset());
+            elephc_memoir::layout::emit_publish_mixed_pointer(
+                ctx.emitter,
+                "r10",
+                elephc_memoir::ValueTag::OBJECT,
+                "rcx",
+            );
             ctx.emitter.instruction("mov rax, r10");                            // pass the borrowed Mixed-shaped cell to string dispatch
         }
     }
@@ -620,10 +647,10 @@ fn move_exec_string_result(ctx: &mut FunctionContext<'_>) {
 fn load_builder_argument(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", BUILDER_OFFSET)
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", ExecField::Builder.offset())
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", BUILDER_OFFSET)
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", ExecField::Builder.offset())
         }
     }
 }

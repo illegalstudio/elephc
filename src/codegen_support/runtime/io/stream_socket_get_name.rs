@@ -17,6 +17,9 @@
 //! - Any other family (e.g. AF_INET6) currently returns a null pointer; the
 //!   builtin boxes that as PHP false. IPv6 support is a follow-up.
 
+use elephc_memoir::strings::str_new_owned::{
+    emit_allocate_owned_string, emit_empty_owned_string, emit_inline_owned_copy,
+};
 use crate::codegen_support::{
     emit::Emitter,
     platform::{Arch, Platform},
@@ -161,9 +164,7 @@ pub fn emit_stream_socket_get_name(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #184]");                                  // port string length
     emitter.instruction("add x0, x2, x3");                                      // total length = ip + port
     emitter.instruction("add x0, x0, #1");                                      // plus the ':' separator
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the buffer, x0 = pointer
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
+    emit_allocate_owned_string(emitter);
 
     // -- copy the address bytes into the buffer --
     emitter.instruction("ldr x4, [sp, #152]");                                  // address string pointer
@@ -224,46 +225,13 @@ pub fn emit_stream_socket_get_name(emitter: &mut Emitter) {
     emitter.instruction("b __rt_ssgn_unix_scan");                               // keep scanning the path bytes
     emitter.label("__rt_ssgn_unix_scan_done");
 
-    // -- allocate an owned heap string for the path --
-    emitter.instruction("str x11, [sp, #184]");                                 // save the sun_path length across the alloc
-    emitter.instruction("str x10, [sp, #176]");                                 // save the sun_path pointer across the alloc
-    emitter.instruction("mov x0, x11");                                         // alloc size = sun_path length
-    emitter.instruction("cmp x0, #0");                                          // empty path needs at least one byte for the heap header layout
-    emitter.instruction("csel x0, x0, xzr, ne");                                // keep zero allocations zero
-    emitter.instruction("cmp x0, #0");                                          // ensure we still ask heap_alloc for a slot
-    emitter.instruction("b.ne __rt_ssgn_unix_alloc");                           // alloc the real path bytes
-    emitter.instruction("mov x0, #1");                                          // empty path: alloc a single-byte slot so the heap header is valid
-    emitter.label("__rt_ssgn_unix_alloc");
-    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = persisted-string buffer pointer
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
-
-    // -- copy sun_path into the heap string --
-    emitter.instruction("ldr x10, [sp, #176]");                                 // reload the sun_path pointer
-    emitter.instruction("ldr x11, [sp, #184]");                                 // reload the sun_path length
-    emitter.instruction("mov x6, #0");                                          // copy index
-    emitter.label("__rt_ssgn_unix_copy");
-    emitter.instruction("cmp x6, x11");                                         // copied every path byte?
-    emitter.instruction("b.hs __rt_ssgn_unix_copy_done");                       // path copy complete
-    emitter.instruction("ldrb w7, [x10, x6]");                                  // load a path byte
-    emitter.instruction("strb w7, [x0, x6]");                                   // store it into the buffer
-    emitter.instruction("add x6, x6, #1");                                      // advance the copy index
-    emitter.instruction("b __rt_ssgn_unix_copy");                               // keep copying the path
-    emitter.label("__rt_ssgn_unix_copy_done");
-
-    emitter.instruction("mov x1, x0");                                          // result string pointer
-    emitter.instruction("mov x2, x11");                                         // result string length = sun_path length
+    emit_inline_owned_copy(emitter, "x10", 176, "__rt_ssgn_unix", true);
     emitter.instruction("ldp x29, x30, [sp], #208");                            // restore frame pointer and return address
     emitter.instruction("ret");                                                 // return the sun_path string
 
     emitter.label("__rt_ssgn_unix_unnamed");
     // -- unbound Unix socket: return an empty heap-allocated string --
-    emitter.instruction("mov x0, #1");                                          // alloc one byte so the heap header is well-formed
-    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = single-byte buffer
-    emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
-    emitter.instruction("mov x1, x0");                                          // result string pointer
-    emitter.instruction("mov x2, #0");                                          // result length = 0 (empty string)
+    emit_empty_owned_string(emitter);
     emitter.instruction("ldp x29, x30, [sp], #208");                            // restore frame pointer and return address
     emitter.instruction("ret");                                                 // return the empty path string
 }
@@ -383,12 +351,7 @@ fn emit_stream_socket_get_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdx");                                        // address string length
     emitter.instruction("add rax, QWORD PTR [rbp - 176]");                      // plus the port string length
     emitter.instruction("add rax, 1");                                          // plus the ':' separator
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the buffer, rax = pointer
-    emitter.instruction(&format!(                                               // owned-string heap-kind word with the x86_64 heap marker
-        "mov r10, 0x{:x}",
-        crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
-    ));
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the buffer as an owned string
+    emit_allocate_owned_string(emitter);
 
     // -- copy the address bytes into the buffer --
     emitter.instruction("mov r8, QWORD PTR [rbp - 144]");                       // address string pointer
@@ -448,49 +411,14 @@ fn emit_stream_socket_get_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_ssgn_unix_scan_x86");                         // keep scanning the path bytes
     emitter.label("__rt_ssgn_unix_scan_done_x86");
 
-    // -- allocate an owned heap string for the path --
-    emitter.instruction("mov QWORD PTR [rbp - 176], rcx");                      // save the sun_path length across the alloc
-    emitter.instruction("mov QWORD PTR [rbp - 168], r8");                       // save the sun_path pointer across the alloc
-    emitter.instruction("mov rax, rcx");                                        // alloc size = sun_path length
-    emitter.instruction("test rax, rax");                                       // empty path?
-    emitter.instruction("jnz __rt_ssgn_unix_alloc_x86");                        // non-empty: allocate the actual length
-    emitter.instruction("mov rax, 1");                                          // empty path: alloc one byte so the heap header is valid
-    emitter.label("__rt_ssgn_unix_alloc_x86");
-    emitter.instruction("call __rt_heap_alloc");                                // rax = persisted-string buffer pointer
-    emitter.instruction(&format!(                                               // owned-string heap-kind word with the x86_64 heap marker
-        "mov r10, 0x{:x}",
-        crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
-    ));
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the buffer as an owned string
-
-    // -- copy sun_path into the heap string --
-    emitter.instruction("mov r8, QWORD PTR [rbp - 168]");                       // reload the sun_path pointer
-    emitter.instruction("mov r9, QWORD PTR [rbp - 176]");                       // reload the sun_path length
-    emitter.instruction("xor rcx, rcx");                                        // copy index
-    emitter.label("__rt_ssgn_unix_copy_x86");
-    emitter.instruction("cmp rcx, r9");                                         // copied every path byte?
-    emitter.instruction("jae __rt_ssgn_unix_copy_done_x86");                    // path copy complete
-    emitter.instruction("movzx edx, BYTE PTR [r8 + rcx]");                      // load a path byte
-    emitter.instruction("mov BYTE PTR [rax + rcx], dl");                        // store it into the buffer
-    emitter.instruction("inc rcx");                                             // advance the copy index
-    emitter.instruction("jmp __rt_ssgn_unix_copy_x86");                         // keep copying the path
-    emitter.label("__rt_ssgn_unix_copy_done_x86");
-
-    emitter.instruction("mov rdx, r9");                                         // result string length = sun_path length
+    emit_inline_owned_copy(emitter, "x10", 168, "__rt_ssgn_unix", true);
     emitter.instruction("add rsp, 208");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the sun_path string
 
     emitter.label("__rt_ssgn_unix_unnamed_x86");
     // -- unbound Unix socket: return an empty heap-allocated string --
-    emitter.instruction("mov rax, 1");                                          // alloc one byte so the heap header is well-formed
-    emitter.instruction("call __rt_heap_alloc");                                // rax = single-byte buffer
-    emitter.instruction(&format!(                                               // owned-string heap-kind word with the x86_64 heap marker
-        "mov r10, 0x{:x}",
-        crate::codegen_support::sentinels::x86_64_heap_kind_word(1)
-    ));
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the buffer as an owned string
-    emitter.instruction("xor edx, edx");                                        // result length = 0 (empty string)
+    emit_empty_owned_string(emitter);
     emitter.instruction("add rsp, 208");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the empty path string

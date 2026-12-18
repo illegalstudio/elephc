@@ -16,8 +16,25 @@ pub(crate) fn lower_fclose(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let stream = expect_operand(inst, 0)?;
     let captured = capture_resource_box_for_release(ctx, stream)?;
     load_stream_fd_to_result(ctx, stream, "fclose")?;
+    let blocked = ctx.next_label("fclose_active_callback");
+    let allowed = ctx.next_label("fclose_allowed");
+    let done = ctx.next_label("fclose_callback_check_done");
+    elephc_memoir::buffers::wrapper_handle_owners::emit_branch_if_manual_close_blocked(
+        ctx.emitter, &blocked, &allowed,
+    );
+    ctx.emitter.label(&allowed);
     apply_resource_release_sentinel(ctx, captured);
     emit_close_loaded_stream_fd(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&blocked);
+    if captured {
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    crate::codegen::lower_inst::runtime_class_messages::emit_static_diagnostic(
+        ctx, "Warning: fclose(): cannot close the provided stream, as it must not be manually closed\n", true,
+    );
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 
@@ -62,29 +79,25 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     emit_bz2_flush_on_close_for_current_fd(ctx);
     emit_iconv_flush_on_close_for_current_fd(ctx);
     emit_tls_session_teardown_for_current_fd(ctx);
-    if ctx.module.web_application { retire_fd_metadata(ctx); }
-    emit_forget_stream_origin(ctx);
+    if ctx.module.web_application {
+        fd_tables::emit_retire_fd_metadata(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    }
+    let fd = abi::int_result_reg(ctx.emitter);
+    let (address, scratch) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10"),
+        Arch::X86_64 => ("r9", "r10"),
+    };
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::StreamOrigin, fd, address, scratch);
     if matches!(ctx.emitter.target.arch, Arch::X86_64) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
+    fd_tables::emit_clear_closed_fd_state(ctx.emitter, abi::int_result_reg(ctx.emitter));
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
-            ctx.emitter.instruction("strb wzr, [x9]");                          // clear any read filter before the descriptor can be reused
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "x0", "x9", "x10");
-            ctx.emitter.instruction("strb wzr, [x9]");                          // clear any write filter before the descriptor can be reused
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x0", "x9", "x10");
-            ctx.emitter.instruction("strb wzr, [x9]");                          // the next stream on this fd number must not inherit EOF
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "x0", "x9", "x10");
-            ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
-            ctx.emitter.instruction("strb wzr, [x9]");                          // nor its php:// wrapper (non-greedy read) marker
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::DirHandles, "x0", "x9", "x10");
-            ctx.emitter.instruction("ldr x9, [x9]");                            // DIR* recorded by opendir() for this fd, if any
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::GlobHandles, "x0", "x11", "x12");
-            ctx.emitter.instruction("ldr x11, [x11]");                          // glob:// state recorded for this fd, if any
-            ctx.emitter.instruction("orr x9, x9, x11");                         // is this a directory handle of either kind?
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::DirHandles, "x0", "x10", "x9", "x10");
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::GlobHandles, "x0", "x12", "x11", "x12");
+            ctx.emitter.instruction("orr x9, x10, x12");                        // is this a directory handle of either kind?
             ctx.emitter.instruction(&format!("cbz x9, {}", native_close_label)); // no: close the plain descriptor
             abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
             ctx.emitter.instruction("mov x0, #1");                              // the directory handle is closed
@@ -99,20 +112,9 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, #1");                              // return true when the stream close succeeded
         }
         Arch::X86_64 => {
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any read filter before the descriptor can be reused
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear any write filter before the descriptor can be reused
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // the next stream on this fd number must not inherit EOF
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ChunkSize, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // nor its php:// wrapper (non-greedy read) marker
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::DirHandles, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov r9, QWORD PTR [r9]");                  // DIR* recorded by opendir() for this fd, if any
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::GlobHandles, "rax", "r11", "r10");
-            ctx.emitter.instruction("or r9, QWORD PTR [r11]");                  // or the glob:// state recorded for this fd
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::DirHandles, "rax", "r10", "r9", "r10");
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::GlobHandles, "rax", "r9", "r11", "r9");
+            ctx.emitter.instruction("or r9, r10");                              // combine the directory and glob handle state
             ctx.emitter.instruction(&format!("jz {}", native_close_label));     // neither: close the plain descriptor
             ctx.emitter.instruction("mov rdi, rax");                            // pass the directory descriptor to closedir
             abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
@@ -157,56 +159,6 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     }
     abi::emit_call_label(ctx.emitter, "__rt_phar_write_finalize");
     ctx.emitter.label(&after_dispatch_label);
-}
-
-/// Clears `_stream_origin[fd]` for the descriptor in the result register on every build.
-///
-/// `retire_fd_metadata()` runs only for web applications, but a CLI program reuses
-/// descriptor numbers too: without this, the next socket, pipe or `php://` duplicate that
-/// receives a closed `php://memory`/`php://temp` descriptor number would report
-/// `MEMORY`/`TEMP` from `stream_get_meta_data()`.
-fn emit_forget_stream_origin(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
-            ctx.emitter.instruction("strb wzr, [x9]");                          // forget the php:// origin before the fd number is reused
-        }
-        Arch::X86_64 => {
-            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "rax", "r9", "r10");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // forget the php:// origin before the fd number is reused
-        }
-    }
-}
-
-/// Detaches descriptor metadata before a user filter close hook can throw.
-fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
-    // -- retire the independently persisted connection host while preserving the descriptor --
-    let fd = abi::int_result_reg(ctx.emitter);
-    let arm = ctx.emitter.target.arch == Arch::AArch64;
-    let (base, scratch) = if arm { ("x9", "x10") } else { ("r9", "r10") };
-    abi::emit_push_reg(ctx.emitter, fd);
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ConnectHost, fd, base, scratch);
-    abi::emit_load_from_address(ctx.emitter, fd, base, 0);
-    abi::emit_store_zero_to_address(ctx.emitter, base, 0);
-    abi::emit_store_zero_to_address(ctx.emitter, base, 8);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_pop_reg(ctx.emitter, fd);
-    // -- clear scalar state before the operating system can reuse the descriptor number --
-    for table in [
-        FdTable::ReadFilters,
-        FdTable::WriteFilters,
-        FdTable::EofFlags,
-        FdTable::ChunkSize,
-        FdTable::PhpWrapperFds,
-        FdTable::StreamOrigin,
-    ] {
-        fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
-        if table == FdTable::ChunkSize {
-            ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
-        } else {
-            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF, php:// wrapper and origin state with this descriptor
-        }
-    }
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

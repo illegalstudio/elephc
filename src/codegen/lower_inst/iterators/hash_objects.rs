@@ -9,8 +9,9 @@
 //! - Every other entry (PHP references, nested boxes, null containers) keeps the boxed path and
 //!   then unboxes it, so the bound value matches the former `IterCurrentValue` + `MixedUnbox` pair.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
-use crate::codegen::lower_inst::objects::OBJECT_TAG;
+use elephc_memoir::ValueTag;
 
 /// Emits the owned object current value of a hash iterator into the integer result register.
 pub(super) fn load_current_hash_object_value(
@@ -28,18 +29,13 @@ pub(super) fn load_current_hash_object_value(
             Arch::AArch64 => ("x9", "x10"),
             Arch::X86_64 => ("r10", "r11"),
         };
-        abi::load_at_offset(ctx.emitter, tag, offset - ITER_VALUE_TAG_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, tag, IteratorField::ValueTag.frame_offset(offset));
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, tag, ValueTag::OBJECT); // is the saved hash entry a plain object payload?
         match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cmp {tag}, #{OBJECT_TAG}"));  // is the saved hash entry a plain object payload?
-                ctx.emitter.instruction(&format!("b.ne {boxed}"));              // references and other tags keep the boxed path
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("cmp {tag}, {OBJECT_TAG}"));   // is the saved hash entry a plain object payload?
-                ctx.emitter.instruction(&format!("jne {boxed}"));               // references and other tags keep the boxed path
-            }
+            Arch::AArch64 => ctx.emitter.instruction(&format!("b.ne {boxed}")), // references and other tags keep the boxed path
+            Arch::X86_64 => ctx.emitter.instruction(&format!("jne {boxed}")),   // references and other tags keep the boxed path
         }
-        abi::load_at_offset(ctx.emitter, result, offset - ITER_VALUE_LO_OFFSET_DELTA);
+        abi::load_at_offset(ctx.emitter, result, IteratorField::ValueLow.frame_offset(offset));
         crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, result, scratch, &boxed);
         abi::emit_incref_if_refcounted(ctx.emitter, &object_ty);
         abi::emit_jump(ctx.emitter, &done);
@@ -49,10 +45,8 @@ pub(super) fn load_current_hash_object_value(
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);
     super::super::reference_arguments::emit_unbox_mixed_to_owned_refcounted_result(ctx, &object_ty);
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        ctx.emitter, ResultShape::OwnedWord,
+    );
     ctx.emitter.label(&done);
 }

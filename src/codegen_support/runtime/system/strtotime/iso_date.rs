@@ -14,11 +14,11 @@
 //!   zero-pads such a date into `_strtotime_iso_buf` and points the ptr/len slots at the copy,
 //!   so the fixed-offset parser below reads `2020-01-05` with the rest of the input unchanged.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
-/// Size in bytes of `_strtotime_iso_buf`, the scratch copy a short date is padded into. An input
-/// longer than this minus the two zeros the padding can insert is parsed as written.
-pub(crate) const ISO_PAD_BUF_LEN: usize = 64;
+/// Byte capacity of Memoir's scratch copy for zero-padding short ISO dates.
+const ISO_PAD_BUF_LEN: usize =
+    elephc_memoir::buffers::system_scratch::STRTOTIME_ISO.bytes;
 
 /// Dispatches to the architecture-specific ISO date parser.
 /// Routes to `emit_iso_date_arm64` or `emit_iso_date_linux_x86_64` based on `emitter.target`.
@@ -129,7 +129,7 @@ fn emit_pad_short_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("add x9, x15, x14");                                    // month length + day length
     emitter.instruction("cmp x9, #4");                                          // both fields already two digits?
     emitter.instruction("b.eq __rt_strtotime_iso_pad_done");                    // yes → nothing to pad
-    abi::emit_symbol_address(emitter, "x3", "_strtotime_iso_buf");
+    elephc_memoir::buffers::system_scratch::STRTOTIME_ISO.emit_address(emitter, "x3");
     emitter.instruction("mov x4, #0");                                          // output index
     emitter.instruction("mov x5, #0");                                          // input index
     emitter.label("__rt_strtotime_iso_pad_year");
@@ -226,7 +226,7 @@ fn emit_pad_short_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rax, [r11 + r10]");                                // month length + day length
     emitter.instruction("cmp rax, 4");                                          // both fields already two digits?
     emitter.instruction("je __rt_strtotime_iso_pad_done_linux_x86_64");         // yes → nothing to pad
-    abi::emit_symbol_address(emitter, "rdx", "_strtotime_iso_buf");
+    elephc_memoir::buffers::system_scratch::STRTOTIME_ISO.emit_address(emitter, "rdx");
     emitter.instruction("xor ecx, ecx");                                        // output index
     emitter.instruction("xor r8d, r8d");                                        // input index
     emitter.label("__rt_strtotime_iso_pad_year_linux_x86_64");
@@ -608,8 +608,7 @@ fn emit_iso_date_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_strtotime_iso_iana_mk");
     emitter.instruction("bl __rt_date_default_timezone_get");                   // x1 = current zone id ptr, x2 = len
     emitter.instruction("str x2, [sp, #96]");                                   // save the current id length across the calls
-    emitter.adrp("x3", "_php_tz_save");                                         // save-buffer page
-    emitter.add_lo12("x3", "x3", "_php_tz_save");                               // resolve the save buffer
+    elephc_memoir::buffers::system_scratch::TIMEZONE_SAVE.emit_address(emitter, "x3");
     emitter.instruction("mov x4, #0");                                          // copy index
     emitter.label("__rt_strtotime_iana_save_copy");
     emitter.instruction("cmp x4, x2");                                          // copied the whole id ?
@@ -625,8 +624,7 @@ fn emit_iso_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, sp");                                          // x0 = struct tm
     emitter.instruction("bl __rt_mktime_shifted");                              // mktime in the IANA zone -> x0 = timestamp
     emitter.instruction("str x0, [sp, #104]");                                  // save the timestamp across the restore call (non-overlapping with +96)
-    emitter.adrp("x1", "_php_tz_save");                                         // saved id page
-    emitter.add_lo12("x1", "x1", "_php_tz_save");                               // resolve the saved id
+    elephc_memoir::buffers::system_scratch::TIMEZONE_SAVE.emit_address(emitter, "x1");
     emitter.instruction("ldr x2, [sp, #96]");                                   // saved id length
     emitter.instruction("bl __rt_date_default_timezone_set");                   // restore the previous default zone
     emitter.instruction("ldr x0, [sp, #104]");                                  // reload the timestamp
@@ -965,7 +963,7 @@ fn emit_iso_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_strtotime_iso_iana_mk_linux_x86_64");
     emitter.instruction("call __rt_date_default_timezone_get");                 // rax = current zone id ptr, rdx = len
     emitter.instruction("mov QWORD PTR [rsp + 96], rdx");                       // save the current id length across the calls
-    emitter.instruction("lea rsi, [rip + _php_tz_save]");                       // destination save buffer
+    elephc_memoir::buffers::system_scratch::TIMEZONE_SAVE.emit_address(emitter, "rsi");
     emitter.instruction("mov rcx, 0");                                          // copy index
     emitter.label("__rt_strtotime_iana_save_copy_linux_x86_64");
     emitter.instruction("cmp rcx, rdx");                                        // copied the whole id ?
@@ -981,7 +979,7 @@ fn emit_iso_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rsp");                                        // &tm
     emitter.instruction("call __rt_mktime_shifted");                            // mktime in the IANA zone -> rax = timestamp
     emitter.instruction("mov QWORD PTR [rsp + 104], rax");                      // save the timestamp across the restore call
-    emitter.instruction("lea rax, [rip + _php_tz_save]");                       // saved id ptr
+    elephc_memoir::buffers::system_scratch::TIMEZONE_SAVE.emit_address(emitter, "rax");
     emitter.instruction("mov rdx, QWORD PTR [rsp + 96]");                       // saved id length
     emitter.instruction("call __rt_date_default_timezone_set");                 // restore the previous default zone
     emitter.instruction("mov rax, QWORD PTR [rsp + 104]");                      // reload the timestamp

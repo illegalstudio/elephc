@@ -32,13 +32,11 @@
 //!   boundary, so a throwing destructor leaks neither; the exception propagates afterwards.
 
 use crate::codegen_support::callable_descriptor::{
-    CallableDescriptorShape, CALLABLE_DESC_ENTRY_OFFSET, CALLABLE_DESC_INVOCATION_OFFSET,
+    CallableDescriptorShape,
     CALLABLE_DESC_KIND_CLOSURE, CALLABLE_DESC_KIND_FIRST_CLASS,
     CALLABLE_DESC_KIND_INSTANCE_METHOD, CALLABLE_DESC_KIND_OBJECT_INVOKE,
-    CALLABLE_DESC_NAME_LENGTH_OFFSET, CALLABLE_DESC_NAME_OFFSET,
-    CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET,
 };
-use crate::codegen_support::platform::Arch;
+use elephc_memoir::callables::layout::{self, DescriptorField};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::CleanupScope;
 use crate::codegen_support::{abi, emit::Emitter};
@@ -88,9 +86,6 @@ const INVOCATION_METHOD: usize = 24;
 const INVOCATION_METHOD_LENGTH: usize = 32;
 /// The method an invokable object normalizes to, eight bytes compared as one word.
 const INVOKE_NAME: &[u8; 8] = b"__invoke";
-
-/// The receiver of a receiver-bound descriptor, in its first runtime capture slot.
-const RECEIVER_OFFSET: usize = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
 
 /// Emits `__rt_tick_count`, `__rt_tick_register`, `__rt_tick_run`, `__rt_tick_call`,
 /// `__rt_tick_unregister`, `__rt_callable_same_target` and `__rt_tick_release`.
@@ -144,7 +139,7 @@ fn emit_register(emitter: &mut Emitter) {
         a.store(argument, slot);
     }
     a.li(ret, NODE_BYTES);
-    a.call("__rt_heap_alloc");
+    elephc_memoir::buffers::owned_bytes::emit_allocate(a.e);
     a.li(t0, 0);
     a.store_word(t0, ret, NODE_NEXT);
     a.store_word(t0, ret, NODE_CALLING);
@@ -224,19 +219,11 @@ fn emit_call(emitter: &mut Emitter) {
 /// Calls the tick function with the inputs the protected boundary retained, then drops the
 /// value it returns.
 fn call_body(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- pass the retained descriptor, arguments and scope to the owned-args call --
-            emitter.instruction("ldr x0, [sp, #224]");                          // reload the descriptor owner the boundary retained
-            emitter.instruction("ldr x1, [sp, #232]");                          // reload the argument container owner
-            emitter.instruction("ldr x2, [sp, #240]");                          // reload the registration site's scope word
-        }
-        Arch::X86_64 => {
-            // -- pass the retained descriptor, arguments and scope to the owned-args call --
-            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // reload the descriptor owner the boundary retained
-            emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // reload the argument container owner
-            emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // reload the registration site's scope word
-        }
+    for index in 0..3 {
+        let destination = abi::int_arg_reg_name(emitter.target, index);
+        elephc_memoir::protected_callback::ProtectedCallbackFrame::emit_load_argument(
+            emitter, index, destination,
+        );
     }
     abi::emit_call_label(emitter, "__rt_callable_invoke_owned_descriptor_args");
     abi::emit_call_label(emitter, "__rt_decref_mixed");
@@ -301,7 +288,7 @@ fn emit_unregister(emitter: &mut Emitter) {
     a.load_word(t0, node, NODE_DESCRIPTOR);
     a.store(t0, U_CALLBACK);
     a.mov(ret, node);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     UNREGISTER_CLEANUP.begin(a.e);
     emit_release_owners(&mut a, UNREGISTER_CLEANUP, U_ARGUMENTS, U_CALLBACK);
     UNREGISTER_CLEANUP.finish(a.e);
@@ -364,29 +351,29 @@ fn emit_same_target(emitter: &mut Emitter) {
     a.load_word(other, right_copy, 0);
     a.keep_low(other, 8);
     a.br(Cond::Ne, kind, other, "different");
-    a.load_word(word, left_copy, CALLABLE_DESC_ENTRY_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_ENTRY_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, left_copy, DescriptorField::Entry);
+    layout::emit_load_descriptor_field(a.e, other_word, right_copy, DescriptorField::Entry);
     a.br(Cond::Ne, word, other_word, "different");
     a.note("-- the same method entry on two objects is two targets --");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64, "receiver");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_OBJECT_INVOKE as i64, "receiver");
-    a.load_word(word, left_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, left_copy, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "names");
     a.load_word(word, word, INVOCATION_SHAPE);
     a.bri(Cond::Ne, word, CallableDescriptorShape::InstanceMethod as i64, "names");
     a.label("receiver");
-    a.load_word(word, left_copy, RECEIVER_OFFSET);
-    a.load_word(other_word, right_copy, RECEIVER_OFFSET);
+    layout::emit_load_runtime_capture_word(a.e, word, left_copy, 0, 0);
+    layout::emit_load_runtime_capture_word(a.e, other_word, right_copy, 0, 0);
     a.br(Cond::Ne, word, other_word, "different");
 
     a.label("names");
     let length = word;
-    a.load_word(length, left_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
+    layout::emit_load_descriptor_field(a.e, length, left_copy, DescriptorField::NameLength);
+    layout::emit_load_descriptor_field(a.e, other_word, right_copy, DescriptorField::NameLength);
     a.br(Cond::Ne, length, other_word, "different");
     let (name, other_name) = (kind, other);
-    a.load_word(name, left_copy, CALLABLE_DESC_NAME_OFFSET);
-    a.load_word(other_name, right_copy, CALLABLE_DESC_NAME_OFFSET);
+    layout::emit_load_descriptor_field(a.e, name, left_copy, DescriptorField::Name);
+    layout::emit_load_descriptor_field(a.e, other_name, right_copy, DescriptorField::Name);
     a.note("-- both names are read now, so the descriptor copies become the loop's scratch --");
     let (index, byte, other_byte) = (left_copy, other_word, right_copy);
     a.li(index, 0);
@@ -430,7 +417,7 @@ fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, wor
     a.keep_low(word, 2);
     a.bri(Cond::Ne, word, 0, &callable);
     a.note("-- an invokable object normalizes to its receiver-bound __invoke --");
-    a.load_word(word, descriptor, CALLABLE_DESC_INVOCATION_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, descriptor, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "different");
     a.load_word(kind, word, INVOCATION_SHAPE);
     a.bri(Cond::Ne, kind, CallableDescriptorShape::InstanceMethod as i64, "different");
@@ -479,7 +466,7 @@ fn emit_release(emitter: &mut Emitter) {
     a.load_word(t1, t0, NODE_DESCRIPTOR);
     a.store(t1, RELEASE_DESCRIPTOR);
     a.mov(ret, t0);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     emit_release_owners(&mut a, RELEASE_CLEANUP, RELEASE_ARGUMENTS, RELEASE_DESCRIPTOR);
     a.jmp("next");
     a.label("done");

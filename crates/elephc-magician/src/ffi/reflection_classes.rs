@@ -18,6 +18,7 @@
 //!   reflection registry does not know.
 //! - Returns -1 when no context can be created; the generated caller then yields `false`.
 
+use super::native_catalog::transient_reflection_context;
 use super::util::{abi_name_to_string, clear_result, write_outcome};
 use crate::abi::{ElephcEvalContext, ElephcEvalResult, ABI_VERSION};
 use crate::context::{
@@ -68,17 +69,10 @@ unsafe fn reflection_class_build_inner(
         if let Some(context) = live {
             return build_in_context(context, &name, out);
         }
-        let transient = super::native_catalog::__elephc_eval_context_new_with_native_catalog(
-            catalog_token,
-        );
-        if transient.is_null() {
+        let Some(transient) = transient_reflection_context(catalog_token) else {
             return -1;
-        }
-        let status = build_in_context(transient, &name, out);
-        // The transient context owns no PHP objects with destructors, so its teardown cannot
-        // leave a pending throwable worth reporting; the built reflector is already in `out`.
-        let _ = super::context::__elephc_eval_context_free(transient);
-        status
+        };
+        build_in_context(transient.as_ptr(), &name, out)
     }
 }
 

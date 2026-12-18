@@ -128,7 +128,7 @@ fn lower_cast_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
                 abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
                 let no_warning = ctx.next_label("string_offset_no_cast_warning");
-                predicates::emit_mixed_tag_eq(ctx, value, 2)?;
+                predicates::emit_mixed_tag_eq(ctx, value, elephc_memoir::ValueTag::FLOAT)?;
                 abi::emit_branch_if_int_result_zero(ctx.emitter, &no_warning);
                 super::floats::emit_string_offset_cast_warning(ctx);
                 ctx.emitter.label(&no_warning);
@@ -291,7 +291,7 @@ fn normalize_missing_string_cast(ctx: &mut FunctionContext<'_>) {
     let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let keep = ctx.next_label("str_cast_keep");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {}, {}", ptr_reg, scratch));  // is the cast source the missing-string marker?
@@ -436,11 +436,11 @@ fn emit_erased_object_string(
 fn emit_branch_if_unboxed_mixed_object(ctx: &mut FunctionContext<'_>, object_label: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // check whether the boxed Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed Mixed value contains an object
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // dispatch object string contexts through __toString
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // check whether the boxed Mixed value contains an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // check whether the boxed Mixed value contains an object
             ctx.emitter.instruction(&format!("je {}", object_label));           // dispatch object string contexts through __toString
         }
     }
@@ -586,18 +586,24 @@ fn emit_mixed_missing_tostring_error(ctx: &mut FunctionContext<'_>, receiver_reg
     let (message_ptr, message_len) = abi::string_result_regs(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr x9, [{}]", receiver_reg));    // load the receiver class id
-            abi::emit_symbol_address(ctx.emitter, "x10", "_class_name_entries");
-            ctx.emitter.instruction("add x10, x10, x9, lsl #4");                // address the receiver class-name row
-            ctx.emitter.instruction(&format!("ldr {}, [x10]", message_ptr));    // borrow the receiver class-name pointer
-            ctx.emitter.instruction(&format!("ldr {}, [x10, #8]", message_len)); // borrow the receiver class-name length
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                ctx.emitter,
+                "x9",
+                receiver_reg,
+            );
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "x10");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "x10", "x10", "x9", "x11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, message_ptr, message_len, "x10");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov r9, QWORD PTR [{}]", receiver_reg)); // load the receiver class id
-            abi::emit_symbol_address(ctx.emitter, "r10", "_class_name_entries");
-            ctx.emitter.instruction("shl r9, 4");                               // scale the class id to its metadata row
-            ctx.emitter.instruction(&format!("mov {}, QWORD PTR [r10 + r9]", message_ptr)); // borrow the receiver class-name pointer
-            ctx.emitter.instruction(&format!("mov {}, QWORD PTR [r10 + r9 + 8]", message_len)); // borrow the receiver class-name length
+            elephc_memoir::values::object_storage::emit_load_class_id(
+                ctx.emitter,
+                "r9",
+                receiver_reg,
+            );
+            elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "r10");
+            elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "r10", "r10", "r9", "r11");
+            elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, message_ptr, message_len, "r10");
         }
     }
     emit_string_result_concat_prefix(ctx, "Object of class ");
@@ -622,9 +628,13 @@ fn emit_string_result_concat_prefix(ctx: &mut FunctionContext<'_>, prefix: &str)
 fn emit_string_result_concat_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// Returns the register pair used by the right operand of `__rt_concat`.

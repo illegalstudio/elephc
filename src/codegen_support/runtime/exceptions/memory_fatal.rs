@@ -55,17 +55,12 @@ pub fn emit_memory_fatal_report(emitter: &mut Emitter) {
     emitter.comment("--- runtime: memory_fatal_report ---");
     emitter.label_global("__rt_memory_fatal_report");
     // -- lift the limit and capture the facts the text needs; nothing below allocates --
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_heap_fail_request", 0);      // remember the tried allocation size
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_heap_limit", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x11", "_bridge_live", 0);
-    emitter.instruction("add x10, x10, x11");                                   // the live ceiling is net of bridge charges: add them back to get the configured limit
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_heap_fail_limit", 0);       // remember the limit that was exceeded
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_heap_max", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_heap_limit", 0);            // php lifts the limit while it reports
-    emitter.instruction("mov x10, #0");                                         // zero clears the capture state below
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // abandon a print_r(..., true) capture
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // output produced inside an ob handler is no longer discarded
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_level", 0);              // php drops the open output buffers before the report
+    elephc_memoir::memory::emit_begin_allocation_failure_report(emitter);
+    elephc_memoir::strings::capture_buffer::emit_reset(emitter);
+    elephc_memoir::buffers::output::emit_clear_control(
+        emitter, elephc_memoir::buffers::output::ControlField::InHandler,
+    );
+    elephc_memoir::buffers::output::emit_reset_depth(emitter);
     emitter.instruction("bl __rt_fatal_route_enable");                          // the report text follows display_errors (stdout, stderr or nothing)
     emitter.instruction("sub sp, sp, #32");                                     // reserve the frame count slot and linkage
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
@@ -144,17 +139,12 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: memory_fatal_report ---");
     emitter.label_global("__rt_memory_fatal_report");
     emitter.instruction("and rsp, -16");                                        // realign for the calls below; this helper never returns
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_heap_fail_request", 0);     // remember the tried allocation size
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_heap_limit", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r11", "_bridge_live", 0);
-    emitter.instruction("add r10, r11");                                        // the live ceiling is net of bridge charges: add them back to get the configured limit
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_heap_fail_limit", 0);       // remember the limit that was exceeded
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_heap_max", 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_heap_limit", 0);            // php lifts the limit while it reports
-    emitter.instruction("xor r10d, r10d");                                      // zero clears the capture state below
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // abandon a print_r(..., true) capture
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // output produced inside an ob handler is no longer discarded
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_level", 0);              // php drops the open output buffers before the report
+    elephc_memoir::memory::emit_begin_allocation_failure_report(emitter);
+    elephc_memoir::strings::capture_buffer::emit_reset(emitter);
+    elephc_memoir::buffers::output::emit_clear_control(
+        emitter, elephc_memoir::buffers::output::ControlField::InHandler,
+    );
+    elephc_memoir::buffers::output::emit_reset_depth(emitter);
     emitter.instruction("call __rt_fatal_route_enable");                        // the report text follows display_errors (stdout, stderr or nothing)
     emitter.instruction("push rbp");                                            // save the frame pointer; also restores 16-byte alignment for calls
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer

@@ -1,55 +1,11 @@
-/* A sidecar lease preserves identity without changing standard Zend object allocation. */
-typedef struct ep_object_value {
-    struct ep_object_value *next;
-    uint64_t owner;
-    zval value;
-} ep_object_value;
-
-struct ep_object_lease {
-    ep_object_lease *next;
-    ep_object_lease *previous;
-    ep_object_lease *native_next;
-    ep_object_lease *stage_next;
-    ep_call *staged_by;
-    ep_call *release_staged_by;
-    ep_object_request *request;
-    ep_class_descriptor *type;
-    const void *native;
-    zend_object *wrapper;
-    bool native_owner;
-    bool native_root;
-    bool pending_release;
-};
-
-struct ep_object_change {
-    ep_object_change *next;
-    ep_object_lease *lease;
-    zval **properties;
-    bool *initialized;
-    bool prepared;
-    bool captured;
-    bool root_known;
-    bool rooted;
-    ep_object_value **host_properties;
-};
-
-struct ep_object_request {
-    ep_object_lease *leases;
-    ep_object_index native;
-    ep_object_index wrappers;
-    ep_object_value *values;
-    uint64_t generation;
-    size_t retiring;
-};
-
 extern void elephc_php_native_object_retain(const void *object);
+extern uintptr_t elephc_phpext_native_object_class_id(const void *object);
 
 static ep_object_request *ep_objects_request(ep_call *call)
 {
     if (!EP_GLOBAL(objects)) {
-        ep_object_request *request = calloc(1, sizeof(*request));
+        ep_object_request *request = ep_new_object_request(EP_GLOBAL(generation));
         if (!request) { call->error = "PHP object identity registry allocation failed"; return NULL; }
-        request->generation = EP_GLOBAL(generation);
         EP_GLOBAL(objects) = request;
     }
     return EP_GLOBAL(objects);
@@ -58,7 +14,7 @@ static ep_object_request *ep_objects_request(ep_call *call)
 static ep_class_descriptor *ep_object_native_class(const void *native)
 {
     if (!native) { return NULL; }
-    uintptr_t id = *(const uintptr_t *)native;
+    uintptr_t id = elephc_phpext_native_object_class_id(native);
     for (size_t i = 0; i < sizeof(ep_classes) / sizeof(ep_classes[0]); i++) {
         if (ep_classes[i].native_id == id) { return &ep_classes[i]; }
     }
@@ -86,15 +42,8 @@ static ep_object_change *ep_object_change_for(ep_call *call, ep_object_lease *le
 /* Sync copies are retired at every host boundary rather than growing with output volume. */
 static void ep_objects_reset_transport(ep_call *call)
 {
-    ep_allocation *allocation = call->object_allocations;
-    while (allocation) {
-        ep_allocation *next = allocation->next;
-        free(allocation);
-        allocation = next;
-    }
-    call->object_allocations = NULL;
-    call->transport_bytes -= call->object_transport_bytes;
-    call->object_transport_bytes = 0;
+    ep_transport_drop_charged(&call->object_allocations,
+        &call->transport_bytes, &call->object_transport_bytes);
     call->object_changes = NULL;
 }
 
@@ -143,20 +92,9 @@ static ep_object_lease *ep_object_new_lease(ep_call *call, const void *native, e
 {
     ep_object_request *request = ep_objects_request(call);
     if (!request) { return NULL; }
-    ep_object_lease *lease = calloc(1, sizeof(*lease));
-    if (!lease) { call->error = "PHP object lease allocation failed"; return NULL; }
-    lease->native_next = ep_object_index_find(&request->native, (uintptr_t)native);
-    if (!ep_object_index_put(call, &request->native, (uintptr_t)native, lease)) { free(lease); return NULL; }
-    lease->request = request;
-    lease->type = type;
-    lease->native = native;
-    lease->native_owner = true;
-    lease->staged_by = call;
-    lease->stage_next = call->object_new_leases;
-    call->object_new_leases = lease;
-    lease->next = request->leases;
-    if (request->leases) { request->leases->previous = lease; }
-    request->leases = lease;
+    ep_object_lease *lease;
+    const char *error = ep_stage_object_lease(request, call, native, type, &lease);
+    if (error) { call->error = error; return NULL; }
     elephc_php_native_object_retain(native);
     return lease;
 }
@@ -217,24 +155,6 @@ static zval *ep_object_copy(ep_call *call, const zval *source, bool host)
     zval *copy = ep_alloc(call, sizeof(*copy));
     if (copy) { ZVAL_OBJ(copy, (zend_object *)native); }
     return copy;
-}
-
-/* Native ownership is already committed or rolled back before removing an identity record. */
-static void ep_object_unlink(ep_object_lease *lease)
-{
-    ep_object_request *request = lease->request;
-    if (lease->previous) { lease->previous->next = lease->next; }
-    else { request->leases = lease->next; }
-    if (lease->next) { lease->next->previous = lease->previous; }
-    ep_object_lease *head = ep_object_index_find(&request->native, (uintptr_t)lease->native);
-    if (head == lease) {
-        if (lease->native_next) { ep_object_index_replace(&request->native, (uintptr_t)lease->native, lease->native_next); }
-        else { ep_object_index_remove(&request->native, (uintptr_t)lease->native); }
-    } else {
-        while (head && head->native_next != lease) { head = head->native_next; }
-        if (head) { head->native_next = lease->native_next; }
-    }
-    free(lease);
 }
 
 static void ep_objects_rollback(ep_call *call)

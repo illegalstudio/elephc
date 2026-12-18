@@ -82,8 +82,8 @@ fn load_borrowed_array_pair(ctx: &mut FunctionContext<'_>, value: ValueId) -> Re
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             return Ok(());
         }
-        PhpType::Array(_) => 4,
-        PhpType::AssocArray { .. } => 5,
+        PhpType::Array(_) => elephc_memoir::ValueTag::INDEXED_ARRAY,
+        PhpType::AssocArray { .. } => elephc_memoir::ValueTag::ASSOC_ARRAY,
         _ => return Err(CodegenIrError::unsupported(
             "array_merge operand must use packed, associative, or boxed array storage".to_string(),
         )),
@@ -91,11 +91,11 @@ fn load_borrowed_array_pair(ctx: &mut FunctionContext<'_>, value: ValueId) -> Re
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // borrow the concrete payload without acquiring a temporary owner
-            abi::emit_load_int_immediate(ctx.emitter, "x0", tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", tag);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // use the mixed-unbox payload register for the concrete array
-            abi::emit_load_int_immediate(ctx.emitter, "rax", tag);
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", tag);
         }
     }
     Ok(())

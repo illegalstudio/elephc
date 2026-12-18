@@ -11,6 +11,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
+use elephc_memoir::values::container_header;
 
 /// Emits `__rt_mixed_is_empty` which implements PHP `empty()` semantics for boxed mixed values.
 ///
@@ -46,50 +47,50 @@ pub fn emit_mixed_is_empty(emitter: &mut Emitter) {
 
     // -- unwrap nested mixed boxes until we reach a concrete payload tag --
     emitter.label("__rt_mixed_is_empty_unbox");
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = boxed payload tag
-    emitter.instruction("cmp x9, #7");                                          // does this mixed box wrap another mixed value?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::MIXED);
     emitter.instruction("b.ne __rt_mixed_is_empty_dispatch");                   // stop once we reach a concrete payload tag
-    emitter.instruction("ldr x0, [x0, #8]");                                    // follow the nested mixed pointer stored in value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("cbz x0, __rt_mixed_is_empty_yes");                     // null nested boxes collapse to empty
     emitter.instruction("b __rt_mixed_is_empty_unbox");                         // keep unboxing nested mixed wrappers
 
     // -- dispatch on the concrete payload tag --
     emitter.label("__rt_mixed_is_empty_dispatch");
-    emitter.instruction("cmp x9, #0");                                          // is the payload an int?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT);
     emitter.instruction("b.eq __rt_mixed_is_empty_int");                        // ints are empty when equal to zero
-    emitter.instruction("cmp x9, #1");                                          // is the payload a string?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING);
     emitter.instruction("b.eq __rt_mixed_is_empty_string");                     // strings are empty when their length is zero
-    emitter.instruction("cmp x9, #2");                                          // is the payload a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("b.eq __rt_mixed_is_empty_float");                      // floats are empty when equal to 0.0
-    emitter.instruction("cmp x9, #3");                                          // is the payload a bool?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("b.eq __rt_mixed_is_empty_bool");                       // bool false is empty
-    emitter.instruction("cmp x9, #4");                                          // is the payload an indexed array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_mixed_is_empty_array");                      // arrays are empty when their element count is zero
-    emitter.instruction("cmp x9, #5");                                          // is the payload an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_mixed_is_empty_array");                      // hashes are empty when their element count is zero
-    emitter.instruction("cmp x9, #6");                                          // is the payload an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // objects are never empty in PHP
     emitter.instruction("b __rt_mixed_is_empty_yes");                           // null and unknown payloads are treated as empty
 
     emitter.label("__rt_mixed_is_empty_int");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the integer payload from value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cmp x10, #0");                                         // compare the integer payload against zero
     emitter.instruction("cset x0, eq");                                         // return 1 when the integer payload is zero
     emitter.instruction("ret");                                                 // finish integer empty() evaluation
 
     emitter.label("__rt_mixed_is_empty_string");
-    emitter.instruction("ldr x10, [x0, #16]");                                  // load the string length from value_hi
+    elephc_memoir::layout::emit_load_mixed_high(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_mixed_is_empty_yes");                    // empty strings are empty
     emitter.instruction("cmp x10, #1");                                         // check whether the string length is exactly one byte
     emitter.instruction("b.ne __rt_mixed_is_empty_no");                         // longer strings are not empty
-    emitter.instruction("ldr x11, [x0, #8]");                                   // load the string pointer from value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x11", "x0");
     emitter.instruction("ldrb w12, [x11]");                                     // load the first byte of the string payload
     emitter.instruction("cmp w12, #48");                                        // compare against ASCII '0'
     emitter.instruction("cset x0, eq");                                         // the one-byte string \"0\" is empty, anything else is not
     emitter.instruction("ret");                                                 // finish string empty() evaluation
 
     emitter.label("__rt_mixed_is_empty_float");
-    emitter.instruction("ldr d0, [x0, #8]");                                    // load the float payload from value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "d0", "x0");
     super::emit_nan_bool_coercion_probe_leaf(emitter, "__rt_mixed_is_empty_float_no_nan");
     // AArch64 `fcmp` reports unordered as `Z=0`, so `eq` already answers false for a NAN,
     // matching PHP's `empty(NAN) === false`. The x86_64 twin below needs an explicit fixup.
@@ -98,15 +99,15 @@ pub fn emit_mixed_is_empty(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // finish float empty() evaluation
 
     emitter.label("__rt_mixed_is_empty_bool");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the boolean payload from value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emitter.instruction("cmp x10, #0");                                         // compare the boolean payload against false
     emitter.instruction("cset x0, eq");                                         // return 1 when the boolean payload is false
     emitter.instruction("ret");                                                 // finish bool empty() evaluation
 
     emitter.label("__rt_mixed_is_empty_array");
-    emitter.instruction("ldr x10, [x0, #8]");                                   // load the array/hash pointer from value_lo
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x10", "x0");
     emit_branch_if_null_container(emitter, "x10", "x11", "__rt_mixed_is_empty_yes");
-    emitter.instruction("ldr x10, [x10]");                                      // load the container element count from the header
+    container_header::emit_load_count(emitter, "x10", "x10");
     emitter.instruction("cmp x10, #0");                                         // compare the element count against zero
     emitter.instruction("cset x0, eq");                                         // return 1 when the container has no elements
     emitter.instruction("ret");                                                 // finish array/hash empty() evaluation
@@ -137,19 +138,19 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_mixed_is_empty");
 
     emitter.instruction("call __rt_mixed_unbox");                               // normalize nested mixed boxes to a concrete runtime tag plus payload words for x86_64
-    emitter.instruction("cmp rax, 0");                                          // check whether the unboxed payload is an integer
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);
     emitter.instruction("je __rt_mixed_is_empty_int_linux_x86_64");             // integers are empty when the unboxed payload is zero
-    emitter.instruction("cmp rax, 1");                                          // check whether the unboxed payload is a string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);
     emitter.instruction("je __rt_mixed_is_empty_string_linux_x86_64");          // strings are empty when their length is zero or when they equal the single byte \"0\"
-    emitter.instruction("cmp rax, 2");                                          // check whether the unboxed payload is a float
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);
     emitter.instruction("je __rt_mixed_is_empty_float_linux_x86_64");           // floats are empty when they compare equal to 0.0
-    emitter.instruction("cmp rax, 3");                                          // check whether the unboxed payload is a bool
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);
     emitter.instruction("je __rt_mixed_is_empty_bool_linux_x86_64");            // bool false is empty under PHP empty() semantics
-    emitter.instruction("cmp rax, 4");                                          // check whether the unboxed payload is an indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_mixed_is_empty_array_linux_x86_64");           // arrays are empty when their element count is zero
-    emitter.instruction("cmp rax, 5");                                          // check whether the unboxed payload is an associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_mixed_is_empty_array_linux_x86_64");           // hashes are empty when their element count is zero
-    emitter.instruction("cmp rax, 6");                                          // check whether the unboxed payload is an object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // objects are never empty under PHP empty() semantics
     emitter.instruction("jmp __rt_mixed_is_empty_yes_linux_x86_64");            // null and unknown payload tags are treated as empty for the current mixed contract
 
@@ -192,7 +193,7 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_is_empty_array_linux_x86_64");
     emitter.instruction("test rdi, rdi");                                       // null array or hash payload pointers behave like empty/null under the mixed contract
     emitter.instruction("je __rt_mixed_is_empty_yes_linux_x86_64");             // treat missing array or hash payload pointers as empty
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the unboxed array or hash element count from the container header
+    container_header::emit_load_count(emitter, "rax", "rdi");
     emitter.instruction("cmp rax, 0");                                          // compare the container element count against zero
     emitter.instruction("sete al");                                             // materialize the x86_64 container empty() result in the low byte when the element count is zero
     emitter.instruction("movzx eax, al");                                       // widen the x86_64 boolean byte back into the canonical integer result register

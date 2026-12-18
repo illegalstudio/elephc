@@ -10,6 +10,7 @@
 //! - A boxed `$previous` operand (`?Throwable`, `mixed`) is unboxed before it is stored, and a
 //!   boxed `$code` operand (an `int` local in widened storage) is narrowed to its PHP int.
 
+use elephc_memoir::values::throwable_storage;
 use super::*;
 
 /// Lowers builtin Throwable allocation using the compact runtime payload layout.
@@ -110,8 +111,6 @@ fn throwable_inherits_only_builtin_storage_and_constructor(class_info: &ClassInf
             .is_none_or(|owner| is_builtin_throwable_payload_class(owner))
 }
 
-/// Compact Throwable payload bytes: class_id + message(16) + code(16) + previous(16).
-const THROWABLE_COMPACT_PAYLOAD_SIZE: u64 = 56;
 
 /// Stamps ordinary Throwable metadata outside every PHP-visible property slot.
 pub(super) fn emit_regular_throwable_creation_line(
@@ -154,43 +153,26 @@ pub(super) fn emit_throwable_allocation(
 ) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            // -- allocate and stamp the compact Throwable payload --
-            ctx.emitter.instruction(                                            // allocate enough storage for every compact Throwable field
-                &format!("mov x0, #{}", THROWABLE_COMPACT_PAYLOAD_SIZE)
-            );                                                                  // request compact Throwable payload storage
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 marks runtime object payloads
-            ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp the heap header before the Throwable payload
-            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             ctx.emitter.instruction(&format!("mov x9, #{}", class_id));         // materialize the Throwable runtime class id
-            ctx.emitter.instruction("str x9, [x0]");                            // store class id at payload offset zero
+            elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
             if runtime_line {
                 emit_throwable_runtime_line_aarch64(ctx, "x0", "x9");
             } else {
                 emit_throwable_creation_line_aarch64(ctx, "x0", "x9", creation_line);
             }
-            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null until constructor init
+            throwable_storage::emit_empty_previous(ctx.emitter, "x0");
         }
         Arch::X86_64 => {
-            // -- allocate and stamp the compact Throwable payload --
-            ctx.emitter.instruction(                                            // allocate enough storage for every compact Throwable field
-                &format!("mov rax, {}", THROWABLE_COMPACT_PAYLOAD_SIZE)
-            );                                                                  // request compact Throwable payload storage
-            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-            ctx.emitter.instruction(&format!(                                   // preserve the x86_64 heap marker when selecting the Throwable kind
-                "mov r10, 0x{:x}",
-                crate::codegen_support::sentinels::x86_64_heap_kind_word(6)
-            ));                                                                 // materialize the x86_64 Throwable heap kind word
-            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp the heap header before the Throwable payload
-            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            throwable_storage::emit_allocate(ctx.emitter);
             ctx.emitter.instruction(&format!("mov r10, {}", class_id));         // materialize the Throwable runtime class id
-            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store class id at payload offset zero
+            elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
             if runtime_line {
                 emit_throwable_runtime_line_x86_64(ctx, "rax", "r10");
             } else {
                 emit_throwable_creation_line_x86_64(ctx, "rax", creation_line);
             }
-            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null until constructor init
+            throwable_storage::emit_empty_previous(ctx.emitter, "rax");
         }
     }
 }
@@ -202,10 +184,7 @@ fn emit_throwable_runtime_line_aarch64(
     scratch_reg: &str,
 ) {
     abi::emit_load_symbol_to_reg(ctx.emitter, scratch_reg, "_php_diagnostic_line", 0);
-    ctx.emitter.instruction(&format!(                                           // record the caller's source line for a prelude-synthesized throwable
-        "str {}, [{}, #{}]",
-        scratch_reg, payload_reg, THROWABLE_CREATION_LINE_OFFSET
-    ));                                                                         // store the one-based caller line of the internal function
+    throwable_storage::emit_store_creation_line(ctx.emitter, payload_reg, scratch_reg); // record the one-based caller line of the internal function
 }
 
 /// Writes the caller line published by `prepare_call_site` into an x86_64 Throwable payload.
@@ -215,10 +194,7 @@ fn emit_throwable_runtime_line_x86_64(
     scratch_reg: &str,
 ) {
     abi::emit_load_symbol_to_reg(ctx.emitter, scratch_reg, "_php_diagnostic_line", 0);
-    ctx.emitter.instruction(&format!(                                           // record the caller's source line for a prelude-synthesized throwable
-        "mov QWORD PTR [{} + {}], {}",
-        payload_reg, THROWABLE_CREATION_LINE_OFFSET, scratch_reg
-    ));                                                                         // store the one-based caller line of the internal function
+    throwable_storage::emit_store_creation_line(ctx.emitter, payload_reg, scratch_reg); // record the one-based caller line of the internal function
 }
 
 /// Writes an AArch64 Throwable creation line into the payload, via `scratch_reg`.
@@ -233,17 +209,11 @@ pub(in crate::codegen::lower_inst) fn emit_throwable_creation_line_aarch64(
     creation_line: u32,
 ) {
     if creation_line == 0 {
-        ctx.emitter.instruction(&format!(                                       // initialize the creation line even when no source span is available
-            "str xzr, [{}, #{}]",
-            payload_reg, THROWABLE_CREATION_LINE_OFFSET
-        ));                                                                     // no span on the allocating instruction: an unknown line reads back as zero
+        throwable_storage::emit_throwable_creation_line_unknown(ctx.emitter, payload_reg); // no span on the allocating instruction: an unknown line reads back as zero
         return;
     }
     abi::emit_load_int_immediate(ctx.emitter, scratch_reg, i64::from(creation_line));
-    ctx.emitter.instruction(&format!(                                           // record the source line associated with this allocation
-        "str {}, [{}, #{}]",
-        scratch_reg, payload_reg, THROWABLE_CREATION_LINE_OFFSET
-    ));                                                                         // store the one-based source line of the `new` expression
+    throwable_storage::emit_store_creation_line(ctx.emitter, payload_reg, scratch_reg); // store the one-based source line of the `new` expression
 }
 
 /// Writes an x86_64 Throwable creation line into the payload.
@@ -255,10 +225,7 @@ pub(in crate::codegen::lower_inst) fn emit_throwable_creation_line_x86_64(
     payload_reg: &str,
     creation_line: u32,
 ) {
-    ctx.emitter.instruction(&format!(                                           // record the source line associated with this allocation
-        "mov QWORD PTR [{} + {}], {}",
-        payload_reg, THROWABLE_CREATION_LINE_OFFSET, creation_line
-    ));                                                                         // store the one-based source line of the `new` expression (zero when unknown)
+    throwable_storage::emit_store_creation_line_immediate(ctx.emitter, payload_reg, "r10", creation_line); // store the one-based source line of the `new` expression (zero when unknown)
 }
 
 /// Saves the newly allocated Throwable object while constructor operands are loaded.
@@ -294,8 +261,7 @@ pub(super) fn emit_throwable_message_fields_aarch64(
         emit_empty_string_to_regs(ctx, "x1", "x2");
     }
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for message initialization
-    ctx.emitter.instruction("str x1, [x9, #8]");                                // store Throwable message pointer
-    ctx.emitter.instruction("str x2, [x9, #16]");                               // store Throwable message length
+    throwable_storage::emit_store_message_pair(ctx.emitter, "x9", "x1", "x2");
     Ok(())
 }
 
@@ -311,8 +277,7 @@ pub(super) fn emit_throwable_message_fields_x86_64(
         emit_empty_string_to_regs(ctx, "rax", "rdx");
     }
     ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for message initialization
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 8], rax");                    // store Throwable message pointer
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 16], rdx");                   // store Throwable message length
+    throwable_storage::emit_store_message_pair(ctx.emitter, "r11", "rax", "rdx");
     Ok(())
 }
 
@@ -352,7 +317,7 @@ pub(super) fn emit_throwable_code_field_aarch64(
         abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
     }
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for code initialization
-    ctx.emitter.instruction("str x1, [x9, #24]");                               // store Throwable code
+    throwable_storage::emit_store_code(ctx.emitter, "x9", "x1");
     Ok(())
 }
 
@@ -374,7 +339,7 @@ pub(super) fn emit_throwable_code_field_x86_64(
         abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
     }
     ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for code initialization
-    ctx.emitter.instruction("mov QWORD PTR [r11 + 24], rax");                   // store Throwable code
+    throwable_storage::emit_store_code(ctx.emitter, "r11", "rax");
     Ok(())
 }
 
@@ -418,12 +383,12 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // x0 = runtime tag, x1 = payload low word
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6: does the box hold an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("b.ne {}", null_label));           // a boxed null stores a null previous
             ctx.emitter.instruction("mov x0, x1");                              // continue with the unboxed previous object pointer
         }
         ctx.emitter.instruction(&format!("cbz x0, {}", null_label));            // missing previous → store null
-        abi::emit_load_int_immediate(ctx.emitter, "x9", RUNTIME_NULL_SENTINEL);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
         ctx.emitter.instruction("cmp x0, x9");                                  // is previous the in-band null sentinel?
         ctx.emitter.instruction(&format!("b.eq {}", null_label));               // treat sentinel as null payload
         abi::emit_call_label(ctx.emitter, "__rt_incref"); // retain previous for the Throwable payload
@@ -432,11 +397,11 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         ctx.emitter.instruction("mov x0, xzr");                                 // compact payload stores raw null, not the in-band sentinel
         ctx.emitter.label(&store_label);
         ctx.emitter.instruction("ldr x9, [sp]");                                // reload the saved Throwable object for previous initialization
-        ctx.emitter.instruction("str x0, [x9, #40]");                           // store Throwable previous pointer
+        throwable_storage::emit_store_previous(ctx.emitter, "x9", "x0");
     } else {
         // -- initialize an omitted previous Throwable --
         ctx.emitter.instruction("ldr x9, [sp]");                                // reload the saved Throwable object for previous initialization
-        ctx.emitter.instruction("str xzr, [x9, #40]");                          // previous defaults to null
+        throwable_storage::emit_empty_previous(ctx.emitter, "x9");
     }
     Ok(())
 }
@@ -455,13 +420,13 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         if boxed {
             // -- unbox a `?Throwable` or `mixed` previous to its object pointer --
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // rax = runtime tag, rdi = payload low word
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6: does the box hold an object?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("jne {}", null_label));            // a boxed null stores a null previous
             ctx.emitter.instruction("mov rax, rdi");                            // continue with the unboxed previous object pointer
         }
         ctx.emitter.instruction("test rax, rax");                               // missing previous → store null
         ctx.emitter.instruction(&format!("jz {}", null_label));                 // branch around retain for a missing previous
-        abi::emit_load_int_immediate(ctx.emitter, "r10", RUNTIME_NULL_SENTINEL);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
         ctx.emitter.instruction("cmp rax, r10");                                // is previous the in-band null sentinel?
         ctx.emitter.instruction(&format!("je {}", null_label));                 // treat sentinel as null payload
         abi::emit_call_label(ctx.emitter, "__rt_incref"); // retain previous for the Throwable payload
@@ -470,11 +435,11 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         ctx.emitter.instruction("xor rax, rax");                                // compact payload stores raw null, not the in-band sentinel
         ctx.emitter.label(&store_label);
         ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                    // reload the saved Throwable object for previous initialization
-        ctx.emitter.instruction("mov QWORD PTR [r11 + 40], rax");               // store Throwable previous pointer
+        throwable_storage::emit_store_previous(ctx.emitter, "r11", "rax");
     } else {
         // -- initialize an omitted previous Throwable --
         ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                    // reload the saved Throwable object for previous initialization
-        ctx.emitter.instruction("mov QWORD PTR [r11 + 40], 0");                 // previous defaults to null
+        throwable_storage::emit_empty_previous(ctx.emitter, "r11");
     }
     Ok(())
 }

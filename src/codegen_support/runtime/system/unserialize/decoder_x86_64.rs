@@ -7,17 +7,23 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
-use crate::codegen_support::abi;
-use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::try_handlers::{
-    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
+use elephc_memoir::activation_records::TryRecord;
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
+use elephc_memoir::values::{
+    incomplete_object,
+    reference_registry,
+    wire_reference_state::{self, WireReferenceStateField as WireState},
 };
+use elephc_memoir::{FrameOffset, ValueTag, values::owned_payload};
+
+use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 
 /// Emits the x86_64 public unserialize entry and its exception-cleanup boundary.
 pub(super) fn emit_entry(emitter: &mut Emitter) {
     let boundary_bytes = TRY_HANDLER_SLOT_SIZE + 32;
     let previous_handler_offset = boundary_bytes;
-    let survivor_offset = previous_handler_offset - 8;
 
     // -- entry wrapper: protect begin/end cleanup across hydration-hook throws --
     emitter.blank();
@@ -28,17 +34,10 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction(&format!("sub rsp, {}", boundary_bytes));               // reserve the handler record plus source/result spills
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve source pointer across setjmp
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve source length across setjmp
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_load(emitter, WireState::UnserializeLegacyActive, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // checkpoint legacy sharing before a hydration hook can throw
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", previous_handler_offset)); // handler.next = previous exception-handler head
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_call_frame_top", 0);
-    emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", survivor_offset)); // preserve the activation frame that survives this boundary
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_rt_diag_suppression", 0);
-    emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // snapshot diagnostic suppression across longjmp
-    emitter.instruction(&format!("lea r10, [rbp - {}]", previous_handler_offset)); // compute this wrapper's exception-handler record address
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("lea rdi, [rbp - {}]", boundary_bytes - TRY_HANDLER_JMP_BUF_OFFSET)); // pass this boundary's opaque jmp_buf to setjmp
+    elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", previous_handler_offset);
+    TryRecord::Frame(elephc_memoir::FrameOffset::new(previous_handler_offset)).emit_publish_and_address_buffer(emitter);
     emitter.save_exception_handler();                                           // catch Throwable control flow escaping hydration hooks
     emitter.instruction("test eax, eax");                                       // did control return through longjmp?
     emitter.instruction("jnz __rt_unserialize_mixed_throw_x");                  // clean runtime state before propagating the Throwable
@@ -62,22 +61,20 @@ pub(super) fn emit_entry(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // null result signals a bounded parse failure
     emitter.label("__rt_unserialize_mixed_parsed_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore the entry's sharing mode after successful hydration
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the parsed box while popping the boundary
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the previous exception-handler head
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // reload diagnostic suppression after the protected parse
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(
+        emitter, "r10", previous_handler_offset,
+    );
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // recover the parsed Mixed result
     emitter.instruction("leave");                                               // release the exception boundary and restore the caller frame
     emitter.instruction("ret");                                                 // return the parsed box to the lowering's normal end path
     emitter.label("__rt_unserialize_mixed_throw_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore sharing skipped by a callback's nonlocal throw
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_unser_legacy_active", 0);
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", previous_handler_offset)); // reload the handler preceding this internal boundary
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_exc_handler_top", 0);
-    emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", boundary_bytes - TRY_HANDLER_DIAG_DEPTH_OFFSET)); // restore diagnostic suppression skipped by longjmp
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+    wire_reference_state::emit_store(emitter, WireState::UnserializeLegacyActive, "r10");
+    elephc_memoir::activation_records::emit_restore_frame_try_handler(
+        emitter, "r10", previous_handler_offset,
+    );
     emitter.instruction("xor eax, eax");                                        // end cleanup ignores the placeholder parse result on throw
     emitter.instruction("call __rt_unserialize_end");                           // release policy/context state before propagating the Throwable
     emitter.instruction("leave");                                               // discard the protected parser stack through its boundary
@@ -100,9 +97,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the current position
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the end position
     super::parser_owners::emit_enter(emitter);
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_unser_depth", 0); // load current recursive unserialize depth
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "r8");
     emitter.instruction("add r8, 1");                                           // account for this parser frame
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_depth", 0); // publish parser depth before consuming wire bytes
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "r8");
     emitter.instruction("cmp r8, 512");                                         // bound recursive frames before native-stack exhaustion
     emitter.instruction("jg __rt_unser_depth_fatal_x");                         // terminate hostile deeply nested serialized input
     emitter.instruction("cmp rsi, rdx");                                        // is the cursor already at/past the end?
@@ -115,16 +112,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cmp r9d, 82");                                         // ASCII 'R'?
     emitter.instruction("je __rt_unser_at_ref");                                // resolve a PHP reference
     // -- every other value consumes the next pre-order index, mirroring serialize() --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r10", "_unser_count");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // current value index
+    reference_registry::emit_reserve_slot(emitter, "r11", "r10");
     emitter.instruction("mov QWORD PTR [rbp - 88], r11");                       // reserve this value's index
-    emitter.instruction("add r11, 1");                                          // advance the registry counter
-    emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the advanced counter
-    emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // recover the reserved zero-based registry slot
-    emitter.instruction("cmp r10, 65536");                                      // is the reserved slot inside the fixed registry?
-    emitter.instruction("jae __rt_unser_at_registry_slot_ready_x");             // out-of-capacity values remain deliberately unregistered
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_unser_values");
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8], 0");                    // erase any stale object pointer before parsing this value
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "r11", "r10", "__rt_unser_at_registry_slot_ready_x",
+    );
+    reference_registry::emit_clear_slot(emitter, "r11", "r10");
     emitter.label("__rt_unser_at_registry_slot_ready_x");
     emitter.instruction("cmp r9d, 78");                                         // ASCII 'N' (null)?
     emitter.instruction("je __rt_unser_at_null");                               // parse null
@@ -146,10 +139,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     // -- null: "N;" --
     emitter.label("__rt_unser_at_null");
-    emitter.instruction("mov rax, 8");                                          // value tag = null
-    emitter.instruction("mov rdi, 0");                                          // null payload low word
-    emitter.instruction("mov rsi, 0");                                          // null payload high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the null value
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload position
     emitter.instruction("add rdx, 2");                                          // newpos skips "N;"
     emitter.instruction("jmp __rt_unser_at_ret");                               // return box and new position
@@ -162,9 +152,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("sub r9d, 48");                                         // ASCII '0'/'1' -> 0/1
     emitter.instruction("and r9, 1");                                           // clamp to a single bool bit
     emitter.instruction("mov rdi, r9");                                         // value payload = bool bit
-    emitter.instruction("mov rax, 3");                                          // value tag = bool
-    emitter.instruction("mov rsi, 0");                                          // bool high payload unused
-    emitter.instruction("call __rt_mixed_from_value");                          // box the bool value
+    // Box the bool value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload position
     emitter.instruction("add rdx, 4");                                          // newpos skips "b:X;"
     emitter.instruction("jmp __rt_unser_at_ret");                               // return box and new position
@@ -199,9 +188,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.label("__rt_unser_at_int_box");
     emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // save the cursor (at ';') across the box call
     emitter.instruction("mov rdi, r11");                                        // value payload = parsed int
-    emitter.instruction("mov rax, 0");                                          // value tag = int
-    emitter.instruction("mov rsi, 0");                                          // int high payload unused
-    emitter.instruction("call __rt_mixed_from_value");                          // box the int value
+    // Box the int value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the cursor
     emitter.instruction("sub r10, QWORD PTR [rbp - 8]");                        // newpos = cursor - base
     emitter.instruction("add r10, 1");                                          // skip the ';'
@@ -229,9 +217,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_unser_at_fail");                              // reject partial conversions such as `1x;`
     emitter.instruction("movq r9, xmm0");                                       // move the parsed double into a GPR
     emitter.instruction("mov rdi, r9");                                         // value payload = float bits
-    emitter.instruction("mov rax, 2");                                          // value tag = float
-    emitter.instruction("mov rsi, 0");                                          // float high payload unused
-    emitter.instruction("call __rt_mixed_from_value");                          // box the float value
+    // Box the float value
+    mixed_boxing::emit_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the strtod endptr
     emitter.instruction("sub r10, QWORD PTR [rbp - 8]");                        // newpos = endptr - base
     emitter.instruction("add r10, 1");                                          // skip the ';'
@@ -262,8 +249,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 72], r8");                        // save raw end across the box call
     emitter.instruction("mov rdi, r10");                                        // string payload pointer = raw bytes
     emitter.instruction("mov rsi, r11");                                        // string payload length
-    emitter.instruction("mov rax, 1");                                          // value tag = string (mixed_from_value persists it)
-    emitter.instruction("call __rt_mixed_from_value");                          // box an owned copy of the string
+    // Box an owned copy of the string
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload raw end
     emitter.instruction("sub r10, QWORD PTR [rbp - 8]");                        // newpos = raw end - base
     emitter.instruction("add r10, 2");                                          // skip closing '\"' and ';'
@@ -293,7 +280,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("sub r10, QWORD PTR [rbp - 8]");                        // body position offset
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // advance the cursor to the body
     emitter.instruction("mov rdi, r11");                                        // hash capacity = entry count
-    emitter.instruction("mov rsi, 7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 104], rax");                      // keep the unfinished array reachable by exception cleanup
@@ -336,14 +323,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // source base
     emitter.instruction("cmp BYTE PTR [r9 + r8], 125");                         // exact `}`
     emitter.instruction("jne __rt_unser_at_array_fail");                        // anything but '}' fails the array
-    emitter.instruction("mov rax, 24");                                         // box the hash: Mixed cell = tag + two payload words
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the boxed Mixed cell
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the hash pointer
-    emitter.instruction(&format!("mov r11, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(5))); // materialize the x86_64 boxed-Mixed heap kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r11");                        // stamp the Mixed box without discarding the x86_64 heap marker
-    emitter.instruction("mov QWORD PTR [rax], 5");                              // value tag 5 = associative array (hash)
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store the hash pointer (ownership transferred)
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // clear the high payload word
+    owned_payload::emit_owned_pointer_from_x86_frame_before_kind(
+        emitter, ValueTag::ASSOC_ARRAY, FrameOffset::new(32),
+    );
     emitter.instruction("mov rdi, rax");                                        // pass the completed array box to registry publication
     emitter.instruction("mov rsi, QWORD PTR [rbp - 88]");                       // pass this array's reserved zero-based index
     emitter.instruction("call __rt_unserialize_register_array");                // retain a context lease for references after hydration
@@ -402,41 +384,16 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // unknown classes suppress hooks and use opaque properties
     emitter.instruction("jmp __rt_unser_obj_incomplete_x");                     // match PHP's __PHP_Incomplete_Class fallback
     emitter.label("__rt_unser_obj_incomplete_x");
-    emitter.instruction("mov rax, 32");                                         // class id, original class name, and opaque property hash
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the incomplete-object payload
-    emitter.instruction(&format!(                                               // materialize the full-width object heap marker before storing it
-        "mov r10, 0x{:x}",
-        crate::codegen_support::sentinels::x86_64_heap_kind_word(4)
-    ));
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the object header without an unencodable imm64 memory move
-    emitter.instruction("mov rdi, rax");                                        // object handle allocator input
-    emitter.instruction("call __rt_object_handle_acquire");                     // give the incomplete object a normal PHP handle
-    emitter.instruction("mov QWORD PTR [rax], -2");                             // reserved class id for __PHP_Incomplete_Class
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve incomplete object across string persistence
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // original serialized class-name bytes
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // original serialized class-name length
-    emitter.instruction("call __rt_str_persist");                               // own the class name independently of the source wire
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload incomplete object payload
-    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // persisted original class-name pointer
-    emitter.instruction("mov QWORD PTR [r10 + 16], rdx");                       // persisted original class-name length
-    emitter.instruction("mov QWORD PTR [r10 + 24], 0");                         // property hash is created after its count is parsed
-    emitter.instruction("mov rax, r10");                                        // restore object pointer for the shared allocated path
+    incomplete_object::emit_new(emitter, 32, 48, 56);
     emitter.label("__rt_unser_obj_allocated_x");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the new object pointer
-    emitter.instruction("mov rax, 24");                                         // allocate the object's stable boxed Mixed cell
-    emitter.instruction("call __rt_heap_alloc");                                // create the box before decoding any property values
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(5))); // materialize the boxed-Mixed heap kind
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the Mixed box with the target heap marker
-    emitter.instruction("mov QWORD PTR [rax], 6");                              // value tag 6 = object
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the object pointer
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // transfer object ownership into the box
-    emitter.instruction("mov QWORD PTR [rax + 16], 0");                         // clear the high payload word
+    owned_payload::emit_owned_pointer_from_slot(emitter, ValueTag::OBJECT, "QWORD PTR [rbp - 32]");
     emitter.instruction("mov QWORD PTR [rbp - 96], rax");                       // retain the stable result box through hooks and parsing
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reserved value index for this object
-    emitter.instruction("cmp r10, 65536");                                      // is the reserved slot inside the registry?
-    emitter.instruction("jae __rt_unser_obj_registered_x");                     // overflow values cannot participate in back-references
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_unser_values");
-    emitter.instruction("mov QWORD PTR [r11 + r10*8], rax");                    // publish before parsing so r: can resolve self-references
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "r10", "r11", "__rt_unser_obj_registered_x",
+    );
+    reference_registry::emit_store_slot(emitter, "r10", "rax", "r11");
     emitter.label("__rt_unser_obj_registered_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the class-name end
     emitter.instruction("add r10, 2");                                          // skip closing '\"' and ':' to the property count
@@ -463,14 +420,14 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     // -- __unserialize magic: parse the body into an assoc array, then call
     //    __unserialize($this, $data) instead of injecting properties by name --
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // object pointer
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // class id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "r10");
     crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_class_unserialize_ptrs");
     emitter.instruction("mov r10, QWORD PTR [r11 + rax*8]");                    // __unserialize method symbol (0 if none)
     emitter.instruction("test r10, r10");                                       // does the class define __unserialize?
     emitter.instruction("jz __rt_unser_obj_default");                           // no → inject properties by name
     emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // park the __unserialize target
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // entry count = hash capacity hint
-    emitter.instruction("mov rsi, 7");                                          // hash value_type = boxed Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // hash value_type = boxed Mixed
     emitter.instruction("call __rt_hash_new");                                  // allocate the $data hash
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the $data hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 112], rax");                      // keep unfinished hydration data reachable by exception cleanup
@@ -511,10 +468,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // blocked objects own an opaque Mixed property hash
     emitter.instruction("jne __rt_unser_obj_default_props_x");                  // hydrated objects use their declared property slots
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // property count is the hash capacity hint
-    emitter.instruction("mov rsi, 7");                                          // values are boxed Mixed cells
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // values are boxed Mixed cells
     emitter.instruction("call __rt_hash_new");                                  // allocate property hash before parsing values
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // incomplete-object payload
-    emitter.instruction("mov QWORD PTR [r10 + 24], rax");                       // transfer hash ownership into incomplete object
+    incomplete_object::emit_store_property_hash(emitter, "rax", "r10");
     emitter.label("__rt_unser_obj_default_props_x");
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize the property index
     emitter.label("__rt_unser_at_obj_loop");
@@ -545,12 +502,12 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_unser_obj_skip_prop_store_x");                // transferred value now belongs to the hydrated object
     emitter.label("__rt_unser_obj_store_opaque_prop_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // incomplete-object payload
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 24]");                       // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "rdi", "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // serialized property key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // serialized property key length
     emitter.instruction("call __rt_unser_store_entry");                         // insert the property, reusing a duplicate key's box
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // incomplete-object payload after a possible hash grow
-    emitter.instruction("mov QWORD PTR [r10 + 24], rax");                       // retain updated property hash pointer
+    incomplete_object::emit_store_property_hash(emitter, "rax", "r10");
     emitter.label("__rt_unser_obj_skip_prop_store_x");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the property index
     emitter.instruction("add rcx, 1");                                          // advance the property index
@@ -562,7 +519,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("je __rt_unser_at_obj_box");                            // incomplete objects never run class hooks
     emitter.label("__rt_unser_obj_wakeup_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // object pointer
-    emitter.instruction("mov rax, QWORD PTR [r10]");                            // class id from the object header
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "r10");
     crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_class_wakeup_ptrs");
     emitter.instruction("mov r10, QWORD PTR [r11 + rax*8]");                    // __wakeup method symbol (0 if none)
     emitter.instruction("test r10, r10");                                       // does the class define __wakeup?
@@ -583,10 +540,10 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_unser_obj_fail_x");                           // release the partially hydrated object too
     emitter.label("__rt_unser_obj_fail_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 88]");                       // reserved registry slot for the failed object
-    emitter.instruction("cmp r10, 65536");                                      // was the object published in the fixed registry?
-    emitter.instruction("jae __rt_unser_obj_fail_noreg_x");                     // skip clearing an out-of-capacity slot
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_unser_values");
-    emitter.instruction("mov QWORD PTR [r11 + r10*8], 0");                      // remove the failed object from future reference lookup
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "r10", "r11", "__rt_unser_obj_fail_noreg_x",
+    );
+    reference_registry::emit_clear_slot(emitter, "r10", "r11");
     emitter.label("__rt_unser_obj_fail_noreg_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // partially hydrated object's owning Mixed box
     emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // detach the owner before explicit cleanup can throw
@@ -602,9 +559,9 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
 
     emitter.label("__rt_unser_at_ret");
     super::parser_owners::emit_leave(emitter);
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_unser_depth", 0); // load parser depth before returning to the caller
+    scoped_owners::emit_load_unserialize_state(emitter, State::Depth, "r8");
     emitter.instruction("sub r8, 1");                                           // release this completed recursive parser frame
-    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_depth", 0); // keep sibling parses independent
+    scoped_owners::emit_store_unserialize_state(emitter, State::Depth, "r8");
     emitter.instruction("add rsp, 272");                                        // release the parser frame and custom-envelope scratch
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return rax=box, rdx=newpos
@@ -646,29 +603,29 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the new position
     emitter.instruction("test r11, r11");                                       // index 0 is invalid
     emitter.instruction("jz __rt_unser_at_ref_fail");                           // bail to null
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_unser_count");
-    emitter.instruction("mov r9, QWORD PTR [r9]");                              // number of registered values
+    reference_registry::emit_load_count(emitter, "r9");
     emitter.instruction("cmp r11, r9");                                         // index beyond what was parsed?
     emitter.instruction("jg __rt_unser_at_ref_fail");                           // out of range → null
     emitter.instruction("sub r11, 1");                                          // 0-based registry slot
-    emitter.instruction("cmp r11, 65536");                                      // would this logical reference index exceed the registry?
-    emitter.instruction("jae __rt_unser_at_ref_fail");                          // fail closed instead of reading beyond the fixed registry
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_unser_values");
-    emitter.instruction("mov r9, QWORD PTR [r9 + r11*8]");                      // the registered value box (0 if none)
+    reference_registry::emit_branch_if_slot_out_of_range(
+        emitter, "r11", "r10", "__rt_unser_at_ref_fail",
+    );
+    reference_registry::emit_load_slot(emitter, "r9", "r11", "r9");
     emitter.instruction("test r9, r9");                                         // was this reserved registry slot left unpublished?
     emitter.instruction("jz __rt_unser_at_ref_fail");                           // → null
     emitter.label("__rt_unser_at_ref_deref_x");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // inspect the registry cell's boxed tag
-    emitter.instruction("cmp r10, 7");                                          // does the slot hold a nested Mixed wrapper?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "r9");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::MIXED); // does the slot hold a nested Mixed wrapper?
     emitter.instruction("jne __rt_unser_at_ref_deref_done_x");                  // concrete cells resolve directly
-    emitter.instruction("mov r9, QWORD PTR [r9 + 8]");                          // follow the wrapper to the current owner
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r9", "r9");
     emitter.instruction("test r9, r9");                                         // did the wrapper point at a cleared box?
     emitter.instruction("jz __rt_unser_at_ref_fail");                           // a cleared wrapper resolves to null
     emitter.instruction("jmp __rt_unser_at_ref_deref_x");                       // peel another nested wrapper if present
     emitter.label("__rt_unser_at_ref_deref_done_x");
     emitter.instruction("cmp QWORD PTR [rbp - 72], 114");                       // lowercase r denotes object identity, not an array reference
     emitter.instruction("jne __rt_unser_at_ref_clone");                         // uppercase R accepts any published value shape
-    emitter.instruction("cmp QWORD PTR [r9], 6");                               // require an object for lowercase r
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "r9");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT); // require an object for lowercase r
     emitter.instruction("jne __rt_unser_at_ref_fail");                          // reject a non-object identity target
     emitter.label("__rt_unser_at_ref_clone");
     emitter.instruction("mov rax, r9");                                         // supply the borrowed registry cell to the shared clone helper

@@ -26,7 +26,7 @@ fn native_catalog_deferral_budget_saturates_and_resets_per_activation() {
 
 /// Starts with a deterministic cache local to this test thread.
 fn reset_cache() {
-    NATIVE_CATALOGS.with(|cache| cache.borrow_mut().clear());
+    NATIVE_CATALOGS.with(|cache| *cache.borrow_mut() = GenerationCache::new());
 }
 
 /// Supplies an inert descriptor ABI callback; catalog tests never invoke it.
@@ -98,7 +98,7 @@ fn native_catalog_shares_metadata_without_sharing_activation_state() {
         assert!(next.included_files.is_empty());
         assert!(!next.may_have_foreign_pcntl_callables);
         assert!(next.global_scope.is_none());
-        assert!(next.pending_throw.is_none());
+        assert!(next.pending_throw.is_empty());
         assert!(next.static_properties.is_empty());
         assert!(next.closures.is_empty());
     }
@@ -182,12 +182,11 @@ fn native_catalog_eviction_keeps_live_contexts_valid() {
     let mut active = ElephcEvalContext::new();
     seed(&mut active, 200);
     assert!(active.publish_native_catalog());
-    for generation in 201..220 {
+    for generation in 201..=200 + CATALOG_CACHE_LIMIT as u64 {
         let mut context = ElephcEvalContext::new();
         seed(&mut context, generation);
         assert!(context.publish_native_catalog());
     }
-    assert_eq!(NATIVE_CATALOGS.with(|cache| cache.borrow().len()), CATALOG_CACHE_LIMIT);
     let mut evicted = ElephcEvalContext::new();
     evicted.use_native_catalog(200);
     assert!(!evicted.native_catalog_is_ready());

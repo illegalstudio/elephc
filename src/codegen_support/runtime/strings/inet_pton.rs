@@ -20,7 +20,8 @@
 //!   `docs/php/strings.md` for why the two cannot disagree on anything that is an address
 //!   (issue #1160).
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// The longest textual address this helper accepts, not counting the NUL.
 ///
@@ -107,12 +108,12 @@ pub fn emit_inet_pton(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #296]");                                  // reload the requested result mode
     emitter.instruction("cbnz x9, __rt_inet_pton_fast_length");                 // length-only calls skip the reservation
     emitter.instruction("mov x0, #4");                                          // the packed IPv4 result is four bytes
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // reserve the four-byte result
+    concat_scratch::emit_reserve(emitter);                                      // reserve the four-byte result
     emitter.instruction("ldr w13, [sp, #280]");                                 // reload the packed octets
     emitter.instruction("str w13, [x0]");                                       // publish the four packed bytes
     emitter.instruction("mov x1, x0");                                          // return the packed result pointer
     emitter.instruction("mov x2, #4");                                          // return the IPv4 result length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // charge the scratch and preserve the result pair
+    concat_scratch::emit_publish_reservation(emitter);                          // charge the scratch and preserve the result pair
     emitter.instruction("b __rt_inet_pton_return");                             // share the frame restore
     emitter.label("__rt_inet_pton_fast_length");
     emitter.instruction("mov x0, #4");                                          // an IPv4 address is four packed bytes
@@ -149,7 +150,7 @@ pub fn emit_inet_pton(emitter: &mut Emitter) {
 
     // -- reserve the destination, so sixteen bytes cannot run off the scratch buffer --
     emitter.instruction("mov x0, x14");                                         // ask for exactly the packed width
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // clobbers the caller-saved registers
+    concat_scratch::emit_reserve(emitter);                                      // clobbers the caller-saved registers
     emitter.instruction("str x0, [sp, #256]");                                  // save the reserved destination
 
     // -- parse straight into the reserved destination --
@@ -164,7 +165,7 @@ pub fn emit_inet_pton(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #264]");                                  // the packed length
     emitter.instruction("ldr x9, [sp, #296]");                                  // reload the requested result mode
     emitter.instruction("cbnz x9, __rt_inet_pton_generic_length");              // length-only calls skip publication
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // charge the scratch and preserve x1/x2
+    concat_scratch::emit_publish_reservation(emitter);                          // charge the scratch and preserve x1/x2
     emitter.instruction("b __rt_inet_pton_return");                             // share the frame restore
     emitter.label("__rt_inet_pton_generic_length");
     emitter.instruction("mov x0, x2");                                          // return the packed length as an integer
@@ -176,7 +177,7 @@ pub fn emit_inet_pton(emitter: &mut Emitter) {
     // `__rt_heap_free_safe` ignores a scratch pointer, which is the ordinary case.
     emitter.label("__rt_inet_pton_unparsed");
     emitter.instruction("ldr x0, [sp, #256]");                                  // the reservation this call never published
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");                       // a no-op for scratch, a free for the heap fallback
+    elephc_memoir::strings::concat_scratch::emit_abandon_reservation(emitter);
     emitter.instruction("b __rt_inet_pton_false");                              // report the invalid address
 
     emitter.label("__rt_inet_pton_false");
@@ -264,11 +265,11 @@ fn emit_inet_pton_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp QWORD PTR [rbp - 8], 0");                          // was a length-only result requested?
     emitter.instruction("jne __rt_inet_pton_fast_length_x86");                  // length-only calls skip the reservation
     emitter.instruction("mov eax, 4");                                          // the packed IPv4 result is four bytes
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                      // reserve the four-byte result
+    concat_scratch::emit_reserve(emitter);                                     // reserve the four-byte result
     emitter.instruction("mov r11d, DWORD PTR [rbp - 16]");                      // reload the packed octets
     emitter.instruction("mov DWORD PTR [rax], r11d");                           // publish the four packed bytes
     emitter.instruction("mov rdx, 4");                                          // return the IPv4 result length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                      // charge the scratch and preserve the result pair
+    concat_scratch::emit_publish_reservation(emitter);                         // charge the scratch and preserve the result pair
     emitter.instruction("jmp __rt_inet_pton_return_x86");                       // share the frame restore
     emitter.label("__rt_inet_pton_fast_length_x86");
     emitter.instruction("mov eax, 4");                                          // an IPv4 address is four packed bytes
@@ -309,7 +310,7 @@ fn emit_inet_pton_linux_x86_64(emitter: &mut Emitter) {
 
     // -- reserve the destination, so sixteen bytes cannot run off the scratch buffer --
     emitter.instruction("mov rax, rdx");                                        // ask for exactly the packed width
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // clobbers the caller-saved registers
+    concat_scratch::emit_reserve(emitter);                                      // clobbers the caller-saved registers
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the reserved destination
 
     // -- parse straight into the reserved destination --
@@ -325,7 +326,7 @@ fn emit_inet_pton_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_inet_pton_generic_length_x86");               // length-only calls skip publication
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // the packed pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // the packed length
-    abi::emit_call_label(emitter, "__rt_concat_publish");                       // charge the scratch and preserve rax/rdx
+    concat_scratch::emit_publish_reservation(emitter);                          // charge the scratch and preserve rax/rdx
     emitter.instruction("jmp __rt_inet_pton_return_x86");                       // share the frame restore
     emitter.label("__rt_inet_pton_generic_length_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the packed length as an integer
@@ -334,7 +335,7 @@ fn emit_inet_pton_linux_x86_64(emitter: &mut Emitter) {
     // See the AArch64 twin: an unpublished reservation may be an owned heap block.
     emitter.label("__rt_inet_pton_unparsed_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // the reservation this call never published
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");                       // a no-op for scratch, a free for the heap fallback
+    elephc_memoir::strings::concat_scratch::emit_abandon_reservation(emitter);
     emitter.instruction("jmp __rt_inet_pton_false_x86");                        // report the invalid address
 
     emitter.label("__rt_inet_pton_false_x86");
