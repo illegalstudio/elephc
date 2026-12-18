@@ -165,6 +165,34 @@ fn test_preg_replace_callback_throw_releases_private_buffers() {
     assert_throw_cleanup_does_not_scale(true);
 }
 
+/// A runtime-selected callback keeps the converted string and retires the box if conversion throws.
+#[test]
+fn test_preg_replace_callback_retires_owned_string_cast_and_throw() {
+    let out = run_preg_callback(r#"<?php
+class DescriptorCallbackText {
+    public function __construct(private bool $throwOnCast) {}
+    public function __toString(): string {
+        if ($this->throwOnCast) { throw new RuntimeException("cast"); }
+        return str_repeat("t", 40);
+    }
+}
+function descriptor_callback_text(array $_matches): DescriptorCallbackText {
+    return new DescriptorCallbackText(false);
+}
+function descriptor_callback_throw(array $_matches): DescriptorCallbackText {
+    return new DescriptorCallbackText(true);
+}
+$callback = $argc > 0 ? "descriptor_callback_text" : "descriptor_callback_throw";
+echo preg_replace_callback('/X/', $callback, 'aXa'), "|";
+$callback = $argc > 0 ? "descriptor_callback_throw" : "descriptor_callback_text";
+try { preg_replace_callback('/X/', $callback, 'aXa'); }
+catch (RuntimeException $error) { echo $error->getMessage(); unset($error); }
+"#, 65536, true);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, format!("a{}a|cast", "t".repeat(40)));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// The same release holds with the EIR optimizer forced off. The runtime helper
 /// is not rewritten by that pass, but the caller's fresh-result cleanup is.
 #[test]

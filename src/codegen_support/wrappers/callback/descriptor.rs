@@ -418,31 +418,27 @@ fn emit_cast_descriptor_mixed_result_for_callback(
     return_ty: &PhpType,
     label_prefix: &str,
 ) {
-    match return_ty.codegen_repr() {
-        PhpType::Bool => {
-            abi::emit_push_reg(emitter, abi::int_result_reg(emitter)); // preserve the owned Mixed callback result while casting to bool
-            abi::emit_call_label(emitter, "__rt_mixed_cast_bool"); // convert the boxed callback result to PHP truthiness
-            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::Word);
-        }
+    let (shape, cast) = match return_ty.codegen_repr() {
+        PhpType::Bool => (ResultShape::Word, "__rt_mixed_cast_bool"),
         PhpType::Int | PhpType::Resource(_) | PhpType::Pointer(_) => {
-            abi::emit_push_reg(emitter, abi::int_result_reg(emitter)); // preserve the owned Mixed callback result while casting to int
-            abi::emit_call_label(emitter, "__rt_mixed_cast_int"); // convert the boxed callback result to an integer value
-            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::Word);
+            (ResultShape::Word, "__rt_mixed_cast_int")
         }
-        PhpType::Float => {
-            abi::emit_push_reg(emitter, abi::int_result_reg(emitter)); // preserve the owned Mixed callback result while casting to float
-            abi::emit_call_label(emitter, "__rt_mixed_cast_float"); // convert the boxed callback result to a floating-point value
-            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::Float);
-        }
+        PhpType::Float => (ResultShape::Float, "__rt_mixed_cast_float"),
         PhpType::Str => {
             let persist = format!("{label_prefix}_persist_string_result");
-            mixed_transfer::emit_persist_owned_box_string(emitter, &persist);
+            let owned = format!("{label_prefix}_owned_string_result");
+            mixed_transfer::emit_convert_owned_box_to_string(emitter, &persist, &owned);
+            return;
         }
         PhpType::Void | PhpType::Never => {
-            abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
+            mixed_transfer::emit_discard_owned_box(emitter);
+            return;
         }
-        _ => {}
-    }
+        _ => return,
+    };
+    mixed_transfer::emit_convert_owned_box(emitter, shape, |emitter| {
+        abi::emit_call_label(emitter, cast);
+    });
 }
 
 /// Returns the local-frame offset for a spilled visible callback argument.
@@ -560,7 +556,7 @@ mod tests {
         );
     }
 
-    /// Existing string results bypass the allocating cast while scalar results still gain an owner.
+    /// String payloads bypass the cast and owned cast results bypass the copy on every target.
     #[test]
     fn descriptor_string_results_only_persist_one_copy_on_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -576,8 +572,13 @@ mod tests {
             let branch = asm.find(branch).unwrap();
             let cast = asm.find("__rt_mixed_cast_string").unwrap();
             let persist = asm.find("test_callback_persist_string_result:").unwrap();
+            let use_owner = match target.arch {
+                Arch::AArch64 => "cbnz x15, test_callback_owned_string_result",
+                Arch::X86_64 => "jne test_callback_owned_string_result",
+            };
+            let use_owner = asm.find(use_owner).unwrap();
             let release = asm.find("__rt_decref_mixed").unwrap();
-            assert!(unbox < branch && branch < cast && cast < persist && persist < release, "{name}: {asm}");
+            assert!(unbox < branch && branch < cast && cast < use_owner && use_owner < persist && persist < release, "{name}: {asm}");
             assert_eq!(asm.matches("__rt_str_persist").count(), 1, "{name}: {asm}");
         }
     }
