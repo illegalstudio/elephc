@@ -320,7 +320,7 @@ fn local_bytes(open_basedir: Option<&str>) -> Vec<Stmt> {
 /// Applies one filter through the existing stream implementation and its PHP callbacks.
 pub(super) fn filter_method() -> MethodBuilder {
     let mut attach = vec![s_assign("_attached", e_call("stream_filter_append", vec![e_var("_stream"), e_var("name"), e_const("STREAM_FILTER_READ")]))];
-    for name in ["string.toupper", "string.tolower", "string.rot13", "string.strip_tags", "dechunk",
+    for name in ["string.toupper", "string.tolower", "string.rot13", "dechunk",
         "convert.base64-encode", "convert.base64-decode", "convert.quoted-printable-encode",
         "convert.quoted-printable-decode", "bzip2.decompress"].into_iter().rev() {
         attach = vec![s_if(eq(e_var("name"), e_str(name)), vec![
