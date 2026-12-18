@@ -152,7 +152,7 @@ pub fn publish_stack<E: AssemblyEmitter + TargetAbi>(
 }
 
 /// Publishes a full unwind record for a resource with no PHP heap slots to visit.
-pub(crate) fn publish_cleanup_stack(
+pub fn publish_cleanup_stack(
     emitter: &mut impl TargetAbi,
     owner_address: &str,
     record_offset: usize,

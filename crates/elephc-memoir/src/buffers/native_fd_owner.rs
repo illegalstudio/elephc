@@ -16,6 +16,12 @@ use crate::{
 /// A stack-local descriptor and its unwind activation.
 pub struct NativeFdOwner;
 
+/// Retires a native descriptor transferred by a stream without an activation record.
+/// The descriptor is already in the target C argument register.
+pub fn emit_close_transferred_fd(emitter: &mut impl Emitter) {
+    emitter.bl_c("close");
+}
+
 impl NativeFdOwner {
     const FD: usize = 0;
     const ACTIVATION: usize = 16;

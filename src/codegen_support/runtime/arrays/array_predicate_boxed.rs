@@ -72,16 +72,13 @@ pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     for (index, offset) in [PAYLOAD, CURSOR].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
-    abi::emit_call_label(emitter, "__rt_array_iter_next");
-    ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, "b.eq __rt_array_predicate_boxed_cleanup", "je __rt_array_predicate_boxed_cleanup");
-    abi::store_at_offset(emitter, result, CURSOR);
-    let fields = if emitter.target.arch == Arch::AArch64 {
-        ["x1", "x2", "x3", "x4", "x5"]
-    } else { ["rcx", "rdx", "r8", "r9", "r10"] };
-    for (reg, offset) in fields.into_iter().zip([KEY_LO, KEY_HI, ENTRY, ENTRY - 8, ENTRY - 16]) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
+    elephc_memoir::values::array_iteration::emit_frame_entry(
+        emitter,
+        FrameOffset::new(CURSOR),
+        [KEY_LO, KEY_HI].map(FrameOffset::new),
+        FrameOffset::new(ENTRY),
+        "__rt_array_predicate_boxed_cleanup",
+    );
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(emitter);
@@ -154,8 +151,7 @@ fn initialize_answer(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, mixed_boxing::payload_registers(emitter).high, 0);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_box_answer");
     emitter.label("__rt_array_predicate_boxed_null_answer");
-    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::NULL);
-    abi::emit_load_int_immediate(emitter, value_low_reg(emitter), 0);
+    elephc_memoir::values::mixed_boxing::emit_null_arguments(emitter);
     emitter.label("__rt_array_predicate_boxed_box_answer");
     mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, ANSWER);

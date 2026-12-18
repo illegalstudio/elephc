@@ -239,7 +239,9 @@ pub fn append_memory_counters(out: &mut String, target: &impl DataTarget) {
     out.push_str(&target.common("_gc_allocs", 8));
     out.push_str(&target.common("_gc_frees", 8));
     out.push_str(&target.common("_gc_live", 8));
-    out.push_str(&target.common("_gc_peak", 8));
+    for symbol in ["_bridge_live", "_bridge_peak", "_gc_peak_all", "_bridge_live_max", "_gc_peak"] {
+        out.push_str(&target.common(symbol, 8));
+    }
 }
 
 /// Appends allocation-overflow and string-capacity failure messages.
@@ -266,12 +268,18 @@ pub fn append_buffer_messages(out: &mut String) {
 }
 
 /// Emits the configured heap limit and allocator failure messages.
-pub fn append_heap_limits(out: &mut String, heap_size: usize, memory_limit: usize) {
+pub fn append_heap_limits(out: &mut String, heap_size: usize, memory_limit: usize, target: &impl DataTarget) {
     out.push_str(&format!(".globl _heap_max\n_heap_max:\n    .quad {}\n", heap_size));
     out.push_str(&format!(".globl _heap_limit\n_heap_limit:\n    .quad {memory_limit}\n"));
     // The web request reset restores the program's startup ceiling.
     out.push_str(&format!(".globl _heap_limit_startup\n_heap_limit_startup:\n    .quad {memory_limit}\n"));
     out.push_str(".globl _heap_fail_request\n_heap_fail_request:\n    .quad 0\n");
+    out.push_str(&target.common("_heap_fail_limit", 8));
+    out.push_str(&target.common("_heap_fatal_active", 8));
+    out.push_str(&format!(
+        ".globl _heap_fatal_close\n_heap_fatal_close:\n    .ascii {:?}\n",
+        crate::diagnostics::HEAP_FATAL_CLOSE
+    ));
     out.push_str(&format!(
         ".globl _heap_fatal_prefix\n_heap_fatal_prefix:\n    .ascii {:?}\n",
         crate::diagnostics::HEAP_FATAL_PREFIX
@@ -310,6 +318,8 @@ pub fn append_gc_state(out: &mut String, target: &impl DataTarget) {
     out.push_str(&target.common("_gc_pin_head", 8));
     out.push_str(&target.common("_gc_pending_throw", 8));
     out.push_str(&target.common("_gc_release_suppressed", 8));
+    out.push_str(&target.common(crate::deferred_free::PENDING_SYMBOL, 8));
+    crate::gc_mark_stack::append_storage(out, target);
     crate::values::hash_write_guard::append_storage(out, target);
     out.push_str(&target.common("_gc_runs", 8));
     out.push_str(&target.common("_gc_safe_point_credit", 8));

@@ -9,7 +9,9 @@ sidebar:
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
-| [`closedir()`](./io/closedir.md) | `(resource $dir_handle = null): void` | `void` | ✓ | ✓ |
+| [`closedir()`](./io/closedir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
+| [`debug_zval_dump()`](./io/debug_zval_dump.md) | `(mixed $value, ...$values): void` | `void` | ✓ | - |
+| [`diskfreespace()`](./io/diskfreespace.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`fclose()`](./io/fclose.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`fdatasync()`](./io/fdatasync.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`feof()`](./io/feof.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
@@ -75,7 +77,7 @@ sidebar:
 | [`ob_list_handlers()`](./io/ob_list_handlers.md) | `(): array` | `array` | ✓ | ✓ |
 | [`ob_start()`](./io/ob_start.md) | `(mixed $callback = null, int $chunk_size = 0, int $flags = 112): bool` | `bool` | ✓ | ✓ |
 | [`opendir()`](./io/opendir.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
-| [`readdir()`](./io/readdir.md) | `(resource $dir_handle = null): mixed` | `mixed` | ✓ | ✓ |
+| [`readdir()`](./io/readdir.md) | `(resource $dir_handle): mixed` | `mixed` | ✓ | ✓ |
 | [`readline()`](./io/readline.md) | `(?string $prompt = null): string|false` | `string|false` | ✓ | ✓ |
 | [`readline_add_history()`](./io/readline_add_history.md) | `(string $prompt): bool` | `bool` | ✓ | ✓ |
 | [`readline_callback_handler_install()`](./io/readline_callback_handler_install.md) | `(string $prompt, mixed $callback): bool` | `bool` | ✓ | ✓ |
@@ -90,7 +92,23 @@ sidebar:
 | [`readline_redisplay()`](./io/readline_redisplay.md) | `(): void` | `void` | ✓ | ✓ |
 | [`readline_write_history()`](./io/readline_write_history.md) | `(?string $filename = null): bool` | `bool` | ✓ | ✓ |
 | [`rewind()`](./io/rewind.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
-| [`rewinddir()`](./io/rewinddir.md) | `(resource $dir_handle = null): void` | `void` | ✓ | ✓ |
+| [`rewinddir()`](./io/rewinddir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
+| [`sem_acquire()`](./io/sem_acquire.md) | `(SysvSemaphore $semaphore, bool $non_blocking = false): bool` | `bool` | ✓ | ✓ |
+| [`sem_get()`](./io/sem_get.md) | `(int $key, int $max_acquire = 1, int $permissions = 438, bool $auto_release = true): SysvSemaphore|false` | `SysvSemaphore|false` | ✓ | ✓ |
+| [`sem_release()`](./io/sem_release.md) | `(SysvSemaphore $semaphore): bool` | `bool` | ✓ | ✓ |
+| [`sem_remove()`](./io/sem_remove.md) | `(SysvSemaphore $semaphore): bool` | `bool` | ✓ | ✓ |
+| [`set_file_buffer()`](./io/set_file_buffer.md) | `(mixed $stream, int $size): int` | `int` | ✓ | ✓ |
+| [`sha1_file()`](./io/sha1_file.md) | `(string $filename, bool $binary = false): string|false` | `string|false` | ✓ | ✓ |
+| [`shm_attach()`](./io/shm_attach.md) | `(int $key, ?int $size = null, int $permissions = 438): SysvSharedMemory|false` | `SysvSharedMemory|false` | ✓ | ✓ |
+| [`shm_detach()`](./io/shm_detach.md) | `(SysvSharedMemory $shm): bool` | `bool` | ✓ | ✓ |
+| [`shm_get_var()`](./io/shm_get_var.md) | `(SysvSharedMemory $shm, int $key): mixed` | `mixed` | ✓ | ✓ |
+| [`shm_has_var()`](./io/shm_has_var.md) | `(SysvSharedMemory $shm, int $key): bool` | `bool` | ✓ | ✓ |
+| [`shm_put_var()`](./io/shm_put_var.md) | `(SysvSharedMemory $shm, int $key, mixed $value): bool` | `bool` | ✓ | ✓ |
+| [`shm_remove()`](./io/shm_remove.md) | `(SysvSharedMemory $shm): bool` | `bool` | ✓ | ✓ |
+| [`shm_remove_var()`](./io/shm_remove_var.md) | `(SysvSharedMemory $shm, int $key): bool` | `bool` | ✓ | ✓ |
+| [`socket_get_status()`](./io/socket_get_status.md) | `(mixed $stream): mixed` | `mixed` | ✓ | ✓ |
+| [`socket_set_blocking()`](./io/socket_set_blocking.md) | `(mixed $stream, bool $enable): bool` | `bool` | ✓ | ✓ |
+| [`socket_set_timeout()`](./io/socket_set_timeout.md) | `(mixed $stream, int $seconds, int $microseconds = 0): bool` | `bool` | ✓ | ✓ |
 | [`stream_bucket_make_writeable()`](./io/stream_bucket_make_writeable.md) | `(mixed $brigade): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_bucket_new()`](./io/stream_bucket_new.md) | `(resource $stream, string $buffer): mixed` | `mixed` | ✓ | ✓ |
 | [`stream_context_create()`](./io/stream_context_create.md) | `(array $options = null, array $params = null): mixed` | `mixed` | ✓ | ✓ |

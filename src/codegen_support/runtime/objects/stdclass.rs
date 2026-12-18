@@ -297,10 +297,7 @@ fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_stdclass_get_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null)
-    emitter.instruction("mov x1, #0");                                          // payload lo = 0
-    emitter.instruction("mov x2, #0");                                          // payload hi = 0
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -404,10 +401,7 @@ fn emit_mixed_property_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
 
     emitter.label("__rt_mixed_property_get_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);
-    emitter.instruction("mov x1, #0");                                          // value_lo = 0
-    emitter.instruction("mov x2, #0");                                          // value_hi = 0
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null into a fresh Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -597,10 +591,7 @@ fn emit_stdclass_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_stdclass_get_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag = 8 (null) for mixed_from_value
-    emitter.instruction("mov rdi, 0");                                          // value_lo = 0
-    emitter.instruction("mov rsi, 0");                                          // value_hi = 0
-    emitter.instruction("call __rt_mixed_from_value");                          // box null into a Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
@@ -651,10 +642,7 @@ fn emit_mixed_property_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
 
     emitter.label("__rt_mixed_property_get_null");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);
-    emitter.instruction("mov rdi, 0");                                          // value_lo = 0
-    emitter.instruction("mov rsi, 0");                                          // value_hi = 0
-    emitter.instruction("call __rt_mixed_from_value");                          // box null into a fresh Mixed cell
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax

@@ -218,7 +218,7 @@ pub(in crate::interpreter) fn eval_hash_live_context(
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
-    if context.stream_resources().has_hash_context(id) {
+    if context.resource_context(id).stream_resources().has_hash_context(id) {
         return Ok(id);
     }
     eval_throw_type_error(

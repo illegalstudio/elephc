@@ -1035,23 +1035,14 @@ fn box_null_on_json_decode_failure(ctx: &mut FunctionContext<'_>) {
     let done_label = ctx.next_label("json_decode_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cbnz x0, {}", done_label));       // valid JSON already returned a boxed Mixed value
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // tag = Mixed null
-            ctx.emitter.instruction("mov x1, #0");                              // value_lo = 0 for null
-            ctx.emitter.instruction("mov x2, #0");                              // value_hi = 0 for null
-            ctx.emitter.instruction("bl __rt_mixed_from_value");                // box Mixed(null) for decode failures
-            ctx.emitter.label(&done_label);
+            ctx.emitter.instruction(&format!("cbnz x0, {done_label}"));         // valid JSON already returned a boxed Mixed value
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("test rax, rax");                           // valid JSON returns a non-null Mixed pointer
-            ctx.emitter.instruction(&format!("jne {}", done_label));            // skip null boxing when decode succeeded
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // tag = Mixed null
-            ctx.emitter.instruction("mov rdi, 0");                              // value_lo = 0 for null
-            ctx.emitter.instruction("mov rsi, 0");                              // value_hi = 0 for null
-            ctx.emitter.instruction("call __rt_mixed_from_value");              // box Mixed(null) for decode failures
-            ctx.emitter.label(&done_label);
+            abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done_label);
         }
     }
+    elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter);
+    ctx.emitter.label(&done_label);
 }
 
 /// Masks unsupported validate flags, preserving only `JSON_INVALID_UTF8_IGNORE`.

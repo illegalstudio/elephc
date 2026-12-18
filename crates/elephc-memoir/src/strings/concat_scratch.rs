@@ -190,7 +190,7 @@ pub fn emit_tail_publish_reservation(emitter: &mut impl Emitter) {
 
 /// Publishes a reservation's written byte count and transfers the string into independent storage.
 pub fn emit_publish_owned_reservation(emitter: &mut impl Emitter) {
-    abi::emit_call_label(emitter, "__rt_concat_publish");
+    emit_publish_reservation(emitter);
     abi::emit_call_label(emitter, "__rt_str_persist");
 }
 

@@ -325,27 +325,9 @@ pub(super) fn emit_eval_scope_read_param_source(
                 emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
             }
         }
-        EvalScopeReadParamSource::Null => emit_core_mixed_null_cell(ctx),
+        EvalScopeReadParamSource::Null => elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter),
     }
     Ok(())
-}
-
-/// Boxes PHP null with the core Mixed runtime helper.
-pub(super) fn emit_core_mixed_null_cell(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // materialize the core Mixed null runtime tag
-            ctx.emitter.instruction("mov x1, #0");                              // null has no low payload word
-            ctx.emitter.instruction("mov x2, #0");                              // null has no high payload word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-        }
-        Arch::X86_64 => {
-            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // materialize the core Mixed null runtime tag
-            ctx.emitter.instruction("xor edi, edi");                            // null has no low payload word
-            ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-        }
-    }
 }
 
 /// Returns true when a static function call matches the EIR eval AOT codegen subset.

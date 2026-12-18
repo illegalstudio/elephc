@@ -9,7 +9,7 @@
 //! - The current baseline includes reviewed value-ownership fixes rebased through main 3faa35c4d9.
 //! - Childless mixed cells are released directly without a deep cleanup frame.
 //! - All supported targets cover independent emission flags and optional memory features.
-//! - Fixed-data bytes and dead-strip label bookkeeping participate in each fingerprint.
+//! - Fixed memory data and dead-strip label bookkeeping participate in each fingerprint.
 
 use super::{arrays, buffers, data, reference_cells, strings};
 use crate::codegen_support::{emit::Emitter, platform::Target, RuntimeFeatures};
@@ -28,7 +28,7 @@ fn memoir_values_and_memory_data_preserve_assembly() {
                 let mut emitter = emit_value_helpers(target, mode, expanded, heap);
                 let mut labels = emitter.take_internal_labels().into_iter().collect::<Vec<_>>();
                 labels.sort();
-                let fixed = data::emit_runtime_data_fixed(
+                let fixed = data::emit_fixed_data_for_memory_fingerprint(
                     heap,
                     target,
                     PhpVersion::default(),

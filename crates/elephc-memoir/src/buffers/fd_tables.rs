@@ -85,11 +85,13 @@ pub enum FdTable {
     /// one byte per fd: PHP reads those like any non-plain stream, without the plain-file
     /// greedy `fread()` that sets EOF on a short read.
     PhpWrapperFds,
+    /// Per-descriptor stream origin and normalized PHP mode class, packed into one byte.
+    StreamOrigin,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    const ALL: [FdTable; 15] = [
+    const ALL: [FdTable; 16] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -105,6 +107,7 @@ impl FdTable {
         FdTable::ConnectHost,
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
+        FdTable::StreamOrigin,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -125,6 +128,7 @@ impl FdTable {
             FdTable::ConnectHost => "_stream_connect_host",
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
+            FdTable::StreamOrigin => "_stream_origin",
         }
     }
 
@@ -135,7 +139,8 @@ impl FdTable {
             | FdTable::ReadFilters
             | FdTable::WriteFilters
             | FdTable::IconvWriteOptions
-            | FdTable::PhpWrapperFds => 0,
+            | FdTable::PhpWrapperFds
+            | FdTable::StreamOrigin => 0,
             FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
             _ => 3,
         }
@@ -149,7 +154,7 @@ impl FdTable {
     /// (leaked) each request, while the inline block is reset with the rest of the data.
     const fn inline_capacity(self) -> u64 {
         match self {
-            FdTable::PhpWrapperFds => 256,
+            FdTable::PhpWrapperFds | FdTable::StreamOrigin => 256,
             _ => 0,
         }
     }

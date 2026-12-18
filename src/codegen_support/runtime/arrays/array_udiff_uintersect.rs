@@ -177,19 +177,13 @@ fn iterate(emitter: &mut Emitter, payload: usize, cursor: usize, done: &str, key
     for (index, offset) in [payload, cursor].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
-    abi::emit_call_label(emitter, "__rt_array_iter_next");
-    ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, &format!("b.eq {done}"), &format!("je {done}"));
-    abi::store_at_offset(emitter, abi::int_result_reg(emitter), cursor);
-    let (keys, values) = if emitter.target.arch == Arch::AArch64 {
-        (["x1", "x2"], ["x3", "x4", "x5"])
-    } else { (["rcx", "rdx"], ["r8", "r9", "r10"]) };
-    for (reg, offset) in keys.into_iter().zip(key) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
-    for (reg, offset) in values.into_iter().zip([ENTRY, ENTRY - 8, ENTRY - 16]) {
-        abi::store_at_offset(emitter, reg, offset);
-    }
+    elephc_memoir::values::array_iteration::emit_frame_entry(
+        emitter,
+        FrameOffset::new(cursor),
+        key.map(FrameOffset::new),
+        FrameOffset::new(ENTRY),
+        done,
+    );
 }
 
 /// Branches to `target` when the mode word has `bit` set (`when_set`) or clear.

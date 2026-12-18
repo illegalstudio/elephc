@@ -906,19 +906,19 @@ fn emit_to_array_loaded_mixed(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // is the Mixed payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
-            ctx.emitter.instruction("cmp x0, #5");                              // an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
-            ctx.emitter.instruction("cmp x0, #6");                              // an object (possible Traversable)?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an object
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // is the Mixed payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 5");                              // an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 6");                              // an object (possible Traversable)?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an object
         }
     }
@@ -1431,14 +1431,14 @@ fn emit_ffi_iterator_probes(ctx: &mut FunctionContext<'_>) -> Vec<(String, &'sta
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 ctx.emitter.instruction("ldr x0, [sp]");                        // load the saved iterable receiver
-                ctx.emitter.instruction("ldr x1, [x0]");                        // load its runtime class id
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x1", "x0");
                 abi::emit_load_int_immediate(ctx.emitter, "x2", info.class_id as i64);
                 ctx.emitter.instruction("cmp x1, x2");                          // is this the probed FFI class?
                 ctx.emitter.instruction(&format!("b.eq {}", target));           // raise php-src's TypeError for FFI receivers
             }
             Arch::X86_64 => {
                 ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");            // load the saved iterable receiver
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax]");            // load its runtime class id
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rax", "rax");
                 abi::emit_load_int_immediate(ctx.emitter, "rcx", info.class_id as i64);
                 ctx.emitter.instruction("cmp rax, rcx");                        // is this the probed FFI class?
                 ctx.emitter.instruction(&format!("je {}", target));             // raise php-src's TypeError for FFI receivers

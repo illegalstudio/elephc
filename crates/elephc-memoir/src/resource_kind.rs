@@ -43,6 +43,8 @@ impl ResourceKind {
     pub const PGSQL_OBJECT_FIRST: Self = Self(11);
     /// Last legacy PgSql resource subtype backed by a refcounted object.
     pub const PGSQL_OBJECT_LAST: Self = Self(14);
+    /// Process handle owned by the proc bridge.
+    pub const PROCESS: Self = Self(15);
 
     /// Returns the compact stored identity.
     pub const fn raw(self) -> u8 { self.0 }
@@ -115,5 +117,6 @@ mod tests {
         assert_eq!(ResourceKind::HASH_CONTEXT.raw(), 2);
         assert_eq!(ResourceKind::CURL_SHARE.raw(), 8);
         assert_eq!(ResourceKind::STREAM_CONTEXT.raw(), 10);
+        assert_eq!(ResourceKind::PROCESS.raw(), 15);
     }
 }

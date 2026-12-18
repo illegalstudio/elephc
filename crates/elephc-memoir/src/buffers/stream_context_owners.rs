@@ -181,6 +181,11 @@ pub fn emit_nested_option_store(emitter: &mut impl Emitter, option_tag: ValueTag
 
     emitter.label("__rt_scso4_have_sub");
     // -- insert option → value (as string) into the sub-hash --
+    if option_tag == ValueTag::STRING {
+        crate::values::hash_payload::emit_persist_staged_string(
+            emitter, 32, crate::values::hash_payload::StringSlotStore::Separate,
+        );
+    }
     emitter.instruction("ldr x0, [sp, #56]");                                   // sub-hash
     emitter.instruction("ldr x1, [sp, #16]");                                   // opt_ptr
     emitter.instruction("ldr x2, [sp, #24]");                                   // opt_len
@@ -267,6 +272,11 @@ fn emit_nested_option_store_x86_64(emitter: &mut impl Emitter, option_tag: Value
     emitter.label("__rt_scso4_have_sub_x86");
 
     // -- insert option → value into the sub-hash --
+    if option_tag == ValueTag::STRING {
+        crate::values::hash_payload::emit_persist_staged_string(
+            emitter, 40, crate::values::hash_payload::StringSlotStore::Separate,
+        );
+    }
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // sub-hash
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // opt_ptr
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // opt_len

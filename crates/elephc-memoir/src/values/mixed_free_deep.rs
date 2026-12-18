@@ -38,11 +38,18 @@
 //!   kind 2 is stamped by the runtime helper `__rt_hash_init` rather than by a lowering,
 //!   so no EIR call names it.
 
-use crate::{abi, Arch, Emitter, ValueFeatures, ValueTag, SCALAR_VALUE_TAGS};
+use crate::{abi, Arch, Emitter, ResourceKind, ValueFeatures, ValueTag, SCALAR_VALUE_TAGS};
 
 const STREAM_WRAPPER: &str = "__rt_mixed_free_deep_resource_stream_wrapper";
 const DIRECTORY_WRAPPER: &str = "__rt_mixed_free_deep_resource_directory_wrapper";
 const FREE_BOX: &str = "__rt_mixed_free_deep_box";
+const RELEASE_PROCESS: &str = "__rt_mixed_free_deep_resource_proc";
+
+/// Holds the optional native process closer published by proc resource boxing.
+pub const PROC_RELEASE: crate::data::StaticStorage = crate::data::StaticStorage {
+    symbol: "_elephc_proc_release_fn",
+    bytes: 8,
+};
 
 /// Frees a box with no child storage without setting up a deep cleanup frame.
 fn emit_release_childless_box(emitter: &mut impl Emitter) {
@@ -62,6 +69,29 @@ fn emit_release_childless_box(emitter: &mut impl Emitter) {
     emitter.label(free);
     abi::emit_jump(emitter, "__rt_heap_free");
     emitter.label(child);
+}
+
+/// Releases an open process through the published bridge entry before reclaiming its box.
+fn emit_release_process(emitter: &mut impl Emitter) {
+    emitter.label(RELEASE_PROCESS);
+    let payload = abi::int_arg_reg_name(emitter, 0);
+    let cell = abi::int_result_reg(emitter);
+    crate::layout::emit_load_mixed_low(emitter, payload, cell);
+    let entry = match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tbnz {payload}, #63, {FREE_BOX}"));   // skip the closed resource sentinel
+            "x9"
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {payload}, {payload}"));         // test whether proc_close already retired the handle
+            emitter.instruction(&format!("js {FREE_BOX}"));                     // skip the closed resource sentinel
+            "r9"
+        }
+    };
+    abi::emit_load_symbol_to_reg(emitter, entry, PROC_RELEASE.symbol, 0);
+    abi::emit_branch_if_zero_wide(emitter, entry, FREE_BOX);
+    abi::emit_call_reg(emitter, entry);
+    abi::emit_jump(emitter, FREE_BOX);
 }
 
 /// Closes a final-owner descriptor only when it belongs to the userspace wrapper table.
@@ -199,6 +229,11 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("b.eq __rt_mixed_free_deep_resource_curl_share");       // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 
+    if features.process_resource {
+        crate::emit_compare_resource_kind(emitter, "x9", ResourceKind::PROCESS); // identify a native process handle
+        emitter.instruction(&format!("b.eq {RELEASE_PROCESS}"));                // release the process via the published native entry
+    }
+
     emitter.instruction("b __rt_mixed_free_deep_box");                          // unknown resource kind, free the box without destructor
 
 
@@ -220,6 +255,9 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
     emitter.instruction(&format!("b.hs {synthetic_target}"));                   // dispatch a synthetic descriptor outside libc
 
+    crate::buffers::fd_tables::emit_clear_fd_byte(
+        emitter, crate::buffers::fd_tables::FdTable::StreamOrigin, "x0", "x9", "x10",
+    );
     emitter.syscall(6);                                                         // close(fd) - AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
 
@@ -299,6 +337,10 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the handle
 
+
+    if features.process_resource {
+        emit_release_process(emitter);
+    }
 
     emitter.label("__rt_mixed_free_deep_string");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed string pointer
@@ -428,6 +470,11 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("je __rt_mixed_free_deep_resource_curl_share");         // CurlShareHandle needs curl_share_cleanup via the elephc_curl bridge (a no-op if persistent)
 
+    if features.process_resource {
+        crate::emit_compare_resource_kind(emitter, "r9", ResourceKind::PROCESS); // identify a native process handle
+        emitter.instruction(&format!("je {RELEASE_PROCESS}"));                  // release the process via the published native entry
+    }
+
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // unknown resource kind, free the box without destructor
 
 
@@ -448,6 +495,9 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
     emitter.instruction(&format!("jae {synthetic_target}"));                    // dispatch a synthetic descriptor outside libc
 
+    crate::buffers::fd_tables::emit_clear_fd_byte(
+        emitter, crate::buffers::fd_tables::FdTable::StreamOrigin, "rdi", "r9", "r10",
+    );
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd
@@ -524,6 +574,10 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the handle
 
+
+    if features.process_resource {
+        emit_release_process(emitter);
+    }
 
     emitter.label("__rt_mixed_free_deep_string");
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed string pointer from the mixed payload before releasing it

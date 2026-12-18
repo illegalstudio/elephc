@@ -125,8 +125,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x10", "x9");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
     stream_tables::emit_load_user_wrapper_method(
         emitter,
@@ -244,8 +243,7 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
     stream_tables::emit_load_user_wrapper_method(
         emitter,
@@ -362,7 +360,7 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     emitter.label(DONE);
     abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 1);
     abi::emit_frame_restore(emitter, FRAME_BYTES);
-    emitter.instruction("ret"); // report a consumed directory descriptor
+    emitter.instruction("ret");                                                 // report a consumed directory descriptor
 }
 
 /// Rewinds a directory while retaining its receiver and consuming the callback result.

@@ -952,6 +952,7 @@ dependencies = [
  "elephc-iconv",
  "elephc-mbstring",
  "elephc-memoir",
+ "elephc-memory-contract",
  "elephc-pcntl",
  "elephc-phar",
  "elephc-process-context",
@@ -977,13 +978,13 @@ dependencies = [
 
 [[package]]
 name = "elephc-memoir"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "libc",
 ]
 
 [[package]]
-name = "elephc-monitoring-contract"
+name = "elephc-memory-contract"
 version = "0.1.0"
 
 [[package]]

@@ -301,7 +301,7 @@ fn load_directory_operand(
 
     ctx.emitter.label(&boxed);
     if closing { abi::emit_push_reg(ctx.emitter, result); }
-    super::resource_handles::emit_unbox_stream_or_type_error(ctx, name);
+    super::resource_handles::emit_unbox_stream_or_type_error(ctx, name, true);
     apply_resource_release_sentinel(ctx, closing);
     ctx.emitter.label(&done);
     Ok(())

@@ -12,6 +12,7 @@
 //! - Temporary reference cells are managed owners; borrowed markers and hidden captures are not.
 //! - Raw callable descriptors require their own release entry, not the heap-kind dispatcher.
 
+use super::invoker_exit::{self, INVOKER_EXIT_ESCAPE, INVOKER_EXIT_MAX_OWNERS, INVOKER_EXIT_NORMAL};
 use crate::{
     Emitter, FrameOffset, abi, cleanup_preserve, exception_state,
     frame_owners, gc_frame_slots, owner_records::{self, Context, RECORD_BYTES},
@@ -144,6 +145,39 @@ impl InvokerArgumentOwners {
             );
         }
         cleanup_preserve::emit_restore_exception(emitter, pending);
+    }
+
+    /// Reports whether the shared exits can describe every owner with their descriptor mask.
+    pub fn shares_exit_routines(&self) -> bool {
+        self.count <= INVOKER_EXIT_MAX_OWNERS
+    }
+
+    /// Passes the inventory and the two activation records to the shared exit.
+    fn emit_exit_arguments(&self, emitter: &mut impl Emitter, boundary_base: usize) {
+        let regs = invoker_exit::invoker_exit_arg_regs(emitter);
+        let mut descriptor_mask = 0u64;
+        for (index, descriptor) in self.descriptor_slots.iter().enumerate() {
+            if *descriptor {
+                descriptor_mask |= 1u64 << index;
+            }
+        }
+        emitter.emit_frame_slot_address(regs[0], self.offset(0));
+        abi::emit_load_int_immediate(emitter, regs[1], self.count as i64);
+        abi::emit_load_int_immediate(emitter, regs[2], descriptor_mask as i64);
+        emitter.emit_frame_slot_address(regs[3], boundary_base);
+        emitter.emit_frame_slot_address(regs[4], self.frame_size - 16);
+    }
+
+    /// Returns through the shared routine while preserving the boxed result.
+    pub fn emit_shared_exit_normal(&self, emitter: &mut impl Emitter, boundary_base: usize) {
+        self.emit_exit_arguments(emitter, boundary_base);
+        abi::emit_call_label(emitter, INVOKER_EXIT_NORMAL);
+    }
+
+    /// Retires owners and preserves the pending exception through the shared routine.
+    pub fn emit_shared_exit_escape(&self, emitter: &mut impl Emitter, boundary_base: usize) {
+        self.emit_exit_arguments(emitter, boundary_base);
+        abi::emit_call_label(emitter, INVOKER_EXIT_ESCAPE);
     }
 
     /// Clears one owner before its release so reentrant cleanup cannot consume it twice.

@@ -580,15 +580,31 @@ fn apply_native_function_arg_types(
             } else {
                 function.param_names().get(param_index).map(String::as_str)
             };
-            let replacement = eval_method_parameter_value_or_throw(
-                function.name(),
-                position + 1,
-                parameter,
-                param_type,
-                original,
-                context,
-                values,
-            )?;
+            let internal_coercion = if native_function_is_runtime_builtin(function) {
+                eval_internal_null_argument(
+                    function.name(),
+                    position + 1,
+                    parameter,
+                    param_type,
+                    original,
+                    context,
+                    values,
+                )?
+            } else {
+                None
+            };
+            let replacement = match internal_coercion {
+                Some(replacement) => replacement,
+                None => eval_method_parameter_value_or_throw(
+                    function.name(),
+                    position + 1,
+                    parameter,
+                    param_type,
+                    original,
+                    context,
+                    values,
+                )?,
+            };
             bound_args[position].value = replacement;
             if replacement != original {
                 release_expr_result(original, context, values)?;

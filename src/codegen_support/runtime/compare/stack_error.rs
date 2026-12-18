@@ -24,7 +24,7 @@
 
 use crate::codegen_support::runtime::data::{COMPARE_CYCLE_ERROR_MSG, COMPARE_STACK_ERROR_MSG};
 use crate::codegen_support::runtime::STACK_LIMIT_SYMBOL;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Left object remembered from the current comparison path, or zero.
 pub(crate) const GUARD_OBJECT_SYMBOL: &str = "_cmp_guard_obj";
@@ -200,16 +200,7 @@ fn emit_error(emitter: &mut Emitter, label: &str, message_symbol: &str, len: usi
     emitter.comment(&format!("--- runtime: {} ---", label.trim_start_matches("__rt_")));
     emitter.label_global(label);
     emitter.instruction(if arm { "stp x29, x30, [sp, #-16]!" } else { "sub rsp, 8" }); // keep linkage on AArch64 and realign the SysV stack after the entering call
-    emitter.instruction(if arm { "mov x0, #56" } else { "mov eax, 56" });       // request the compact Throwable payload
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
-    if arm {
-        emitter.instruction("mov x9, #6");                                      // stamp a runtime object owner
-        emitter.instruction("str x9, [x0, #-8]");                               // publish the heap kind before acquiring an object handle
-    } else {
-        abi::emit_load_int_immediate(emitter, "r10", sentinels::x86_64_heap_kind_word(6) as i64);
-        emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // publish the canonical object heap kind
-    }
-    abi::emit_call_label(emitter, "__rt_object_handle_acquire");
+    elephc_memoir::values::throwable_storage::emit_allocate(emitter);
     abi::emit_load_symbol_to_reg(emitter, scratch, "_spl_error_class_id", 0);
     emitter.instruction(if arm { "str x9, [x0]" } else { "mov QWORD PTR [rax], r10" }); // identify the catchable PHP Error class
     abi::emit_symbol_address(emitter, scratch, message_symbol);
@@ -224,8 +215,8 @@ fn emit_error(emitter: &mut Emitter, label: &str, message_symbol: &str, len: usi
         emitter.instruction("mov QWORD PTR [rax + 24], 0");                     // default the exception code to zero
         emitter.instruction("mov QWORD PTR [rax + 40], 0");                     // initialize the previous exception to null
     }
-    sentinels::emit_throwable_creation_line_unknown(emitter, object);
-    abi::emit_store_reg_to_symbol(emitter, object, "_exc_value", 0);
+    elephc_memoir::values::throwable_storage::emit_throwable_creation_line_unknown(emitter, object);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, object);
     abi::emit_store_zero_to_symbol(emitter, GUARD_OBJECT_SYMBOL, 0);
     if arm {
         emitter.instruction("ldp x29, x30, [sp], #16");                         // retire local linkage before entering the unwinder

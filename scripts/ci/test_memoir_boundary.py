@@ -991,6 +991,11 @@ for symbol in [
             "_stream_connect_host",
             "_php_wrapper_fds",
             "_fd_slot_sink",
+            "_class_identity_name_entries",
+            "_class_native_xml",
+            "_user_wrapper_vtable_ptrs",
+            "_user_wrapper_context_ptrs",
+            "_user_filter_vtable_ptrs",
         ):
             with self.subTest(symbol=symbol):
                 source = f'abi::emit_symbol_address(emitter, "x9", "{symbol}");'
@@ -1014,6 +1019,18 @@ for symbol in [
             'class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r11");'
         )
         self.assertEqual(audit_class_name_table_access("consumer.rs", source), [])
+
+    def test_fopen_cannot_reload_retired_receiver_slot(self):
+        """Reject the pre-Memoir receiver offsets in either native architecture."""
+        location = "src/codegen_support/runtime/io/fopen.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[location]
+        typed = "\n".join(contract["required"])
+        self.assertEqual(audit_migrated_source_contract(location, typed, contract), [])
+        for raw in ('instruction("ldr x0, [sp, #32]")',
+                    'instruction("mov rax, QWORD PTR [rsp + 32]")'):
+            with self.subTest(raw=raw):
+                findings = audit_migrated_source_contract(location, typed + "\n" + raw, contract)
+                self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
 
     def test_repository_contracts_cover_all_eight_migration_groups(self):
         """Guard the owner, descriptor, Throwable, argument, header, symbol, global and tail groups."""
@@ -1082,6 +1099,9 @@ for symbol in [
             "src/codegen/web/application/shutdown.rs": "abi::emit_drain_static_owner(",
             "src/codegen/lower_inst/objects/property_stores.rs": "symbol_owners::emit_publish_address_owner(",
             "crates/elephc-magician/src/interpreter/scope_cells.rs": "finish_eval_owner_batch(",
+            "crates/elephc-magician/src/context/runtime_state.rs": "with_runtime_owners(&records",
+            "crates/elephc-magician/src/interpreter/builtins/registry/callable/native_descriptor.rs":
+                "with_mutable_runtime_owners(&mut inventory, |(staged, pending)|",
         }.items():
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
@@ -1350,6 +1370,36 @@ for symbol in [
             [finding.code for finding in audit_semantic_memory_transactions("src/runtime.rs", raw_pair)],
             ["fd-storage-access"],
         )
+
+    def test_mixed_null_boxes_require_memoir_arguments(self):
+        """Detect direct null boxing for both ABIs, including a shared continuation."""
+        arm = '''
+            elephc_memoir::emit_load_value_tag(emitter, "x0", ValueTag::NULL);
+            emitter.instruction("mov x1, #0"); // clear the low word
+            emitter.instruction("mov x2, xzr");
+            emitter.label("shared_box");
+            emitter.instruction("bl __rt_mixed_from_value");
+        '''
+        x86 = '''
+            emitter.instruction("xor edi, edi");
+            emitter.instruction("xor esi, esi");
+            elephc_memoir::emit_load_value_tag(emitter, "eax", ValueTag::NULL);
+            emitter.instruction("jmp __rt_mixed_from_value");
+        '''
+        sentinel = arm.replace(
+            'emitter.instruction("mov x1, #0")',
+            'scalar_storage::emit_load_null_sentinel(emitter, "x1")',
+        )
+        for source in (arm, x86, sentinel):
+            with self.subTest(source=source):
+                findings = audit_semantic_memory_transactions("src/runtime.rs", source)
+                self.assertEqual([finding.code for finding in findings], ["mixed-null-box"])
+        delegated = '''
+            mixed_boxing::emit_null_arguments(emitter);
+            emitter.label("shared_box");
+            emitter.instruction("bl __rt_mixed_from_value");
+        '''
+        self.assertEqual(audit_semantic_memory_transactions("src/runtime.rs", delegated), [])
 
     def test_stacked_mixed_box_retirement_requires_memoir(self):
         """Retiring an input while spilling a result is one Memoir transaction."""

@@ -279,14 +279,54 @@ pub fn emit_cmp_class_id_to_name_count(emitter: &mut impl Emitter, class_id: &st
     emitter.emit_cmp_reg_to_symbol(class_id, "_class_name_count");
 }
 
-/// Materializes the address of the dense runtime class-name row table.
+/// Selects one dense class-id indexed name table using the shared row layout.
+#[derive(Clone, Copy)]
+pub enum ClassNameTable {
+    /// Name exposed to PHP reflection and diagnostics.
+    Visible,
+    /// Compiled name used to reconstruct the exact late-static class.
+    Identity,
+}
+
+impl ClassNameTable {
+    /// Materializes the address of the selected class-name table.
+    pub fn emit_class_name_table_address(self, emitter: &mut impl Emitter, destination: &str) {
+        emitter.emit_symbol_address(destination, self.symbol());
+    }
+
+    /// Emits all dense rows under the table's canonical symbol.
+    pub fn append_rows<T: std::fmt::Display>(
+        self,
+        out: &mut String,
+        rows: impl IntoIterator<Item = ClassNameRow<T>>,
+    ) {
+        use std::fmt::Write as _;
+        let symbol = self.symbol();
+        let _ = writeln!(out, ".globl {symbol}\n{symbol}:");
+        for row in rows {
+            for word in row.into_words() {
+                let _ = writeln!(out, "    .quad {word}");
+            }
+        }
+    }
+
+    /// Returns the runtime symbol for this name table.
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::Visible => "_class_name_entries",
+            Self::Identity => "_class_identity_name_entries",
+        }
+    }
+}
+
+/// Materializes the address of the dense PHP-visible class-name table.
 pub fn emit_class_name_table_address(emitter: &mut impl Emitter, destination: &str) {
-    emitter.emit_symbol_address(destination, "_class_name_entries");
+    ClassNameTable::Visible.emit_class_name_table_address(emitter, destination);
 }
 
 /// Materializes the local address of the dense runtime class-name row table.
 pub fn emit_local_class_name_table_address(emitter: &mut impl Emitter, destination: &str) {
-    emitter.emit_local_symbol_address(destination, "_class_name_entries");
+    emitter.emit_local_symbol_address(destination, ClassNameTable::Visible.symbol());
 }
 
 /// Materializes the address of the shared empty class-name sentinel.
@@ -297,6 +337,33 @@ pub fn emit_missing_class_name_address(emitter: &mut impl Emitter, destination: 
 /// Materializes the local address of the shared empty class-name sentinel.
 pub fn emit_local_missing_class_name_address(emitter: &mut impl Emitter, destination: &str) {
     emitter.emit_local_symbol_address(destination, "_class_name_missing");
+}
+
+const NATIVE_XML_CLASS_FLAGS: &str = "_class_native_xml";
+
+/// Emits one flag byte per class id for native XML object layout checks.
+pub fn append_native_xml_class_flags(out: &mut String, flags: impl IntoIterator<Item = bool>) {
+    use std::fmt::Write as _;
+    let symbol = NATIVE_XML_CLASS_FLAGS;
+    let _ = writeln!(out, ".globl {symbol}\n{symbol}:");
+    for flag in flags {
+        let _ = writeln!(out, "    .byte {}", u8::from(flag));
+    }
+}
+
+/// Reads the native XML layout flag for a class id already known to be in range.
+pub fn emit_load_native_xml_class_flag(
+    emitter: &mut impl Emitter, table: &str, class_id: &str, result: &str,
+) {
+    emitter.emit_symbol_address(table, NATIVE_XML_CLASS_FLAGS);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!(
+            "ldrb {result}, [{table}, {class_id}]"
+        )),                                                                     // load the class's byte-sized layout flag
+        Arch::X86_64 => emitter.instruction(&format!(
+            "movzx {result}, BYTE PTR [{table} + {class_id}]"
+        )),                                                                     // load the class's byte-sized layout flag
+    }
 }
 
 /// Advances a generated metadata cursor by one fixed-size row.

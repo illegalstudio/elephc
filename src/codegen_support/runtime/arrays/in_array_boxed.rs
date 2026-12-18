@@ -61,7 +61,7 @@ fn emit_boxed_scan(emitter: &mut Emitter, name: &str, returns_key: bool) {
                 "x0",
                 elephc_memoir::ARRAY_VALUE_TAGS,
             );                                                                  // only PHP arrays may be traversed
-            emitter.instruction("b.hi __rt_in_array_boxed_invalid");            // reject scalar, object and null payloads before dereference
+            emitter.instruction(&format!("b.hi {}", label("invalid")));            // reject scalar, object and null payloads before dereference
             abi::emit_store_to_sp(emitter, "x1", PAYLOAD);
         }
         Arch::X86_64 => {
@@ -71,7 +71,7 @@ fn emit_boxed_scan(emitter: &mut Emitter, name: &str, returns_key: bool) {
                 "rax",
                 elephc_memoir::ARRAY_VALUE_TAGS,
             );                                                                  // only PHP arrays may be traversed
-            emitter.instruction("ja __rt_in_array_boxed_invalid");              // reject scalar, object and null payloads before dereference
+            emitter.instruction(&format!("ja {}", label("invalid")));              // reject scalar, object and null payloads before dereference
             abi::emit_store_to_sp(emitter, "rdi", PAYLOAD);
         }
     }

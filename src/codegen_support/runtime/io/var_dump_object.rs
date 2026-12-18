@@ -71,13 +71,13 @@
 //!   a constructor-promoted by-reference property can hold a borrowed address with no heap
 //!   header, which reports `BORROWED_REFERENCE_COUNT` instead.
 
-use elephc_memoir::values::incomplete_object::{CLASS_ID, PROPERTY_HASH};
+use elephc_memoir::values::incomplete_object::{self, CLASS_ID};
 use super::super::objects::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
 use crate::codegen_support::sentinels::emit_resolve_tagged_scalar_property_tag;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::hash_layout::{self, HeaderField};
-use elephc_memoir::values::property_descriptor::{self, Field};
+use elephc_memoir::values::{object_storage, property_descriptor::{self, Field}};
 
 /// The count `debug_zval_dump()` prints for a reference property whose slot borrows storage
 /// it does not own (a constructor-promoted by-reference property): the property and the
@@ -210,7 +210,7 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_vd_obj_count_incomplete");
-    emitter.instruction(&format!("ldr x9, [x1, #{PROPERTY_HASH}]"));            // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "x9", "x1");
     emitter.instruction("cbz x9, __rt_vd_obj_count_incomplete_one");            // no properties still has the synthetic name
     hash_layout::emit_load_header_field(emitter, "x0", "x9", HeaderField::Count);
     emitter.instruction("add x0, x0, #1");                                      // plus __PHP_Incomplete_Class_Name
@@ -272,7 +272,7 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the initialized property count in rax
 
     emitter.label("__rt_vd_obj_count_incomplete_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {PROPERTY_HASH}]")); // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "rax", "rdi");
     emitter.instruction("test rax, rax");                                       // no properties?
     emitter.instruction("jz __rt_vd_obj_count_incomplete_one_x86");             // the synthetic name row still exists
     hash_layout::emit_load_header_field(emitter, "rax", "rax", HeaderField::Count);
@@ -336,6 +336,34 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     // -- class name from the shared class-id → (name ptr, name len) table --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_class_id");            // resolve the FFI CData class id
+    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CData class id (or -1)
+    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CData?
+    emitter.instruction("b.eq __rt_vd_open_obj_cdata");                         // render the CData type name
+    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_class_id");            // resolve the FFI CType class id
+    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CType class id (or -1)
+    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CType?
+    emitter.instruction("b.eq __rt_vd_open_obj_ctype");                         // render the CType type name
+    emitter.instruction("b __rt_vd_open_obj_regular");                          // ordinary classes keep their name
+    emitter.label("__rt_vd_open_obj_cdata");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
+    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
+    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
+    object_storage::emit_slot_address(emitter, "x11", "x11", "x12");
+    object_storage::emit_load_slot_low(emitter, "x1", "x11");
+    object_storage::emit_load_slot_high(emitter, "x2", "x11");
+    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CData:<type>`
+    emitter.label("__rt_vd_open_obj_ctype");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
+    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
+    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
+    object_storage::emit_slot_address(emitter, "x11", "x11", "x12");
+    object_storage::emit_load_slot_low(emitter, "x1", "x11");
+    object_storage::emit_load_slot_high(emitter, "x2", "x11");
+    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CType:<type>`
+    emitter.label("__rt_vd_open_obj_regular");
     emitter.instruction(&format!("cmn x9, #{}", -CLASS_ID));                    // class id -2 marks an incomplete object
     emitter.instruction("b.eq __rt_vd_open_obj_incomplete");                    // render the synthetic internal class name
     elephc_memoir::values::class_metadata::emit_load_local_class_name_count(emitter, "x10"); // load the number of named class ids
@@ -417,6 +445,36 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the object pointer
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_class_id");            // resolve the FFI CData class id
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CData class id (or -1)
+    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CData?
+    emitter.instruction("je __rt_vd_open_obj_cdata_x86");                       // render the CData type name
+    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_class_id");            // resolve the FFI CType class id
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CType class id (or -1)
+    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CType?
+    emitter.instruction("je __rt_vd_open_obj_ctype_x86");                       // render the CType type name
+    emitter.instruction("jmp __rt_vd_open_obj_regular_x86");                    // ordinary classes keep their name
+    emitter.label("__rt_vd_open_obj_cdata_x86");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
+    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
+    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    object_storage::emit_slot_address(emitter, "r11", "r11", "r10");
+    object_storage::emit_load_slot_low(emitter, "rsi", "r11");
+    object_storage::emit_load_slot_high(emitter, "rdx", "r11");
+    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CData:<type>`
+    emitter.label("__rt_vd_open_obj_ctype_x86");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
+    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
+    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    object_storage::emit_slot_address(emitter, "r11", "r11", "r10");
+    object_storage::emit_load_slot_low(emitter, "rsi", "r11");
+    object_storage::emit_load_slot_high(emitter, "rdx", "r11");
+    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CType:<type>`
+    emitter.label("__rt_vd_open_obj_regular_x86");
     emitter.instruction(&format!("cmp r9, {CLASS_ID}"));                        // class id -2 marks an incomplete object
     emitter.instruction("je __rt_vd_open_obj_incomplete_x86");                  // render the synthetic internal class name
     elephc_memoir::values::class_metadata::emit_load_local_class_name_count(emitter, "r10"); // load the number of named class ids
@@ -728,6 +786,27 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
     property_descriptor::emit_load_field(emitter, "x0", "x11", Field::ValueTag); // property value tag to value renderer
+    emitter.instruction(&format!("tst x0, #{}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
+    emitter.instruction("b.eq __rt_vd_obj_no_ref_pending");                     // ordinary cells request no reference prefix
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_zval");
+    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
+    emitter.instruction("cbnz x9, __rt_vd_obj_zval_ref");                       // debug_zval_dump() wraps the value instead
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
+    emitter.instruction("mov x10, #1");                                         // request the `&` prefix on the next pad
+    emitter.instruction("str x10, [x9]");                                       // publish the one-shot prefix request
+    emitter.instruction("b __rt_vd_obj_no_ref_pending");                        // the slot resolves below
+    emitter.label("__rt_vd_obj_zval_ref");
+    emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
+    emitter.instruction(&format!("mov x9, #{BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
+    emitter.instruction("cmp x0, #0");                                          // does the slot point at an exact live cell?
+    emitter.instruction("csel x9, x9, x0, eq");                                 // keep the cell's own count when it has one
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_vd_zref");
+    emitter.instruction("str x9, [x10]");                                       // request `reference refcount(N) {` around the value
+    emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
+    emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
+    emitter.instruction("ldr x0, [x11, #24]");                                  // reload the property value tag
+    emitter.label("__rt_vd_obj_no_ref_pending");
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_payload");
     elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x1", "x13"); // slot low word to value renderer
     elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "x2", "x13"); // slot high word to value renderer
@@ -844,6 +923,26 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
     property_descriptor::emit_load_field(emitter, "rdi", "r11", Field::ValueTag); // property value tag to value renderer
+    emitter.instruction(&format!("test rdi, {}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
+    emitter.instruction("jz __rt_vd_obj_no_ref_pending_x86");                   // ordinary cells request no reference prefix
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_zval");
+    emitter.instruction("cmp QWORD PTR [r9], 0");                               // is debug_zval_dump() rendering?
+    emitter.instruction("jne __rt_vd_obj_zval_ref_x86");                        // debug_zval_dump() wraps the value instead
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_ref_prefix");
+    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the one-shot prefix request
+    emitter.instruction("jmp __rt_vd_obj_no_ref_pending_x86");                  // the slot resolves below
+    emitter.label("__rt_vd_obj_zval_ref_x86");
+    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
+    emitter.instruction(&format!("mov r9d, {BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
+    emitter.instruction("test rax, rax");                                       // does the slot point at an exact live cell?
+    emitter.instruction("cmovz rax, r9");                                       // keep the cell's own count when it has one
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_vd_zref");
+    emitter.instruction("mov QWORD PTR [r8], rax");                             // request `reference refcount(N) {` around the value
+    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
+    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
+    emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // reload the property value tag
+    emitter.label("__rt_vd_obj_no_ref_pending_x86");
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rdi", "r8", "__rt_vd_obj_payload");
     elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "rsi", "r10"); // slot low word to value renderer
     elephc_memoir::values::object_storage::emit_load_slot_high(emitter, "rdx", "r10"); // slot high word to value renderer

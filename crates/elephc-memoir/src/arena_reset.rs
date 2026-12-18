@@ -26,6 +26,11 @@ pub fn emit_gc_state_reset(emitter: &mut impl Emitter) {
         "_gc_pending_throw",
         "_gc_freeing_unreachable",
         "_gc_release_suppressed",
+        crate::deferred_free::PENDING_SYMBOL,
+        crate::gc_mark_stack::ACTIVE_SYMBOL,
+        crate::gc_mark_stack::COUNT_SYMBOL,
+        "_cmp_guard_obj",
+        "_cmp_guard_depth",
         "_gc_runs",
         "_gc_collected",
         "_gc_safe_point_credit",
@@ -53,5 +58,7 @@ pub fn emit_heap_arena_reset(emitter: &mut impl Emitter) {
     abi::emit_store_reg_to_symbol(emitter, value, "_gc_frees", 0);
     abi::emit_store_zero_to_symbol(emitter, "_gc_live", 0);
     // `memory_get_peak_usage()` is per request in PHP, so its watermark starts over with the arena.
-    abi::emit_store_zero_to_symbol(emitter, "_gc_peak", 0);
+    for symbol in ["_gc_peak", "_bridge_live", "_bridge_peak", "_gc_peak_all", "_bridge_live_max"] {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
 }

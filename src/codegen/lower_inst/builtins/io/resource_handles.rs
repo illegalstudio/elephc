@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use elephc_memoir::ResourceKind;
 
 /// Loads a resource or boxed resource handle into the target integer result register.
 ///
@@ -151,7 +152,7 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
 /// Unboxes a Mixed stream resource or emits a fatal TypeError for non-resource values.
 ///
 /// A `proc_open()` process resource also carries the resource tag, with its high payload
-/// word set to [`PROCESS_RESOURCE_KIND`]; its payload is a bridge process id, never a
+/// word set to [`ResourceKind::PROCESS`]; its payload is a bridge process id, never a
 /// descriptor, so it is refused with php-src's "must be an open stream resource" TypeError
 /// before any stream runtime indexes a descriptor table with it, unless `refuse_process`
 /// is false.
@@ -160,7 +161,6 @@ pub(super) fn emit_unbox_stream_or_type_error(
     function_name: &str,
     refuse_process: bool,
 ) {
-    use crate::codegen_support::runtime::PROCESS_RESOURCE_KIND;
     let resource_label = ctx.next_label("stream_resource_tag");
     let ok_label = ctx.next_label("stream_resource_ok");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
@@ -168,13 +168,11 @@ pub(super) fn emit_unbox_stream_or_type_error(
     if function_name != "get_resource_id" {
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("sub x9, x2, #11");                     // pgsql subtypes carry an object pointer rather than a descriptor
-                ctx.emitter.instruction("cmp x9, #3");                          // check the four pgsql kinds
+                elephc_memoir::emit_compare_pgsql_object_range(ctx.emitter, "x9", "x2");
                 ctx.emitter.instruction(&format!("b.ls {rejected}"));           // prevent passing a database owner to file operations
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("lea r10, [rdx - 11]");                 // pgsql subtypes carry an object pointer rather than a descriptor
-                ctx.emitter.instruction("cmp r10, 3");                          // check the four pgsql kinds
+                elephc_memoir::emit_compare_pgsql_object_range(ctx.emitter, "r10", "rdx");
                 ctx.emitter.instruction(&format!("jbe {rejected}"));            // prevent passing a database owner to file operations
             }
         }
@@ -182,11 +180,11 @@ pub(super) fn emit_unbox_stream_or_type_error(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                              // check whether the boxed stream value uses the resource tag
-            ctx.emitter.instruction(&format!("b.eq {}", ok_label));             // continue only when the boxed value is a resource
+            ctx.emitter.instruction(&format!("b.eq {}", resource_label));       // continue only when the boxed value is a resource
         }
         Arch::X86_64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                              // check whether the boxed stream value uses the resource tag
-            ctx.emitter.instruction(&format!("je {}", ok_label));               // continue only when the boxed value is a resource
+            ctx.emitter.instruction(&format!("je {}", resource_label));         // continue only when the boxed value is a resource
         }
     }
     ctx.emitter.label(&rejected);
@@ -199,11 +197,11 @@ pub(super) fn emit_unbox_stream_or_type_error(
     // -- refuse a proc_open() process resource: its payload is a bridge id, not a descriptor --
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x2, #{PROCESS_RESOURCE_KIND}")); // does the high payload word mark a proc_open() process?
+            elephc_memoir::emit_compare_resource_kind(ctx.emitter, "x2", ResourceKind::PROCESS); // reject the process subtype
             ctx.emitter.instruction(&format!("b.ne {}", ok_label));             // any other resource kind is a stream
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rdx, {PROCESS_RESOURCE_KIND}"));  // does the high payload word mark a proc_open() process?
+            elephc_memoir::emit_compare_resource_kind(ctx.emitter, "rdx", ResourceKind::PROCESS); // reject the process subtype
             ctx.emitter.instruction(&format!("jne {}", ok_label));              // any other resource kind is a stream
         }
     }

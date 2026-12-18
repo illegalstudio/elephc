@@ -137,6 +137,7 @@ mod decref_array;
 mod decref_hash;
 mod decref_mixed;
 mod decref_object;
+mod deferred_free;
 #[cfg(test)]
 mod eval_array_references;
 pub(crate) mod gc_candidates;

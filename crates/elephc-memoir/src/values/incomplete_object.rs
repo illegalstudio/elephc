@@ -13,13 +13,23 @@ use crate::{abi, Arch, Emitter};
 /// Reserved class identity for the preserved wire object layout.
 pub const CLASS_ID: i64 = -2;
 /// Offset of the persisted original class-name pointer.
-pub const NAME_PTR: usize = 8;
+pub(crate) const NAME_PTR: usize = 8;
 /// Offset of the persisted original class-name length.
-pub const NAME_LEN: usize = 16;
+const NAME_LEN: usize = 16;
 /// Offset of the owned opaque property hash.
-pub const PROPERTY_HASH: usize = 24;
+pub(crate) const PROPERTY_HASH: usize = 24;
 /// Payload extent through the opaque property hash.
 pub const BYTES: usize = PROPERTY_HASH + 8;
+
+/// Borrows the persisted class-name pointer from an incomplete object.
+pub fn emit_load_name_ptr(emitter: &mut impl Emitter, destination: &str, object: &str) {
+    emitter.emit_load_from_address(destination, object, NAME_PTR);
+}
+
+/// Loads the persisted class-name length from an incomplete object.
+pub fn emit_load_name_len(emitter: &mut impl Emitter, destination: &str, object: &str) {
+    emitter.emit_load_from_address(destination, object, NAME_LEN);
+}
 
 /// Borrows the current opaque property hash of an incomplete object.
 pub fn emit_load_property_hash(emitter: &mut impl Emitter, destination: &str, object: &str) {

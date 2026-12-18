@@ -46,7 +46,7 @@ fn memoir_interop_preserve_assembly() {
                 let mut emitter = emit_interop(Target::parse(name).unwrap(), mode, capacity);
                 let mut labels = emitter.take_internal_labels().into_iter().collect::<Vec<_>>();
                 labels.sort();
-                let fixed = data::emit_runtime_data_fixed(
+                let fixed = data::emit_fixed_data_for_memory_fingerprint(
                     capacity,
                     Target::parse(name).unwrap(),
                     PhpVersion::default(),

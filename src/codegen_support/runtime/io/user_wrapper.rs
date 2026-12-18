@@ -209,17 +209,17 @@ pub(super) fn emit_string_slot_call(
             "blr x11"
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("bt r8, {}", method.slot())); // inspect the declared result storage
-            emitter.instruction(&format!("jc {boxed}")); // dispatch boxed callback results
+            emitter.instruction(&format!("bt r8, {}", method.slot()));          // inspect the declared result storage
+            emitter.instruction(&format!("jc {boxed}"));                        // dispatch boxed callback results
             "call r11"
         }
     };
-    emitter.instruction(call); // invoke the resolved wrapper method for its raw string
+    emitter.instruction(call);                                                  // invoke the resolved wrapper method for its raw string
     abi::emit_branch_if_php_return_owned(emitter, done);
     abi::emit_call_label(emitter, "__rt_str_persist");
     abi::emit_jump(emitter, done);
     emitter.label(boxed);
-    emitter.instruction(call); // invoke the resolved wrapper method for its boxed return
+    emitter.instruction(call);                                                  // invoke the resolved wrapper method for its boxed return
     abi::emit_call_label(emitter, "__rt_wrapper_unbox_string");
 }
 
@@ -351,7 +351,7 @@ pub fn emit_user_wrapper_fstat(emitter: &mut Emitter) {
 fn emit_aarch64_scalar_slot_call(emitter: &mut Emitter, method: UserWrapperMethod, tag: &str) {
     let boxed = format!("__rt_uw{tag}_boxed_scalar");
     let done = format!("__rt_uw{tag}_scalar_done");
-    emitter.instruction(&format!("tbnz x13, #{}, {}", method.slot(), boxed)); // an undeclared return type arrives boxed instead
+    emitter.instruction(&format!("tbnz x13, #{}, {}", method.slot(), boxed));   // an undeclared return type arrives boxed instead
     emitter.instruction("blr x11");                                             // invoke the wrapper method for its raw scalar
     emitter.instruction(&format!("b {}", done));                                // the declared shape needs no conversion
     emitter.label(&boxed);
@@ -364,7 +364,7 @@ fn emit_aarch64_scalar_slot_call(emitter: &mut Emitter, method: UserWrapperMetho
 fn emit_x86_scalar_slot_call(emitter: &mut Emitter, method: UserWrapperMethod, tag: &str) {
     let boxed = format!("__rt_uw{tag}_boxed_scalar_x86");
     let done = format!("__rt_uw{tag}_scalar_done_x86");
-    emitter.instruction(&format!("bt r8, {}", method.slot()));                 // an undeclared return type arrives boxed instead
+    emitter.instruction(&format!("bt r8, {}", method.slot()));                  // an undeclared return type arrives boxed instead
     emitter.instruction(&format!("jc {}", boxed));                              // the mask bit selects the boxed path
     emitter.instruction("call r11");                                            // invoke the wrapper method for its raw scalar
     emitter.instruction(&format!("jmp {}", done));                              // the declared shape needs no conversion
@@ -377,8 +377,7 @@ fn emit_x86_scalar_slot_call(emitter: &mut Emitter, method: UserWrapperMethod, t
 /// Emits an AArch64 wrapper-vtable lookup that branches to the missing-method path when absent.
 pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x11", "x10");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x11");
     stream_tables::emit_load_user_wrapper_result_adapter(emitter, "x11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "x11", "x11", method);
@@ -390,8 +389,7 @@ pub(super) fn emit_aarch64_method_lookup(emitter: &mut Emitter, missing_label: &
 /// in `r11`. On a missing method jumps to `missing_label`.
 pub(super) fn emit_x86_method_lookup(emitter: &mut Emitter, missing_label: &str, method: UserWrapperMethod) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r11");
     stream_tables::emit_load_user_wrapper_result_adapter(emitter, "r11", method);
     stream_tables::emit_load_user_wrapper_method(emitter, "r11", "r11", method);
