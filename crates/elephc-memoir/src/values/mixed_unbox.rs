@@ -24,6 +24,14 @@ pub const fn payload_low_result_reg(arch: Arch) -> &'static str {
     }
 }
 
+/// Returns the high payload register of the Mixed unbox result triple.
+pub const fn payload_high_result_reg(arch: Arch) -> &'static str {
+    match arch {
+        Arch::AArch64 => "x2",
+        Arch::X86_64 => "rdx",
+    }
+}
+
 /// Normalizes the unbox tag/low pair into the inline tagged-scalar result convention.
 pub fn emit_inline_tagged_scalar_result(emitter: &mut impl Emitter) {
     match emitter.arch() {

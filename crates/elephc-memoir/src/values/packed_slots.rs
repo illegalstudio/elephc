@@ -417,6 +417,26 @@ pub fn emit_append_refcounted_lookup_value(emitter: &mut impl Emitter, array_slo
     }
 }
 
+/// Copies callback bytes into a reserved AArch64 pair slot while the loop index is spilled.
+pub fn emit_copy_string_result_into_slot_aarch64(
+    emitter: &mut impl Emitter,
+    array: &str,
+    index_slot: usize,
+) {
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.emit_load_temporary_stack_slot("x0", index_slot);
+    emit_indexed_pair_address(emitter, "x9", array, "x0");
+    emit_store_slot_pair(emitter, "x9", "x1", "x2");
+}
+
+/// Copies a callback's string into a growable x86_64 result and updates its owning frame slot.
+pub fn emit_append_string_result_to_frame_x86_64(emitter: &mut impl Emitter, array_slot: usize) {
+    emitter.emit_reg_move("rsi", "rax");
+    emitter.load_at_offset("rdi", array_slot);
+    emitter.emit_call_label("__rt_array_push_str");
+    emitter.store_at_offset("rax", array_slot);
+}
+
 /// Prepares a unique indexed array for a writable element address.
 pub fn emit_prepare_address_aarch64(
     emitter: &mut impl Emitter, wide: bool, labels: [&str; 5],

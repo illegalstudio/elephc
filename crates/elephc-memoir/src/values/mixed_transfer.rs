@@ -10,7 +10,7 @@
 //! - Result shape restoration is target-aware and shared by scalar, float, string and pair ABIs.
 
 use crate::{
-    Arch, Emitter, RecordOffset, activation_records::EXTENDED_BYTES,
+    Arch, Emitter, FrameOffset, RecordOffset, activation_records::EXTENDED_BYTES,
     exception_state, frame_owners, gc_frame_slots, owner_records,
 };
 
@@ -43,6 +43,23 @@ pub enum ResultShape<'a> {
 /// Retires an owned Mixed box when the caller ignores its value.
 pub fn emit_discard_owned_box(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_decref_mixed");
+}
+
+/// Copies the scalar triple from an owned numeric box into frame storage, then discards the box.
+pub fn emit_unbox_owned_numeric_to_frame(emitter: &mut impl Emitter, tag: FrameOffset) {
+    let result = emitter.int_result_reg();
+    let low = super::mixed_unbox::payload_low_result_reg(emitter.arch());
+    let high = super::mixed_unbox::payload_high_result_reg(emitter.arch());
+    emitter.emit_push_reg(result);
+    if emitter.arch() == Arch::X86_64 {
+        emitter.emit_reg_move("rdi", result);
+    }
+    emitter.emit_call_label("__rt_mixed_unbox");
+    emitter.store_at_offset(result, tag.bytes());
+    emitter.store_at_offset(low, tag.bytes() - 8);
+    emitter.store_at_offset(high, tag.bytes() - 16);
+    emitter.emit_pop_reg(result);
+    emit_discard_owned_box(emitter);
 }
 
 /// Casts and retires an owned callback result after preserving the integer.
