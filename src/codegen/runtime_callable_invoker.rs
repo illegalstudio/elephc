@@ -146,6 +146,9 @@ pub(super) struct RuntimeCallableInvoker<'a> {
     /// Set for a user callable: boxed arguments bound to its declared non-nullable scalar
     /// parameters are checked like a direct call's (`scalar_param_args`).
     pub(super) scalar_guards: Option<InvokerScalarGuards>,
+    /// Set for a builtin: more arguments than a non-variadic signature accepts throw PHP's
+    /// `ArgumentCountError` naming the descriptor's function, as internal functions do.
+    pub(super) reject_surplus_args: bool,
 }
 
 /// Reports whether regular or variadic callable parameters can require runtime normalization.
@@ -173,6 +176,8 @@ struct InvokerEmitContext {
     scalar_guards: Option<InvokerScalarGuards>,
     /// The declared scalar parameter currently being decoded, when it is checked.
     scalar_parameter: Option<scalar_param_args::ScalarParameter>,
+    /// Surplus indexed arguments throw `ArgumentCountError` (builtin callees).
+    reject_surplus_args: bool,
 }
 
 impl InvokerEmitContext {
@@ -196,6 +201,7 @@ impl InvokerEmitContext {
             mbstring_variable_ref_warnings: false,
             literal_parameter: None,
             scalar_guards: None,
+            reject_surplus_args: false,
             scalar_parameter: None,
         }
     }
@@ -301,6 +307,7 @@ fn emit_runtime_callable_invoker_impl(
     );
     ctx.mbstring_operation = invoker.mbstring_operation;
     ctx.scalar_guards = invoker.scalar_guards.clone();
+    ctx.reject_surplus_args = invoker.reject_surplus_args;
     ctx.mbstring_variable_ref_warnings = invoker.mbstring_variable_ref_warnings;
 
     emitter.blank();
@@ -1072,6 +1079,14 @@ fn emit_indexed_required_arg_count_check(
         .map(|idx| idx + 1)
         .max()
         .unwrap_or(0);
+    if ctx.reject_surplus_args && sig.variadic.is_none() {
+        // Internal functions refuse surplus arguments whatever the call path (issue #2782).
+        let maximum = sig.params.len();
+        let within_label = ctx.next_label("invoker_indexed_maximum_ok");
+        emit_compare_len_le(emitter, len_reg, maximum, &within_label);
+        emit_builtin_surplus_arg_error(emitter, data, len_reg, maximum, required_count == maximum);
+        emitter.label(&within_label);
+    }
     if required_count == 0 {
         return;
     }
@@ -1079,6 +1094,98 @@ fn emit_indexed_required_arg_count_check(
     emit_compare_len_ge(emitter, len_reg, required_count, &ok_label);
     emit_call_user_func_array_missing_arg_error(emitter, data);
     emitter.label(&ok_label);
+}
+
+/// Emits a length <= immediate branch.
+fn emit_compare_len_le(emitter: &mut Emitter, len_reg: &str, value: usize, label: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {}, #{}", len_reg, value));       // compare runtime argument count against the accepted maximum
+            emitter.instruction(&format!("b.le {}", label));                    // branch when no surplus argument is present
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {}, {}", len_reg, value));        // compare runtime argument count against the accepted maximum
+            emitter.instruction(&format!("jle {}", label));                     // branch when no surplus argument is present
+        }
+    }
+}
+
+/// Throws PHP's `ArgumentCountError` for a builtin invoked with surplus arguments.
+///
+/// The message names the function from the invoked descriptor, so one invoker body serves
+/// every builtin of a signature: `strlen() expects exactly 1 argument, 3 given`, or
+/// `trim() expects at most 2 arguments, 3 given` when some parameters are optional. Every
+/// intermediate string is persisted before the next `__rt_concat` reuses the concat buffer,
+/// and freed once the next piece holds its bytes.
+fn emit_builtin_surplus_arg_error(
+    emitter: &mut Emitter,
+    data: &mut DataSection,
+    len_reg: &str,
+    maximum: usize,
+    exact: bool,
+) {
+    let middle = format!(
+        "() expects {} {} argument{}, ",
+        if exact { "exactly" } else { "at most" },
+        maximum,
+        if maximum == 1 { "" } else { "s" },
+    );
+    let (middle_label, middle_len) = data.add_string(middle.as_bytes());
+    let (given_label, given_len) = data.add_string(b" given");
+    let (text_ptr, text_len) = abi::string_result_regs(emitter);
+    let result_reg = abi::int_result_reg(emitter);
+    let (right_ptr, right_len) = match emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    // -- name the invoked builtin: descriptor name followed by the fixed arity wording --
+    abi::emit_push_reg(emitter, len_reg);
+    let descriptor_reg = match emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r10",
+    };
+    abi::load_at_offset(emitter, descriptor_reg, INVOKER_DESCRIPTOR_OFFSET);
+    abi::emit_load_from_address(emitter, text_ptr, descriptor_reg, callable_descriptor::CALLABLE_DESC_NAME_OFFSET);
+    abi::emit_load_from_address(emitter, text_len, descriptor_reg, callable_descriptor::CALLABLE_DESC_NAME_LENGTH_OFFSET);
+    abi::emit_symbol_address(emitter, right_ptr, &middle_label);
+    abi::emit_load_int_immediate(emitter, right_len, middle_len as i64);
+    abi::emit_call_label(emitter, "__rt_concat");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    abi::emit_push_reg_pair(emitter, text_ptr, text_len);
+    // -- append the supplied argument count, then drop the first copy --
+    abi::emit_load_temporary_stack_slot(emitter, result_reg, 16);
+    abi::emit_call_label(emitter, "__rt_itoa");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x3, x1");                                  // pass the count digits as concat's right operand
+            emitter.instruction("mov x4, x2");                                  // pass the count digit length
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, rax");                                // pass the count digits as concat's right operand
+            emitter.instruction("mov rsi, rdx");                                // pass the count digit length
+        }
+    }
+    abi::emit_load_temporary_stack_slot(emitter, text_ptr, 0);
+    abi::emit_load_temporary_stack_slot(emitter, text_len, 8);
+    abi::emit_call_label(emitter, "__rt_concat");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    abi::emit_push_reg_pair(emitter, text_ptr, text_len);
+    abi::emit_load_temporary_stack_slot(emitter, result_reg, 16);
+    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    abi::emit_pop_reg_pair(emitter, text_ptr, text_len);
+    abi::emit_release_temporary_stack(emitter, 16);
+    // -- close the sentence and drop the second copy --
+    abi::emit_push_reg_pair(emitter, text_ptr, text_len);
+    abi::emit_symbol_address(emitter, right_ptr, &given_label);
+    abi::emit_load_int_immediate(emitter, right_len, given_len as i64);
+    abi::emit_call_label(emitter, "__rt_concat");
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    abi::emit_push_reg_pair(emitter, text_ptr, text_len);
+    abi::emit_load_temporary_stack_slot(emitter, result_reg, 16);
+    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    abi::emit_pop_reg_pair(emitter, text_ptr, text_len);
+    abi::emit_release_temporary_stack(emitter, 32);
+    emit_invoker_dynamic_throwable(emitter, "_spl_argument_count_error_class_id");
 }
 
 /// Lets the shared mbstring coordinator report invalid arity before typed argument adaptation.
@@ -3871,6 +3978,61 @@ fn emit_call_user_func_array_missing_arg_error(emitter: &mut Emitter, data: &mut
     );
 }
 
+/// Throws a compact builtin throwable whose persisted message sits in the string-result
+/// registers, through the invoker's argument-owner escape boundary.
+fn emit_invoker_dynamic_throwable(emitter: &mut Emitter, class_id_symbol: &str) {
+    let (text_ptr, text_len) = abi::string_result_regs(emitter);
+    abi::emit_push_reg_pair(emitter, text_ptr, text_len);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x0, #56");                                 // request the compact Throwable payload
+            emitter.instruction("bl __rt_heap_alloc");                          // allocate the catchable builtin throwable
+            emitter.instruction("mov x9, #6");                                  // heap kind 6 identifies a throwable object
+            emitter.instruction("str x9, [x0, #-8]");                           // stamp the allocation before acquiring its PHP handle
+            emitter.instruction("bl __rt_object_handle_acquire");               // assign the object its runtime handle
+            abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
+            emitter.instruction("str x9, [x0]");                                // identify the requested builtin throwable class
+            abi::emit_load_temporary_stack_slot(emitter, "x9", 0);
+            emitter.instruction("str x9, [x0, #8]");                            // store the persisted diagnostic bytes
+            abi::emit_load_temporary_stack_slot(emitter, "x9", 8);
+            emitter.instruction("str x9, [x0, #16]");                           // store the diagnostic byte length
+            emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
+            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
+                emitter, "x0",
+            );
+            emitter.instruction("str xzr, [x0, #40]");                          // previous exception defaults to null
+            abi::emit_release_temporary_stack(emitter, 16);
+            abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+            emitter.instruction("b __rt_throw_current");                        // release argument guards and enter PHP exception handling
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov eax, 56");                                 // request the compact Throwable payload
+            emitter.instruction("call __rt_heap_alloc");                        // allocate the catchable builtin throwable
+            abi::emit_load_int_immediate(
+                emitter,
+                "r10",
+                crate::codegen_support::sentinels::x86_64_heap_kind_word(6) as i64,
+            );
+            emitter.instruction("mov QWORD PTR [rax - 8], r10");                // stamp the canonical throwable heap kind
+            emitter.instruction("call __rt_object_handle_acquire");             // assign the object its runtime handle
+            abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);
+            emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the requested builtin throwable class
+            abi::emit_load_temporary_stack_slot(emitter, "r10", 0);
+            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store the persisted diagnostic bytes
+            abi::emit_load_temporary_stack_slot(emitter, "r10", 8);
+            emitter.instruction("mov QWORD PTR [rax + 16], r10");               // store the diagnostic byte length
+            emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
+            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(
+                emitter, "rax",
+            );
+            emitter.instruction("mov QWORD PTR [rax + 40], 0");                 // previous exception defaults to null
+            abi::emit_release_temporary_stack(emitter, 16);
+            abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+            emitter.instruction("jmp __rt_throw_current");                      // release argument guards and enter PHP exception handling
+        }
+    }
+}
+
 /// Throws a compact builtin throwable through the invoker's argument-owner escape boundary.
 fn emit_invoker_throwable(
     emitter: &mut Emitter,
@@ -3952,6 +4114,7 @@ mod tests {
                     mbstring_variable_ref_warnings: false, owns_string_return: false,
                     php_return_status: false, defaults: &defaults,
                     scalar_guards: None,
+                    reject_surplus_args: false,
                 };
                 emit_runtime_callable_invoker_impl(&mut emitter, &mut data, &invoker, true);
             }
@@ -3971,22 +4134,41 @@ mod tests {
         let sig = crate::types::first_class_callable_builtin_sig("trim").unwrap();
         let defaults: InvokerDefaults = vec![None; sig.params.len()];
         let mut state = crate::codegen::shared_state::SharedCodegenState::default();
-        state.cache_runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, "borrowed_result");
+        state.cache_runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, false, "borrowed_result");
         assert!(state
-            .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None)
+            .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None, false)
             .is_none());
-        state.cache_runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None, "owned_result");
+        state.cache_runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None, false, "owned_result");
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None)
+                .runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, false)
                 .as_deref(),
             Some("borrowed_result")
         );
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None)
+                .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None, false)
                 .as_deref(),
             Some("owned_result")
+        );
+    }
+
+    /// A builtin's invoker, which refuses surplus arguments, never shares a body with a user
+    /// function invoker of the same signature, which accepts and ignores them.
+    #[test]
+    fn invoker_cache_separates_surplus_argument_policies() {
+        let sig = crate::types::first_class_callable_builtin_sig("trim").unwrap();
+        let defaults: InvokerDefaults = vec![None; sig.params.len()];
+        let mut state = crate::codegen::shared_state::SharedCodegenState::default();
+        state.cache_runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, true, "builtin_body");
+        assert!(state
+            .runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, false)
+            .is_none());
+        assert_eq!(
+            state
+                .runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, true)
+                .as_deref(),
+            Some("builtin_body")
         );
     }
 
@@ -4002,13 +4184,13 @@ mod tests {
         left[0] = Some(InvokerDefaultValue::String("left".to_string()));
         right[0] = Some(InvokerDefaultValue::String("right".to_string()));
         let mut state = crate::codegen::shared_state::SharedCodegenState::default();
-        state.cache_runtime_callable_invoker(&sig, &[], false, false, &left, 0, None, "left_body");
+        state.cache_runtime_callable_invoker(&sig, &[], false, false, &left, 0, None, false, "left_body");
         assert!(state
-            .runtime_callable_invoker(&sig, &[], false, false, &right, 0, None)
+            .runtime_callable_invoker(&sig, &[], false, false, &right, 0, None, false)
             .is_none());
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], false, false, &left, 0, None)
+                .runtime_callable_invoker(&sig, &[], false, false, &left, 0, None, false)
                 .as_deref(),
             Some("left_body")
         );
@@ -4108,6 +4290,7 @@ mod tests {
             php_return_status: false,
             defaults: &[None],
             scalar_guards: None,
+            reject_surplus_args: false,
         };
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
@@ -4569,6 +4752,7 @@ mod tests {
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
+            reject_surplus_args: false,
         };
         emit_runtime_callable_invoker_impl(&mut emitter, &mut DataSection::new(), &invoker, false);
         emitter.output()

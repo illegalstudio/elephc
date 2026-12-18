@@ -43,7 +43,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         // A transform that persists its result (`strtoupper`) must not be copied again here.
         let owns_string_return = sig.return_type.codegen_repr() == PhpType::Str
             && super::builtin_returns_owned_string(name);
-        return emit_runtime_callable_invoker_with_string_owner(ctx, sig, &[], owns_string_return, false);
+        return emit_runtime_builtin_callable_invoker(ctx, sig, owns_string_return);
     };
     if operation == elephc_builtin_contract::RuntimeBuiltinId::MbConvertVariables {
         let label = ctx.next_global_label("callable_invoker");
@@ -60,6 +60,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
+            reject_surplus_args: false,
         };
         // Out of line, not spliced into the function that first needed it: see
         // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -84,6 +85,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         php_return_status: false,
         defaults: &defaults,
         scalar_guards: None,
+        reject_surplus_args: false,
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -119,12 +121,23 @@ pub(super) fn emit_runtime_callable_invoker_in_class(
     current_class: Option<&str>,
 ) -> String {
     emit_runtime_callable_invoker_named(
-        ctx, sig, captures, owns_string_return, php_return_status, current_class, None,
+        ctx, sig, captures, owns_string_return, php_return_status, current_class, None, false,
     )
 }
 
+/// Emits the descriptor invoker of a builtin callee, which refuses surplus arguments with PHP's
+/// `ArgumentCountError` the way internal functions do (issue #2782).
+pub(super) fn emit_runtime_builtin_callable_invoker(
+    ctx: &mut FunctionContext<'_>,
+    sig: &FunctionSig,
+    owns_string_return: bool,
+) -> String {
+    emit_runtime_callable_invoker_named(ctx, sig, &[], owns_string_return, false, None, None, true)
+}
+
 /// Shared body of the user-callable invoker emitters; `guard_callee` overrides the descriptor
-/// name in scalar-parameter errors.
+/// name in scalar-parameter errors, and `reject_surplus_args` marks a builtin callee.
+#[allow(clippy::too_many_arguments)]
 fn emit_runtime_callable_invoker_named(
     ctx: &mut FunctionContext<'_>,
     sig: &FunctionSig,
@@ -133,6 +146,7 @@ fn emit_runtime_callable_invoker_named(
     php_return_status: bool,
     current_class: Option<&str>,
     guard_callee: Option<&str>,
+    reject_surplus_args: bool,
 ) -> String {
     ctx.shared.callable_argument_normalizer |=
         crate::codegen::runtime_callable_invoker::needs_callable_argument_normalizer(sig);
@@ -152,7 +166,7 @@ fn emit_runtime_callable_invoker_named(
     let guard_callee = scalar_guards.as_ref().and_then(|guards| guards.callee.clone());
     if let Some(label) = ctx.shared.runtime_callable_invoker(
         sig, captures, owns_string_return, php_return_status, &defaults, scalar_guarded,
-        guard_callee.as_deref(),
+        guard_callee.as_deref(), reject_surplus_args,
     ) {
         return label;
     }
@@ -167,6 +181,7 @@ fn emit_runtime_callable_invoker_named(
         php_return_status,
         defaults: &defaults,
         scalar_guards,
+        reject_surplus_args,
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -176,7 +191,7 @@ fn emit_runtime_callable_invoker_named(
     ctx.shared
         .cache_runtime_callable_invoker(
             sig, captures, owns_string_return, php_return_status, &defaults, scalar_guarded,
-            guard_callee.as_deref(), &label,
+            guard_callee.as_deref(), reject_surplus_args, &label,
         );
     label
 }
