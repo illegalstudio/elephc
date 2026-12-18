@@ -369,18 +369,20 @@ impl Checker {
                     // callable the way PHP does. A declared `callable` keeps the value it was
                     // given, so the same runtime lookup answers for it.
                     PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
-                    // PHP allows `$value::class` through a nullable object type; a null value
-                    // raises the same runtime error `get_class(null)` does, which the lowering
-                    // already reaches. A union with any other non-object member stays refused.
-                    PhpType::Union(members) => {
-                        !members.is_empty()
-                            && members.iter().all(|member| {
-                                matches!(
-                                    member,
-                                    PhpType::Object(_) | PhpType::Void | PhpType::Never
-                                )
-                            })
-                    }
+                    // A `mixed` receiver, or a union with a member that may hold an object
+                    // (`?Foo`, `object|string`), is decided at run time the way PHP does: the
+                    // lowering raises `Cannot use "::class" on <type>` for a non-object value.
+                    // A receiver that can never hold an object stays refused.
+                    PhpType::Mixed => true,
+                    PhpType::Union(members) => members.iter().any(|member| {
+                        matches!(
+                            member,
+                            PhpType::Object(_)
+                                | PhpType::Callable
+                                | PhpType::DeclaredCallable
+                                | PhpType::Mixed
+                        )
+                    }),
                     _ => false,
                 };
                 if !object_only {
