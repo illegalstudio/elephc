@@ -1200,8 +1200,31 @@ MIGRATED_SOURCE_CONTRACTS = {
             "NativeTlsFdOwner::emit_adopt_at(",
             "NativeTlsFdOwner::emit_close_at(",
             "NativeTlsFdOwner::emit_transfer_at(",
+            "fd_tables::emit_reserve_fd_word(",
+        ),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_fn"'),
         ),
         "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
+    },
+    "src/codegen_support/runtime/io/fsockopen.rs": {
+        "required": (
+            "NativeTlsFdOwner::emit_adopt_at(",
+            "NativeTlsFdOwner::emit_close_at(",
+            "NativeTlsFdOwner::emit_transfer_at(",
+            "fd_tables::emit_reserve_fd_word(",
+        ),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_fn"'),
+        ),
+        "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
+    },
+    "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
+        "required": ("fd_tables::emit_reserve_fd_word(",),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_fn"'),
+            ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_client_cert_fn"'),
+        ),
     },
     "src/codegen_support/runtime/io/http.rs": {
         "required": (
@@ -5521,6 +5544,17 @@ def audit_migrated_source_contract(
                 "memoir-delegation",
                 location,
                 f"migrated consumer must match Memoir delegation pattern {required}",
+            ))
+    for before, after in contract.get("required_before_each", ()):
+        before_positions = [match.start() for match in re.finditer(re.escape(before), production_source)]
+        after_positions = [match.start() for match in re.finditer(re.escape(after), production_source)]
+        if (not after_positions or len(before_positions) != len(after_positions)
+                or any(first >= second for first, second in zip(before_positions, after_positions))
+                or any(second >= next_first for second, next_first in zip(after_positions, before_positions[1:]))):
+            findings.append(Finding(
+                "memoir-delegation",
+                location,
+                f"migrated consumer must place {before} before each {after}",
             ))
     for forbidden in contract.get("forbidden_regex", ()):
         if re.search(forbidden, source) is not None:
