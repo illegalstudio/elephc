@@ -407,11 +407,17 @@ pub(crate) const SPRINTF_WIDTH_MSG: &str =
 /// result larger than the program's configured memory budget.
 pub(crate) const SPRINTF_OVERFLOW_MSG: &str =
     "Fatal error: sprintf(): formatted result exceeds the configured string buffer\n";
-/// Fatal error message when a `printf`-family format string consumes more arguments than
-/// were supplied. PHP raises `ArgumentCountError`; elephc reports the same class of error
-/// as a controlled fatal because the alternative is reading past the pushed argument records.
-pub(crate) const SPRINTF_ARGCOUNT_MSG: &str =
-    "Fatal error: Uncaught ArgumentCountError: sprintf(): too few arguments\n";
+/// Message fragments `__rt_sprintf_argcount_throw` assembles when a `printf`-family format
+/// string references more arguments than were supplied: PHP's catchable
+/// `N arguments are required, M given` (`ArgumentCountError`) and, for the array forms,
+/// `The arguments array must contain N items, M given` (`ValueError`).
+pub(crate) const SPRINTF_ARGCOUNT_REQUIRED: &str = " arguments are required, ";
+/// Closing fragment shared by both missing-argument messages.
+pub(crate) const SPRINTF_ARGCOUNT_GIVEN: &str = " given";
+/// Opening fragment of the `vsprintf()`-family missing-argument `ValueError`.
+pub(crate) const SPRINTF_ARRAY_COUNT_PREFIX: &str = "The arguments array must contain ";
+/// Middle fragment of the `vsprintf()`-family missing-argument `ValueError`.
+pub(crate) const SPRINTF_ARRAY_COUNT_ITEMS: &str = " items, ";
 /// Fatal error message when a `printf`-family format string uses a conversion character
 /// PHP does not define. The runtime never forwards an unrecognized conversion to libc
 /// `snprintf` (that would expose `%n` and friends), so it reports PHP's `ValueError` instead.

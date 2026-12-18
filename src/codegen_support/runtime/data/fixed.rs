@@ -24,7 +24,8 @@ use super::{
     CLOSURE_CLASS_NAME, POSITIONAL_AFTER_NAMED_MSG, UNKNOWN_NAMED_PARAMETER_PREFIX,
     OB_WARN_BAD_CALLBACK_GENERIC,
     OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,
-    PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_MSG,
+    PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_GIVEN,
+    SPRINTF_ARGCOUNT_REQUIRED, SPRINTF_ARRAY_COUNT_ITEMS, SPRINTF_ARRAY_COUNT_PREFIX,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
     SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_OVERFLOW_MSG,
@@ -1061,8 +1062,20 @@ pub(crate) fn emit_runtime_data_fixed(
         SPRINTF_OVERFLOW_MSG
     ));
     out.push_str(&format!(
-        ".globl _sprintf_argcount_msg\n_sprintf_argcount_msg:\n    .ascii {:?}\n",
-        SPRINTF_ARGCOUNT_MSG
+        ".globl _sprintf_argcount_required\n_sprintf_argcount_required:\n    .ascii {:?}\n",
+        SPRINTF_ARGCOUNT_REQUIRED
+    ));
+    out.push_str(&format!(
+        ".globl _sprintf_argcount_given\n_sprintf_argcount_given:\n    .ascii {:?}\n",
+        SPRINTF_ARGCOUNT_GIVEN
+    ));
+    out.push_str(&format!(
+        ".globl _sprintf_array_count_prefix\n_sprintf_array_count_prefix:\n    .ascii {:?}\n",
+        SPRINTF_ARRAY_COUNT_PREFIX
+    ));
+    out.push_str(&format!(
+        ".globl _sprintf_array_count_items\n_sprintf_array_count_items:\n    .ascii {:?}\n",
+        SPRINTF_ARRAY_COUNT_ITEMS
     ));
     out.push_str(&format!(
         ".globl _sprintf_unknown_spec_msg\n_sprintf_unknown_spec_msg:\n    .ascii {:?}\n",
