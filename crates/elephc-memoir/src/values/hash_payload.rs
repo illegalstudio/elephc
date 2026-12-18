@@ -161,6 +161,29 @@ impl HashPayloadSlots {
         self.emit_reload(emitter);
     }
 
+    /// Clones a staged reference cell into the insert ABI and clears the unused high word.
+    pub fn emit_clone_reference_for_insert(self, emitter: &mut impl Emitter) {
+        emit_clone_staged_reference(emitter, self.low);
+        let high = self.low + 8;
+        match emitter.arch() {
+            Arch::AArch64 => {
+                if self.reload_later {
+                    emitter.instruction(&format!("str xzr, [sp, #{high}]"));    // canonicalize the high word for later reload
+                }
+                emitter.instruction("mov x3, x0");                              // provide the acquired reference cell
+                emitter.instruction("mov x4, xzr");                             // send the canonical unused high word
+            }
+            Arch::X86_64 => {
+                if self.reload_later {
+                    emitter.instruction(&format!("mov QWORD PTR [rbp - {high}], 0")); // canonicalize the high word for later reload
+                }
+                emitter.instruction("mov rcx, rax");                            // provide the acquired reference cell
+                emitter.instruction("xor r8d, r8d");                            // send the canonical unused high word
+            }
+        }
+        self.emit_reload_tag(emitter);
+    }
+
     /// Reloads the runtime tag paired with the acquired payload.
     fn emit_reload_tag(self, emitter: &mut impl Emitter) {
         let tag = self.low + 16;
@@ -211,6 +234,12 @@ fn emit_writeback_string(emitter: &mut impl Emitter, low: usize, store: StringSl
 
 /// Retains a pointer in a staged frame slot without altering its physical payload.
 pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, low: usize) {
+    emit_load_staged_pointer(emitter, low);
+    abi::emit_call_label(emitter, "__rt_incref");
+}
+
+/// Loads the staged low word into the runtime's native owner argument register.
+fn emit_load_staged_pointer(emitter: &mut impl Emitter, low: usize) {
     match emitter.arch() {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x0, [sp, #{low}]"));              // load the borrowed ARM child
@@ -219,7 +248,67 @@ pub fn emit_retain_staged_pointer(emitter: &mut impl Emitter, low: usize) {
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {low}]"));  // load the borrowed x86 child
         }
     }
-    abi::emit_call_label(emitter, "__rt_incref");
+}
+
+/// Clones the staged reference, leaving the acquired cell in the result register.
+fn emit_clone_staged_reference(emitter: &mut impl Emitter, low: usize) {
+    emit_load_staged_pointer(emitter, low);
+    let result = emitter.int_result_reg();
+    crate::reference_cells::emit_clone_owner(emitter, result);
+}
+
+/// Duplicates a staged value for an independent hash while preserving PHP reference sets.
+pub fn emit_acquire_staged_reference_aware_value(
+    emitter: &mut impl Emitter, low: usize, prefix: &str, ready: &str,
+) {
+    use crate::{ValueTag, REFCOUNTED_VALUE_TAGS, emit_compare_value_tag};
+
+    let arm = emitter.arch() == Arch::AArch64;
+    let tag = if arm { "x9" } else { "r10" };
+    let tag_offset = low + 16;
+    if arm {
+        emitter.emit_load_temporary_stack_slot(tag, tag_offset);
+    } else {
+        emitter.load_at_offset(tag, tag_offset);
+    }
+
+    let string = format!("{prefix}_string");
+    let retained = format!("{prefix}_value_ref");
+    let reference = format!("{prefix}_reference_cell");
+    emit_compare_value_tag(emitter, tag, ValueTag::STRING);
+    branch_equal(emitter, &string);
+    emit_compare_value_tag(emitter, tag, REFCOUNTED_VALUE_TAGS.first());
+    if arm {
+        emitter.instruction(&format!("b.lt {ready}"));                          // copy inline values as-is
+    } else {
+        emitter.instruction(&format!("jl {ready}"));                            // copy inline values as-is
+    }
+    emit_compare_value_tag(emitter, tag, ValueTag::CALLABLE);
+    branch_equal(emitter, &retained);
+    emit_compare_value_tag(emitter, tag, ValueTag::REFERENCE_CELL);
+    branch_equal(emitter, &reference);
+    emit_compare_value_tag(emitter, tag, REFCOUNTED_VALUE_TAGS.last());
+    if arm {
+        emitter.instruction(&format!("b.gt {ready}"));                          // other scalar tags have no child owner
+    } else {
+        emitter.instruction(&format!("jg {ready}"));                            // other scalar tags have no child owner
+    }
+
+    emitter.label(&retained);
+    emit_retain_staged_pointer(emitter, low);
+    emitter.emit_jump(ready);
+    emitter.label(&reference);
+    emit_clone_staged_reference(emitter, low);
+    let result = emitter.int_result_reg();
+    if arm {
+        emitter.emit_store_to_sp(result, low);
+    } else {
+        emitter.store_at_offset(result, low);
+    }
+    emitter.emit_jump(ready);
+
+    emitter.label(&string);
+    emit_persist_staged_string(emitter, low, StringSlotStore::Separate);
 }
 
 /// Persists a staged string and passes it directly to the hash insert ABI.
