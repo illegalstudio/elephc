@@ -100,27 +100,28 @@ pub fn emit_owned_mixed_string(emitter: &mut impl Emitter, owned: &str) {
     emitter.label(owned);
 }
 
-/// Copies a borrowed string payload or scalar formatting result exactly once before releasing its box.
-pub fn emit_persist_owned_box_string(emitter: &mut impl Emitter, persist: &str) {
-    let result = emitter.int_result_reg();
-    emitter.emit_push_reg(result);
-    emitter.emit_call_label("__rt_mixed_unbox");
-    match emitter.arch() {
-        Arch::AArch64 => {
-            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING); // existing strings borrow the payload held by the saved Mixed owner
-            emitter.instruction(&format!("b.eq {persist}"));                    // avoid the string cast's extra owned copy
+/// Adopts owned cast bytes or persists a borrowed string while the source box remains guarded.
+pub fn emit_convert_owned_box_to_string<E: Emitter>(emitter: &mut E, persist: &str, owned: &str) {
+    emit_convert_owned_box(emitter, ResultShape::String, |emitter| {
+        let result = emitter.int_result_reg();
+        emitter.emit_call_label("__rt_mixed_unbox");
+        crate::emit_compare_value_tag(emitter, result, crate::ValueTag::STRING);
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("b.eq {persist}"));                // keep the borrowed payload visible until copying it
+            }
+            Arch::X86_64 => {
+                emitter.instruction("mov rax, rdi");                            // adapt the borrowed pointer to the string result ABI
+                emitter.instruction(&format!("je {persist}"));                  // keep the borrowed payload visible until copying it
+            }
         }
-        Arch::X86_64 => {
-            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::STRING);                                  // identify an existing string before replacing the tag register
-            emitter.instruction("mov rax, rdi");                                // adapt the borrowed string payload to the string-result ABI
-            emitter.instruction(&format!("je {persist}"));                      // avoid allocating a string copy that persistence would duplicate
-        }
-    }
-    emitter.emit_load_temporary_stack_slot(result, 0);
-    emitter.emit_call_label("__rt_mixed_cast_string");
-    emitter.label(persist);
-    emitter.emit_call_label("__rt_str_persist");
-    emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::String);
+        emitter.emit_load_temporary_stack_slot(result, SOURCE);
+        emitter.emit_call_label("__rt_mixed_cast_string");
+        crate::return_ownership::emit_branch_if_php_return_owned(emitter, owned);
+        emitter.label(persist);
+        emitter.emit_call_label("__rt_str_persist");
+        emitter.label(owned);
+    });
 }
 
 /// Detaches one refcounted low payload from an owned Mixed box and consumes the box.
