@@ -200,6 +200,7 @@ pub mod posix_errno;
 pub mod posix_get_last_error;
 pub mod posix_geteuid;
 pub mod posix_getpgrp;
+pub mod posix_getpid;
 pub mod posix_isatty;
 pub mod posix_kill;
 pub mod posix_setpgid;
