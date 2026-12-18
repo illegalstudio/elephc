@@ -32,14 +32,11 @@
 //!   operands; callees ignore the registers they do not declare.
 
 use crate::codegen_support::abi;
+use elephc_memoir::eval_registration_rows::{OPERANDS, ROUTINE, WORDS};
 use crate::codegen_support::data_section::{DataSection, DataWord};
 
 use super::Emitter;
 
-/// Routine that walks a table of register-call rows.
-pub(crate) const EVAL_REGISTER_ROWS_ROUTINE: &str = "__rt_eval_register_rows";
-/// Words in one row: the callee address and five operands.
-pub(crate) const EVAL_REGISTER_ROW_WORDS: usize = 6;
 /// Substring every registration function symbol contains.
 const REGISTER_SYMBOL_MARKER: &str = "__elephc_eval_register_";
 
@@ -47,7 +44,7 @@ const REGISTER_SYMBOL_MARKER: &str = "__elephc_eval_register_";
 #[derive(Clone, Debug)]
 enum Operand {
     /// The context handle loaded into this argument register.
-    Context(usize),
+    Context,
     /// A symbol address loaded into this argument register.
     Symbol(usize, String),
     /// An integer immediate loaded into this argument register.
@@ -57,7 +54,7 @@ enum Operand {
 /// One accepted group: the callee symbol and its five operand words.
 struct Row {
     callee: String,
-    words: [DataWord; 5],
+    words: [DataWord; OPERANDS],
 }
 
 /// Capture state while the inventory body is emitted.
@@ -114,17 +111,17 @@ impl Emitter {
         let target = self.target;
         let len = self.buf.len();
         if let Some(capture) = self.row_capture.as_mut().filter(|capture| capture.suspended == 0) {
-            let index = (0..6).find(|index| abi::int_arg_reg_name(target, *index) == reg);
             capture.depth = capture.depth.saturating_sub(1);
             if capture.depth > 0 {
                 return;
             }
             capture.last_end = len;
-            match index {
-                Some(0) if symbol == capture.context_symbol && byte_offset == 0 => {
-                    capture.ops.push(Operand::Context(0));
-                }
-                _ => capture.ops.clear(),
+            if reg == abi::int_arg_reg_name(target, 0)
+                && symbol == capture.context_symbol && byte_offset == 0
+            {
+                capture.ops.push(Operand::Context);
+            } else {
+                capture.ops.clear();
             }
         }
     }
@@ -134,7 +131,7 @@ impl Emitter {
         let target = self.target;
         let len = self.buf.len();
         if let Some(capture) = self.row_capture.as_mut().filter(|capture| capture.suspended == 0) {
-            let index = (1..6).find(|index| abi::int_arg_reg_name(target, *index) == reg);
+            let index = (1..WORDS).find(|index| abi::int_arg_reg_name(target, *index) == reg);
             capture.depth = capture.depth.saturating_sub(1);
             if capture.depth > 0 {
                 return;
@@ -209,15 +206,15 @@ impl Emitter {
         if capture.group_start != capture.clean_pos {
             return false;
         }
-        let mut words: [Option<DataWord>; 5] = [None, None, None, None, None];
-        if !matches!(ops.first(), Some(Operand::Context(0))) {
+        let mut words: [Option<DataWord>; OPERANDS] = [const { None }; OPERANDS];
+        if !matches!(ops.first(), Some(Operand::Context)) {
             return false;
         }
         for op in &ops[1..] {
             let (index, word) = match op {
                 Operand::Symbol(index, symbol) => (*index, DataWord::Symbol(symbol.clone())),
                 Operand::Int(index, value) => (*index, DataWord::U64(*value as u64)),
-                Operand::Context(_) => return false,
+                Operand::Context => return false,
             };
             if words[index - 1].replace(word).is_some() {
                 return false;
@@ -257,7 +254,7 @@ impl Emitter {
             self.buf.insert_str(capture.run_mark, &marker);
         }
         for (index, run) in capture.runs.iter().enumerate() {
-            let mut words = Vec::with_capacity(run.len() * EVAL_REGISTER_ROW_WORDS);
+            let mut words = Vec::with_capacity(run.len() * WORDS);
             for row in run {
                 words.push(DataWord::Symbol(row.callee.clone()));
                 words.extend(row.words.iter().cloned());
@@ -268,7 +265,7 @@ impl Emitter {
             abi::emit_load_symbol_to_reg(self, abi::int_arg_reg_name(target, 0), &capture.context_symbol, 0);
             abi::emit_symbol_address(self, abi::int_arg_reg_name(target, 1), &table);
             abi::emit_load_int_immediate(self, abi::int_arg_reg_name(target, 2), run.len() as i64);
-            abi::emit_call_label(self, EVAL_REGISTER_ROWS_ROUTINE);
+            abi::emit_call_label(self, ROUTINE);
             let text = std::mem::replace(&mut self.buf, saved);
             self.buf = self.buf.replacen(&format!("    @@ROWRUN{}@@\n", index), &text, 1);
         }
@@ -316,13 +313,13 @@ mod tests {
             abi::emit_call_label_checked(&mut emitter, CALLEE);
             emitter.end_row_capture(&mut data);
             let asm = emitter.output();
-            assert_eq!(asm.matches(EVAL_REGISTER_ROWS_ROUTINE).count(), 2, "{name}: two runs\n{asm}");
+            assert_eq!(asm.matches(ROUTINE).count(), 2, "{name}: two runs\n{asm}");
             assert_eq!(asm.matches(CALLEE).count(), 2, "{name}: stray and checked calls stay inline\n{asm}");
             let table = data.emit(target);
             assert_eq!(table.matches(CALLEE).count(), 3, "{name}: three rows\n{table}");
-            let first_run = asm.find(EVAL_REGISTER_ROWS_ROUTINE).unwrap();
+            let first_run = asm.find(ROUTINE).unwrap();
             let foreign = asm.find("foreign text").unwrap();
-            let second_run = asm.rfind(EVAL_REGISTER_ROWS_ROUTINE).unwrap();
+            let second_run = asm.rfind(ROUTINE).unwrap();
             assert!(first_run < foreign && foreign < second_run, "{name}: runs keep source order");
         }
     }
@@ -353,7 +350,7 @@ mod tests {
             group(emitter, "_str_b", 3, 4);
         }) {
             assert_eq!(asm.matches(CALLEE).count(), 1, "{name}: the dirty group stays inline\n{asm}");
-            assert_eq!(asm.matches(EVAL_REGISTER_ROWS_ROUTINE).count(), 1, "{name}: the clean group folds\n{asm}");
+            assert_eq!(asm.matches(ROUTINE).count(), 1, "{name}: the clean group folds\n{asm}");
             assert!(asm.contains("mov"), "{name}: the unreported setup is kept\n{asm}");
             assert_eq!(table.matches(CALLEE).count(), 1, "{name}: one row\n{table}");
         }

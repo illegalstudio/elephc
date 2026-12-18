@@ -18,6 +18,7 @@ use crate::runtime_hooks::owner_frames::{with_mutable_runtime_owners, with_runti
 use elephc_memoir::{
     owner_layout::InvokerSlotWords,
     runtime_invoker_slots::{InvokerMixedSlot, InvokerSlot, InvokerValidationPin},
+    runtime_owners::{RuntimeOwnerBatch, RuntimeOwnerSlot},
 };
 
 /// Identifies native parameters whose retaining consumers need a persistent boxed reference.
@@ -53,7 +54,7 @@ pub(in crate::interpreter) fn stage_native_function_invoker_args(
             let param_index = variadic_index.map_or(position, |index| position.min(index));
             let original = bound.value;
             if !function.param_by_ref(param_index) {
-                staged.values.push(original);
+                staged.values.push(RuntimeOwnerSlot::new(original));
                 bound.value = original.borrowed();
                 continue;
             }
@@ -66,7 +67,7 @@ pub(in crate::interpreter) fn stage_native_function_invoker_args(
                 function.param_type(param_index), function.param_tagged_scalar_ref(param_index), original,
                 function.param_boxed_ref(param_index), target, staged, context, values,
             )?;
-            staged.values.push(marker);
+            staged.values.push(RuntimeOwnerSlot::new(marker));
             if let Some(slot) = slot { staged.ref_slots.push(slot); }
             bound.value = original.borrowed();
             release_expr_result(original, context, values)?;
@@ -74,19 +75,7 @@ pub(in crate::interpreter) fn stage_native_function_invoker_args(
         Ok(())
     })());
     if let Err(status) = prepared {
-        with_mutable_runtime_owners(&mut staged, |staged| {
-            let owners = elephc_memoir::runtime_owners::RuntimeOwnerBatch::new(
-                std::mem::take(&mut staged.values),
-            );
-            with_runtime_owners(&owners, || {
-                let _ = cleanup_native_function_ref_args(staged, values);
-                let _ = owners.release(
-                    elephc_memoir::runtime_owners::ReleaseOrder::Forward,
-                    elephc_memoir::runtime_owners::CleanupErrorPolicy::Ignore,
-                    |value| release_expr_result(value, context, values),
-                );
-            });
-        });
+        retire_failed_native_staging(&staged, &RuntimeOwnerBatch::empty(), context, values);
         return Err(status);
     }
     Ok(staged)

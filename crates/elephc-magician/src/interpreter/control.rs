@@ -15,7 +15,7 @@ use elephc_memoir::{
     ValueTag,
     owner_layout::InvokerSlotWords,
     runtime_invoker_slots::{InvokerMixedSlot, InvokerValidationPin, PinnedInvokerSlot},
-    runtime_owners::RuntimeOwners,
+    runtime_owners::{RuntimeOwnerSlot, RuntimeOwners},
 };
 use super::argument_value_owners::ArgumentValueOwner;
 
@@ -83,7 +83,7 @@ pub(super) struct BoundMethodArg {
 pub(super) struct BoundNativeFunctionArgs {
     /// Source argument leases can become invisible only after staging and coercion finish.
     pub(super) evaluation_owners: Vec<ArgumentValueOwner>,
-    pub(super) values: Vec<RuntimeCellHandle>,
+    pub(super) values: Vec<RuntimeOwnerSlot>,
     pub(super) ref_slots: Vec<BoundNativeFunctionRefSlot>,
     /// Container key of each staged value: `None` is its own position, `Some(name)` a string key.
     ///
