@@ -57,6 +57,7 @@ pub mod wrapper_results;
 pub mod wrapper_handle_owners;
 pub mod wrapper_read_owners;
 pub mod directory_owner;
+pub mod native_fd_owner;
 pub mod notification_owners;
 
 pub mod io_scratch;
