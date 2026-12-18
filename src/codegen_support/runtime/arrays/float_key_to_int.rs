@@ -45,7 +45,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.instruction("add x29, sp, #48");                                          // establish the helper frame
     e.instruction("mov x9, #1");                                                // key mode: fractional keys are deprecated too
     e.instruction("str x9, [sp, #24]");                                         // remember the mode across diagnostic callbacks
-    e.label("__rt_float_key_body");
+    e.label_shared("__rt_float_key_body");
     e.instruction("str d0, [sp, #0]");                                          // retain the source float across diagnostic callbacks
     abi::emit_call_label(e, "__rt_php_float_to_int");
     e.instruction("str x9, [sp, #8]");                                          // save PHP's modulo-converted integer key
@@ -116,7 +116,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov rbp, rsp");                                              // establish the helper frame
     e.instruction("sub rsp, 48");                                               // reserve aligned input, key, concat, and mode slots
     e.instruction("mov QWORD PTR [rbp - 32], 1");                               // key mode: fractional keys are deprecated too
-    e.label("__rt_float_key_body");
+    e.label_shared("__rt_float_key_body");
     e.instruction("movsd QWORD PTR [rbp - 8], xmm0");                           // retain the source float across diagnostic callbacks
     abi::emit_call_label(e, "__rt_php_float_to_int");
     e.instruction("mov QWORD PTR [rbp - 16], r11");                             // save PHP's modulo-converted integer key
