@@ -21,11 +21,9 @@
 //!   `__rt_ob_invoke_descriptor` with env = retained callable-descriptor
 //!   pointer; eval handlers use `__rt_ob_eval_trampoline` with env = magician
 //!   registry id.
-//! - `__rt_ob_result_to_bytes` maps `false` → pass-through and anything else
-//!   through `__rt_mixed_cast_string` + `__rt_str_persist` (PHP casts handler
-//!   returns to strings; `null` becomes ""). The persist happens BEFORE the
-//!   descriptor path releases its argument container: identity handlers return
-//!   an argument cell, so releasing first would free the bytes being returned.
+//! - The result mapper passes the original bytes through for `false` and converts other
+//!   PHP values to strings. Memoir keeps the result cell and replacement bytes live
+//!   through conversion and cleanup, including when a handler returns its input.
 //! - `__rt_ob_apply_handler(slot, phase)` ORs in PHP_OUTPUT_HANDLER_START on
 //!   the handler's first run and sets `_ob_in_handler` around the call so
 //!   handler-produced output is discarded and nested `ob_start()` is fatal.
@@ -154,89 +152,31 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the replacement triple
 }
 
-/// Emits `__rt_ob_result_to_bytes`: map one handler result cell to the
-/// replacement triple.
-///
-/// Input: `x0`/`rax` = Mixed result cell (0 = pass-through). Output:
-/// `x0`/`rax` = replaced?, `x1`/`rdi` + `x2`/`rdx` = owned replacement string
-/// pair. Boolean `false` maps to pass-through; every other value is cast to a
-/// string (PHP semantics: `null` → "", `true` → "1", numbers stringified) and
-/// persisted while the cell is still alive. The cell is released.
+/// Classifies handler results for the Memoir-owned byte handoff.
 pub fn emit_ob_result_to_bytes(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_ob_result_to_bytes_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: ob_result_to_bytes ---");
-    emitter.label_global("__rt_ob_result_to_bytes");
-    // frame: [0]=result cell, [8]=rep ptr, [16]=rep len
-    emitter.instruction("sub sp, sp, #48");                                     // allocate the result-mapping frame
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish the result-mapping frame pointer
-    emitter.instruction("cbz x0, __rt_ob_res_none");                            // no result cell — pass the raw bytes through
-    emitter.instruction("str x0, [sp, #0]");                                    // save the handler result cell
-    emitter.instruction("bl __rt_mixed_unbox");                                 // expose the result tag and payload words
-    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // string payloads already provide a borrowed byte pair
-    emitter.instruction("b.eq __rt_ob_res_persist");                            // persist strings once while their result cell remains alive
-    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // is the result a boolean cell?
-    emitter.instruction("b.ne __rt_ob_res_cast");                               // non-bool results are stringified
-    emitter.instruction("cbnz x1, __rt_ob_res_cast");                           // boolean true is stringified like PHP ("1")
-    elephc_memoir::buffers::output::emit_retire_result_cell(emitter);
-    emitter.instruction("b __rt_ob_res_none");                                  // report pass-through
-    emitter.label("__rt_ob_res_cast");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the result cell for the string cast
-    emitter.instruction("bl __rt_mixed_cast_string");                           // cast the handler result to a PHP string pair
-    emitter.label("__rt_ob_res_persist");
-    elephc_memoir::buffers::output::emit_persist_result_and_release_cell(emitter);
-    emitter.instruction("mov x0, #1");                                          // report that the contents were replaced
-    emitter.instruction("b __rt_ob_res_done");                                  // finish
-    emitter.label("__rt_ob_res_none");
-    emitter.instruction("mov x0, #0");                                          // report pass-through
-    emitter.label("__rt_ob_res_done");
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the result-mapping frame
-    emitter.instruction("ret");                                                 // return the replacement triple
-}
-
-/// Emits the Linux x86_64 variant of `__rt_ob_result_to_bytes`.
-fn emit_ob_result_to_bytes_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: ob_result_to_bytes ---");
-    emitter.label_global("__rt_ob_result_to_bytes");
-    // frame: [rbp-8]=result cell, [rbp-16]=rep ptr, [rbp-24]=rep len
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the result-mapping frame pointer
-    emitter.instruction("sub rsp, 32");                                         // reserve the result-mapping local slots (16-aligned)
-    emitter.instruction("test rax, rax");                                       // did the handler produce a result cell?
-    emitter.instruction("jz __rt_ob_res_none_x86");                             // no result cell — pass the raw bytes through
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the handler result cell
-    emitter.instruction("call __rt_mixed_unbox");                               // expose the result tag and payload words
-    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // a string result already carries its borrowed byte pair
-    emitter.instruction("jne __rt_ob_res_nonstring_x86");                       // other PHP values still require scalar string conversion
-    emitter.instruction("mov rax, rdi");                                        // adapt the borrowed string payload to persistence input
-    emitter.instruction("jmp __rt_ob_res_persist_x86");                         // avoid allocating an unused intermediate string copy
-    emitter.label("__rt_ob_res_nonstring_x86");
-    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // is the result a boolean cell?
-    emitter.instruction("jne __rt_ob_res_cast_x86");                            // non-bool results are stringified
-    emitter.instruction("test rdi, rdi");                                       // boolean payload: false = 0
-    emitter.instruction("jnz __rt_ob_res_cast_x86");                            // boolean true is stringified like PHP ("1")
-    elephc_memoir::buffers::output::emit_retire_result_cell(emitter);
-    emitter.instruction("jmp __rt_ob_res_none_x86");                            // report pass-through
-    emitter.label("__rt_ob_res_cast_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the result cell for the string cast
-    emitter.instruction("call __rt_mixed_cast_string");                         // cast the handler result to a PHP string pair
-    emitter.label("__rt_ob_res_persist_x86");
-    elephc_memoir::buffers::output::emit_persist_result_and_release_cell(emitter);
-    emitter.instruction("mov eax, 1");                                          // report that the contents were replaced
-    emitter.instruction("jmp __rt_ob_res_done_x86");                            // finish
-    emitter.label("__rt_ob_res_none_x86");
-    emitter.instruction("xor eax, eax");                                        // report pass-through
-    emitter.label("__rt_ob_res_done_x86");
-    emitter.instruction("add rsp, 32");                                         // release the result-mapping local slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the replacement triple
+    output::emit_handler_result_mapping(emitter, |emitter, borrowed, discard| {
+        let result = abi::int_result_reg(emitter);
+        elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::STRING);
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("b.eq {borrowed}"));               // a string supplies borrowed bytes directly
+                elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
+                emitter.instruction("b.ne __rt_ob_res_cast");                   // other values use PHP string conversion
+                emitter.instruction(&format!("cbz x1, {discard}"));             // false passes the original buffer through
+            }
+            Arch::X86_64 => {
+                emitter.instruction("jne __rt_ob_res_nonstring");               // only strings provide the byte pair directly
+                emitter.instruction("mov rax, rdi");                            // adapt the unboxed pointer to the string result ABI
+                emitter.instruction(&format!("jmp {borrowed}"));                // keep the borrowed bytes live through persistence
+                emitter.label("__rt_ob_res_nonstring");
+                elephc_memoir::emit_compare_value_tag(emitter, result, elephc_memoir::ValueTag::BOOL);
+                emitter.instruction("jne __rt_ob_res_cast");                    // other values use PHP string conversion
+                emitter.instruction("test rdi, rdi");                           // inspect the boolean payload
+                emitter.instruction(&format!("jz {discard}"));                  // false passes the original buffer through
+            }
+        }
+        emitter.label("__rt_ob_res_cast");
+    });
 }
 
 /// Emits the descriptor invocation with the PHP output handler's result mapper.
