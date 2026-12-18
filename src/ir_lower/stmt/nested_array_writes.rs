@@ -1082,6 +1082,17 @@ fn lower_local_parent_fetch_for_write_inner(
 ) -> Option<LoweredValue> {
     let span = parent_expr.span;
     let local_ty = ctx.local_mutation_type(name);
+    // A local that currently holds null (`$m = null` over a `mixed` parameter) is re-created
+    // as a hash by the write, exactly as a single-level `$m[$k] = ...` does. Reading it as a
+    // null receiver would detach the new child and lose the write.
+    if local_ty.codegen_repr() == PhpType::Void {
+        let ty = super::array_write_storage::auto_vivified_array_type(ctx, name)?;
+        let empty = super::array_write_storage::empty_auto_vivified_container(ctx, name, &ty, span);
+        let hash_value =
+            super::array_write_storage::publish_auto_vivified_container(ctx, name, empty, ty.clone(), span);
+        ctx.prepare_mutated_local_owner(name, hash_value, ty.clone(), Some(span));
+        return Some(lower_hash_parent_fetch_for_write(ctx, name, hash_value, ty, index, span, key_already_diagnosed));
+    }
     match local_ty.codegen_repr() {
         PhpType::Array(elem_ty) => {
             match index_expr_key_type(ctx, index) {
