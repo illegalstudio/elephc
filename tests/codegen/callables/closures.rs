@@ -80,6 +80,36 @@ echo c(strlen(...)), " ", c($o->m(...)), " ", c(fn() => 1), " ", c(function () {
     assert_eq!(out, "nnnn nnnn nnnn nnnn yyyy yyyy yyyy yyyy\n");
 }
 
+/// A value narrowed by `instanceof Closure` binds to a `Closure` parameter and can be called, from
+/// `mixed` and from a union; the false branch keeps a `callable` member, which may hold a function
+/// name instead of a Closure. Regression for #2521.
+#[test]
+fn test_instanceof_closure_narrowing_binds_closure_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function describe(\Closure $c): string { return "closure:" . $c(); }
+function pick(mixed $v): string {
+    if ($v instanceof \Closure) {
+        return describe($v);
+    }
+    return "none";
+}
+function call(mixed $v): string { return $v instanceof Closure ? "call:" . $v() : "none"; }
+function either(int|\Closure $v): string { return $v instanceof Closure ? describe($v) : "int:" . $v; }
+function other(callable|int $v): string {
+    if (!($v instanceof Closure)) {
+        return is_int($v) ? "int" : "callable:" . $v("ab");
+    }
+    return describe($v);
+}
+function named(callable $c): string { return other($c); }
+echo pick(fn () => 1), " ", pick(5), " ", call(fn () => 2), " ", call("x"), "\n";
+echo either(fn () => 3), " ", either(4), " ", named('strlen'), " ", other(5), " ", other(fn () => 6), "\n";
+"#,
+    );
+    assert_eq!(out, "closure:1 none call:2 none\nclosure:3 int:4 callable:2 int closure:6\n");
+}
+
 /// An invokable object that a runtime call converts for a `callable` parameter is still an
 /// object, held as a callable or forwarded into a `mixed`, but no Closure. The same method as an
 /// array (`[$obj, '__invoke']`) stays an array. Expected output measured with php 8.5.12.
