@@ -649,6 +649,12 @@ classes that redeclare the method get a runtime check; when none does, the call 
 directly, and when every redeclaration has the private method's signature the check is a
 branch inside the one call.
 
+When `method` is an instance method and the call is made from an instance method (or a
+closure bound to `$this`), it calls the called class's `method` on `$this`, as
+`$this->method()` does. If `method` is private to the class containing the call, the called
+class's own `method` decides in the same way as for a private static method. From a static
+method, the call is still refused at compile time.
+
 ## forward_static_call()
 
 `forward_static_call($callback, ...$args)` and `forward_static_call_array($callback, $args)`

@@ -88,6 +88,8 @@ mod mixed_receiver_property_writes;
 mod static_receiver_lifetime;
 #[path = "oop/static_receiver_dynamic.rs"]
 mod static_receiver_dynamic;
+#[path = "oop/static_instance_calls.rs"]
+mod static_instance_calls;
 #[path = "oop/reflection_attribute_filter.rs"]
 mod reflection_attribute_filter;
 #[path = "oop/reflection_to_string.rs"]

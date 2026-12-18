@@ -14,6 +14,8 @@
 //!   class's `__call()` (with `$this`) or `__callStatic()`, as php-src's static lookup does.
 //! - An abstract redeclaration has no body: an abstract called class raises php-src's
 //!   "Cannot call abstract method" `Error`, and a caller with `$this` gets no arm for it.
+//! - `static::m()` naming an instance method from a method with `$this` is `$this->m()` for a
+//!   non-private `m`. A private instance `m` of the scope dispatches like a private static one.
 //! - Only called classes whose lookup differs from the scope's method get a dispatch arm. A
 //!   call whose method no subclass redeclares lowers exactly as before.
 //! - Each arm lowers the arguments against the signature of the method it calls, so a
@@ -76,7 +78,9 @@ pub(super) fn try_lower_private_late_static_call(
     let scope = ctx.current_class.clone()?;
     let arms = private_late_static_arms(ctx, &scope, method);
     if arms.is_empty() {
-        return None;
+        // A non-private instance `m` is the one `$this`'s class selects, as for `$this->m()`.
+        return late_static_instance_method(ctx, &scope, method)
+            .then(|| lower_expr(ctx, &this_method_call(method, args, expr.span)));
     }
     if let Some(dispatch) = same_signature_dispatch(ctx, receiver, method, &arms) {
         return Some(lower_static_method_call_bound(
@@ -84,6 +88,29 @@ pub(super) fn try_lower_private_late_static_call(
         ));
     }
     Some(lower_private_late_static_dispatch(ctx, receiver, method, args, expr, &scope, arms))
+}
+
+/// Returns true when `static::m()` in `scope` names an instance method and the caller has
+/// `$this`: php-src then calls the late-bound class's `m` on `$this`.
+pub(super) fn late_static_instance_method(
+    ctx: &LoweringContext<'_, '_>,
+    scope: &str,
+    method: &str,
+) -> bool {
+    let key = php_symbol_key(method);
+    ctx.local_slots.contains_key("this")
+        && ctx.classes.get(scope).is_some_and(|info| {
+            !info.static_methods.contains_key(&key) && info.methods.contains_key(&key)
+        })
+}
+
+/// Builds `$this->m(args)`, the call `static::m()` makes for an instance method.
+fn this_method_call(method: &str, args: &[Expr], span: Span) -> Expr {
+    let this = Box::new(Expr::new(ExprKind::This, span));
+    Expr::new(
+        ExprKind::MethodCall { object: this, method: method.to_string(), args: args.to_vec() },
+        span,
+    )
 }
 
 /// Encodes the arms of a dispatch codegen can run inside one call, as `Class=id,id;Class=id`,
@@ -176,7 +203,10 @@ fn private_late_static_arms(
     };
     let scope_private = scope_info.static_method_visibilities.get(&key) == Some(&Visibility::Private)
         && scope_info.static_method_impl_classes.get(&key).map(String::as_str) == Some(scope);
-    if !scope_private {
+    let scope_private_instance = late_static_instance_method(ctx, scope, method)
+        && scope_info.method_visibilities.get(&key) == Some(&Visibility::Private)
+        && scope_info.method_impl_classes.get(&key).map(String::as_str) == Some(scope);
+    if !scope_private && !scope_private_instance {
         return Vec::new();
     }
     let mut classes = ctx
@@ -471,9 +501,14 @@ fn lower_private_late_static_dispatch(
     if reference_assignment {
         ctx.reference_call_context.as_mut().unwrap().adopted = false;
     }
-    let value = lower_static_method_call_bound(
-        ctx, receiver, method, args, expr, None, StaticCallBinding::Resolved,
-    );
+    // A private instance `m` of the scope is what `$this->m()` calls from the scope.
+    let value = if late_static_instance_method(ctx, scope, method) {
+        lower_expr(ctx, &this_method_call(method, args, span))
+    } else {
+        lower_static_method_call_bound(
+            ctx, receiver, method, args, expr, None, StaticCallBinding::Resolved,
+        )
+    };
     finish_private_late_static_arm(
         ctx, temp_name.as_deref(), &result_type, value, merge, &mut reachable_initialized,
         reference_assignment, &fallback_type, span,

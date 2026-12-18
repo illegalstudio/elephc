@@ -723,16 +723,19 @@ pub(super) fn lexical_static_method_call_expr_type_for_ir(
     }
 }
 
-/// Returns the instance-method signature used by `self::method()` or `parent::method()`.
+/// Returns the instance-method signature used by `self::method()`, `parent::method()` or, on
+/// `$this`, `static::method()`.
 pub(super) fn lexical_instance_static_call_signature<'a>(
     ctx: &'a LoweringContext<'_, '_>,
     receiver: &StaticReceiver,
     method: &str,
 ) -> Option<&'a FunctionSig> {
-    if !matches!(receiver, StaticReceiver::Self_ | StaticReceiver::Parent) {
+    let class_name = static_receiver_class_name(ctx, receiver)?;
+    let late_static_instance = matches!(receiver, StaticReceiver::Static)
+        && super::private_late_static_calls::late_static_instance_method(ctx, &class_name, method);
+    if !matches!(receiver, StaticReceiver::Self_ | StaticReceiver::Parent) && !late_static_instance {
         return None;
     }
-    let class_name = static_receiver_class_name(ctx, receiver)?;
     let key = php_symbol_key(method);
     class_method_signature(ctx, &class_name, &key)
 }

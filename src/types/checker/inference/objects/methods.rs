@@ -1315,6 +1315,22 @@ impl Checker {
         } else {
             None
         };
+        // `static::m()` naming an instance method, from a method with `$this`, calls `m` on
+        // `$this`, looked up in the late-bound class, so it checks like `$this->m()`.
+        if matches!(receiver, StaticReceiver::Static)
+            && !self.current_method_is_static
+            && self.classes.get(class_name).is_some_and(|class_info| {
+                !class_info.static_methods.contains_key(&method_key)
+                    && class_info.methods.contains_key(&method_key)
+            })
+        {
+            let this = Box::new(Expr::new(ExprKind::This, expr.span));
+            let call = Expr::new(
+                ExprKind::MethodCall { object: this, method: method.to_string(), args: args.to_vec() },
+                expr.span,
+            );
+            return self.infer_type(&call, env);
+        }
         let normalized_args: Vec<Expr>;
         let mut magic_return_ty = None;
         let mut magic_original_args = None;
