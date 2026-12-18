@@ -244,3 +244,30 @@ echo "done\n";
     assert_eq!(out.stdout, "kept|scope|".repeat(5) + "done\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A closure keeps its class scope's private methods for a subclass `$this` (issue #2519).
+#[test]
+fn test_closure_calls_scope_private_method_on_subclass_this() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+abstract class ScopePrivateBase {
+    public function run(): void {
+        $f = function (): void { $this->helper("closure"); };
+        $f();
+    }
+    public function viaMixed(mixed $other): void { $other->helper("mixed"); }
+    private function helper(string $from): void { echo "base:", $from, "|"; }
+}
+final class ScopePrivateChild extends ScopePrivateBase {}
+final class ScopePrivateShadow extends ScopePrivateBase {
+    public function helper(string $from): void { echo "shadow:", $from, "|"; }
+}
+(new ScopePrivateChild())->run();
+(new ScopePrivateShadow())->run();
+(new ScopePrivateChild())->viaMixed(new ScopePrivateShadow());
+(new ScopePrivateShadow())->helper("outside");
+echo "\n";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "base:closure|base:closure|base:mixed|shadow:outside|\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
