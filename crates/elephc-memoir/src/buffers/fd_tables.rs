@@ -681,6 +681,11 @@ pub fn emit_publish_connect_host(
     emitter.emit_store_to_address(length, address, 8);
 }
 
+/// Reserves the connection-host pair before persisting bytes for a newly opened socket.
+pub fn emit_reserve_connect_host(emitter: &mut impl Emitter, fd: &str, address: &str) {
+    emit_fd_slot_grow_address(emitter, FdTable::ConnectHost, fd, address);
+}
+
 /// Loads the borrowed `(pointer, length)` connection host pair for one fd.
 pub fn emit_load_connect_host(
     emitter: &mut impl Emitter,
