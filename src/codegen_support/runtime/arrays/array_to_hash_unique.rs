@@ -18,6 +18,7 @@
 
 use elephc_memoir::values::packed_slots;
 
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -109,8 +110,7 @@ pub fn emit_array_to_hash_unique(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_array_to_hash_uniq_set");                    // scalar elements need no retain
     elephc_memoir::emit_compare_array_value_type(emitter, "x9", elephc_memoir::ValueTag::MIXED);                                          // is the element above the heap-backed tag range?
     emitter.instruction("b.gt __rt_array_to_hash_uniq_set");                    // non-heap tags need no retain
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the heap-backed element pointer
-    emitter.instruction("bl __rt_incref");                                      // retain the heap-backed element for the result hash
+    incref::emit_retain_staged_pointer(emitter, 48);
     emitter.instruction("b __rt_array_to_hash_uniq_set");                       // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
     emitter.instruction("ldr x14, [sp, #56]");                                  // reload the candidate slot address
@@ -222,8 +222,7 @@ fn emit_array_to_hash_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jl __rt_array_to_hash_uniq_set");                      // scalar elements need no retain
     elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // is the element above the heap-backed tag range?
     emitter.instruction("jg __rt_array_to_hash_uniq_set");                      // non-heap tags need no retain
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the heap-backed element pointer into the incref input register
-    emitter.instruction("call __rt_incref");                                    // retain the heap-backed element for the result hash
+    incref::emit_retain_staged_pointer(emitter, 56);
     emitter.instruction("jmp __rt_array_to_hash_uniq_set");                     // continue to insertion
     emitter.label("__rt_array_to_hash_uniq_string");
     emitter.instruction("mov r11, QWORD PTR [rbp - 72]");                       // reload the candidate slot address

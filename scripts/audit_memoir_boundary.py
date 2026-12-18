@@ -1970,6 +1970,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_fill_keys_refcounted.rs": {
         "required": (
+            "incref::emit_stage_retained_pointer(",
             "packed_slots::emit_load_length(",
             "packed_slots::emit_load_indexed_pair(",
         ),
@@ -1977,6 +1978,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             'instruction("ldr x2, [x5, #8]")',
             'instruction("mov rdx, QWORD PTR [r10 + 8]")',
         ),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
     },
     "src/codegen_support/runtime/arrays/array_map_str.rs": {
         "required": (
@@ -3175,6 +3177,42 @@ MIGRATED_SOURCE_CONTRACTS = {
             "hash_layout::emit_load_entry_field(",
         ),
         "forbidden": ("[rax + 8]", "[x0, #8]", "[r12 + 40]", "[x12, #40]"),
+    },
+    "src/codegen_support/runtime/arrays/array_diff_key.rs": {
+        "required": ("emit_insert_key_selection(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_intersect_key.rs": {
+        "required": ("emit_insert_key_selection(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_chunk_refcounted.rs": {
+        "required": ("packed_slots::emit_append_borrowed_word_aarch64(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_column_ref.rs": {
+        "required": ("packed_slots::emit_append_refcounted_lookup_value(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_merge_refcounted.rs": {
+        "required": ("packed_slots::emit_append_refcounted_frame_word_x86_64(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_combine_refcounted.rs": {
+        "required": ("incref::emit_stage_retained_pointer(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/array_to_hash_unique.rs": {
+        "required": ("incref::emit_retain_staged_pointer(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/hash_slice.rs": {
+        "required": ("incref::emit_retain_staged_pointer(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+    },
+    "src/codegen_support/runtime/arrays/mixed_cast_array.rs": {
+        "required": ("incref::emit_retain_staged_pointer(",),
+        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
     },
     "src/codegen_support/runtime/arrays/hash_spread.rs": {
         "required": (
