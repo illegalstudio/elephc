@@ -89,7 +89,6 @@ pub(super) const EVAL_STREAM_FILTERS: &[&str] = &[
     "string.toupper",
     "string.tolower",
     "string.rot13",
-    "string.strip_tags",
     "convert.base64-encode",
     "convert.base64-decode",
     "convert.quoted-printable-encode",

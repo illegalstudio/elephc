@@ -15,7 +15,6 @@ pub(super) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
     ("string.toupper", 1),
     ("string.tolower", 2),
     ("string.rot13", 3),
-    ("string.strip_tags", 4),
     ("dechunk", 5),
     ("convert.base64-encode", 6),
     ("convert.base64-decode", 7),
