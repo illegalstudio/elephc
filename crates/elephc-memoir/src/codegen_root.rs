@@ -104,6 +104,8 @@ pub mod frame_owners;
 pub mod arena_reset;
 pub mod deferred_owners;
 pub mod handler_owners;
+#[path = "return_ownership.rs"]
+pub mod return_ownership;
 
 pub mod coroutine_storage;
 

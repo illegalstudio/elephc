@@ -8,7 +8,10 @@
 //! - Each cast consumes its box even if user code throws.
 //! - Inputs and the partial result remain rooted across both casts and any cleanup.
 
-use super::mixed_transfer::{self, ResultShape};
+use super::{
+    hash_payload::{self, PayloadTagEncoding},
+    mixed_transfer::{self, ResultShape},
+};
 use crate::{Arch, Emitter, FrameOffset, activation_records::GUARD_BYTES, guarded_owners::GuardedFrameOwners};
 
 /// Flags in the third native argument indicating which inputs need an indexed-to-hash projection.
@@ -76,24 +79,60 @@ impl HashComparisonOwners {
     }
 
     /// Borrows the output hash for insertion.
-    pub fn emit_load_output(&self, emitter: &mut impl Emitter) {
+    fn emit_load_output(&self, emitter: &mut impl Emitter) {
         emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), self.0.owner_offset(OUTPUT));
     }
 
     /// Consumes a box and roots its independently owned string through the second conversion.
-    pub fn emit_cast_operand<E: Emitter>(
-        &self, emitter: &mut E, operand: usize, length: usize, make_owned: impl FnOnce(&mut E),
+    pub fn emit_cast_operand(
+        &self, emitter: &mut impl Emitter, operand: usize, length: usize,
     ) {
         let result = emitter.int_result_reg();
         mixed_transfer::emit_convert_owned_box(emitter, ResultShape::String, |emitter| {
             emitter.emit_reg_move(emitter.int_arg_reg_name(0), result);
             emitter.emit_call_label("__rt_mixed_cast_string");
-            make_owned(emitter);
+            crate::return_ownership::emit_own_borrowed_string_return(emitter);
         });
         let (pointer, length_reg) = emitter.string_result_regs();
         emitter.emit_store_to_sp(length_reg, length);
         emitter.emit_reg_move(result, pointer);
         self.0.emit_save(emitter, LEFT_STRING + operand);
+    }
+
+    /// Copies the selected payload into the output hash and updates the rooted result.
+    pub fn emit_insert_selected(
+        &self, emitter: &mut impl Emitter, key: [usize; 2], value: [usize; 3],
+    ) {
+        const PERSIST: &str = "__rt_assoc_diff_intersect_persist";
+        const RETAIN: &str = "__rt_assoc_diff_intersect_retain";
+        const INSERT: &str = "__rt_assoc_diff_intersect_insert";
+
+        let tag = emitter.secondary_scratch_reg();
+        let tag_offset = emitter.tertiary_scratch_reg();
+        emitter.emit_load_temporary_stack_slot(tag, value[2]);
+        hash_payload::emit_classify_for_copy(
+            emitter, PayloadTagEncoding::Value, tag, tag_offset, PERSIST, RETAIN, INSERT, true,
+        );
+        emitter.label(PERSIST);
+        let (pointer, length) = emitter.string_result_regs();
+        emitter.emit_load_temporary_stack_slot(pointer, value[0]);
+        emitter.emit_load_temporary_stack_slot(length, value[1]);
+        emitter.emit_call_label("__rt_str_persist");
+        emitter.emit_store_to_sp(pointer, value[0]);
+        emitter.emit_store_to_sp(length, value[1]);
+        emitter.emit_jump(INSERT);
+
+        emitter.label(RETAIN);
+        let result = emitter.int_result_reg();
+        emitter.emit_load_temporary_stack_slot(result, value[0]);
+        crate::incref::emit_retain_pointer(emitter, result);
+        emitter.label(INSERT);
+        self.emit_load_output(emitter);
+        for (index, offset) in key.into_iter().chain(value).enumerate() {
+            emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(index + 1), offset);
+        }
+        emitter.emit_call_label("__rt_hash_set");
+        self.emit_save_output(emitter);
     }
 
     /// Passes both strings to the byte comparator and retires them after comparison.

@@ -386,6 +386,39 @@ pub fn emit_persist_string_for_insert(emitter: &mut impl Emitter) {
     emit_string_result_to_insert(emitter);
 }
 
+/// Retires a transferred append payload after the next-key probe refuses insertion.
+pub fn emit_retire_refused_append(emitter: &mut impl Emitter) {
+    use crate::{ValueTag, cleanup::NativeOwnerRelease, emit_compare_value_tag};
+
+    const RELEASE: &str = "__rt_hash_append_release";
+    const RELEASE_CALLABLE: &str = "__rt_hash_append_release_callable";
+    const THROW: &str = "__rt_hash_append_throw";
+
+    let arm = emitter.arch() == Arch::AArch64;
+    let tag_register = if arm { "x9" } else { "r10" };
+    emitter.emit_load_temporary_stack_slot(tag_register, 24);
+    for (tag, arm_branch, x86_branch, label) in [
+        (ValueTag::STRING, "b.eq", "je", RELEASE),
+        (ValueTag::NULL, "b.eq", "je", THROW),
+        (ValueTag::CALLABLE, "b.eq", "je", RELEASE_CALLABLE),
+        (ValueTag::INDEXED_ARRAY, "b.lo", "jb", THROW),
+    ] {
+        emit_compare_value_tag(emitter, tag_register, tag);
+        let branch = if arm { arm_branch } else { x86_branch };
+        emitter.instruction(&format!("{branch} {label}"));                      // choose cleanup for the transferred payload
+    }
+
+    let result = emitter.int_result_reg();
+    emitter.label(RELEASE);
+    emitter.emit_load_temporary_stack_slot(result, 8);
+    emitter.emit_call_label(NativeOwnerRelease::Dynamic.entry());
+    emitter.emit_jump(THROW);
+    emitter.label(RELEASE_CALLABLE);
+    emitter.emit_load_temporary_stack_slot(result, 8);
+    emitter.emit_call_label(NativeOwnerRelease::Callable.entry());
+    emitter.label(THROW);
+}
+
 /// Moves the independent result pair into the native hash insertion arguments.
 fn emit_string_result_to_insert(emitter: &mut impl Emitter) {
     match emitter.arch() {

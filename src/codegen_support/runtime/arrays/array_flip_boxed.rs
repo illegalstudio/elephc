@@ -10,6 +10,7 @@
 //! - Values other than integers and strings produce a warning and are skipped.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, runtime::exceptions};
+use elephc_memoir::{FrameOffset, cleanup::NativeOwnerRelease, frame_owners, incref, strings::str_persist};
 
 const FRAME: usize = 48;
 const SOURCE: usize = 8;
@@ -44,17 +45,16 @@ pub fn emit_array_flip_boxed(emitter: &mut Emitter) {
     ins(emitter, "sub x9, x0, #4", "lea r10, [rax - 4]");
     ins(emitter, "cmp x9, #1", "cmp r10, 1");
     ins(emitter, "b.hi __rt_array_flip_boxed_invalid", "ja __rt_array_flip_boxed_invalid");
-    abi::store_at_offset(emitter, low, SOURCE);
-    abi::emit_reg_move(emitter, result, low);
-    abi::emit_call_label(emitter, "__rt_incref");
+    incref::emit_stage_retained_frame_pointer(emitter, low, FrameOffset::new(SOURCE));
     abi::emit_store_zero_to_local_slot(emitter, OUTPUT);
     abi::emit_store_zero_to_local_slot(emitter, PENDING);
     abi::emit_store_zero_to_local_slot(emitter, CAUGHT);
     abi::emit_frame_slot_address(emitter, result, OUTPUT);
     exceptions::emit_guarded_cleanup_call(emitter, "__rt_array_flip_boxed_body", result, PENDING);
     record_caught(emitter, "__rt_array_flip_boxed_body_returned");
-    abi::load_at_offset(emitter, result, SOURCE);
-    exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, PENDING);
+    frame_owners::emit_guarded_retire_spill(
+        emitter, FrameOffset::new(SOURCE), NativeOwnerRelease::Dynamic, FrameOffset::new(PENDING),
+    );
     record_caught(emitter, "__rt_array_flip_boxed_source_released");
     abi::load_at_offset(emitter, result, PENDING);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_flip_boxed_throw");
@@ -65,8 +65,9 @@ pub fn emit_array_flip_boxed(emitter: &mut Emitter) {
     abi::emit_return(emitter);
 
     emitter.label("__rt_array_flip_boxed_throw");
-    abi::load_at_offset(emitter, result, OUTPUT);
-    exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, PENDING);
+    frame_owners::emit_guarded_retire_spill(
+        emitter, FrameOffset::new(OUTPUT), NativeOwnerRelease::Dynamic, FrameOffset::new(PENDING),
+    );
     elephc_memoir::exception_state::emit_chain_pending_from_frame(
         emitter, elephc_memoir::FrameOffset::new(PENDING),
     );
@@ -148,9 +149,7 @@ fn emit_body(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, length, KEY_HI);
     ins(emitter, "cmn x2, #1", "cmp rdx, -1");
     ins(emitter, "b.eq __rt_array_flip_boxed_value_int", "je __rt_array_flip_boxed_value_int");
-    abi::emit_call_label(emitter, "__rt_str_persist");
-    abi::store_at_offset(emitter, string, VALUE_LO);
-    abi::store_at_offset(emitter, length, VALUE_HI);
+    str_persist::emit_store_persisted_result(emitter, VALUE_LO);
     abi::emit_load_int_immediate(emitter, result, 1);
     abi::emit_jump(emitter, "__rt_array_flip_boxed_insert");
     emitter.label("__rt_array_flip_boxed_value_int");

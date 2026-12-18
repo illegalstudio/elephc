@@ -91,6 +91,18 @@ pub fn emit_guarded_release(
     crate::cleanup::invoke::emit_guarded_cleanup_call(emitter, entry, emitter.int_result_reg(), pending.bytes());
 }
 
+/// Retires a private frame spill whose single exit owns cleanup, merging any thrown value.
+pub fn emit_guarded_retire_spill(
+    emitter: &mut impl Emitter,
+    offset: FrameOffset,
+    release: crate::cleanup::NativeOwnerRelease,
+    pending: FrameOffset,
+) {
+    let result = emitter.int_result_reg();
+    emitter.load_at_offset(result, offset.bytes());
+    crate::cleanup::invoke::emit_guarded_cleanup_call(emitter, release.entry(), result, pending.bytes());
+}
+
 /// Transfers the owner to the native result register and clears its former slot.
 pub fn emit_take(emitter: &mut impl TargetAbi, offset: FrameOffset) {
     emitter.load_at_offset(emitter.int_result_reg(), offset.bytes());
