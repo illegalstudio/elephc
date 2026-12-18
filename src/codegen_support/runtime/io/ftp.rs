@@ -238,6 +238,8 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     io_scratch::FTP_RESPONSE.emit_address(emitter, "x1");
     emitter.instruction(&format!("mov x2, #{}", io_scratch::FTP_RESPONSE.bytes));                                       // prepare AArch64 call argument
     emitter.syscall(3);                                                         // read AUTH TLS reply (expect 234)
+    emitter.instruction("ldr x10, [sp, #0]");                                   // control descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::TlsSessions, "x10", "x11");
     // Promote the control fd to TLS via elephc_tls_attach_fd; store the
     // returned handle in _tls_sessions[fd] so __rt_ftp_send_recv routes
     // subsequent USER/PASS/PBSZ/PROT/PASV through elephc-tls.
@@ -301,6 +303,8 @@ pub fn emit_ftp(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_ftp_use_tls");
     emitter.instruction("ldr x10, [x9]");                                       // load runtime value
     emitter.instruction("cbz x10, __rt_ftp_open_skip_data_tls");                // plain ftp:// → no data-channel TLS
+    emitter.instruction("ldr x10, [sp, #24]");                                  // data descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::TlsSessions, "x10", "x11");
     emitter.instruction("ldr x0, [sp, #24]");                                   // data fd → first arg
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_attach_fd_fn");
     emitter.instruction("ldr x9, [x9]");                                        // load runtime value
@@ -582,6 +586,8 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     io_scratch::FTP_RESPONSE.emit_address(emitter, "rsi");                  // load runtime data address
     emitter.instruction(&format!("mov rdx, {}", io_scratch::FTP_RESPONSE.bytes));                                       // prepare SysV call argument
     emitter.instruction("call read");                                           // expect 234
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // control descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::TlsSessions, "rcx", "r10");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd → first arg
     abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_attach_fd_fn", 0); // prepare SysV call argument
     emitter.instruction("test r9, r9");                                         // missing elephc-tls runtime means FTPS open fails closed
@@ -642,6 +648,8 @@ fn emit_ftp_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "rax", "_ftp_use_tls", 0);            // prepare runtime result value
     emitter.instruction("test rax, rax");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_ftp_open_skip_data_tls_x");                    // branch when the checked value is zero or equal
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // data descriptor for TLS session storage
+    fd_tables::emit_reserve_fd_word(emitter, FdTable::TlsSessions, "rcx", "r10");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // data fd → first arg
     abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_tls_attach_fd_fn", 0); // prepare SysV call argument
     emitter.instruction("test r9, r9");                                         // missing elephc-tls runtime means FTPS open fails closed

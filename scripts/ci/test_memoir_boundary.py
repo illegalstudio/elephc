@@ -552,6 +552,20 @@ class MigratedSourceContractTests(unittest.TestCase):
             "consumer.rs", "memoir::replace_owner();", contract)
         self.assertEqual({finding.code for finding in findings}, {"memoir-delegation"})
 
+    def test_owner_slot_reservation_precedes_every_foreign_attach(self):
+        """A session constructor cannot run before its potentially allocating table reservation."""
+        contract = {"required_before_each": (("reserve_slot()", "attach_session()"),)}
+        safe = "reserve_slot(); attach_session(); reserve_slot(); attach_session();"
+        self.assertEqual(audit_migrated_source_contract("consumer.rs", safe, contract), [])
+        for unsafe in (
+            "attach_session(); reserve_slot();",
+            "reserve_slot(); attach_session(); attach_session();",
+            "reserve_slot(); reserve_slot(); attach_session(); attach_session();",
+        ):
+            with self.subTest(source=unsafe):
+                findings = audit_migrated_source_contract("consumer.rs", unsafe, contract)
+                self.assertEqual([finding.code for finding in findings], ["memoir-delegation"])
+
     def test_reintroduced_physical_policy_is_rejected(self):
         """Reject direct allocator or runtime-global policy after centralization."""
         contract = {"forbidden": ("__rt_heap_alloc", "_heap_max")}
