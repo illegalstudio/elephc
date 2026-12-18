@@ -132,8 +132,14 @@ surface links the bridge and, with it, the managed package:
 elephc build feed.php
 ```
 
+A function of the surface named only as a callback also counts as usage: a
+literal callback such as `call_user_func('simplexml_load_string', $xml)`, and a
+string literal such as `$f = 'simplexml_load_string'` in a program that calls
+through a variable (`$f($xml)`). A string the program merely holds, with no
+dynamic call, does not link the bridge.
+
 Use `--with-xml` when the surface is only reached at runtime, for example
-through opaque dynamic `eval()`; it force-links the whole `elephc_xml` archive
+through opaque dynamic `eval()` or a name built at run time; it force-links the whole `elephc_xml` archive
 and force-injects the `XMLParser`, `XMLWriter`, `SimpleXMLElement`, and `SimpleXMLIterator` prelude even when the compiler
 sees no xml usage:
 

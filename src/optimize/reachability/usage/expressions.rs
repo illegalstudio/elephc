@@ -295,6 +295,7 @@ impl Scanner<'_> {
     /// Scans a direct call, distinguishing literal introspection from dynamic hazards.
     pub(super) fn scan_function_call(&mut self, name: &str, args: &[Expr]) {
         let key = self.record_callable(name);
+        self.record_invoked_prelude_helpers(&key);
         if matches!(key.as_str(), "debug_backtrace" | "debug_print_backtrace") {
             let class = self.record_class("SensitiveParameterValue");
             self.usage.instantiated_classes.insert(class);
@@ -312,26 +313,6 @@ impl Scanner<'_> {
                 php_symbol_key("__elephcInitialize"),
                 false,
             ));
-        }
-        // The xml registry builtins' EIR lowerings call the xml prelude's helpers directly;
-        // the same rule keeps those edges next to that lowering contract.
-        for helper in crate::builtins::xml::prelude_helpers_for(&key) {
-            self.record_callable(helper);
-        }
-        // The GMP registry builtins' EIR lowerings call their prelude helpers directly;
-        // root the whole family next to that lowering contract.
-        for helper in crate::builtins::gmp::prelude_helpers_for(&key) {
-            self.record_callable(helper);
-        }
-        for helper in crate::builtins::sodium::prelude_helpers_for(&key) {
-            self.record_callable(helper);
-        }
-        for helper in crate::builtins::system::prelude_helpers_for(&key) {
-            self.record_callable(helper);
-        }
-        // The Intl registry builtins' EIR lowerings call the synthetic AST bridge helpers.
-        for helper in crate::intl::prelude_helpers_for(&key) {
-            self.record_callable(helper);
         }
         let normalized = self.normalized_function_arguments(&key, args);
         let first = normalized.first().map(unwrap_named_arg);
@@ -356,7 +337,11 @@ impl Scanner<'_> {
             "array_map" => self.scan_array_map_class_introspection(&normalized),
             "is_callable" | "call_user_func" | "call_user_func_array" | "forward_static_call"
             | "forward_static_call_array" => {
-                self.callable_or_hazard(first);
+                if key == "is_callable" {
+                    self.callable_probe_or_hazard(first);
+                } else {
+                    self.callable_or_hazard(first);
+                }
                 self.scan_call_user_func_class_introspection(
                     crate::builtins::call_user_func_equivalent(&key),
                     &normalized,
@@ -768,7 +753,17 @@ impl Scanner<'_> {
         {
             return;
         }
-        self.usage.indirect_functions.insert(php_symbol_key(name));
+        let key = php_symbol_key(name);
+        // A name a runtime callable of compiled code may hold (`$f = 'gmp_add'; $f(1, 2)`)
+        // needs the prelude helpers its builtin's lowering calls, rooted exactly when the name
+        // itself is. A literal `eval()` fragment's names are looked up by the interpreter, which
+        // reports a builtin the host never linked as undefined, so they root no helper.
+        if !self.in_eval_fragment {
+            for helper in prelude_helpers_for(&key) {
+                self.usage.indirect_functions.insert(php_symbol_key(helper));
+            }
+        }
+        self.usage.indirect_functions.insert(key);
     }
 
     /// Scans a literal `eval` source as inline code, or widens every dynamic hazard when the
@@ -822,6 +817,17 @@ impl Scanner<'_> {
 
     /// Records a literal callable descriptor or widens both callable hazard classes.
     pub(super) fn callable_or_hazard(&mut self, expr: Option<&Expr>) {
+        if let Some(Expr { kind: ExprKind::StringLiteral(name), .. }) = expr {
+            if !name.contains("::") {
+                self.record_invoked_prelude_helpers(name);
+            }
+        }
+        self.callable_probe_or_hazard(expr);
+    }
+
+    /// Records a literal callable descriptor a probe (`is_callable`) names, or widens both
+    /// callable hazard classes; unlike `callable_or_hazard`, invokes nothing.
+    pub(super) fn callable_probe_or_hazard(&mut self, expr: Option<&Expr>) {
         match expr.map(|expr| &expr.kind) {
             Some(ExprKind::StringLiteral(name)) if name.contains("::") => {
                 if let Some((class, method)) = name.rsplit_once("::") {
@@ -915,6 +921,7 @@ impl Scanner<'_> {
         match target {
             CallableTarget::Function(name) => {
                 self.record_callable(name.as_str());
+                self.record_invoked_prelude_helpers(name.as_str());
                 self.record_indirect_function_name(name.as_str());
             }
             CallableTarget::StaticMethod { receiver, method } => self.record_static_method(receiver, method),
@@ -1418,6 +1425,17 @@ impl Scanner<'_> {
         key
     }
 
+    /// Roots the prelude helpers the xml, GMP, sodium, system and Intl registry builtins' EIR
+    /// lowerings call directly, for a name that is invoked: a direct call, a literal callback or
+    /// a first-class callable (`call_user_func('gmp_add', ...)`, issue #2389). A probe
+    /// (`function_exists`, `is_callable`) invokes nothing and roots none of them.
+    pub(super) fn record_invoked_prelude_helpers(&mut self, name: &str) {
+        let key = php_symbol_key(name.trim_start_matches('\\'));
+        for helper in prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
+    }
+
     /// Records a class key and applies conservative Reflection hazards.
     pub(super) fn record_class(&mut self, name: &str) -> String {
         let key = self.class_key(name);
@@ -1660,4 +1678,14 @@ fn may_name_assert_callback_directive(directive: Option<&Expr>) -> bool {
         Some(ExprKind::StringLiteral(name)) => name.eq_ignore_ascii_case("assert.callback"),
         _ => true,
     }
+}
+
+/// Returns the prelude helpers the EIR lowering of builtin `key` calls directly.
+fn prelude_helpers_for(key: &str) -> Vec<&'static str> {
+    let mut helpers = crate::builtins::xml::prelude_helpers_for(key).to_vec();
+    helpers.extend(crate::builtins::gmp::prelude_helpers_for(key));
+    helpers.extend(crate::builtins::sodium::prelude_helpers_for(key));
+    helpers.extend(crate::builtins::system::prelude_helpers_for(key));
+    helpers.extend(crate::intl::prelude_helpers_for(key));
+    helpers
 }
