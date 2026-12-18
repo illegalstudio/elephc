@@ -1265,6 +1265,18 @@ MIGRATED_SOURCE_CONTRACTS = {
             r"(?s)NativeFdOwner::emit_adopt_at\(emitter, 0\);(?:(?!NativeFdOwner::emit_transfer_at).)*fd_tables::emit_publish_fd_byte\(emitter, FdTable::StreamOrigin",
         ),
     },
+    "src/codegen_support/runtime/io/stash_connect_host.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt_at(",
+            "NativeFdOwner::emit_transfer_at(",
+            "str_persist::emit_persist_from_frame(",
+        ),
+        "required_before_each": (
+            ("fd_tables::emit_reserve_connect_host(", "str_persist::emit_persist_from_frame("),
+            ("str_persist::emit_persist_from_frame(", "fd_tables::emit_publish_connect_host("),
+        ),
+        "production_forbidden": ('"__rt_str_persist"',),
+    },
     "src/codegen/lower_inst/builtins/io/close_crypto_arch.rs": {
         "required": ("fd_tables::emit_reserve_fd_word(",),
         "required_before_each": (
