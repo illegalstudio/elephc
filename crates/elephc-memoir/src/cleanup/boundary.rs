@@ -75,4 +75,26 @@ impl CleanupBoundary {
             self.handler.bytes(),
         );
     }
+
+    /// Resumes a pending throw or restores the previous exception for a normal frame return.
+    pub fn emit_restore_or_throw(
+        self,
+        emitter: &mut impl Emitter,
+        pending: FrameOffset,
+        previous: FrameOffset,
+        frame_bytes: usize,
+        success: &str,
+    ) {
+        let result = emitter.int_result_reg();
+        emitter.load_at_offset(result, pending.bytes());
+        emitter.emit_branch_if_int_result_zero(success);
+        crate::exception_state::emit_resume_with_previous(emitter, pending, previous);
+        self.emit_restore(emitter);
+        emitter.emit_frame_restore(frame_bytes);
+        emitter.emit_jump("__rt_throw_current");
+
+        emitter.label(success);
+        crate::exception_state::emit_restore_from_frame(emitter, previous);
+        self.emit_restore(emitter);
+    }
 }

@@ -1174,8 +1174,23 @@ MIGRATED_SOURCE_CONTRACTS = {
         )
     },
     "src/codegen_support/runtime/io/ob_status.rs": {
-        "required": ("output::emit_load_slot_field(",),
+        "required": (
+            "output::emit_load_slot_field(", "hash_payload::emit_persist_string_for_insert(",
+        ),
         "forbidden": ("output::emit_slot_field_address(",),
+        "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
+    },
+    "src/codegen_support/runtime/io/file_get_contents_url.rs": {
+        "required": ("str_persist::emit_persist_result_after(",),
+        "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
+    },
+    "src/codegen_support/runtime/io/readfile_wrapper.rs": {
+        "required": ("owner_pair::emit_consume_owned_result(", "owner_pair::emit_retire_owned_result("),
+        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/string/hash_support.rs": {
+        "required": ("EvalHashContext::from_spec(",),
+        "production_forbidden": ("elephc_crypto::elephc_crypto_free(", "elephc_crypto::elephc_crypto_init_spec("),
     },
     "src/codegen/lower_inst/builtins/arrays/callback_wrapper_frame.rs": {
         "required": ("MethodCallbackFrame::new(", "frame.emit_retire_boxed_arguments("),
@@ -1195,11 +1210,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "output::emit_load_slot_field(",
             'output_callback::emit_invoke_descriptor(emitter, "__rt_ob_result_to_bytes")',
+            "output::emit_retire_result_cell(",
         ),
         "forbidden": (
             "output::emit_slot_field_address(", "fn emit_ob_invoke_descriptor_x86_64(",
             "argument_storage::emit_box_arguments(",
         ),
+        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
     },
     "crates/elephc-memoir/src/buffers/output_callback.rs": {
         "required": (
@@ -3425,8 +3442,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "CleanupBoundary::new(", "CallbackOwners::emit_take_arguments(",
             "CallbackOwners::emit_retire_result(", "array_walk_owners::emit_acquire_source(",
             "entry.emit_clone_and_replace(", "entry.emit_branch_unless_array(", "VisitorArguments {",
+            ".emit_restore_or_throw(", "frame_owners::emit_retire_local(",
         ),
-        "production_forbidden": ('"__rt_mixed_clone"', "fn store_argument_owner("),
+        "production_forbidden": ('"__rt_mixed_clone"', "fn store_argument_owner(", "fn release_slot("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET", "24 + index * 8"),
     },
     "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs": {
@@ -3434,24 +3452,30 @@ MIGRATED_SOURCE_CONTRACTS = {
             "CleanupBoundary::new(", "arguments.emit_box_pair(", "arguments.emit_invoke_consuming(",
             "array_iteration::emit_frame_entry(", "TEXTS.emit_compare(", "TEXTS.emit_release(",
             "mixed_from_value::emit_snapshot_with_payload(",
+            ".emit_restore_or_throw(", "frame_owners::emit_retire_local_if_nonzero(",
         ),
-        "production_forbidden": ('"__rt_callable_invoke_owned_args"', '"__rt_mixed_cast_string"', "emit_stage_cast_owner("),
+        "production_forbidden": (
+            '"__rt_callable_invoke_owned_args"', '"__rt_mixed_cast_string"', "emit_stage_cast_owner(",
+            "fn release_slot(",
+        ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_reduce_boxed.rs": {
         "required": (
             "CleanupBoundary::new(", "arguments.emit_box_pair(", "arguments.emit_invoke_consuming(",
             "frame_owners::emit_promote_after_release(", "mixed_from_value::emit_snapshot_with_payload(",
+            ".emit_restore_or_throw(", "frame_owners::emit_retire_local_if_nonzero(",
         ),
-        "production_forbidden": ('"__rt_callable_invoke_owned_args"',),
+        "production_forbidden": ('"__rt_callable_invoke_owned_args"', "fn release_slot("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_predicate_boxed.rs": {
         "required": (
             "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
             "array_iteration::emit_frame_entry(", "arguments.emit_invoke_consuming(",
+            ".emit_restore_or_throw(", "frame_owners::emit_retire_local_if_nonzero(",
         ),
-        "production_forbidden": ('"__rt_callable_invoke_owned_args"',),
+        "production_forbidden": ('"__rt_callable_invoke_owned_args"', "fn release_slot("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_numeric_aggregate.rs": {
@@ -3459,9 +3483,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "CleanupBoundary::new(",
             "elephc_memoir::emit_compare_value_tag_range(",
             "mixed_transfer::emit_unbox_owned_numeric_to_frame(",
+            "frame_owners::emit_retire_local_if_nonzero(",
         ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
-        "production_forbidden": ('instruction("bl __rt_decref_mixed"', 'instruction("call __rt_decref_mixed"'),
+        "production_forbidden": ('"__rt_decref_mixed"', "fn release_slot("),
     },
     "src/codegen_support/runtime/arrays/array_merge_boxed.rs": {
         "required": (
@@ -3479,8 +3504,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "array_map_owners::emit_acquire_input(",
             "array_map_owners::emit_box_result(",
             "array_map_owners::emit_insert_result(",
+            ".emit_restore_or_throw(", "frame_owners::emit_retire_local_if_nonzero(",
         ),
-        "production_forbidden": ('"__rt_incref"', '"__rt_heap_free_safe"', "fn box_callback_result("),
+        "production_forbidden": ('"__rt_incref"', '"__rt_heap_free_safe"', "fn box_callback_result(", "fn release_slot("),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/callables/invoke_owned_args.rs": {
@@ -3696,8 +3722,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_store_process_field(",
             "emit_load_slot_field(",
             "emit_store_slot_field_entry(",
+            "output::emit_retire_process_replacement(",
         ),
         "forbidden": ("emit_slot_field_address(",),
+        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
     },
     "src/codegen_support/runtime/io/stream_wrapper_class.rs": {
         "required": (

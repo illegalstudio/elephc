@@ -8,6 +8,7 @@
 //! - Clearing the slot before destruction makes repeated cleanup safe.
 //! - The caller supplies the release entry and its surrounding exception handling.
 
+use crate::cleanup::NativeOwnerRelease;
 use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, TargetAbi, ValueTag};
 
 pub(crate) const RAW_REFERENCE_MARKER: u8 = 0x80;
@@ -42,6 +43,30 @@ pub fn emit_clear(emitter: &mut impl TargetAbi, offset: FrameOffset) {
 pub fn emit_release(emitter: &mut impl TargetAbi, offset: FrameOffset, entry: &str) {
     emit_take(emitter, offset);
     emitter.emit_call_label(entry);
+}
+
+/// Takes and retires a typed owner from a frame slot under the current handler.
+pub fn emit_retire_local(
+    emitter: &mut impl TargetAbi,
+    offset: FrameOffset,
+    release: NativeOwnerRelease,
+) {
+    emit_release(emitter, offset, release.entry());
+}
+
+/// Retires a local owner only when the indicated frame word is nonzero.
+pub fn emit_retire_local_if_nonzero(
+    emitter: &mut impl Emitter,
+    condition: FrameOffset,
+    owner: FrameOffset,
+    release: NativeOwnerRelease,
+    skip: &str,
+) {
+    let result = emitter.int_result_reg();
+    emitter.load_at_offset(result, condition.bytes());
+    emitter.emit_branch_if_int_result_zero(skip);
+    emit_retire_local(emitter, owner, release);
+    emitter.label(skip);
 }
 
 /// Reads a slot in a runtime helper's physical frame.
@@ -116,9 +141,9 @@ pub fn emit_promote_after_release(
     emitter: &mut impl Emitter,
     current: FrameOffset,
     staged: FrameOffset,
-    entry: &str,
+    release: NativeOwnerRelease,
 ) {
-    emit_release(emitter, current, entry);
+    emit_retire_local(emitter, current, release);
     emit_take(emitter, staged);
     emitter.store_at_offset(emitter.int_result_reg(), current.bytes());
 }

@@ -20,7 +20,7 @@
 //! - Key strings (`_ob_k_*`) and the handler name (`_ob_handler_name`) live in
 //!   the fixed runtime data section.
 
-use elephc_memoir::buffers::output;
+use elephc_memoir::{buffers::output, values::hash_payload};
 
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -67,9 +67,7 @@ pub fn emit_ob_status_entry(emitter: &mut Emitter) {
     output::emit_load_slot_field(
         emitter, "x2", "x9", "x10", output::SlotField::NameLength,
     );
-    emitter.instruction("bl __rt_str_persist");                                 // copy the name to the heap → x1=ptr, x2=len
-    emitter.instruction("mov x3, x1");                                          // value_lo = heap string pointer
-    emitter.instruction("mov x4, x2");                                          // value_hi = string length
+    hash_payload::emit_persist_string_for_insert(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = string
     abi::emit_symbol_address(emitter, "x1", "_ob_k_name");                      // key = "name"
     emitter.instruction("mov x2, #4");                                          // length of "name"
@@ -177,9 +175,7 @@ fn emit_ob_status_entry_x86_64(emitter: &mut Emitter) {
     output::emit_load_slot_field(
         emitter, "rdx", "r10", "r11", output::SlotField::NameLength,
     );
-    emitter.instruction("call __rt_str_persist");                               // copy the name to the heap → rax=ptr, rdx=len
-    emitter.instruction("mov rcx, rax");                                        // value_lo = heap string pointer
-    emitter.instruction("mov r8, rdx");                                         // value_hi = string length
+    hash_payload::emit_persist_string_for_insert(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = string
     abi::emit_symbol_address(emitter, "rsi", "_ob_k_name");                     // key = "name"
     emitter.instruction("mov rdx, 4");                                          // length of "name"

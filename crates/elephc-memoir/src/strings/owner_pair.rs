@@ -81,7 +81,7 @@ pub fn emit_retire_row(emitter: &mut impl TargetAbi, row: &str, frame: &str, scr
     }
 }
 
-/// Saves an owned runtime string pair across an action that might clobber its registers.
+/// Saves a runtime string pair across an action that might clobber its registers.
 /// AArch64 uses an SP-relative spill and x86-64 uses an RBP-relative spill.
 pub fn emit_preserve_result_pair<E: Emitter>(
     emitter: &mut E,
@@ -114,4 +114,28 @@ pub fn emit_release_staged_bytes(emitter: &mut impl Emitter, arm_spill: usize, x
         emitter.load_at_offset("rax", x86_spill);
     }
     emitter.emit_call_label("__rt_heap_free_safe");
+}
+
+/// Retires a string result that will not be forwarded to the byte consumer.
+pub fn emit_retire_owned_result(emitter: &mut impl TargetAbi) {
+    let (pointer, _) = emitter.string_result_regs();
+    let result = emitter.int_result_reg();
+    if result != pointer {
+        emitter.emit_reg_move(result, pointer);
+    }
+    emitter.emit_call_label(crate::cleanup::NativeOwnerRelease::Dynamic.entry());
+}
+
+/// Lets a byte consumer borrow the pair and retires its owner when the consumer returns.
+pub fn emit_consume_owned_result<E: Emitter>(
+    emitter: &mut E,
+    owner_slot: usize,
+    consume: impl FnOnce(&mut E),
+) {
+    let (pointer, _) = emitter.string_result_regs();
+    crate::frame_owners::emit_store_runtime_slot(emitter, pointer, owner_slot);
+    consume(emitter);
+    crate::frame_owners::emit_retire_runtime_slot(
+        emitter, owner_slot, crate::cleanup::NativeOwnerRelease::Dynamic,
+    );
 }
