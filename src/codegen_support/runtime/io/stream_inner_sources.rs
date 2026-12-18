@@ -32,7 +32,7 @@
 //!   concat scratch is a heap block of its own that nothing else would free.
 
 use super::stream_url_contents::{
-    emit_ci_prefix_test, emit_diag, DiagPart, FLAG_MUST_SEEK, FLAG_OPEN_ONLY,
+    emit_ci_prefix_test, emit_diag, DiagPart, FLAG_KEEP_OPEN, FLAG_MUST_SEEK, FLAG_OPEN_ONLY,
 };
 use crate::codegen_support::fd_tables::{self, FdTable};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -660,7 +660,8 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x2, x0, #1");                                      // the marker carries the duplicate
     abi::emit_symbol_address(emitter, "x1", "_stream_opened");
     emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
-    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening it?
+    emitter.instruction(&format!("mov x10, #{}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // the flags that keep it unread
+    emitter.instruction("tst x9, x10");                                         // only opening it?
     emitter.instruction("b.ne __rt_spi_return");                                // yes: it stays open, unread
     emitter.instruction("bl __rt_stream_opened_take");                          // x1/x2 = every remaining byte, owned; closed
     emitter.instruction("b __rt_spi_return");                                   // return them
@@ -747,7 +748,7 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.instruction("js __rt_spi_fail_x86");                                // no: the wrapper does not open
     emitter.instruction("lea rdx, [rax + 1]");                                  // the marker carries the duplicate
     abi::emit_symbol_address(emitter, "rax", "_stream_opened");
-    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening it?
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // only opening it?
     emitter.instruction("jnz __rt_spi_return_x86");                             // yes: it stays open, unread
     emitter.instruction("call __rt_stream_opened_take");                        // rax/rdx = every remaining byte, owned; closed
     emitter.instruction("jmp __rt_spi_return_x86");                             // return them

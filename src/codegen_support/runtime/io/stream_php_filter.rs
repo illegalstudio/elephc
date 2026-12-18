@@ -21,9 +21,16 @@
 //!   whether any was created, in this layer or a nested `php://filter` resource: php's filter
 //!   stream is its resource with the filters attached, and php's compress wrappers cannot cast
 //!   a filtered stream to a descriptor. `FLAG_MUST_SEEK` passes on to the resource open.
+//! - The resource opens with `FLAG_KEEP_OPEN`: a plain file or `php://` descriptor stays open,
+//!   unread, until every layer has created its filters, as php reads its filter stream only
+//!   then. A nested layer hands that open marker on; the outermost layer reads the descriptor
+//!   (`__rt_stream_opened_take`) and applies the chains innermost first, re-walking each nested
+//!   URL with `FLAG_APPLY`, which skips the open and the creation warnings. A resource read at
+//!   open (`data:`, a compress wrapper, a user wrapper) applies each layer's chain as it returns.
 
 use super::stream_url_contents::{
-    emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
+    emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_APPLY, FLAG_KEEP_OPEN, FLAG_MUST_SEEK,
+    FLAG_OPEN_ONLY, FLAG_QUIET,
 };
 use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_static_message_aarch64, emit_throw_static_message_x86_64,
@@ -344,8 +351,10 @@ fn emit_lookup_x86_64(emitter: &mut Emitter) {
 
 /// Emits the AArch64 `__rt_php_filter_contents`.
 ///
-/// Input: `x1`/`x2` = `php://filter/` URL, `x3`/`x4` = calling function name, `x5` = flags.
+/// Input: `x1`/`x2` = `php://filter/` URL, `x3`/`x4` = calling function name, `x5` = flags,
+/// and under `FLAG_APPLY` `x6`/`x7` = owned bytes to filter (the call consumes them).
 /// Output: `x1`/`x2` = owned filtered bytes, or `x1` = 0 when the resource did not open;
+/// under `FLAG_KEEP_OPEN`, the resource's open marker when it kept a descriptor unread;
 /// under `FLAG_OPEN_ONLY`, what the resource open returned unfiltered (the caller reads it with
 /// `__rt_stream_opened_take` or releases it with `__rt_stream_opened_release`) and `x0` = 1
 /// when a filter was created, else 0.
@@ -360,6 +369,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_URL}]"));                // save the URL
     emitter.instruction(&format!("stp x3, x4, [sp, #{P_FN}]"));                 // save the calling function name
     emitter.instruction(&format!("str x5, [sp, #{P_FLAGS}]"));                  // save the open flags
+    emitter.instruction(&format!("stp x6, x7, [sp, #{P_DATA}]"));               // the bytes an applying call passes
     emitter.instruction(&format!("str xzr, [sp, #{P_CREATED}]"));               // no filter created yet
     emitter.instruction(&format!("str xzr, [sp, #{P_PASS}]"));                  // the first pass creates the filters
 
@@ -404,19 +414,26 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
 
     // -- php opens the resource, quietly, before reading any filter name --
     emitter.label("__rt_pfc_open");
+    emitter.instruction(&format!("ldr x5, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x5, #{FLAG_APPLY}"));                     // applying the chain to given bytes?
+    emitter.instruction("b.ne __rt_pfc_scratch");                               // yes: the resource is already read
+    emitter.instruction(&format!("and x5, x5, #{}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
+    emitter.instruction(&format!("orr x5, x5, #{FLAG_KEEP_OPEN}"));             // and stays unread until the filters exist
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // resource path
     emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
-    emitter.instruction(&format!("ldr x5, [sp, #{P_FLAGS}]"));                  // reload the open flags
-    emitter.instruction(&format!("and x5, x5, #{}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
-    emitter.instruction("bl __rt_stream_inner_read");                           // read the resource, x0 = 1 when it carries a filter
+    emitter.instruction("bl __rt_stream_inner_read");                           // open the resource, x0 = 1 when it carries a filter
     emitter.instruction("cbz x1, __rt_pfc_fail");                               // the resource did not open
-    emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // save the resource bytes
+    emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // save the resource bytes or open marker
     emitter.instruction(&format!("str x0, [sp, #{P_CREATED}]"));                // a nested php://filter's filters are on this stream too
+    emitter.label("__rt_pfc_scratch");
     emitter.instruction(&format!("ldp x9, x10, [sp, #{P_REG_START}]"));         // filter list bounds
     emitter.instruction("sub x0, x10, x9");                                     // the longest decoded name
     emitter.instruction("add x0, x0, #8");                                      // never an empty block
     emitter.instruction("bl __rt_stream_out_alloc");                            // buffer for decoded names
     emitter.instruction(&format!("str x0, [sp, #{P_SCRATCH}]"));                // save it
+    emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
+    emitter.instruction(&format!("tst x9, #{FLAG_APPLY}"));                     // applying the chain to given bytes?
+    emitter.instruction("b.ne __rt_pfc_nested");                                // yes: nested chains first, then this one
 
     // -- walk the filter list: '/' separates segments --
     emitter.label("__rt_pfc_walk");
@@ -637,7 +654,37 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x9, __rt_pfc_done");                              // the second: return the bytes
     emitter.instruction(&format!("ldr x9, [sp, #{P_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening the stream?
-    emitter.instruction("b.eq __rt_pfc_second_pass");                           // no: apply the read chain
+    emitter.instruction("b.ne __rt_pfc_opened");                                // yes: return what the open returned
+    emitter.instruction(&format!("ldr x10, [sp, #{P_DATA}]"));                  // what the resource open returned
+    abi::emit_symbol_address(emitter, "x11", "_stream_opened");
+    emitter.instruction("cmp x10, x11");                                        // a descriptor kept open, unread?
+    emitter.instruction("b.ne __rt_pfc_second_pass");                           // no: bytes, with nested chains applied
+    emitter.instruction(&format!("tst x9, #{FLAG_KEEP_OPEN}"));                 // the resource of an outer php://filter?
+    emitter.instruction("b.ne __rt_pfc_opened");                                // yes: it reads after its own warnings
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // the open marker
+    emitter.instruction("bl __rt_stream_opened_take");                          // x1/x2 = the bytes, read now that every filter exists
+    emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // they become the bytes
+    emitter.instruction("cbz x1, __rt_pfc_take_failed");                        // nothing was open to read
+
+    // -- the chains of nested php://filter resources apply first, innermost first --
+    emitter.label("__rt_pfc_nested");
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // resource path
+    emitter.instruction("bl __rt_stream_url_kind");                             // x0 = its wrapper kind
+    emitter.instruction("cmp x0, #3");                                          // a nested php://filter?
+    emitter.instruction("b.ne __rt_pfc_second_pass");                           // no: only this chain applies
+    emitter.instruction(&format!("ldp x1, x2, [sp, #{P_RES}]"));                // the nested URL
+    emitter.instruction(&format!("ldp x3, x4, [sp, #{P_FN}]"));                 // calling function name
+    emitter.instruction(&format!("mov x5, #{}", FLAG_APPLY | FLAG_QUIET));      // apply its chains to these bytes
+    emitter.instruction(&format!("ldp x6, x7, [sp, #{P_DATA}]"));               // the bytes, owned by the call
+    emitter.instruction("bl __rt_php_filter_contents");                         // x1/x2 = the bytes through the nested chains
+    emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // they become the bytes
+    emitter.instruction("b __rt_pfc_second_pass");                              // then this layer's chain
+
+    emitter.label("__rt_pfc_take_failed");
+    emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    emitter.instruction("b __rt_pfc_fail");                                     // the stream cannot be read
+    emitter.label("__rt_pfc_opened");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
     emitter.instruction("bl __rt_heap_free_safe");                              // release it
     emitter.instruction(&format!("ldr x0, [sp, #{P_CREATED}]"));                // created filters
@@ -706,7 +753,8 @@ fn emit_decoder_availability(emitter: &mut Emitter) {
 
 /// Emits the x86_64 `__rt_php_filter_contents`, with the AArch64 frame layout at `rsp`.
 ///
-/// Input: `rax`/`rdx` = URL, `rdi`/`rsi` = calling function name, `rcx` = flags.
+/// Input: `rax`/`rdx` = URL, `rdi`/`rsi` = calling function name, `rcx` = flags, and under
+/// `FLAG_APPLY` `r8`/`r9` = owned bytes to filter.
 /// Output: `rax`/`rdx` = owned filtered bytes or `rax` = 0; `rcx` = 1 for a filtered
 /// open-only probe.
 fn emit_contents_x86_64(emitter: &mut Emitter) {
@@ -722,6 +770,8 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN}], rdi"));         // save the calling function name pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FN_LEN}], rsi"));     // save the calling function name length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_FLAGS}], rcx"));      // save the open flags
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], r8"));        // the bytes an applying call passes
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], r9"));    // and their length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_CREATED}], 0"));      // no filter created yet
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_PASS}], 0"));         // the first pass creates the filters
 
@@ -768,23 +818,29 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
 
     // -- php opens the resource, quietly, before reading any filter name --
     emitter.label("__rt_pfc_open_x86");
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_APPLY}")); // applying the chain to given bytes?
+    emitter.instruction("jnz __rt_pfc_scratch_x86");                            // yes: the resource is already read
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // resource path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // resource path length
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FN}]"));         // calling function name pointer
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {P_FN_LEN}]"));     // calling function name length
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {P_FLAGS}]"));      // reload the open flags
     emitter.instruction(&format!("and ecx, {}", FLAG_OPEN_ONLY | FLAG_MUST_SEEK)); // the resource opens the same way
-    emitter.instruction("call __rt_stream_inner_read");                         // read the resource, rcx = 1 when it carries a filter
+    emitter.instruction(&format!("or ecx, {FLAG_KEEP_OPEN}"));                  // and stays unread until the filters exist
+    emitter.instruction("call __rt_stream_inner_read");                         // open the resource, rcx = 1 when it carries a filter
     emitter.instruction("test rax, rax");                                       // did it open?
     emitter.instruction("jz __rt_pfc_fail_x86");                                // no: the wrapper does not open
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // save the resource bytes
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // save the resource bytes or open marker
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // save their length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_CREATED}], rcx"));    // a nested php://filter's filters are on this stream too
+    emitter.label("__rt_pfc_scratch_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_REG_END}]"));    // end of the filter list
     emitter.instruction(&format!("sub rax, QWORD PTR [rsp + {P_REG_START}]"));  // the longest decoded name
     emitter.instruction("add rax, 8");                                          // never an empty block
     emitter.instruction("call __rt_stream_out_alloc");                          // buffer for decoded names
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], rax"));    // save it
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_APPLY}")); // applying the chain to given bytes?
+    emitter.instruction("jnz __rt_pfc_nested_x86");                             // yes: nested chains first, then this one
 
     // -- walk the filter list: '/' separates segments --
     emitter.label("__rt_pfc_walk_x86");
@@ -1002,7 +1058,44 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_PASS}], 0"));         // which pass ended?
     emitter.instruction("jne __rt_pfc_done_x86");                               // the second: return the bytes
     emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening the stream?
-    emitter.instruction("jz __rt_pfc_second_pass_x86");                         // no: apply the read chain
+    emitter.instruction("jnz __rt_pfc_opened_x86");                             // yes: return what the open returned
+    abi::emit_symbol_address(emitter, "r11", "_stream_opened");
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_DATA}], r11"));       // a descriptor kept open, unread?
+    emitter.instruction("jne __rt_pfc_second_pass_x86");                        // no: bytes, with nested chains applied
+    emitter.instruction(&format!("test QWORD PTR [rsp + {P_FLAGS}], {FLAG_KEEP_OPEN}")); // the resource of an outer php://filter?
+    emitter.instruction("jnz __rt_pfc_opened_x86");                             // yes: it reads after its own warnings
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // the open marker
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // with its descriptor
+    emitter.instruction("call __rt_stream_opened_take");                        // rax/rdx = the bytes, read now that every filter exists
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // they become the bytes
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // and their length
+    emitter.instruction("test rax, rax");                                       // was anything open to read?
+    emitter.instruction("jz __rt_pfc_take_failed_x86");                         // no: the stream cannot be read
+
+    // -- the chains of nested php://filter resources apply first, innermost first --
+    emitter.label("__rt_pfc_nested_x86");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // resource path pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // resource path length
+    emitter.instruction("call __rt_stream_url_kind");                           // r8 = its wrapper kind
+    emitter.instruction("cmp r8, 3");                                           // a nested php://filter?
+    emitter.instruction("jne __rt_pfc_second_pass_x86");                        // no: only this chain applies
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_RES}]"));        // the nested URL pointer
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_RES_LEN}]"));    // the nested URL length
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {P_FN}]"));         // calling function name pointer
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {P_FN_LEN}]"));     // calling function name length
+    emitter.instruction(&format!("mov ecx, {}", FLAG_APPLY | FLAG_QUIET));      // apply its chains to these bytes
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {P_DATA}]"));        // the bytes, owned by the call
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {P_DATA_LEN}]"));    // and their length
+    emitter.instruction("call __rt_php_filter_contents");                       // rax/rdx = the bytes through the nested chains
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // they become the bytes
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // and their length
+    emitter.instruction("jmp __rt_pfc_second_pass_x86");                        // then this layer's chain
+
+    emitter.label("__rt_pfc_take_failed_x86");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
+    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    emitter.instruction("jmp __rt_pfc_fail_x86");                               // the stream cannot be read
+    emitter.label("__rt_pfc_opened_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
     emitter.instruction("call __rt_heap_free_safe");                            // release it
     emitter.instruction("xor ecx, ecx");                                        // assume no filter

@@ -854,30 +854,48 @@ string(12) "hello-stdin
     );
 }
 
-/// php reads the castable resource of a `php://filter` layer from the stream it opened before
-/// the filter warnings, so an error handler that replaces the file meanwhile changes nothing.
+/// php opens a `php://filter` resource, creates every layer's filters (warning for the unknown
+/// ones), and only then reads the stream it opened: an error handler that rewrites the same file
+/// during the warnings changes the bytes, one that replaces it with a new file does not. Nested
+/// layers apply their chains innermost first, and the compress wrappers read the resource they
+/// cast the same way.
 #[test]
 fn test_runtime_filter_resource_reads_the_stream_it_opened() {
     let (out, _dir) = compile_and_run_in_dir(
         r##"<?php
 $dir = __DIR__;
-set_error_handler(function (int $level, string $message) use ($dir): bool {
+$unlink = false;
+set_error_handler(function (int $level, string $message) use ($dir, &$unlink): bool {
     echo "warning: ", str_replace($dir, "DIR", $message), "\n";
-    @unlink("$dir/p.txt");
+    if ($unlink) {
+        unlink("$dir/p.txt");
+    }
     file_put_contents("$dir/p.txt", "replaced");
     return true;
 });
-foreach (["compress.zlib://", "compress.bzip2://"] as $wrapper) {
-    foreach (["php://filter/read=nosuch/resource=", "php://filter/read=nosuch/resource=php://filter/read=other/resource="] as $filter) {
+foreach ([true, false] as $u) {
+    $unlink = $u;
+    echo "== ", $u ? "new file" : "same file", "\n";
+    foreach ([
+        "compress.zlib://php://filter/read=nosuch/resource=",
+        "compress.zlib://php://filter/read=nosuch/resource=php://filter/read=other/resource=",
+        "php://filter/read=string.toupper|nosuch/resource=",
+        "php://filter/read=string.toupper/resource=php://filter/read=string.rot13|other/resource=",
+        "php://filter/read=nosuch/resource=php://filter/read=string.rot13/resource=",
+    ] as $f) {
         file_put_contents("$dir/p.txt", "original");
-        var_dump(file_get_contents("$wrapper$filter$dir/p.txt"));
+        var_dump(file_get_contents("$f$dir/p.txt"));
     }
 }
+file_put_contents("$dir/p.txt", "original");
+$h = fopen("php://filter/read=string.tolower|nosuch/resource=$dir/p.txt", "r");
+var_dump(stream_get_contents($h));
 "##,
     );
     assert_eq!(
         out,
-        r##"warning: file_get_contents(): Unable to locate filter "nosuch"
+        r##"== new file
+warning: file_get_contents(): Unable to locate filter "nosuch"
 warning: file_get_contents(): Unable to create filter (nosuch)
 string(8) "original"
 warning: file_get_contents(): Unable to locate filter "other"
@@ -887,12 +905,34 @@ warning: file_get_contents(): Unable to create filter (nosuch)
 string(8) "original"
 warning: file_get_contents(): Unable to locate filter "nosuch"
 warning: file_get_contents(): Unable to create filter (nosuch)
-string(0) ""
+string(8) "ORIGINAL"
+warning: file_get_contents(): Unable to locate filter "other"
+warning: file_get_contents(): Unable to create filter (other)
+string(8) "BEVTVANY"
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "bevtvany"
+== same file
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "replaced"
 warning: file_get_contents(): Unable to locate filter "other"
 warning: file_get_contents(): Unable to create filter (other)
 warning: file_get_contents(): Unable to locate filter "nosuch"
 warning: file_get_contents(): Unable to create filter (nosuch)
-string(0) ""
+string(8) "replaced"
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "REPLACED"
+warning: file_get_contents(): Unable to locate filter "other"
+warning: file_get_contents(): Unable to create filter (other)
+string(8) "ERCYNPRQ"
+warning: file_get_contents(): Unable to locate filter "nosuch"
+warning: file_get_contents(): Unable to create filter (nosuch)
+string(8) "ercynprq"
+warning: fopen(): Unable to locate filter "nosuch"
+warning: fopen(): Unable to create filter (nosuch)
+string(8) "replaced"
 "##
     );
 }

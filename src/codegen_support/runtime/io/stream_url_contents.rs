@@ -93,6 +93,14 @@ pub(super) const FLAG_OPEN_ONLY: u64 = 2;
 /// stream: a `compress.bzip2://` stream is then read whole into php's seekable copy, and a
 /// `php://output` stream, which cannot be copied, does not open.
 pub(super) const FLAG_MUST_SEEK: u64 = 4;
+/// Flag bit: a `php://filter` reader opens its resource, which keeps a plain file or a `php://`
+/// descriptor open unread (the `_stream_opened` marker) where `FLAG_OPEN_ONLY` is not set, so
+/// php's filter warnings come before the read; other sources are read as usual.
+pub(super) const FLAG_KEEP_OPEN: u64 = 8;
+/// Flag bit for `__rt_php_filter_contents` only: apply the URL's read chain, after those of any
+/// nested `php://filter` resource, to bytes the caller already read (AArch64 `x6`/`x7`,
+/// x86_64 `r8`/`r9`), without opening the resource or creating the filters again.
+pub(super) const FLAG_APPLY: u64 = 16;
 
 /// Cast classes from `__rt_stream_cast_type` that php refuses to cast to a descriptor, with
 /// the text its warning names; class 0 casts.
@@ -1108,7 +1116,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
     emitter.label("__rt_sir_plain");
     emitter.instruction(&format!("ldr x9, [sp, #{I_FLAGS}]"));                  // reload the open flags
-    emitter.instruction(&format!("tst x9, #{FLAG_OPEN_ONLY}"));                 // only opening it?
+    emitter.instruction(&format!("mov x10, #{}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // the flags that keep a file unread
+    emitter.instruction("tst x9, x10");                                         // only opening it?
     emitter.instruction("b.ne __rt_sir_plain_open");                            // yes
     emitter.instruction("bl __rt_file_get_contents_quiet");                     // read the plain file without a warning
     emitter.instruction("b __rt_sir_return");                                   // return its bytes
@@ -1218,7 +1227,7 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_file_get_contents_maybe_url");               // read through the scheme's own reader
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
     emitter.label("__rt_sir_plain_x86");
-    emitter.instruction(&format!("test QWORD PTR [rsp + {I_FLAGS}], {FLAG_OPEN_ONLY}")); // only opening it?
+    emitter.instruction(&format!("test QWORD PTR [rsp + {I_FLAGS}], {}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // only opening it?
     emitter.instruction("jnz __rt_sir_plain_open_x86");                         // yes
     emitter.instruction("call __rt_file_get_contents_quiet");                   // read the plain file without a warning
     emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes

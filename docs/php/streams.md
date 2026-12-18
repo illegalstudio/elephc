@@ -297,7 +297,9 @@ into a copy that casts, and `php://output` fails without a warning.
 - `compress.bzip2://` decodes the first bzip2 stream; plain, truncated or corrupt input
   keeps only PHP's whole 8 KiB reads. An empty path reads standard input.
 - `php://filter` applies its `read=` filters (or bare segments) in order and creates the
-  `write=` ones only for their warnings. Names are url-decoded, `|` separates filters in
+  `write=` ones only for their warnings. As in PHP, a file or `php://` descriptor resource is
+  read after every layer has created its filters, so an error handler that rewrites the file
+  during their warnings changes the bytes read. Names are url-decoded, `|` separates filters in
   one segment, unknown names warn PHP's "Unable to locate filter" pair and are skipped,
   and `zlib.inflate` or `bzip2.decompress` failures raise PHP's notice. The `string.*`,
   `convert.base64-*`, `convert.quoted-printable-*`, `dechunk`, `consumed`, `zlib.inflate`
