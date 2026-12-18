@@ -39,6 +39,7 @@
 //!   rax/rdx = URL, rdi/rsi = mode. Output: descriptor, or -1 for PHP false.
 
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::buffers::native_fd_owner::NativeFdOwner;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// The fixed warning text emitted for an unknown `php://` stream name.
@@ -75,13 +76,14 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
         return;
     }
 
-    // Frame (80 bytes): [0]=rest ptr [8]=rest len [16]=mode ptr [24]=mode len
+    // Frame (144 bytes): [0]=rest ptr [8]=rest len [16]=mode ptr [24]=mode len
     //                   [32]=url ptr / origin stamp [40]=url len [48]=fd N / scratch
     //                   [56]=descriptor limit / errno [64]=x29 [72]=x30
+    //                   [80..144)=temporary descriptor owner
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
-    emitter.instruction("sub sp, sp, #80");                                     // allocate the php:// dispatch frame
+    emitter.instruction("sub sp, sp, #144");                                    // allocate the dispatch frame and temporary descriptor owner
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
     emitter.instruction("stp x1, x2, [sp, #32]");                               // keep the full URL for the generic-open fallback
@@ -304,7 +306,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // restore the full URL arguments
     emitter.instruction("ldp x3, x4, [sp, #16]");                               // restore the mode arguments
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the dispatch frame
+    emitter.instruction("add sp, sp, #144");                                    // release the dispatch frame
     emitter.instruction("b __rt_fopen");                                        // tail-call the generic open with the original arguments
 
     // -- php://memory and php://temp: temp file plus an origin stamp --
@@ -339,13 +341,14 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_tmpfile");                                     // x0 = unlinked temp-file descriptor or -1
     emitter.instruction("cmp x0, #0");                                          // did the temp file open?
     emitter.instruction("b.lt __rt_fopen_php_url_ret");                         // failure returns -1 unchanged
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamOrigin, "x0", "x9");
+    NativeFdOwner::emit_adopt_at(emitter, 80);
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload the origin stamp saved before the temp-file call
-    emitter.instruction("strb w12, [x9]");                                      // _stream_origin[fd] = kind and mode class
+    fd_tables::emit_publish_fd_byte(emitter, FdTable::StreamOrigin, "x0", "w12", "x9");
+    NativeFdOwner::emit_transfer_at(emitter, 80);
 
     emitter.label("__rt_fopen_php_url_ret");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the dispatch frame
+    emitter.instruction("add sp, sp, #144");                                    // release the dispatch frame
     emitter.instruction("ret");                                                 // return the descriptor or -1
     emitter.label("__rt_fopen_php_url_quiet_fail");
     emitter.instruction("mov x0, #-1");                                         // a quiet inner open fails without a warning
@@ -357,12 +360,13 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     // Frame (rbp-relative): [-8]=rest ptr [-16]=rest len [-24]=mode ptr [-32]=mode len
     //                       [-40]=url ptr / origin stamp [-48]=url len
     //                       [-56]=fd N / scratch [-64]=descriptor limit / errno
+    //                       [rsp..rsp+64)=temporary descriptor owner
     emitter.blank();
     emitter.comment("--- runtime: fopen_php_url ---");
     emitter.label_global("__rt_fopen_php_url");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 64");                                         // reserve aligned dispatch slots
+    emitter.instruction("sub rsp, 128");                                        // reserve dispatch slots and temporary descriptor owner
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the full URL pointer for the generic-open fallback
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the full URL length for the generic-open fallback
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // keep the fopen mode pointer for the generic-open fallback
@@ -603,7 +607,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // restore the full URL length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // restore the mode pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // restore the mode length
-    emitter.instruction("add rsp, 64");                                         // release the dispatch slots
+    emitter.instruction("add rsp, 128");                                        // release the dispatch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_fopen");                                      // tail-call the generic open with the original arguments
 
@@ -641,12 +645,13 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_tmpfile");                                   // rax = unlinked temp-file descriptor or -1
     emitter.instruction("test rax, rax");                                       // did the temp file open?
     emitter.instruction("js __rt_fopen_php_url_ret_x86");                       // failure returns -1 unchanged
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamOrigin, "rax", "r10");
+    NativeFdOwner::emit_adopt_at(emitter, 0);
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the origin stamp saved before the temp-file call
-    emitter.instruction("mov BYTE PTR [r10], r11b");                            // _stream_origin[fd] = kind and mode class
+    fd_tables::emit_publish_fd_byte(emitter, FdTable::StreamOrigin, "rax", "r11b", "r10");
+    NativeFdOwner::emit_transfer_at(emitter, 0);
 
     emitter.label("__rt_fopen_php_url_ret_x86");
-    emitter.instruction("add rsp, 64");                                         // release the dispatch slots
+    emitter.instruction("add rsp, 128");                                        // release the dispatch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the descriptor or -1
     emitter.label("__rt_fopen_php_url_quiet_fail_x86");
