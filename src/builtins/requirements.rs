@@ -86,7 +86,7 @@ pub fn file_get_contents_requirements(
 /// Resolves the decoder libraries and bridges a literal `compress.*://` or `php://filter` URL
 /// reads through, its inner resource included.
 fn stream_decoder_requirements(url: &str) -> Vec<BuiltinRequirement> {
-    let needs = crate::codegen_support::stream_filters::catalog::literal_stream_url_needs(url);
+    let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
     let mut requirements = Vec::new();
     if needs.zlib {
         requirements.push(BuiltinRequirement::SystemLibrary("z"));

@@ -398,7 +398,7 @@ pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'
 /// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
 /// program prologue publishes the TLS bridge whenever a requirement links it.
 pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
-    let needs = crate::codegen_support::stream_filters::catalog::literal_stream_url_needs(url);
+    let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
     let mut entries = Vec::new();
     if needs.zlib {
         entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
