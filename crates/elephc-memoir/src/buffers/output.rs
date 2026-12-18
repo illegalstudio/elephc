@@ -665,6 +665,75 @@ fn x86_64_append_bytes(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [r11 + r10*8], rcx");                    // publish the new used byte count
 }
 
+/// Copies the display name into the pending registration's native frame.
+pub fn emit_acquire_start_name(emitter: &mut impl Emitter) {
+    let (pointer, length) = emitter.string_result_regs();
+    let (name, name_len) = match emitter.arch() {
+        Arch::AArch64 => ("x4", "x5"),
+        Arch::X86_64 => ("r8", "r9"),
+    };
+    emitter.emit_reg_move(pointer, name);
+    emitter.emit_reg_move(length, name_len);
+    emitter.emit_call_label("__rt_str_persist");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("stp x1, x2, [sp, #32]");                       // spill the owned name pair
+        }
+        Arch::X86_64 => {
+            emitter.store_at_offset(pointer, 40);
+            emitter.store_at_offset(length, 48);
+        }
+    }
+}
+
+/// Retires a display name when the pending registration fails before publication.
+pub fn emit_retire_start_name(emitter: &mut impl Emitter) {
+    let slot = match emitter.arch() {
+        Arch::AArch64 => 32,
+        Arch::X86_64 => 40,
+    };
+    crate::frame_owners::emit_retire_runtime_slot(
+        emitter, slot, crate::cleanup::NativeOwnerRelease::Dynamic,
+    );
+}
+
+/// Copies the contents and roots the snapshot while a get-and-pop operation invokes its handler.
+pub fn emit_acquire_removal_snapshot(emitter: &mut impl Emitter) {
+    let (pointer, length) = emitter.string_result_regs();
+    let (base, index) = match emitter.arch() {
+        Arch::AArch64 => ("x11", "x10"),
+        Arch::X86_64 => ("r11", "r10"),
+    };
+    emit_load_buffer_field(emitter, BufferField::Pointer, base, index, pointer);
+    emit_load_buffer_field(emitter, BufferField::Length, base, index, length);
+    emitter.emit_call_label("__rt_str_persist");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("stp x1, x2, [sp, #8]");                        // preserve the contents pair during handler execution
+            crate::guarded_owners::emit_publish_frame_owner(emitter, pointer, 24, 64);
+        }
+        Arch::X86_64 => {
+            emitter.store_at_offset(pointer, 16);
+            emitter.store_at_offset(length, 24);
+            crate::guarded_owners::emit_publish_in_frame(emitter, 24, 64);
+        }
+    }
+}
+
+/// Transfers the raw pre-handler snapshot out of the get-and-pop guard.
+pub fn emit_take_removal_snapshot(emitter: &mut impl Emitter) {
+    crate::guarded_owners::emit_detach_in_frame(emitter, 24, 64);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldp x1, x2, [sp, #8]");                        // return the protected contents pair
+        }
+        Arch::X86_64 => {
+            emitter.load_at_offset("rax", 16);
+            emitter.load_at_offset("rdx", 24);
+        }
+    }
+}
+
 /// Emits `__rt_ob_contents`: return a persisted copy of the top buffer contents.
 ///
 /// No inputs. Returns the platform string result pair (AArch64 `x1`=ptr, `x2`=len /

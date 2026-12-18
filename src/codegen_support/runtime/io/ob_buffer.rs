@@ -102,18 +102,13 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #1");                                          // process exit code 1 like other runtime fatals
     emitter.syscall(1);                                                         // terminate the process
     emitter.label("__rt_ob_start_allowed");
-    // -- persist the display name so the slot always owns heap bytes --
-    emitter.instruction("mov x1, x4");                                          // str_persist source pointer = the display name
-    emitter.instruction("mov x2, x5");                                          // str_persist source length = the display name length
-    emitter.instruction("bl __rt_str_persist");                                 // copy the display name into an owned heap string
-    emitter.instruction("stp x1, x2, [sp, #32]");                               // save the owned name pair
+    output::emit_acquire_start_name(emitter);
     // -- refuse past the nesting limit with PHP's failed-create notice --
     output::emit_depth_address(emitter, "x9");
     emitter.instruction("ldr x10, [x9]");                                       // load the current buffer-stack depth
     emitter.instruction(&format!("cmp x10, #{}", OB_MAX_LEVELS));               // is the nesting limit reached?
     emitter.instruction("b.lt __rt_ob_start_capacity");                         // room available — size the buffer
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the owned name for release
-    emitter.instruction("bl __rt_decref_any");                                  // release the unused owned name
+    output::emit_retire_start_name(emitter);
     abi::emit_symbol_address(emitter, "x0", "_ob_ntc_create_fail");             // load the failed-create notice line
     emitter.instruction(&format!("mov x1, #{}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
     emitter.instruction("bl __rt_stdout_write");                                // write the notice through the funnel
@@ -177,19 +172,13 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
     emitter.instruction("syscall");                                             // terminate the process
     emitter.label("__rt_ob_start_allowed_x86");
-    // -- persist the display name so the slot always owns heap bytes --
-    emitter.instruction("mov rax, r8");                                         // str_persist source pointer = the display name
-    emitter.instruction("mov rdx, r9");                                         // str_persist source length = the display name length
-    emitter.instruction("call __rt_str_persist");                               // copy the display name into an owned heap string
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the owned name pointer
-    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save the owned name length
+    output::emit_acquire_start_name(emitter);
     // -- refuse past the nesting limit with PHP's failed-create notice --
     output::emit_depth_address(emitter, "r9");
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the current buffer-stack depth
     emitter.instruction(&format!("cmp r10, {}", OB_MAX_LEVELS));                // is the nesting limit reached?
     emitter.instruction("jl __rt_ob_start_capacity_x86");                       // room available — size the buffer
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the owned name for release
-    emitter.instruction("call __rt_decref_any");                                // release the unused owned name
+    output::emit_retire_start_name(emitter);
     abi::emit_symbol_address(emitter, "rdi", "_ob_ntc_create_fail");            // load the failed-create notice line
     emitter.instruction(&format!("mov esi, {}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
     emitter.instruction("call __rt_stdout_write");                              // write the notice through the funnel
@@ -569,19 +558,13 @@ fn emit_get_pop_op(
     );
     emitter.instruction(&format!("tst x12, #{}", OB_FLAG_REMOVABLE));           // may this buffer be removed?
     emitter.instruction(&format!("b.eq {gated}"));                              // not removable ; refuse with the gated notice
-    // -- persist the raw contents before the handler runs --
-    output::emit_load_buffer_field(emitter, output::BufferField::Pointer, "x11", "x10", "x1");
-    output::emit_load_buffer_field(emitter, output::BufferField::Length, "x11", "x10", "x2");
-    emitter.instruction("bl __rt_str_persist");                                 // copy the raw contents into an owned heap string
-    emitter.instruction("stp x1, x2, [sp, #8]");                                // save the raw contents pair
-    elephc_memoir::guarded_owners::emit_publish_frame_owner(emitter, "x1", 24, 64);
+    output::emit_acquire_removal_snapshot(emitter);
     // -- run the handler (flush paths emit the survivors), then pop --
     emitter.instruction("ldr x0, [sp, #0]");                                    // process the saved top slot
     emitter.instruction(&format!("mov x1, #{}", phase));                        // this operation's handler phase bits
     emitter.instruction(&format!("mov x2, #{}", i64::from(write)));             // write flag: get_flush emits to the parent sink
     emitter.instruction("bl __rt_ob_process_and_write");                        // run the handler and clean/flush the buffer
-    elephc_memoir::guarded_owners::emit_detach_in_frame(emitter, 24, 64);
-    emitter.instruction("ldp x1, x2, [sp, #8]");                                // return the raw contents pair
+    output::emit_take_removal_snapshot(emitter);
     emitter.instruction(&format!("b {done}"));                                  // finish
     emitter.label(&fail);
     if let Some((msg_sym, msg_len)) = no_buffer_msg {
@@ -639,21 +622,13 @@ fn emit_get_pop_op_x86_64(
     );
     emitter.instruction(&format!("test rcx, {}", OB_FLAG_REMOVABLE));           // may this buffer be removed?
     emitter.instruction(&format!("jz {gated}"));                                // not removable ; refuse with the gated notice
-    // -- persist the raw contents before the handler runs --
-    output::emit_load_buffer_field(emitter, output::BufferField::Pointer, "r11", "r10", "rax");
-    output::emit_load_buffer_field(emitter, output::BufferField::Length, "r11", "r10", "rdx");
-    emitter.instruction("call __rt_str_persist");                               // copy the raw contents into an owned heap string
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the raw contents pointer
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the raw contents length
-    elephc_memoir::guarded_owners::emit_publish_in_frame(emitter, 24, 64);
+    output::emit_acquire_removal_snapshot(emitter);
     // -- run the handler (flush paths emit the survivors), then pop --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // process the saved top slot
     emitter.instruction(&format!("mov esi, {}", phase));                        // this operation's handler phase bits
     emitter.instruction(&format!("mov edx, {}", i64::from(write)));             // write flag: get_flush emits to the parent sink
     emitter.instruction("call __rt_ob_process_and_write");                      // run the handler and clean/flush the buffer
-    elephc_memoir::guarded_owners::emit_detach_in_frame(emitter, 24, 64);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the raw contents pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // return the raw contents length
+    output::emit_take_removal_snapshot(emitter);
     emitter.instruction(&format!("jmp {done}"));                                // finish
     emitter.label(&fail);
     if let Some((msg_sym, msg_len)) = no_buffer_msg {
