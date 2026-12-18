@@ -80,6 +80,37 @@ echo "|after";
     assert_eq!(out, "false|false|after");
 }
 
+/// Verifies `file_get_contents` reads procfs files that report `st_size == 0` until EOF.
+/// Fixture: reads `/proc/self/status` (one 4096-byte buffer) and `/proc/self/smaps` (tens of
+/// KiB, so the buffer has to grow several times), each twice.
+/// Asserts: both reads return their whole content, and the grown buffers leave a clean heap.
+/// Regression check for #2190: the whole-file read was sized from `stat()` alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_file_get_contents_reads_zero_size_procfs_files_until_eof() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+for ($i = 0; $i < 2; $i++) {
+    $status = file_get_contents("/proc/self/status");
+    echo strlen($status) > 100 ? "long" : "short", "|";
+    echo str_starts_with($status, "Name:") ? "name" : "no-name", "|";
+    echo str_contains($status, "Pid:") ? "fields" : "no-fields", "|";
+    echo substr($status, -1) === "\n" ? "eol" : "no-eol", "|";
+    $smaps = file_get_contents("/proc/self/smaps");
+    echo strlen($smaps) > 8192 ? "grown" : "small", "|";
+    echo substr_count($smaps, "Rss:") > 5 ? "mappings" : "no-mappings", "|";
+    echo substr($smaps, -1) === "\n" ? "eol" : "no-eol", "\n";
+}
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(
+        output.stdout,
+        "long|name|fields|eol|grown|mappings|eol\n".repeat(2)
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies `file_get_contents` on an existing file returns a truthy value, not `false`.
 /// Fixture: creates `test.txt` with empty string via `file_put_contents`, then reads it back.
 /// Asserts: identity comparison `$value === false` is false, confirming a string (not false) is returned.
