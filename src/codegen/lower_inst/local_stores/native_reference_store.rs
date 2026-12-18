@@ -128,7 +128,7 @@ fn retire_source_parking(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
         abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 8);
     }
     if ty == PhpType::Str {
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     } else {
         abi::emit_decref_if_refcounted(ctx.emitter, &ty);
     }

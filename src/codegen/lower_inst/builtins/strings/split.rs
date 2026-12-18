@@ -452,7 +452,7 @@ pub(super) fn emit_split_string_temp_cleanups(
             abi::int_result_reg(ctx.emitter),
             shifted_offset,
         );
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     }
     abi::emit_release_temporary_stack(ctx.emitter, cleanups.bytes);

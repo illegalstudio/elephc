@@ -45,7 +45,7 @@ pub(super) fn clear_reflection_owner_prefix(
         if owned_reference {
             abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
         } else if ty == PhpType::Str {
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
         } else {
             abi::emit_decref_if_refcounted(ctx.emitter, &ty);
         }

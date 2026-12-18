@@ -328,7 +328,7 @@ fn emit_walk(emitter: &mut Emitter) {
     append(&mut a);
     release_encoded(&mut a);
     a.label("entry_done");
-    frame_owners::emit_release(a.e, query_owners::WALK_NAME, "__rt_heap_free");
+    frame_owners::emit_release_raw_bytes(a.e, query_owners::WALK_NAME);
     a.jmp("next");
 
     a.note("-- a container: its elements take this element's name as their prefix --");
@@ -411,7 +411,7 @@ fn encode(a: &mut Asm<'_>) {
 fn release_encoded(a: &mut Asm<'_>) {
     let ret = a.ret;
     a.load(ret, ENCODED);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
 }
 
 #[cfg(test)]

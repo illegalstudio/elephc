@@ -2485,7 +2485,7 @@ fn detach_and_release_unset_property_value(
     );
     emit_property_uninitialized_marker(ctx, slot, base_reg);
     match prop_ty {
-        PhpType::Str => abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe"),
+        PhpType::Str => elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter),
         PhpType::Callable => callable_descriptor::emit_release_current_descriptor(ctx.emitter),
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             abi::emit_call_label(ctx.emitter, "__rt_decref_any");

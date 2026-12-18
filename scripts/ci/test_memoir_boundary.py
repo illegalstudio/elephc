@@ -124,7 +124,7 @@ class RawHeapCallTests(unittest.TestCase):
         findings = audit_centralized_memory_access("src/runtime.rs", body)
         self.assertEqual([finding.code for finding in findings], ["raw-heap-call"] * 4)
 
-    def test_memoir_release_descriptors_and_test_assembly_are_permitted(self):
+    def test_raw_release_descriptors_are_rejected_but_test_assembly_is_permitted(self):
         body = """
             frame_owners::emit_release(e, offset, "__rt_heap_free");
             #[cfg(test)]
@@ -135,7 +135,8 @@ class RawHeapCallTests(unittest.TestCase):
                 }
             }
         """
-        self.assertEqual(audit_centralized_memory_access("src/runtime.rs", body), [])
+        findings = audit_centralized_memory_access("src/runtime.rs", body)
+        self.assertEqual([finding.code for finding in findings], ["raw-heap-call"])
 
     def test_external_test_module_keeps_the_following_constructor_in_the_audit(self):
         source = '\n'.join([
@@ -767,6 +768,22 @@ class MigratedSourceContractTests(unittest.TestCase):
                 findings = audit_centralized_memory_access("consumer.rs", source)
                 self.assertEqual([finding.code for finding in findings],
                                  ["physical-memory-access"])
+
+    def test_safe_heap_release_requires_memoir(self):
+        """Reject direct safe releases, including calls inside assembly templates."""
+        for source in (
+            'abi::emit_call_label(emitter, "__rt_heap_free_safe");',
+            'a.call("__rt_heap_free_safe");',
+            'emitter.instruction("bl __rt_heap_free_safe");',
+            'frame_owners::emit_release(emitter, slot, "__rt_heap_free");',
+        ):
+            with self.subTest(source=source):
+                findings = audit_centralized_memory_access("consumer.rs", source)
+                self.assertEqual([finding.code for finding in findings], ["raw-heap-call"])
+        findings = audit_memory_assembly_template(
+            "src/codegen_support/runtime/example.s", "    call __rt_heap_free_safe\n",
+        )
+        self.assertEqual([finding.code for finding in findings], ["raw-heap-call"])
 
     def test_array_runtime_requires_memoir_for_calls_and_tail_transfers(self):
         """Catch physical refcount operations even when a leaf returns by tail transfer."""

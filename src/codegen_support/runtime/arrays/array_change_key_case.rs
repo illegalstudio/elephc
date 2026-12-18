@@ -90,7 +90,7 @@ pub fn emit_array_change_key_case(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_array_set");
     abi::load_at_offset(emitter, result, FOLDED);
     abi::emit_branch_if_int_result_zero(emitter, &format!("{p}_next"));
-    elephc_memoir::frame_owners::emit_release(emitter, FrameOffset::new(FOLDED), "__rt_heap_free");
+    elephc_memoir::frame_owners::emit_release_raw_bytes(emitter, FrameOffset::new(FOLDED));
     abi::emit_jump(emitter, &format!("{p}_next"));
 
     emitter.label(&format!("{p}_done"));

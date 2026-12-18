@@ -238,7 +238,7 @@ fn emit_implode_stringable_separator(ctx: &mut FunctionContext<'_>, array: Value
     abi::emit_call_label(ctx.emitter, "__rt_implode_cast_string");
     let (ptr, _) = abi::string_result_regs(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), ptr);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     abi::emit_jump(ctx.emitter, &accepted);
 
     ctx.emitter.label(&intrinsic);

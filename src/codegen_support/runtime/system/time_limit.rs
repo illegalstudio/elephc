@@ -355,7 +355,7 @@ fn emit_set_time_limit(emitter: &mut Emitter) {
     let [pointer, _] = a.text;
     let ret = a.ret;
     a.mov(ret, pointer);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.li(ret, 1);
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_return(a.e);
@@ -371,7 +371,7 @@ fn emit_release(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_time_limit_release");
     let block = a.ret;
     abi::emit_load_symbol_to_reg(a.e, block, TIME_LIMIT_WORDS[0], 0);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[0], 0);
     abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[1], 0);
     let seconds = a.arg(0);

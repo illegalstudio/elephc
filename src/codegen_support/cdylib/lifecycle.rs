@@ -123,13 +123,11 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
 
     emitter.blank();
     emitter.comment("cdylib release of caller-owned export storage");
-    // `__rt_heap_free_safe` is runtime code free to use r12-r15 as scratch.
+    // The safe release routine is free to use r12-r15 as scratch.
     emitter.label_global_c_entry(&target.extern_symbol("elephc_free"), 0);
-    match target.arch {
-        Arch::AArch64 => emitter.instruction("b __rt_heap_free_safe"),          // release non-borrowed runtime storage when present
-        Arch::X86_64 => {
-            emitter.instruction("mov rax, rdi");                                // adapt the SysV pointer register to the runtime free ABI
-            emitter.instruction("jmp __rt_heap_free_safe");                     // release non-borrowed runtime storage when present
-        }
-    }
+    let pointer = match target.arch {
+        Arch::AArch64 => "x0",
+        Arch::X86_64 => "rdi",
+    };
+    elephc_memoir::buffers::owned_bytes::emit_tail_release_safe(emitter, pointer);
 }

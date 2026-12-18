@@ -344,7 +344,7 @@ pub(super) fn publish_reference_cell_result_then_release_previous(
         |emitter| store_current_result_to_reference_cell(emitter, pointer_reg, &prop_ty),
     )?;
     if prop_ty == PhpType::Str {
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     } else {
         // A declared Array or AssocArray slot can contain either packed or hash storage after
         // by-reference promotion and key sorting. Retire that physical owner through heap-kind

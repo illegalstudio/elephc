@@ -108,7 +108,7 @@ pub fn emit_grapheme_strrev(emitter: &mut Emitter) {
     // -- publish failure as null pointer sentinel --
     emitter.label("__rt_grapheme_strrev_fail");
     emitter.instruction("ldr x0, [sp, #16]");                                   // release the reservation that will not be returned
-    emitter.instruction("bl __rt_heap_free_safe");                              // no-op for scratch-backed reservations
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);                              // no-op for scratch-backed reservations
     emitter.instruction("mov x1, #0");                                          // null pointer sentinel means false for grapheme_strrev()
     emitter.instruction("mov x2, #0");                                          // failure length is zero
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the frame pointer and return address
@@ -314,7 +314,7 @@ fn emit_grapheme_strrev_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_grapheme_strrev_fail_x");
     emitter.instruction("mov rax, r14");                                        // release the reservation that will not be returned
-    emitter.instruction("call __rt_heap_free_safe");                            // no-op for scratch-backed reservations
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);                            // no-op for scratch-backed reservations
     emitter.instruction("xor eax, eax");                                        // null pointer sentinel means false for grapheme_strrev()
     emitter.instruction("xor edx, edx");                                        // failure length is zero
     emitter.instruction("pop r15");                                             // restore callee-saved cluster-end storage on failure

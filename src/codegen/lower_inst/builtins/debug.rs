@@ -146,7 +146,7 @@ fn lower_print_r_runtime_flag(
             ctx.emitter.instruction("ldr x1, [sp]");                            // reload the capture string pointer
             ctx.emitter.instruction("str x0, [sp]");                            // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov x0, x1");                              // pass the capture string to the validating heap-free helper
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
             ctx.emitter.instruction("ldr x0, [sp], #16");                       // restore the boxed Mixed result and drop the spill slot
         }
         Arch::X86_64 => {
@@ -157,7 +157,7 @@ fn lower_print_r_runtime_flag(
             mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
             ctx.emitter.instruction("mov QWORD PTR [rsp+8], rax");              // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // pass the capture string to the validating heap-free helper
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp+8]");              // restore the boxed Mixed result
             ctx.emitter.instruction("add rsp, 16");                             // release the spill slot pair
         }

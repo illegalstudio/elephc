@@ -99,7 +99,7 @@ pub fn emit_str_numeric_value(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, result, STATUS);
     emitter.label("__rt_str_numeric_value_cleanup");
     abi::load_at_offset(emitter, result, BUFFER);
-    abi::emit_call_label(emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
     abi::load_at_offset(emitter, result, NUMBER_TAG);
     abi::load_at_offset(emitter, if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdi" }, INTEGER);
     abi::load_at_offset(emitter, if emitter.target.arch == Arch::AArch64 { "x2" } else { "rdx" }, STATUS);

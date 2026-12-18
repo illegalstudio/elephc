@@ -11,7 +11,6 @@
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::types::PhpType;
 
-use super::calls::emit_call_label;
 use super::frame::{emit_load_from_address, emit_store_to_address};
 #[cfg(test)]
 use super::frame::{load_at_offset_scratch, store_at_offset_scratch};
@@ -556,7 +555,7 @@ pub(crate) fn emit_store_result_to_symbol_then(
                 emit_store_reg_to_symbol(emitter, len, symbol, 8);
             },
         );
-        emit_call_label(emitter, "__rt_heap_free_safe");
+        elephc_memoir::buffers::owned_bytes::emit_release_safe_result(emitter);
         emit_load_symbol_to_result(emitter, symbol, &ty);
         after_publish(emitter);
         return;

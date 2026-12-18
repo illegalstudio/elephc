@@ -22,13 +22,13 @@ pub fn emit_wrapper_result_adapters(emitter: &mut Emitter) {
         emitter, "__rt_wrapper_unbox_string", "__rt_wrapper_unbox_string_owned",
         "__rt_mixed_cast_string", ResultShape::String,
     );
-    emit_discarder(emitter, USER_WRAPPER_DISCARD_STRING, "__rt_heap_free_safe", true);
-    emit_discarder(emitter, USER_WRAPPER_DISCARD_HEAP, "__rt_decref_any", false);
+    emit_discarder(emitter, USER_WRAPPER_DISCARD_STRING, true);
+    emit_discarder(emitter, USER_WRAPPER_DISCARD_HEAP, false);
     super::user_wrapper_result_box::emit_wrapper_result_boxes(emitter);
 }
 
 /// Retires a callback result only when its private return ABI transfers an owner.
-fn emit_discarder(emitter: &mut Emitter, entry: &str, release: &str, string: bool) {
+fn emit_discarder(emitter: &mut Emitter, entry: &str, string: bool) {
     let owned = format!("{entry}_owned");
     emitter.label_global(entry);
     abi::emit_branch_if_php_return_owned(emitter, &owned);
@@ -36,8 +36,10 @@ fn emit_discarder(emitter: &mut Emitter, entry: &str, release: &str, string: boo
     emitter.label(&owned);
     if string {
         mixed_transfer::emit_move_string_owner_to_result(emitter);
+        elephc_memoir::buffers::owned_bytes::emit_tail_release_safe_result(emitter);
+    } else {
+        abi::emit_jump(emitter, "__rt_decref_any");
     }
-    abi::emit_jump(emitter, release);
 }
 
 /// Uses the compiled PHP return marker to normalize the source to one owned box.

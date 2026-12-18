@@ -106,7 +106,7 @@ pub(super) fn lower_gzinflate_aarch64(
     // -- release unpublished output storage on every failure --
     ctx.emitter.label(fail);
     ctx.emitter.instruction("ldr x0, [sp, #128]");                              // release the unpublished output buffer on failure
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     ctx.emitter.instruction("mov x1, #0");                                      // use a null pointer as the failure sentinel
     ctx.emitter.instruction("mov x2, #0");                                      // clear the failure string length
     // -- restore the caller stack after success or failure --
@@ -212,7 +212,7 @@ pub(super) fn lower_gzinflate_x86_64(
     // -- release unpublished output storage on every failure --
     ctx.emitter.label(fail);
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 128]");                  // release the unpublished output buffer on failure
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     ctx.emitter.instruction("xor eax, eax");                                    // use a null pointer as the failure sentinel
     ctx.emitter.instruction("xor edx, edx");                                    // clear the failure string length
     // -- restore the caller stack after success or failure --
