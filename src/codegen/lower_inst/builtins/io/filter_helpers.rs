@@ -13,6 +13,11 @@ use crate::codegen_support::fd_tables::{self, FdTable};
 /// Shared builtin filter names and byte-table ids for literal and dynamic dispatch.
 pub(super) use crate::codegen_support::stream_filters::catalog::BUILTIN_STREAM_FILTERS;
 
+/// Runtime id of `convert.quoted-printable-encode` attached with a `$params` operand.
+/// PHP keeps space and tab literal without options; with options the runtime keeps
+/// escaping them, which covers the line-break-chars end-of-chunk whitespace case.
+pub(super) const QP_ENCODE_WITH_PARAMS_FILTER_ID: u8 = 10;
+
 /// Maps runtime-supported built-in stream filter names to byte-table ids.
 pub(super) fn stream_filter_id(name: &str) -> Option<u8> {
     BUILTIN_STREAM_FILTERS.iter().find_map(|(candidate, id)| (*candidate == name).then_some(*id))
@@ -75,6 +80,12 @@ pub(super) fn lower_builtin_stream_filter_attach(
 pub(super) fn finish_builtin_stream_filter_attach(
     ctx: &mut FunctionContext<'_>, inst: &Instruction, id: u8,
 ) -> Result<()> {
+    let qp_encode = stream_filter_id("convert.quoted-printable-encode");
+    let id = if Some(id) == qp_encode && inst.operands.get(3).is_some() {
+        QP_ENCODE_WITH_PARAMS_FILTER_ID
+    } else {
+        id
+    };
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     materialize_stream_filter_mode(ctx, inst)?;
     let skip_read = ctx.next_label("sf_skip_read");
