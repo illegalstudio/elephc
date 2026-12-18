@@ -125,17 +125,3 @@ pub fn emit_retire_owned_result(emitter: &mut impl TargetAbi) {
     }
     emitter.emit_call_label(crate::cleanup::NativeOwnerRelease::Dynamic.entry());
 }
-
-/// Lets a byte consumer borrow the pair and retires its owner when the consumer returns.
-pub fn emit_consume_owned_result<E: Emitter>(
-    emitter: &mut E,
-    owner_slot: usize,
-    consume: impl FnOnce(&mut E),
-) {
-    let (pointer, _) = emitter.string_result_regs();
-    crate::frame_owners::emit_store_runtime_slot(emitter, pointer, owner_slot);
-    consume(emitter);
-    crate::frame_owners::emit_retire_runtime_slot(
-        emitter, owner_slot, crate::cleanup::NativeOwnerRelease::Dynamic,
-    );
-}

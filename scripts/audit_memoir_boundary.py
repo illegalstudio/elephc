@@ -1185,8 +1185,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"'),
     },
     "src/codegen_support/runtime/io/readfile_wrapper.rs": {
-        "required": ("owner_pair::emit_consume_owned_result(", "owner_pair::emit_retire_owned_result("),
-        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
+        "required": (
+            "WrapperStreamOwners::emit_begin(", "WrapperStreamOwners::emit_consume_chunk(",
+            "WrapperStreamOwners::emit_finish(", "WrapperStreamOwners::emit_callbacks(",
+            "owner_pair::emit_retire_owned_result(",
+        ),
+        "production_forbidden": ('"__rt_user_wrapper_fclose"', '"__rt_decref_any"'),
+    },
+    "src/codegen/lower_inst/builtins/io/stream_file_dispatch.rs": {
+        "required": ('abi::emit_call_label(ctx.emitter, "__rt_wrapper_stream_drain")',),
+        "production_forbidden": ('"__rt_decref_any"', '"__rt_fread"'),
     },
     "crates/elephc-magician/src/interpreter/builtins/string/hash_support.rs": {
         "required": ("EvalHashContext::from_spec(",),
@@ -1307,8 +1315,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_file_io.rs": {
-        "required": ("RuntimeOwnerSlot", "RuntimeOwnerReplacement", "eval_retire_user_wrapper_stream("),
+        "required": (
+            "with_replaced_runtime_cell(", "finish_runtime_result(", "eval_retire_user_wrapper_stream(",
+        ),
         "forbidden": ("eval_user_wrapper_fopen_result(", "eval_resource_payload("),
+        "production_forbidden": ("RuntimeOwnerReplacement::new(", "with_runtime_owners("),
     },
     "src/codegen/lower_inst/builtins/eval.rs": {
         "required": (

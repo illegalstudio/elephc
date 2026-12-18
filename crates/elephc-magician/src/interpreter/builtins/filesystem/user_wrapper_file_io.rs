@@ -14,8 +14,9 @@ use super::user_wrapper_streams::{
     UserWrapperOpen, UserWrapperRetirement, eval_open_user_wrapper_stream,
     eval_retire_user_wrapper_stream,
 };
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-use elephc_memoir::runtime_owners::RuntimeOwnerReplacement;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_replaced_runtime_cell,
+};
 
 /// Reads a full userspace-wrapper path into a PHP string cell.
 pub(in crate::interpreter) fn eval_user_wrapper_file_get_contents_result(
@@ -40,21 +41,21 @@ pub(in crate::interpreter) fn eval_user_wrapper_readfile_result(
         else {
             return Ok(None);
         };
-        let replacement = RuntimeOwnerReplacement::new(result);
-        let result = with_runtime_owners(&replacement, || {
-            let result = (|| {
-                let result = replacement.borrowed();
+        with_replaced_runtime_cell(
+            result,
+            values,
+            |values, result| {
                 if values.type_tag(result)? != EVAL_TAG_STRING {
-                    return Ok(result);
+                    return Ok(Some(result));
                 }
                 let bytes = values.string_bytes(result)?;
                 values.echo(result)?;
                 let length = i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
-                values.int(length)
-            })();
-            replacement.finish(result, values, |values, cell| values.retain(cell), |values, cell| values.release(cell))
-        })?;
-        Ok(Some(result))
+                values.int(length).map(Some)
+            },
+            |values, cell| values.retain(cell),
+            |values, cell| values.release(cell),
+        )
     })
 }
 
@@ -87,24 +88,24 @@ fn with_user_wrapper_file<V: RuntimeValueOps>(
         UserWrapperOpen::Open(id) => id,
     };
     let result = operation(id, context, values);
-    let result = match result {
-        Ok(Some(result)) => RuntimeOwnerSlot::new(result),
-        Ok(None) => RuntimeOwnerSlot::empty(),
-        Err(status) => {
-            let released = eval_retire_user_wrapper_stream(
-                id, UserWrapperRetirement::Discard, context, values,
-            );
-            return Err(released.err().unwrap_or(status));
-        }
+    let (retirement, precedence) = if result.is_ok() {
+        (UserWrapperRetirement::Close, ResultErrorPrecedence::Operation)
+    } else {
+        (UserWrapperRetirement::Discard, ResultErrorPrecedence::Cleanup)
     };
-    with_runtime_owners(&result, || {
-        let closed = eval_retire_user_wrapper_stream(
-            id, UserWrapperRetirement::Close, context, values,
-        );
-        if result.is_empty() {
-            closed?;
-            return values.bool_value(false).map(Some);
-        }
-        result.finish(closed.map(|_| ()), |cell| values.release(cell)).map(Some)
-    })
+    let result = finish_runtime_result(
+        result.map(|value| value.map(RuntimeOwnerSlot::new)),
+        precedence,
+        values,
+        |values| eval_retire_user_wrapper_stream(id, retirement, context, values).map(|_| ()),
+        |values, result| {
+            result.and_then(|owner| owner.take_optional())
+                .filter(|cell| !cell.is_borrowed())
+                .map_or(Ok(()), |cell| values.release(cell))
+        },
+    )?;
+    match result.and_then(|owner| owner.take_optional()) {
+        Some(cell) => Ok(Some(cell)),
+        None => values.bool_value(false).map(Some),
+    }
 }
