@@ -7419,6 +7419,26 @@ echo rename("nm://a", "nm://b") ? "1" : "0";
     assert_eq!(out, "100");
 }
 
+/// Retires each temporary wrapper before returning from a successful path operation.
+#[test]
+fn test_stream_wrapper_path_callbacks_retire_receiver_on_return() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class RetiredPathWrapper {
+    public $context;
+    public function unlink(string $path): bool { return $path === "memoirpath://unlink"; }
+    public function rename(string $from, string $to): bool { return $from !== $to; }
+    public function __destruct() { echo "destroy|"; }
+}
+stream_wrapper_register("memoirpath", RetiredPathWrapper::class);
+var_dump(unlink("memoirpath://unlink"));
+var_dump(rename("memoirpath://first", "memoirpath://second"));
+echo "finished|";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "destroy|bool(true)\ndestroy|bool(true)\nfinished|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Keeps each temporary wrapper alive through its callback and retires it during a throw.
 #[test]
 fn test_stream_wrapper_path_callbacks_retire_receiver_on_throw() {
