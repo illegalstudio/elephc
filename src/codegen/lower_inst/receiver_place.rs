@@ -296,6 +296,33 @@ impl ReceiverPlace {
         }
     }
 
+    /// Publishes the pointer `array_splice()`'s replacement insert handed back.
+    ///
+    /// The insert reaches `__rt_array_grow`, which consumes the owner it was handed: a relocation
+    /// frees the block the receiver's place still points at. A ref-cell receiver gave that helper
+    /// no separate owner (the split's extra owner was spent by the split, and a sole-owned array
+    /// skipped the split without taking one), so the consumed owner is the cell's own and the new
+    /// pointer is published with `Keep`. Retiring the previous occupant there released the freed
+    /// block a second time. An insert that did not relocate hands back the cell's own pointer, so
+    /// `Keep` leaves the cell untouched. Every other receiver kind keeps `store_back`.
+    pub(super) fn store_back_after_growth(
+        &self,
+        ctx: &mut FunctionContext<'_>,
+        value: ValueId,
+        value_php_type: &PhpType,
+    ) -> Result<()> {
+        match self {
+            Self::RefCell(slot) => super::store_value_through_ref_cell_slot(
+                ctx,
+                *slot,
+                value,
+                value_php_type,
+                crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Keep,
+            ),
+            _ => self.store_back(ctx, value, value_php_type),
+        }
+    }
+
     /// Republishes a container an element-write helper may have relocated.
     ///
     /// `__rt_hash_set`, `__rt_hash_unset`, `__rt_hash_append`, `__rt_hash_spread` and the

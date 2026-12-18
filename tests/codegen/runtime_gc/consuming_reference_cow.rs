@@ -13,6 +13,8 @@
 //!   reference.
 //! - A slot whose reference binding was skipped stays raw at runtime, so
 //!   `prepare_consuming_storeback` must not take the ref-cell path's extra owner there.
+//! - A splice replacement that grows a referenced array relocates it inside the insert, which
+//!   already freed the old block, so the ref-cell publication must not retire it again.
 
 use crate::support::compile_and_run_with_heap_debug;
 
@@ -155,4 +157,29 @@ echo count($a);
     let through_reference = allocs(40, true) - allocs(10, true);
     let plain = allocs(40, false) - allocs(10, false);
     assert_eq!(through_reference, plain, "a sole-owned array was copied through its reference");
+}
+
+/// A replacement that grows the array through a reference relocates it at most once and
+/// releases the old block once, whether the cell owned the array alone or shared it.
+#[test]
+fn test_splice_through_reference_growing_replacement_leaves_clean_heap() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function grow(array &$x): void { array_splice($x, 0, 0, range(1, 10)); }
+$a = range(1, 8); $ra = &$a;
+array_splice($ra, 0, 0, range(1, 10));
+$b = range(1, 8); $rb = &$b; $cb = $b;
+array_splice($rb, 0, 0, range(1, 10));
+$c = range(1, 8);
+grow($c);
+$d = range(1, 8); $cd = $d;
+grow($d);
+echo count($a), "|", count($b), "|", count($cb), "|", count($c), "|", count($d), "|", count($cd), "\n";
+echo implode(",", $a), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "18|18|8|18|18|8\n1,2,3,4,5,6,7,8,9,10,1,2,3,4,5,6,7,8\n"
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
