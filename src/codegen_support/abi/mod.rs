@@ -15,7 +15,6 @@ mod call_operand_scope;
 mod frame;
 pub(crate) mod immediate;
 mod registers;
-mod php_return;
 mod strings;
 mod symbols;
 #[cfg(test)]
@@ -90,7 +89,7 @@ pub use values::{
 };
 pub(crate) use values::{refcount_release_helper, refcount_release_storage};
 
-pub(crate) use php_return::{
+pub(crate) use elephc_memoir::return_ownership::{
     emit_php_return_status, emit_store_php_return_status, emit_load_php_return_status,
     emit_push_php_return_status, emit_pop_php_return_status,
     emit_branch_if_php_return_owned, emit_own_borrowed_string_return,

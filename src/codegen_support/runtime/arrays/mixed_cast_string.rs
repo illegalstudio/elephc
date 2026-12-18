@@ -33,7 +33,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use elephc_memoir::strings::owned_handoff::{self, CastStringOwnership};
+use elephc_memoir::{return_ownership, strings::owned_handoff};
 
 /// Converts a boxed Mixed value to a string by dispatching on the unboxed tag.
 /// Input: x0 = boxed mixed pointer. Output: x1 = string pointer, x2 = string length (ARM64).
@@ -133,11 +133,11 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // false produces an empty string length
 
     emitter.label("__rt_mixed_cast_string_borrowed");
-    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Borrowed);
+    return_ownership::emit_php_return_status(emitter, false);
     emitter.instruction("b __rt_mixed_cast_string_done");                       // rejoin the shared helper epilogue
 
     emitter.label("__rt_mixed_cast_string_owned");
-    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Owned);
+    return_ownership::emit_php_return_status(emitter, true);
 
     emitter.label("__rt_mixed_cast_string_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
@@ -238,11 +238,11 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rdx, rdx");                                        // false produces an empty string length
 
     emitter.label("__rt_mixed_cast_string_borrowed");
-    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Borrowed);
+    return_ownership::emit_php_return_status(emitter, false);
     emitter.instruction("jmp __rt_mixed_cast_string_done");                     // rejoin the shared helper epilogue
 
     emitter.label("__rt_mixed_cast_string_owned");
-    owned_handoff::emit_publish_cast_ownership(emitter, CastStringOwnership::Owned);
+    return_ownership::emit_php_return_status(emitter, true);
 
     emitter.label("__rt_mixed_cast_string_done");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning

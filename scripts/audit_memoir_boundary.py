@@ -492,9 +492,28 @@ MIGRATED_SOURCE_CONTRACTS = {
             "OWNERS.emit_acquire_input(",
             "OWNERS.emit_cast_operand(",
             "OWNERS.emit_compare(",
+            "OWNERS.emit_insert_selected(",
             "OWNERS.emit_finish(",
         ),
-        "forbidden": ('"__rt_decref_mixed"', '"__rt_mixed_cast_string"'),
+        "forbidden": (
+            '"__rt_decref_mixed"', '"__rt_mixed_cast_string"', '"__rt_incref"', '"__rt_str_persist"',
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_flip_boxed.rs": {
+        "required": (
+            "incref::emit_stage_retained_frame_pointer(",
+            "frame_owners::emit_guarded_retire_spill(",
+            "str_persist::emit_store_persisted_result(",
+        ),
+        "production_forbidden": ('"__rt_incref"', '"__rt_str_persist"', '"__rt_decref_any"'),
+    },
+    "src/codegen_support/runtime/arrays/array_map.rs": {
+        "required": ("frame_owners::emit_guarded_retire_spill(",),
+        "production_forbidden": ('"__rt_decref_any"',),
+    },
+    "src/codegen_support/runtime/arrays/hash_append.rs": {
+        "required": ("hash_payload::emit_retire_refused_append(",),
+        "production_forbidden": ('"__rt_decref_any"', '"__rt_callable_descriptor_release"'),
     },
     "src/codegen/lower_inst/builtins/io/stream_file_ops.rs": {
         "required": (
@@ -574,8 +593,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "context_leases: RuntimeAddressLeaseRegistry",
             "RuntimeAddressLease<ElephcEvalContext>",
             "context_leases.release_and_take_if_unreferenced(",
+            "contexts.try_acquire_unique(",
         ),
-        "forbidden": ("active_contexts", "detached_contexts"),
+        "forbidden": ("active_contexts", "detached_contexts", "contexts.insert_unique("),
     },
     "crates/elephc-magician/src/scope.rs": {
         "required": (
@@ -1677,10 +1697,18 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/exceptions/throw_current.rs": {
         "required": (
-            "callables::argument_storage::emit_allocate_mixed_array(",
-            "callables::argument_storage::emit_append_owned_cell_from_registers(",
-            "callables::argument_storage::emit_box_owned_container(",
+            "TerminalExceptionOwners::new(",
+            "owners.emit_take_and_box_arguments(",
+            "owners.emit_retire_after_call(",
         ),
+        "production_forbidden": (
+            '"_php_exception_handler_callable"', '"_php_exception_handler_value"',
+            'instruction("bl __rt_decref', 'instruction("call __rt_decref',
+        ),
+    },
+    "src/codegen_support/abi/mod.rs": {
+        "required": ("use elephc_memoir::return_ownership::{",),
+        "forbidden": ("mod php_return;",),
     },
     "src/codegen_support/callable_invoker_args.rs": {
         "required": (
@@ -3222,7 +3250,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/arrays/mixed_cast_string.rs": {
         "required": (
             "owned_handoff::emit_persist_unboxed_string(",
-            "owned_handoff::emit_publish_cast_ownership(",
+            "return_ownership::emit_php_return_status(",
         ),
         "production_forbidden": (
             'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',

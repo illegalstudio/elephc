@@ -8,7 +8,7 @@
 //! Key details:
 //! - Exception matching and unwinding must keep handler-stack, call-frame cleanup, and class metadata invariants aligned.
 
-use elephc_memoir::values::mixed_boxing;
+use elephc_memoir::handler_owners::TerminalExceptionOwners;
 use crate::codegen_support::platform::Arch;
 use elephc_memoir::activation_records::{self, TryRecord};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -215,51 +215,24 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
 /// Emits the AArch64 terminal dispatcher for a registered PHP exception handler.
 fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_php_exception_handler_callable", 0);
-    emitter.instruction("cbnz x19, 1f");                                        // dispatch through the PHP handler when one is active
+    let owners = TerminalExceptionOwners::new(Arch::AArch64);
+    owners.emit_load_descriptor(emitter);
+    emitter.instruction(&format!("cbnz {}, 1f", owners.descriptor));            // dispatch through the PHP handler when one is active
     emitter.instruction("b __rt_report_uncaught_exception");                    // preserve the ordinary fatal report through a linkable branch
     emitter.label("1");
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x22", "_php_exception_handler_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x21");
+    owners.emit_take_and_box_arguments(emitter);
 
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object for the handler argument
-    emitter.instruction("mov x1, x21");                                         // pass the active Throwable payload
-    emitter.instruction("mov x2, #0");                                          // object values have no high payload word
-    // Create the boxed Throwable argument
-    mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("mov x20, x0");                                         // preserve the argument cell across array allocation
-    emitter.instruction("mov x0, #1");                                          // allocate one visible handler argument slot
-    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
-    elephc_memoir::callables::argument_storage::emit_append_owned_cell_from_registers(
-        emitter, "x0", "x20", "x21",
-    );
-    elephc_memoir::callables::argument_storage::emit_box_owned_container(
-        emitter,
-        "x21",
-        "x20",
-        elephc_memoir::ValueTag::INDEXED_ARRAY,
-        |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
-    );
-
-    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x19"); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", owners.descriptor);
     emitter.instruction("cbnz x9, 2f");                                         // continue only with a valid uniform invoker
     emitter.instruction("b __rt_report_uncaught_exception");                    // fall back to the safe fatal report through a linkable branch
     emitter.label("2");
-    emitter.instruction("mov x0, x19");                                         // invoker argument 0 is the callable descriptor
-    emitter.instruction("mov x1, x20");                                         // invoker argument 1 is the boxed argument array
+    abi::emit_reg_move(emitter, "x0", owners.descriptor);
+    abi::emit_reg_move(emitter, "x1", owners.arguments);
     emitter.instruction("blr x9");                                              // execute the user exception handler exactly once
-    emitter.instruction("bl __rt_decref_mixed");                                // release the handler's boxed return value
-    emitter.instruction("mov x0, x20");                                         // release the boxed argument container
-    emitter.instruction("bl __rt_decref_mixed");                                // deep-release its retained Throwable argument
-    emitter.instruction("mov x0, x19");                                         // release the normalized handler descriptor owner
-    emitter.instruction("bl __rt_callable_descriptor_release");                 // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov x0, x22");                                         // release the PHP-visible callback cell retained at registration
-    emitter.instruction("bl __rt_decref_mixed");                                // drop the callback value after terminal dispatch
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
-    emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
+    owners.emit_retire_after_call(emitter);
+    // php-src keeps calling the shutdown functions after the handler, even when the exception
+    // escaped one of them: force the run in progress to drain the rest.
+    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -268,49 +241,21 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
 fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
     emitter.instruction("and rsp, -16");                                        // establish SysV call alignment on the terminal path
-    abi::emit_load_symbol_to_reg(emitter, "r12", "_php_exception_handler_callable", 0);
-    emitter.instruction("test r12, r12");                                       // is a PHP exception handler registered?
-    emitter.instruction("jz __rt_report_uncaught_exception");                   // no, preserve the ordinary uncaught fatal report
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r13", "_php_exception_handler_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r15");
+    let owners = TerminalExceptionOwners::new(Arch::X86_64);
+    owners.emit_load_descriptor(emitter);
+    abi::emit_branch_if_zero_wide(emitter, owners.descriptor, "__rt_report_uncaught_exception");
+    owners.emit_take_and_box_arguments(emitter);
 
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // runtime tag 6 boxes the thrown object
-    emitter.instruction("mov rdi, r15");                                        // pass the active Throwable payload
-    emitter.instruction("xor esi, esi");                                        // object values have no high payload word
-    // Create the boxed Throwable argument
-    mixed_boxing::emit_prepared(emitter);
-    emitter.instruction("mov r14, rax");                                        // preserve the argument cell across array allocation
-    emitter.instruction("mov edi, 1");                                          // allocate one visible handler argument slot
-    elephc_memoir::callables::argument_storage::emit_allocate_mixed_array(emitter);
-    elephc_memoir::callables::argument_storage::emit_append_owned_cell_from_registers(
-        emitter, "rax", "r14", "r15",
-    );
-    elephc_memoir::callables::argument_storage::emit_box_owned_container(
-        emitter,
-        "r15",
-        "r14",
-        elephc_memoir::ValueTag::INDEXED_ARRAY,
-        |emitter| abi::emit_call_label(emitter, "__rt_decref_any"),
-    );
-
-    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "r12"); // load the handler's uniform invoker entry
+    crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", owners.descriptor);
     emitter.instruction("test r10, r10");                                       // reject malformed descriptors without an invoker
     emitter.instruction("jz __rt_report_uncaught_exception");                   // fall back to the safe fatal report
-    emitter.instruction("mov rdi, r12");                                        // invoker argument 0 is the callable descriptor
-    emitter.instruction("mov rsi, r14");                                        // invoker argument 1 is the boxed argument array
+    abi::emit_reg_move(emitter, "rdi", owners.descriptor);
+    abi::emit_reg_move(emitter, "rsi", owners.arguments);
     emitter.instruction("call r10");                                            // execute the user exception handler exactly once
-    emitter.instruction("call __rt_decref_mixed");                              // release the handler's boxed return value
-    emitter.instruction("mov rax, r14");                                        // release the boxed argument container
-    emitter.instruction("call __rt_decref_mixed");                              // deep-release its retained Throwable argument
-    emitter.instruction("mov rax, r12");                                        // release the normalized handler descriptor owner
-    emitter.instruction("call __rt_callable_descriptor_release");               // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov rax, r13");                                        // release the PHP-visible callback cell retained at registration
-    emitter.instruction("call __rt_decref_mixed");                              // drop the callback value after terminal dispatch
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
-    emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
+    owners.emit_retire_after_call(emitter);
+    // php-src keeps calling the shutdown functions after the handler, even when the exception
+    // escaped one of them: force the run in progress to drain the rest.
+    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }

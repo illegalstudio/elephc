@@ -41,6 +41,16 @@ pub fn emit_stage_retained_pointer(emitter: &mut impl Emitter, pointer: &str, sl
     emit_retain_pointer(emitter, pointer);
 }
 
+/// Acquires an independent pointer owner and saves its address in a frame-pointer-relative slot.
+pub fn emit_stage_retained_frame_pointer(
+    emitter: &mut impl TargetAbi,
+    pointer: &str,
+    slot: crate::FrameOffset,
+) {
+    emitter.store_at_offset(pointer, slot.bytes());
+    emit_retain_pointer(emitter, pointer);
+}
+
 /// Reads a staged owner from the native runtime frame into the result register.
 pub(crate) fn load_staged_pointer(emitter: &mut impl Emitter, slot: usize) {
     let result = emitter.int_result_reg();

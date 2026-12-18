@@ -9,6 +9,7 @@
 //! - Failed appends retire incoming ownership before raising the catchable Error.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::values::hash_payload;
 
 /// Emits C-ABI hash/value-low/value-high/tag append and transfers the supplied value owner.
 pub fn emit_hash_append(emitter: &mut Emitter) {
@@ -51,22 +52,7 @@ pub fn emit_hash_append(emitter: &mut Emitter) {
     restore(emitter);
     emitter.instruction("ret");                                                 // return the hash after any COW split or growth
     emitter.label("__rt_hash_append_failed");
-    emitter.instruction(if arm { "ldr x9, [sp, #24]" } else { "mov r10, QWORD PTR [rsp + 24]" }); // inspect the uninserted value's ownership
-    for (tag, arm_condition, x86_condition, label) in [
-        (1, "eq", "je", "release"), (8, "eq", "je", "throw"),
-        (10, "eq", "je", "release_callable"), (4, "lo", "jb", "throw"),
-    ] {
-        emitter.instruction(&if arm { format!("cmp x9, #{tag}") } else { format!("cmp r10, {tag}") }); // classify string, null, callable, and scalar ownership
-        emitter.instruction(&format!("{} __rt_hash_append_{label}", if arm { format!("b.{arm_condition}") } else { x86_condition.to_owned() })); // release only transferred heap owners
-    }
-    emitter.label("__rt_hash_append_release");
-    emitter.instruction(if arm { "ldr x0, [sp, #8]" } else { "mov rax, QWORD PTR [rsp + 8]" }); // consume the uninserted string or refcounted payload
-    abi::emit_call_label(emitter, "__rt_decref_any");
-    emitter.instruction(if arm { "b __rt_hash_append_throw" } else { "jmp __rt_hash_append_throw" }); // share exception entry after releasing ownership
-    emitter.label("__rt_hash_append_release_callable");
-    emitter.instruction(if arm { "ldr x0, [sp, #8]" } else { "mov rax, QWORD PTR [rsp + 8]" }); // consume the uninserted callable descriptor
-    abi::emit_call_label(emitter, "__rt_callable_descriptor_release");
-    emitter.label("__rt_hash_append_throw");
+    hash_payload::emit_retire_refused_append(emitter);
     restore(emitter);
     emitter.instruction(if arm { "b __rt_hash_append_error" } else { "jmp __rt_hash_append_error" }); // raise Error after retiring local transferred ownership
 }

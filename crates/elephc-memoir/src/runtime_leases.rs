@@ -19,7 +19,12 @@ pub struct RuntimeAddressOwnerList {
 impl RuntimeAddressOwnerList {
     /// Inserts one nonzero address if the list does not already own it.
     pub fn insert_unique(&mut self, address: usize) -> bool {
-        if address == 0 || self.addresses.contains(&address) {
+        self.try_acquire_unique(address, || true)
+    }
+
+    /// Acquires one obligation and publishes its address only after successful acquisition.
+    pub fn try_acquire_unique(&mut self, address: usize, acquire: impl FnOnce() -> bool) -> bool {
+        if address == 0 || self.contains(address) || !acquire() {
             return false;
         }
         self.addresses.push(address);
@@ -234,6 +239,19 @@ mod tests {
         assert!(owners.insert_unique(11));
         assert!(owners.contains(7));
         assert_eq!(owners.pop(), Some(11));
+        assert_eq!(owners.pop(), Some(7));
+        assert!(owners.is_empty());
+    }
+
+    /// Null and duplicate addresses never acquire, and a refused acquisition leaves no owner.
+    #[test]
+    fn runtime_address_owner_list_publishes_only_successful_acquisitions() {
+        let mut owners = RuntimeAddressOwnerList::default();
+        assert!(!owners.try_acquire_unique(0, || panic!("null address")));
+        assert!(!owners.try_acquire_unique(7, || false));
+        assert!(owners.is_empty());
+        assert!(owners.try_acquire_unique(7, || true));
+        assert!(!owners.try_acquire_unique(7, || panic!("address already owned")));
         assert_eq!(owners.pop(), Some(7));
         assert!(owners.is_empty());
     }
