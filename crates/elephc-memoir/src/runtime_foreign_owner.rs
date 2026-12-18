@@ -1,12 +1,14 @@
 //! Purpose:
-//! Owns temporary opaque native pointers until a consumer transfers them or lets them retire.
+//! Owns opaque native pointers and handles until their native deallocator must run.
 //!
 //! Called from:
-//! - Magician's PCNTL exec staging and optional regex provider.
+//! - Magician's PCNTL exec staging, regex provider, and curl bridge.
 //!
 //! Key details:
 //! - Consumers choose the semantic transfer point and supply the matching ABI deallocator.
 //! - Memoir owns the exactly-once pointer retirement protocol.
+
+use core::marker::PhantomData;
 
 /// One non-null opaque foreign allocation paired with its exact ABI deallocator.
 pub struct ForeignOpaqueOwner<T> {
@@ -40,6 +42,46 @@ impl<T> Drop for ForeignOpaqueOwner<T> {
     }
 }
 
+/// Selects the native cleanup for one class of opaque integer handle.
+pub trait ForeignHandleRelease {
+    /// Releases an owned nonzero handle.
+    fn release(handle: i64);
+}
+
+/// One native bridge handle with a statically selected cleanup function.
+#[repr(transparent)]
+pub struct ForeignHandleOwner<Release: ForeignHandleRelease> {
+    handle: i64,
+    release: PhantomData<Release>,
+}
+
+impl<Release: ForeignHandleRelease> ForeignHandleOwner<Release> {
+    /// Adopts an already acquired handle. Zero carries no cleanup obligation.
+    pub const fn new(handle: i64) -> Self {
+        Self { handle, release: PhantomData }
+    }
+
+    /// Borrows the bridge identifier without transferring its cleanup obligation.
+    pub const fn raw(&self) -> i64 {
+        self.handle
+    }
+
+    /// Retires this handle before related owners, leaving the slot empty.
+    pub fn retire(&mut self) {
+        let handle = core::mem::take(&mut self.handle);
+        if handle != 0 {
+            Release::release(handle);
+        }
+    }
+}
+
+impl<Release: ForeignHandleRelease> Drop for ForeignHandleOwner<Release> {
+    /// Retires an unconsumed native handle.
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +89,34 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED_HANDLES: AtomicUsize = AtomicUsize::new(0);
+
+    struct ReleaseTestHandle;
+
+    impl ForeignHandleRelease for ReleaseTestHandle {
+        /// Records the retired id using a disjoint test counter.
+        fn release(handle: i64) {
+            RELEASED_HANDLES.fetch_add(handle as usize, Ordering::SeqCst);
+        }
+    }
+
+    /// An explicit retirement consumes the obligation, while Drop handles a live fallback.
+    #[test]
+    fn foreign_handle_retires_once_without_adding_a_stored_callback() {
+        assert_eq!(
+            core::mem::size_of::<ForeignHandleOwner<ReleaseTestHandle>>(),
+            core::mem::size_of::<i64>(),
+        );
+        let mut handle = ForeignHandleOwner::<ReleaseTestHandle>::new(7);
+        assert_eq!(handle.raw(), 7);
+        handle.retire();
+        assert_eq!(handle.raw(), 0);
+        drop(handle);
+        assert_eq!(RELEASED_HANDLES.load(Ordering::SeqCst), 7);
+        drop(ForeignHandleOwner::<ReleaseTestHandle>::new(3));
+        drop(ForeignHandleOwner::<ReleaseTestHandle>::new(0));
+        assert_eq!(RELEASED_HANDLES.load(Ordering::SeqCst), 10);
+    }
 
     /// Reclaims one test allocation and records the physical retirement.
     unsafe extern "C" fn release_test_owner(pointer: *mut c_void) {

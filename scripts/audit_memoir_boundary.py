@@ -628,6 +628,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ForeignOpaqueOwner::new(handle, elephc_crypto::elephc_crypto_free)",
             "callback_owners: [RuntimeOwnerSlot;",
             "RuntimeOrderedOwnerMap<i64>",
+            "ForeignHandleOwner<CurlEasyRelease>",
+            "ForeignHandleOwner<CurlMultiRelease>",
+            "ForeignHandleOwner<CurlShareRelease>",
         ),
         "forbidden": ("impl Drop for EvalHashContext", "attached: Vec<(i64, RuntimeOwnerSlot)>"),
     },
@@ -1136,8 +1139,23 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "output::emit_select_initial_capacity(",
             "output::emit_load_slot_field(",
+            "output::emit_acquire_start_name(",
+            "output::emit_retire_start_name(",
+            "output::emit_acquire_removal_snapshot(",
+            "output::emit_take_removal_snapshot(",
         ),
         "forbidden": ("const OB_DEFAULT_CAPACITY", "output::emit_slot_field_address("),
+        "production_forbidden": (
+            'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',
+            'instruction("bl __rt_decref_any"', 'instruction("call __rt_decref_any"',
+        ),
+    },
+    "src/codegen_support/runtime/io/pathinfo_array.rs": {
+        "required": ("hash_payload::emit_insert_string_result(",),
+        "production_forbidden": (
+            'instruction("bl __rt_str_persist"', 'instruction("call __rt_str_persist"',
+            'instruction("bl __rt_hash_set"', 'instruction("call __rt_hash_set"',
+        ),
     },
     **{
         path: {
@@ -2261,7 +2279,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/stream_resources/curl.rs": {
-        "required": ("RuntimeOwnerBatch", "multi.attached.into_owned()", "multi.attached.insert("),
+        "required": (
+            "RuntimeOwnerBatch", "multi.attached.into_owned()", "multi.attached.insert(",
+            "ForeignHandleOwner::new(", ".native.retire()",
+        ),
+        "forbidden": ("curl_ffi::easy_free(", "curl_ffi::multi_free(", "curl_ffi::share_free("),
     },
     "crates/elephc-magician/src/stream_resources/owners.rs": {
         "required": ("RuntimeOwnerBatch",),
@@ -4116,10 +4138,18 @@ MIGRATED_SOURCE_CONTRACTS = {
             "fd_tables::emit_publish_user_filter_instance(",
             "FdTable::ReadFilters",
             "FdTable::WriteFilters",
+            "user_filter_owners::emit_guard_params(",
+            "user_filter_owners::emit_guard_receiver(",
+            "user_filter_owners::emit_publish_params_property(",
+            "user_filter_owners::emit_prepare_direction_owners(",
         ),
         "forbidden": (
             "emit_store_filter_instance(",
             "stream_tables::emit_publish_filter_pair(",
+        ),
+        "production_forbidden": (
+            'instruction("bl __rt_decref', 'instruction("call __rt_decref',
+            'instruction("bl __rt_incref', 'instruction("call __rt_incref',
         ),
     },
     "src/codegen_support/runtime/io/user_filter_brigade.rs": {
@@ -4155,8 +4185,11 @@ MIGRATED_SOURCE_CONTRACTS = {
             "owners.emit_publish(",
             "owners.emit_callbacks(",
             "owners.emit_retire_receiver(",
+            "wrapper_stat_owners::emit_retire_stat_array(",
+            "wrapper_stat_owners::emit_project_owned_field_words(",
         ),
         "forbidden": ("const VTABLE_URL_STAT_OFFSET",),
+        "production_forbidden": ('instruction("bl __rt_decref', 'instruction("call __rt_decref'),
     },
     "src/codegen_support/runtime/io/stream_context_set_option_4.rs": {
         "required": ("stream_context_owners::emit_nested_option_store(",),

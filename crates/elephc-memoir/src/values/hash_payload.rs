@@ -386,6 +386,37 @@ pub fn emit_persist_string_for_insert(emitter: &mut impl Emitter) {
     emit_string_result_to_insert(emitter);
 }
 
+/// Gives a borrowed result independent bytes and transfers them into a string-keyed hash.
+pub fn emit_insert_string_result(
+    emitter: &mut impl Emitter,
+    hash_slot: usize,
+    value_slot: usize,
+    key_symbol: &str,
+    key_length: i64,
+) {
+    use crate::{ValueTag, emit_load_value_tag, frame_owners};
+
+    emitter.emit_call_label("__rt_str_persist");
+    let (pointer, length) = emitter.string_result_regs();
+    frame_owners::emit_store_runtime_slot(emitter, pointer, value_slot);
+    frame_owners::emit_store_runtime_slot(emitter, length, value_slot + 8);
+    let key = emitter.int_arg_reg_name(1);
+    let key_size = emitter.int_arg_reg_name(2);
+    emitter.emit_symbol_address(key, key_symbol);
+    emitter.emit_load_int_immediate(key_size, key_length);
+    let value = emitter.int_arg_reg_name(3);
+    let value_size = emitter.int_arg_reg_name(4);
+    frame_owners::emit_load_runtime_slot(emitter, value, value_slot);
+    frame_owners::emit_load_runtime_slot(emitter, value_size, value_slot + 8);
+    let tag = emitter.int_arg_reg_name(5);
+    emit_load_value_tag(emitter, tag, ValueTag::STRING);
+    let hash = emitter.int_arg_reg_name(0);
+    frame_owners::emit_load_runtime_slot(emitter, hash, hash_slot);
+    emitter.emit_call_label("__rt_hash_set");
+    let result = emitter.int_result_reg();
+    frame_owners::emit_store_runtime_slot(emitter, result, hash_slot);
+}
+
 /// Retires a transferred append payload after the next-key probe refuses insertion.
 pub fn emit_retire_refused_append(emitter: &mut impl Emitter) {
     use crate::{ValueTag, cleanup::NativeOwnerRelease, emit_compare_value_tag};

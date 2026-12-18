@@ -9,7 +9,7 @@
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::abi;
+use elephc_memoir::values::hash_payload;
 
 /// pathinfo (no-flag form): build an associative array with the path components.
 /// Input:  x1/x2 = path
@@ -64,17 +64,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload path length
     emitter.instruction("mov x3, #1");                                          // PATHINFO_DIRNAME
     emitter.instruction("bl __rt_pathinfo_str");                                // x1/x2 = dirname slice
-    emitter.instruction("bl __rt_str_persist");                                 // copy slice into owned heap storage
-    emitter.instruction("str x1, [sp, #24]");                                   // save persisted value pointer
-    emitter.instruction("str x2, [sp, #32]");                                   // save persisted value length
-    abi::emit_symbol_address(emitter, "x1", "_pathinfo_key_dirname");           // load page of "dirname" literal
-    emitter.instruction("mov x2, #7");                                          // length of "dirname"
-    emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo = persisted string pointer
-    emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi = persisted string length
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
-    emitter.instruction("bl __rt_hash_set");                                    // insert dirname; x0 = updated hash pointer
-    emitter.instruction("str x0, [sp, #16]");                                   // persist any post-grow hash pointer
+    hash_payload::emit_insert_string_result(emitter, 16, 24, "_pathinfo_key_dirname", 7);
 
     emitter.label("__rt_pathinfo_array_skip_dirname");
 
@@ -83,17 +73,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload path length
     emitter.instruction("mov x3, #2");                                          // PATHINFO_BASENAME
     emitter.instruction("bl __rt_pathinfo_str");                                // x1/x2 = basename slice
-    emitter.instruction("bl __rt_str_persist");                                 // persist basename into owned heap storage
-    emitter.instruction("str x1, [sp, #24]");                                   // save persisted value pointer
-    emitter.instruction("str x2, [sp, #32]");                                   // save persisted value length
-    abi::emit_symbol_address(emitter, "x1", "_pathinfo_key_basename");          // load page of "basename" literal
-    emitter.instruction("mov x2, #8");                                          // length of "basename"
-    emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
-    emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
-    emitter.instruction("bl __rt_hash_set");                                    // insert basename
-    emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 16, 24, "_pathinfo_key_basename", 8);
 
     // -- insert "extension" (flag = 4) only when non-empty --
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload path pointer
@@ -101,17 +81,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("mov x3, #4");                                          // PATHINFO_EXTENSION
     emitter.instruction("bl __rt_pathinfo_str");                                // x1/x2 = extension slice (or 0/0 when absent)
     emitter.instruction("cbz x1, __rt_pathinfo_array_skip_ext");                // no dot in basename → skip the extension key
-    emitter.instruction("bl __rt_str_persist");                                 // persist extension into owned heap storage
-    emitter.instruction("str x1, [sp, #24]");                                   // save persisted value pointer
-    emitter.instruction("str x2, [sp, #32]");                                   // save persisted value length
-    abi::emit_symbol_address(emitter, "x1", "_pathinfo_key_extension");         // load page of "extension" literal
-    emitter.instruction("mov x2, #9");                                          // length of "extension"
-    emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
-    emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
-    emitter.instruction("bl __rt_hash_set");                                    // insert extension
-    emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 16, 24, "_pathinfo_key_extension", 9);
 
     emitter.label("__rt_pathinfo_array_skip_ext");
 
@@ -120,17 +90,7 @@ pub fn emit_pathinfo_array(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload path length
     emitter.instruction("mov x3, #8");                                          // PATHINFO_FILENAME
     emitter.instruction("bl __rt_pathinfo_str");                                // x1/x2 = filename slice
-    emitter.instruction("bl __rt_str_persist");                                 // persist filename into owned heap storage
-    emitter.instruction("str x1, [sp, #24]");                                   // save persisted value pointer
-    emitter.instruction("str x2, [sp, #32]");                                   // save persisted value length
-    abi::emit_symbol_address(emitter, "x1", "_pathinfo_key_filename");          // load page of "filename" literal
-    emitter.instruction("mov x2, #8");                                          // length of "filename"
-    emitter.instruction("ldr x3, [sp, #24]");                                   // value_lo
-    emitter.instruction("ldr x4, [sp, #32]");                                   // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING);                                          // value tag = Str
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload hash pointer
-    emitter.instruction("bl __rt_hash_set");                                    // insert filename
-    emitter.instruction("str x0, [sp, #16]");                                   // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 16, 24, "_pathinfo_key_filename", 8);
 
     // -- return the completed hash --
     emitter.instruction("ldr x0, [sp, #16]");                                   // load final hash pointer into the result register
@@ -178,17 +138,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload path length
     emitter.instruction("mov rdi, 1");                                          // PATHINFO_DIRNAME
     emitter.instruction("call __rt_pathinfo_str");                              // rax/rdx = dirname slice
-    emitter.instruction("call __rt_str_persist");                               // rax/rdx = persisted dirname
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save persisted value pointer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save persisted value length
-    abi::emit_symbol_address(emitter, "rsi", "_pathinfo_key_dirname");          // key pointer = "dirname"
-    emitter.instruction("mov rdx, 7");                                          // key length = 7
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
-    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer (first __rt_hash_set arg)
-    emitter.instruction("call __rt_hash_set");                                  // insert dirname; rax = updated hash pointer
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 24, 32, "_pathinfo_key_dirname", 7);
 
     emitter.label("__rt_pathinfo_array_skip_dirname_x86");
 
@@ -197,17 +147,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload path length
     emitter.instruction("mov rdi, 2");                                          // PATHINFO_BASENAME
     emitter.instruction("call __rt_pathinfo_str");                              // rax/rdx = basename slice
-    emitter.instruction("call __rt_str_persist");                               // rax/rdx = persisted basename
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save persisted value pointer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save persisted value length
-    abi::emit_symbol_address(emitter, "rsi", "_pathinfo_key_basename");         // key = "basename"
-    emitter.instruction("mov rdx, 8");                                          // key length = 8
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
-    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
-    emitter.instruction("call __rt_hash_set");                                  // insert basename
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 24, 32, "_pathinfo_key_basename", 8);
 
     // -- "extension" (flag = 4), only when non-empty --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload path pointer
@@ -216,17 +156,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_pathinfo_str");                              // rax/rdx = extension slice (or 0/0)
     emitter.instruction("test rax, rax");                                       // no dot in basename?
     emitter.instruction("jz __rt_pathinfo_array_skip_ext_x86");                 // → skip the extension key
-    emitter.instruction("call __rt_str_persist");                               // persist extension into owned heap storage
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save persisted value pointer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save persisted value length
-    abi::emit_symbol_address(emitter, "rsi", "_pathinfo_key_extension");        // key = "extension"
-    emitter.instruction("mov rdx, 9");                                          // key length = 9
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
-    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
-    emitter.instruction("call __rt_hash_set");                                  // insert extension
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 24, 32, "_pathinfo_key_extension", 9);
 
     emitter.label("__rt_pathinfo_array_skip_ext_x86");
 
@@ -235,17 +165,7 @@ fn emit_pathinfo_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload path length
     emitter.instruction("mov rdi, 8");                                          // PATHINFO_FILENAME
     emitter.instruction("call __rt_pathinfo_str");                              // rax/rdx = filename slice
-    emitter.instruction("call __rt_str_persist");                               // persist filename into owned heap storage
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save persisted value pointer
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save persisted value length
-    abi::emit_symbol_address(emitter, "rsi", "_pathinfo_key_filename");         // key = "filename"
-    emitter.instruction("mov rdx, 8");                                          // key length = 8
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // value_lo
-    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // value_hi
-    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING);                                           // value tag = Str
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // hash pointer
-    emitter.instruction("call __rt_hash_set");                                  // insert filename
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist updated hash pointer
+    hash_payload::emit_insert_string_result(emitter, 24, 32, "_pathinfo_key_filename", 8);
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return final hash pointer
     emitter.instruction("add rsp, 64");                                         // release the spill frame

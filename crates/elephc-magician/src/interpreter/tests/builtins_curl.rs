@@ -10,8 +10,8 @@
 //! - Feature-gated: this whole file exists only when `crate::stream_resources::curl`
 //!   does (see `crate::interpreter::tests::mod`'s `#[cfg(feature = "curl")] mod
 //!   builtins_curl;`). Building the whole test binary with `--features curl` still needs
-//!   `crate::curl_ffi`'s `#[cfg(test)] mod test_stubs` to link — see that module's doc —
-//!   even though none of these tests call into `curl_ffi` at all (see the next bullet).
+//!   `crate::curl_ffi`'s test stubs to link. The native retirement probe uses those
+//!   stubs to observe handle cleanup order.
 //! - CALLS `EvalStreamResources`'s curl methods DIRECTLY, bypassing `eval()` PHP source
 //!   and the `curl_setopt()`/`curl_getinfo()` builtin dispatch entirely. This is
 //!   deliberate: running the repro through full PHP source (`curl_init(); $k = "...";
@@ -600,6 +600,23 @@ fn curl_callback_frame_partial_setup_releases_receivers() {
         assert_eq!(values.cell_owners[&(object.as_ptr() as usize)], owners);
         context.stream_resources_mut().release_curl_easy_php_values(&mut values);
     }
+}
+
+/// Explicit close releases once and context teardown still releases multi, easy, then share.
+#[test]
+fn curl_native_handles_retire_once_in_context_dependency_order() {
+    let releases = crate::curl_ffi::record_handle_releases(|| {
+        let mut context = ElephcEvalContext::new();
+        let resources = context.stream_resources_mut();
+        let explicit = resources.open_curl_easy_handle(51);
+        resources.open_curl_share_handle(52, false);
+        resources.open_curl_easy_handle(53);
+        resources.open_curl_multi_handle(54);
+
+        assert!(resources.retire_curl_handle(explicit).expect("live handle").is_empty());
+        assert!(resources.retire_curl_handle(explicit).is_none());
+    });
+    assert_eq!(releases, [("easy", 51), ("multi", 54), ("easy", 53), ("share", 52)]);
 }
 
 /// The direct curl_init route retires a temporary URL even when the bridge cannot create a handle.

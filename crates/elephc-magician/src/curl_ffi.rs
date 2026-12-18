@@ -579,6 +579,9 @@ pub(crate) fn take_callback_threw() -> bool {
     unsafe { elephc_curl_take_callback_threw() != 0 }
 }
 
+#[cfg(test)]
+pub(crate) use test_stubs::record_handle_releases;
+
 /// LINK-SATISFYING STAND-INS for `cargo test -p elephc-magician --features curl`, NOT a
 /// curl fake. `EvalDirectHook::call`/`EvalValuesHook::call` are single functions
 /// containing ONE match over every registered builtin name (see
@@ -595,6 +598,29 @@ pub(crate) fn take_callback_threw() -> bool {
 /// `tests/codegen/curl/` suite instead, gated by `skip_without_curl_native`.
 #[cfg(test)]
 mod test_stubs {
+    thread_local! {
+        static HANDLE_RELEASES: std::cell::RefCell<Option<Vec<(&'static str, i64)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Observes the native-release order of a test that uses the stubbed bridge.
+    pub(crate) fn record_handle_releases(run: impl FnOnce()) -> Vec<(&'static str, i64)> {
+        HANDLE_RELEASES.with(|releases| {
+            assert!(releases.replace(Some(Vec::new())).is_none());
+            run();
+            releases.take().expect("active curl release capture")
+        })
+    }
+
+    /// Records a bridge cleanup only while the current test is capturing releases.
+    fn record_release(kind: &'static str, id: i64) {
+        HANDLE_RELEASES.with(|releases| {
+            if let Some(releases) = releases.borrow_mut().as_mut() {
+                releases.push((kind, id));
+            }
+        });
+    }
+
     /// Classifies the handful of options `crates/elephc-magician/src/stream_resources/
     /// tests` (the `CURLOPT_PRIVATE` retain/release regression) actually exercises,
     /// matching `crates/elephc-curl/src/options.rs`'s real table for exactly those
@@ -761,7 +787,9 @@ mod test_stubs {
     }
     /// Accepts easy-handle destruction without owning native state.
     #[no_mangle]
-    extern "C" fn elephc_curl_easy_free(_id: i64) {}
+    extern "C" fn elephc_curl_easy_free(id: i64) {
+        record_release("easy", id);
+    }
     /// Returns an empty global-info payload through the bridge's JSON buffer ABI.
     #[no_mangle]
     extern "C" fn elephc_curl_global_info(_out_json: *mut u8, _cap: usize, len: *mut usize) -> i32 {
@@ -843,7 +871,9 @@ mod test_stubs {
     }
     /// Accepts multi-handle destruction without owning native state.
     #[no_mangle]
-    extern "C" fn elephc_curl_multi_free(_multi_id: i64) {}
+    extern "C" fn elephc_curl_multi_free(multi_id: i64) {
+        record_release("multi", multi_id);
+    }
     /// Returns a fixed non-zero share-handle id for eval resource tests.
     #[no_mangle]
     extern "C" fn elephc_curl_share_init() -> i64 {
@@ -891,7 +921,9 @@ mod test_stubs {
     }
     /// Accepts share-handle destruction without owning native state.
     #[no_mangle]
-    extern "C" fn elephc_curl_share_free(_share_id: i64) {}
+    extern "C" fn elephc_curl_share_free(share_id: i64) {
+        record_release("share", share_id);
+    }
     /// Reports successful creation of native-free MIME state for an easy handle.
     #[no_mangle]
     extern "C" fn elephc_curl_mime_new(_id: i64) -> i32 {
