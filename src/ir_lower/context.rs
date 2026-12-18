@@ -225,6 +225,8 @@ pub(crate) struct CallArgumentEvaluationScope {
     /// Property by-reference parameter checks read at their source position but raised only
     /// after every argument has evaluated, matching PHP's entry-boundary `TypeError`.
     pub pending_property_type_guards: Vec<PendingPropertyTypeGuard>,
+    /// Locals passed as a bare argument that a later argument of the same call can write.
+    pub later_written_argument_locals: HashSet<String>,
 }
 
 /// One property by-reference argument check deferred until the complete argument list ran.

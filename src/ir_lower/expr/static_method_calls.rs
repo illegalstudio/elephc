@@ -228,7 +228,7 @@ pub(super) fn lower_static_method_call_bound(
         ctx, sig.as_ref(), &return_alias, &result_type, expr.span,
     );
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    begin_call_argument_evaluation(ctx);
+    begin_call_argument_evaluation_for_args(ctx, call_args);
     ctx.call_argument_evaluation_scopes
         .last_mut()
         .expect("call argument scope")
