@@ -265,31 +265,61 @@ fn dedup_macos_archive(
     drop(destination);
     let strip: Vec<&String> = strip.iter().collect();
     for chunk in strip.chunks(256) {
-        let success = Command::new("ar")
-            .arg("d")
-            .arg(&copy)
-            .args(chunk.iter().map(|member| member.as_str()))
-            .status()
-            .ok()?
-            .success();
+        let success = run_archive_tool(
+            Command::new("ar")
+                .arg("d")
+                .arg(&copy)
+                .args(chunk.iter().map(|member| member.as_str())),
+        )?;
         if !success {
             return None;
         }
     }
-    if !Command::new("ranlib")
-        .arg(&copy)
-        .status()
-        .ok()?
-        .success()
-    {
+    if !run_archive_tool(Command::new("ranlib").arg(&copy))? {
         return None;
     }
     Some(copy)
 }
 
+/// Runs one archive tool and returns whether it succeeded, `None` when it could not start.
+///
+/// From the command line the tool writes to the terminal as before. While the library API
+/// collects output, its text becomes a warning line whatever the outcome: a failed dedup only
+/// links the original archive, so it is never an error.
+fn run_archive_tool(command: &mut Command) -> Option<bool> {
+    let (status, output) = super::command::status_capturing_when_collecting(command).ok()?;
+    if !output.is_empty() {
+        crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, output);
+    }
+    Some(status.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the library API collects output, an archive tool's text is a warning line,
+    /// whether the tool succeeded or failed, and its status is still reported.
+    #[cfg(unix)]
+    #[test]
+    fn collected_archive_tool_output_is_a_warning() {
+        use crate::errors::sink::{begin_collecting, Collected, LineSeverity};
+
+        let guard = begin_collecting();
+        assert_eq!(run_archive_tool(Command::new("sh").args(["-c", "echo kept >&2"])), Some(true));
+        assert_eq!(run_archive_tool(Command::new("sh").args(["-c", "echo refused >&2; exit 1"])), Some(false));
+        let collected = guard.take();
+        drop(guard);
+
+        let lines: Vec<&str> = collected
+            .iter()
+            .filter_map(|item| match item {
+                Collected::Line { severity: LineSeverity::Warning, text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, ["kept", "refused"], "{collected:?}");
+    }
 
     /// Issue #889: the scratch directory is unpredictable, owner-only, and freshly created.
     ///

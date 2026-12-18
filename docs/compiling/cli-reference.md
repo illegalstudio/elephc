@@ -27,6 +27,7 @@ elephc monitor <PROGRAM> [OPTIONS]
 elephc apm <TARGET> [OPTIONS]
 elephc trace stitch <LOG>... [OPTIONS]
 elephc capabilities
+elephc bridges <COMMAND> [OPTIONS]
 elephc doctor
 elephc init [PATH] [--force]
 elephc repl [OPTIONS]
@@ -39,7 +40,7 @@ the source without its extension. `check` runs the analysis of `build --check` a
 writes nothing.
 A command word is required to compile: only an exact first argument of `build`,
 `run`, `check`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`,
-`doctor`, `init`, `repl`, or `test` selects one.
+`bridges`, `doctor`, `init`, `repl`, or `test` selects one.
 `apm` is shorthand for `elephc monitor --apm`, and `trace stitch` is shorthand for
 `elephc monitor --stitch`; both accept the corresponding monitor options.
 `capabilities` is the command spelling of `--print-capabilities`, `doctor` checks
@@ -60,11 +61,11 @@ named like a command must use an explicit path such as `./build`.
 topic prints the summary, and `elephc --help` / `elephc -h` do the same.
 `elephc help <command> --all` adds a command-specific advanced appendix: build/check
 list environment overrides, target matrix and emit aliases; run, test, repl,
-monitor, apm, trace, native, extension, capabilities, doctor and init add their own
-mode and export details. `elephc <command> --help --all` is accepted by the
+monitor, apm, trace, native, extension, capabilities, bridges, doctor and init add
+their own mode and export details. `elephc <command> --help --all` is accepted by the
 commands whose reference is printed directly (`build`, `check`, `run`, `apm`,
-`trace`, `capabilities`, `doctor`, `init`); for `native`, `extension`, `repl`,
-`test` and `monitor`, use `elephc help <command> --all`.
+`trace`, `capabilities`, `bridges`, `doctor`, `init`); for `native`, `extension`,
+`repl`, `test` and `monitor`, use `elephc help <command> --all`.
 
 ## Capabilities command
 
@@ -189,6 +190,34 @@ exit code is the suite's: `0` when every test passed (skipped and incomplete tes
 do not fail a run), the runner's `1` on failures or errors, `128 + signal` when the
 suite itself died of a signal, and `1` for a compile or usage error (including an empty run: no test files, no test classes, or a
 `--filter` that matches nothing).
+
+## Bridge bundle commands
+
+A bridge bundle holds every bridge archive (the libraries behind the `--with-<name>`
+capabilities) of one target, built and packed by a release. `elephc bridges` keeps
+them in a local cache, where `build` and the Rust library find them.
+
+| Command | Arguments and flags | Description |
+|---|---|---|
+| `bridges fetch` | `[--target TARGET]` | Download, verify and install the bundle of `TARGET` (default: the host) for this compiler version, then print its library directory. A bundle already installed is not downloaded again. |
+| `bridges path` | `[--target TARGET]` | Print the installed bundle's library directory; exit 1, with the `fetch` command as recovery, when it is not installed. |
+| `bridges list` | `[--target TARGET]` | Print the archive file names the bundle of `TARGET` carries, one per line. |
+| `bridges prune` | none | Remove bundles of other elephc versions, leftover downloads and interrupted installations; print each removed path. |
+| `bridges pack` | `--target TARGET --archives DIR [--notices NAME=DIR]... --out DIR` | Release tooling: pack the bundle of `TARGET` from the built archives in `DIR`, adding each notice directory under `notices/NAME/`. Fails, naming them, when archives the target needs are missing. |
+| `bridges index` | `--out DIR BUNDLE...` | Release tooling: write `elephc-bridges-v<version>.json` and `elephc-bridges-v<version>-SHA256SUMS` for bundles packed by this compiler. |
+
+A bundle belongs to one compiler build. `fetch` reads the release index first and
+refuses, before downloading, a release whose bundles were packed by a compiler built
+from other sources: a development build has no published bundle. The bundle's size
+and SHA-256 are checked against the index, and every file against the bundle's own
+manifest, before the bundle is installed by an atomic rename.
+
+`build` uses an installed bundle without downloading anything. For another target
+than the host, the bundle of that target is searched before the directories next to
+the binary (which hold host archives); for the host, after them. The variables
+`ELEPHC_BRIDGE_CACHE`, `ELEPHC_BRIDGE_BUNDLE_URL` and `ELEPHC_BRIDGE_OFFLINE` (see
+[Environment variables](#environment-variables)) apply to every bridges command and
+to `build`. See [Bridge bundles](../internals/bridge-bundles.md) for the format.
 
 ## Native dependency commands
 
@@ -1185,6 +1214,9 @@ overrides. Native-package variables select the cache and target C toolchain:
 | `ELEPHC_LIBSYSTEM_TRACE` | `1` or a file path | No flag; reports each link that used the flat stub and each fallback to the real SDK with its reason, on stderr or appended to the file |
 | `ELEPHC_NATIVE_CACHE` | absolute or invocation-relative directory | Native artifact/source cache root |
 | `ELEPHC_RUNTIME_CACHE_DIR` | absolute or invocation-relative directory | Prepared runtime objects only (default `$XDG_CACHE_HOME/elephc`); REPL hosts and `elephc test` outputs stay under the cache root |
+| `ELEPHC_BRIDGE_CACHE` | absolute or invocation-relative directory | Bridge bundle cache (default `$XDG_CACHE_HOME/elephc/bridges`) |
+| `ELEPHC_BRIDGE_BUNDLE_URL` | `https://` or `file://` location | Where `elephc bridges fetch` and the library download release bundles (default: the version's GitHub release) |
+| `ELEPHC_BRIDGE_OFFLINE` | `1` (any non-empty value but `0`) | Refuses bundle downloads |
 | `ELEPHC_TOKEN_VIEW` | `text`, `off`, `0` | No flag; forces the legacy text parser view for `TOKEN_PARSE` validation. Supported sources otherwise use the source-spanned token view, with automatic fallback for unsupported shapes. The embedded tokenizer also reads it at runtime in compiled programs. |
 | `ELEPHC_NATIVE_CC` | executable | Host or explicit cross C compiler fallback |
 | `ELEPHC_NATIVE_AR` | executable | Host or explicit cross archiver fallback |

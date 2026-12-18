@@ -664,26 +664,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         check_result.required_libraries.push("elephc_ffi".to_string());
     }
     set_fixture_linked_extensions(&check_result.required_libraries);
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let mut forced_groups = HashSet::new();
     if intl_used {
         forced_groups.insert("intl".to_string());

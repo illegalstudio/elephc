@@ -513,26 +513,8 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -644,26 +626,8 @@ fn compile_and_run_files_with_defines_per_argv(
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -931,26 +895,8 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()

@@ -6,6 +6,11 @@ license = "MIT"
 description = "Pure-Rust IANA timezone-introspection bridge staticlib (transitions/location/abbreviations) for the elephc PHP-to-native compiler's DateTimeZone introspection family"
 publish = false
 
+# Directories outside this crate that its sources embed (the IANA tables it embeds): the linker
+# rebuilds the bridge archive when a file there changes (src/bridge_sources.rs).
+[package.metadata.elephc]
+inputs = ["../../shared/tz"]
+
 # Built as a C-callable staticlib (linked into compiled PHP programs that use
 # DateTimeZone::getLocation/getTransitions/listAbbreviations or their procedural
 # aliases) and an rlib (so the bridge is unit-testable via
@@ -14,7 +19,7 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 # No dependencies: the IANA tables are baked from the PHP interpreter at
-# generation time (see data/generate.php) and embedded with include_str!, so the
+# generation time (see shared/tz/generate.php) and embedded with include_str!, so the
 # bridge is byte-for-byte identical to PHP and needs nothing at runtime but std.
 # (A computed approach via tzdb/tz-rs cannot match PHP: those crates ship slim
 # TZif without the fat recurring-transition expansion, and Ramadan zones are not

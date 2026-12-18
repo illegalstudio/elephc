@@ -1,10 +1,11 @@
 [package]
 name = "elephc-monitoring-contract"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Typed monitoring policy and bridge-side event helpers for elephc"
-publish = false
 
 [lib]
 crate-type = ["rlib"]

@@ -33,6 +33,7 @@ Everything about driving the compiler: the command-line flags and the full path 
 - [Output formats and diagnostics](compiling/output-and-diagnostics.md) — `--emit`, `--emit-asm`, `--emit-ir`, `--check`, `--timings`, `--source-map`, `--debug-info`, `--gc-stats`, `--heap-debug`
 - [Source maps](compiling/source-maps.md) — the `--source-map` v2 JSON schema (function ranges, labels, opcode/origin-tagged mappings, inverse line index) and `--debug-info` DWARF lines
 - [Linking, heap, and conditional compilation](compiling/linking-and-conditional-compilation.md) — `--link`/`-l`, `--link-path`/`-L`, `--framework`, `--heap-size`, `--define`
+- [Using elephc from Rust](compiling/rust-library.md) — compile PHP from a Rust program with the library API: sources, options, artifacts, diagnostics
 
 ## PHP Syntax
 
@@ -130,6 +131,8 @@ How elephc works under the hood — from lexing to code generation and runtime s
 - [ARM64 Instructions](internals/arm64-instructions.md) — instruction reference
 - [Profiling internals](internals/profiling.md) — how the sampler and the exact instrumentation measure a program, and why
 - [Transaction monitoring internals](internals/apm.md) — how transaction monitoring counts, stores and serves what it measures, and why
+- [Library mode internals](internals/embedding.md) — how the compiler runs inside another Rust program: returned failures, collected diagnostics, one thread per compilation
+- [Bridge bundles](internals/bridge-bundles.md) — per-target bridge archives published with a release: format, verification, cache
 
 For compile-time instrumentation and debug artifacts, the CLI also supports `--timings` to print per-phase compiler timings, including the optimizer phases, and `--source-map` to emit a sidecar `.map` file next to generated assembly.
 

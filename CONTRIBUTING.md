@@ -559,6 +559,32 @@ ID), floors that only a removal moves, and one ceiling on the number of PHP-visi
 contracts without an eval implementation. Adding a builtin edits none of them. Raise
 `EVAL_PENDING_CEILING` only when a change adds such a contract on purpose.
 
+### Crates published with the compiler
+
+The compiler is published on crates.io together with the workspace crates it builds with
+(`docs/compiling/rust-library.md`). When a change makes the compiler, or one of those crates,
+depend on another workspace crate, that crate has to be published too:
+
+- declare it in `[workspace.dependencies]` of the root `Cargo.toml` with the exact workspace
+  version (`version = "=X.Y.Z"`, as the other published crates), and give its own `Cargo.toml`
+  `version.workspace = true` without `publish = false`;
+- the `crate-package` job then fails with "is not registered on crates.io yet": registering a
+  crate needs a maintainer's crates.io account, so ask a maintainer in the Pull Request.
+
+Bridge crates are linked into compiled programs from release bundles and are never published;
+dev-dependencies are not published either.
+
+For maintainers, registering a crate means:
+
+1. Publishing a placeholder `0.0.0` of it, with a short-lived crates.io token limited to that
+   name, since crates.io accepts a trusted publisher only for a crate that exists.
+2. In the crate's settings on crates.io, adding a GitHub trusted publisher: owner
+   `illegalstudio`, repository `elephc`, workflow `release.yml`, no environment.
+3. Revoking the token, and adding the name to `registered` in `[workspace.metadata.crates-io]`
+   of the root `Cargo.toml`, in the contributor's Pull Request.
+
+The release checks that every crate it publishes exists on crates.io before publishing any.
+
 ### Third-party GitHub Actions are pinned to commit SHAs
 
 Every action in `.github/workflows` that is **not** owned by GitHub is referenced

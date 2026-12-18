@@ -6,6 +6,11 @@ license = "MIT"
 description = "Optional eval bridge staticlib for elephc compiled PHP programs"
 publish = false
 
+# Directories outside this crate that its sources embed (the timezone database version it embeds): the linker
+# rebuilds the bridge archive when a file there changes (src/bridge_sources.rs).
+[package.metadata.elephc]
+inputs = ["../../shared/tz"]
+
 [lib]
 crate-type = ["staticlib", "rlib"]
 

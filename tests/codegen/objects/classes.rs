@@ -190,6 +190,39 @@ NULL\n"
     );
 }
 
+/// A call that breaks visibility on a receiver whose class the optimizer knows exactly
+/// (`new C`) throws its `Error` into the enclosing `catch`. The optimizer used
+/// to summarize only the method body, find nothing to throw, and drop the handler, so the
+/// `Error` escaped as uncaught. Calls from the declaring class still run the method.
+#[test]
+fn test_inaccessible_method_on_known_receiver_is_caught() {
+    let out = compile_and_run(
+        r#"<?php
+class VisibilityBox {
+    private function hidden(): string { return "hidden"; }
+    protected function guarded(): string { return "guarded"; }
+    public function selfCall(): string { return (new VisibilityBox)->hidden(); }
+}
+class VisibilityOther {
+    public function poke(): string {
+        try { return (new VisibilityBox)->hidden(); } catch (Error $error) { return $error->getMessage(); }
+    }
+}
+try { echo (new VisibilityBox)->hidden(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+try { echo (new VisibilityBox)->guarded(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+echo (new VisibilityOther)->poke(), "\n";
+echo (new VisibilityBox)->selfCall(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method VisibilityBox::hidden() from global scope\n\
+Call to protected method VisibilityBox::guarded() from global scope\n\
+Call to private method VisibilityBox::hidden() from scope VisibilityOther\n\
+hidden\n"
+    );
+}
+
 /// `$object->staticMethod()` binds `static` to the object's runtime class and dispatches
 /// an override declared by a subclass, even when the receiver is a base-typed parameter.
 #[test]

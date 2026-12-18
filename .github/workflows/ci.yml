@@ -167,6 +167,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       extended: ${{ steps.plan.outputs.extended }}
       sdk: ${{ steps.sdk.outputs.extended }}
+      package: ${{ steps.package.outputs.extended }}
       pdo-drivers: ${{ steps.pdo.outputs.extended }}
     steps:
       - uses: actions/checkout@v7
@@ -223,7 +224,24 @@ jobs:
           VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
           WORKFLOW_FILE: ci.yml
           EXTENDED_LABEL: ci:macos
-          EXTENDED_PATHS: ^(\.github/workflows/(ci.*|phpext-host-sdk)\.yml$|Cargo\.(toml|lock)$|build\.rs$|src/|scripts/(ci|phpext)/|tests/phpext|examples/php-extension/|crates/elephc-zend/|\.github/actions/)
+          EXTENDED_PATHS: ^(\.github/workflows/(ci.*|phpext-host-sdk)\.yml$|Cargo\.(toml|lock)$|build\.rs$|src/|scripts/(ci|phpext)/|tests/phpext|examples/php-extension/|crates/elephc-zend/|shared/zend/|\.github/actions/)
+        run: bash scripts/ci/plan_tiers.sh
+
+      # The published crates are packaged and built from their packages when an input of the
+      # package changes: a manifest, the lock, build.rs, the shared embedded files, a published
+      # crate, the version tool or the publishing workflows.
+      - name: Choose crate packaging coverage
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
+          WORKFLOW_FILE: ci.yml
+          EXTENDED_LABEL: ci:package
+          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
         run: bash scripts/ci/plan_tiers.sh
 
       - name: Choose optional PDO coverage
@@ -2300,6 +2318,73 @@ jobs:
         # use the symbol fail to link.
         run: python3 crates/elephc-image/tools/check_extern_exports.py
 
+  # `cargo publish --dry-run` for the compiler and the nine crates it publishes with: packages
+  # each one and builds it from its package alone, which is where a file read from outside the
+  # published set, or a dependency without a version, first fails. Runs when the plan selects
+  # it (see the `package` step); always reports success otherwise, so the gate stays simple.
+  crate-package:
+    name: Crate package dry run
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Report a skipped dry run
+        if: needs.plan.outputs.package != 'true'
+        run: echo "No packaging input changed; the crates are not packaged in this run."
+
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.package == 'true'
+
+      - name: Install Rust
+        if: needs.plan.outputs.package == 'true'
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      # A crate the compiler builds with is published with it, and crates.io accepts it only once
+      # a maintainer has registered it: the check fails, naming the crate, until the root
+      # Cargo.toml lists it under [workspace.metadata.crates-io].
+      - name: Check the published crates are registered on crates.io
+        if: needs.plan.outputs.package == 'true'
+        run: python3 -B scripts/ci/check_published_crates.py
+
+      # The release strips comments and test modules from the compiler sources before publishing,
+      # so the dry run packages and builds the same stripped sources.
+      - name: Strip the compiler sources as the release does
+        if: needs.plan.outputs.package == 'true'
+        run: python3 -B scripts/ci/strip_package_sources.py
+
+      - name: Package and build the published crates
+        if: needs.plan.outputs.package == 'true'
+        run: |
+          args=()
+          for crate in $(python3 -B scripts/ci/set_workspace_version.py --crates); do
+            args+=(-p "$crate")
+          done
+          cargo publish --dry-run --locked --allow-dirty "${args[@]}"
+
+      # crates.io refuses a package over 10 MiB compressed and does not raise the limit. Failing at
+      # 9.5 MiB stops the change that crosses it before a release does; the warning from 8 MiB is
+      # the signal to split the compiler crate.
+      - name: Check the compiler package size
+        if: needs.plan.outputs.package == 'true'
+        run: |
+          # A multi-crate dry run leaves the archives under target/package/tmp-crate/.
+          crate=$(find target/package -name 'elephc-[0-9]*.crate' | head -n 1)
+          if [[ -z $crate ]]; then
+            echo "::error::cargo publish --dry-run left no elephc .crate under target/package"
+            exit 1
+          fi
+          size=$(stat -c %s "$crate")
+          mib=$(python3 -c "print(f'{$size / 1048576:.2f}')")
+          echo "$crate: $mib MiB compressed (crates.io limit: 10 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( size > 9961472 )); then
+            echo "::error::The compiler package is $mib MiB, over the 9.5 MiB margin below the crates.io limit"
+            exit 1
+          elif (( size > 8388608 )); then
+            echo "::warning::The compiler package is $mib MiB; split the crate before it reaches 9.5 MiB"
+          fi
+
   security-audit:
     name: RustSec advisory audit
     runs-on: ubuntu-latest
@@ -2865,6 +2950,7 @@ jobs:
       - curl-feature-contract
       - security-audit
       - action-pins
+      - crate-package
       - frame-assertions-release
       - benchmark-tooling
       - phpext-host-sdk
@@ -2895,7 +2981,7 @@ jobs:
             true/true|true/false|false/false) ;;
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
-          always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins benchmark-tooling"
+          always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins crate-package benchmark-tooling"
           run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
