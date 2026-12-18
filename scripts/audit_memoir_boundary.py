@@ -1192,6 +1192,23 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": ('"__rt_user_wrapper_fclose"', '"__rt_decref_any"'),
     },
+    "src/codegen_support/runtime/io/streams_ext.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt(", "NativeFdOwner::emit_load_fd(",
+            "NativeFdOwner::emit_close(", "NativeFdOwner::emit_cleanup(",
+        ),
+        "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
+    },
+    "src/codegen_support/runtime/io/phar_read.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt(", "NativeFdOwner::emit_load_fd(",
+            "owner_pair::emit_preserve_result_pair(", "NativeFdOwner::emit_close",
+        ),
+        "production_forbidden": (
+            "__rt_path_is_wrapper", "__rt_user_wrapper_fclose",
+            'instruction("call close"', 'emitter.syscall(6)',
+        ),
+    },
     "src/codegen/lower_inst/builtins/io/stream_file_dispatch.rs": {
         "required": ('abi::emit_call_label(ctx.emitter, "__rt_wrapper_stream_drain")',),
         "production_forbidden": ('"__rt_decref_any"', '"__rt_fread"'),

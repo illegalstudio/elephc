@@ -73,6 +73,46 @@ echo "|" . $bytes;
     assert_eq!(out, "hello world|11");
 }
 
+/// A readfile descriptor can be zero and must be closed when its output callback throws.
+#[test]
+fn test_readfile_closes_native_descriptor_when_output_throws() {
+    let out = compile_and_run_with_heap_debug_and_c_fixture(
+        r#"<?php
+extern function readfile_fixture_close_stdin(): int;
+extern function readfile_fixture_stdin_is_open(): int;
+
+function readfile_throwing_sink(string $_bytes, int $_phase): string {
+    throw new RuntimeException("sink");
+}
+
+file_put_contents("rf-owner.txt", "chunk");
+readfile_fixture_close_stdin();
+ob_start(readfile_throwing_sink(...), 1);
+try { readfile("rf-owner.txt"); }
+catch (RuntimeException $error) { ob_end_clean(); echo $error->getMessage(), "|"; unset($error); }
+echo readfile_fixture_stdin_is_open(), "|";
+echo readfile("rf-owner.txt"), "|", readfile_fixture_stdin_is_open();
+unlink("rf-owner.txt");
+"#,
+        r#"
+#include <fcntl.h>
+#include <stdint.h>
+#include <unistd.h>
+
+int64_t readfile_fixture_close_stdin(void) {
+    return close(STDIN_FILENO);
+}
+
+int64_t readfile_fixture_stdin_is_open(void) {
+    return fcntl(STDIN_FILENO, F_GETFD) != -1;
+}
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "chunksink|0|chunk5|0");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies `readfile` returns `-1` when the file cannot be read (directory path).
 #[test]
 fn test_readfile_read_error_returns_minus_one() {

@@ -23,6 +23,112 @@ use crate::codegen_support::{
     platform::{Arch, Platform},
 };
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::buffers::native_fd_owner::NativeFdOwner;
+
+/// Opens a local file, streams it to stdout and retires its descriptor on every exit.
+fn emit_native_readfile(emitter: &mut Emitter) {
+    const FAIL_OPEN: &str = "__rt_readfile_fail";
+    const OPENED: &str = "__rt_readfile_open_ok";
+    const LOOP: &str = "__rt_readfile_loop";
+    const FAIL_READ: &str = "__rt_readfile_read_error";
+    const READ: &str = "__rt_readfile_read_ok";
+    const DONE: &str = "__rt_readfile_done";
+    const RETURN: &str = "__rt_readfile_return";
+    const TOTAL: usize = NativeFdOwner::BYTES;
+    const BUFFER: usize = TOTAL + 16;
+
+    let target = emitter.target;
+    let (capacity, total) = match target.arch {
+        Arch::AArch64 => (1024, "x9"),
+        Arch::X86_64 => (4096, "r8"),
+    };
+    let frame = BUFFER + capacity + 16;
+    let result = abi::int_result_reg(emitter);
+    let fd = abi::int_arg_reg_name(target, 0);
+    let bytes = abi::int_arg_reg_name(target, 1);
+    let length = abi::int_arg_reg_name(target, 2);
+
+    emitter.blank();
+    emitter.comment("--- runtime: readfile ---");
+    emitter.label_global("__rt_readfile");
+    abi::emit_frame_prologue(emitter, frame);
+    abi::emit_call_label(emitter, "__rt_cstr");
+    if fd != result {
+        abi::emit_reg_move(emitter, fd, result);
+    }
+    abi::emit_load_int_immediate(emitter, bytes, 0);
+    abi::emit_load_int_immediate(emitter, length, 0);
+    match target.arch {
+        Arch::AArch64 => {
+            emitter.syscall(5);
+            if emitter.platform.needs_cmp_before_error_branch() {
+                emitter.instruction("cmp x0, #0");                              // Linux reports a signed error result
+            }
+            emitter.instruction(&emitter.platform.branch_on_syscall_success(OPENED)); // Darwin tests carry, Linux tests the result
+            abi::emit_jump(emitter, FAIL_OPEN);
+        }
+        Arch::X86_64 => {
+            emitter.instruction("xor eax, eax");                                // pass zero vector arguments to variadic open
+            emitter.bl_c("open");
+            emitter.instruction("test eax, eax");                               // open returns a signed C int
+            emitter.instruction(&format!("js {FAIL_OPEN}"));                    // preserve the open-failure sentinel
+            emitter.instruction("cdqe");                                        // normalize the descriptor to a native word
+        }
+    }
+    emitter.label(OPENED);
+    NativeFdOwner::emit_adopt(emitter);
+    abi::emit_load_int_immediate(emitter, total, 0);
+    abi::emit_store_to_sp(emitter, total, TOTAL);
+
+    emitter.label(LOOP);
+    NativeFdOwner::emit_load_fd(emitter);
+    abi::emit_temporary_stack_address(emitter, bytes, BUFFER);
+    abi::emit_load_int_immediate(emitter, length, capacity as i64);
+    match target.arch {
+        Arch::AArch64 => {
+            emitter.syscall(3);
+            if emitter.platform.needs_cmp_before_error_branch() {
+                emitter.instruction("cmp x0, #0");                              // Linux reports a signed error result
+            }
+            emitter.instruction(&emitter.platform.branch_on_syscall_success(READ)); // Darwin tests carry, Linux tests the result
+            abi::emit_jump(emitter, FAIL_READ);
+        }
+        Arch::X86_64 => {
+            emitter.bl_c("read");
+            emitter.instruction("test rax, rax");                               // inspect the signed byte count
+            emitter.instruction(&format!("js {FAIL_READ}"));                    // close the descriptor after a read error
+        }
+    }
+    emitter.label(READ);
+    abi::emit_branch_if_int_result_zero(emitter, DONE);
+    abi::emit_load_temporary_stack_slot(emitter, total, TOTAL);
+    match target.arch {
+        Arch::AArch64 => emitter.instruction("add x9, x9, x0"),                 // account for this chunk before output may throw
+        Arch::X86_64 => emitter.instruction("add r8, rax"),                     // account for this chunk before output may throw
+    }
+    abi::emit_store_to_sp(emitter, total, TOTAL);
+    abi::emit_reg_move(emitter, length, result);
+    abi::emit_temporary_stack_address(emitter, bytes, BUFFER);
+    abi::emit_call_label(emitter, "__rt_vd_write");
+    abi::emit_jump(emitter, LOOP);
+
+    emitter.label(DONE);
+    NativeFdOwner::emit_close(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, result, TOTAL);
+    abi::emit_jump(emitter, RETURN);
+
+    emitter.label(FAIL_READ);
+    NativeFdOwner::emit_close(emitter);
+    abi::emit_load_int_immediate(emitter, result, -1);
+    abi::emit_jump(emitter, RETURN);
+
+    emitter.label(FAIL_OPEN);
+    abi::emit_load_int_immediate(emitter, result, -2);
+    emitter.label(RETURN);
+    abi::emit_frame_restore(emitter, frame);
+    abi::emit_return(emitter);
+    NativeFdOwner::emit_cleanup(emitter);
+}
 
 /// Emits stream-extension runtime helpers for the current target.
 ///
@@ -48,99 +154,21 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #1");                                          // read at most one byte
     emitter.instruction("b __rt_fread");                                        // tail-call into fread; the return values land in x1/x2 directly
 
-    // ================================================================
-    // __rt_readfile: open path, copy contents to stdout, return bytes
-    // copied (-2 on open failure, -1 on read failure).
-    // Input:  x1/x2 = path
-    // Output: x0 = total bytes written
-    // Frame layout (saved frame regs at offset 0 to keep stp/ldp imms
-    // within range):
-    //   sp+ 0  : x29 / x30
-    //   sp+16  : fd
-    //   sp+24  : total bytes copied
-    //   sp+32  : 1024-byte read buffer
-    // ================================================================
-    let buf_size = 1024usize;
-    let buf_off = 32usize;
-    let frame_size = ((buf_off + buf_size) + 15) & !15;
-    let save_off = 0usize;
-
-    let fd_off = 16usize;
-    let total_off = 24usize;
-
-    emitter.blank();
-    emitter.raw("    .p2align 2");                                              // ensure 4-byte alignment for the next runtime helper
-    emitter.comment("--- runtime: readfile ---");
-    emitter.label_global("__rt_readfile");
-    emitter.instruction(&format!("sub sp, sp, #{}", frame_size));               // allocate frame + read buffer
-    emitter.instruction(&format!("stp x29, x30, [sp, #{}]", save_off));         // save frame pointer and return address (low offset for imm range)
-    emitter.instruction("mov x29, sp");                                         // establish new frame pointer
-    emitter.instruction(&format!("str xzr, [sp, #{}]", total_off));             // total bytes copied = 0
-
-    // -- open(path, O_RDONLY) --
-    emitter.instruction("bl __rt_cstr");                                        // path → null-terminated C string in x0
-    emitter.instruction("mov x1, #0");                                          // O_RDONLY
-    emitter.instruction("mov x2, #0");                                          // mode (unused for O_RDONLY)
-    emitter.syscall(5);                                                         // open(path, flags, mode)
-    if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: explicit compare for error branch
-    }
-    emitter.instruction(&emitter.platform.branch_on_syscall_success("__rt_readfile_open_ok")); // platform-aware success branch (Darwin: b.cc / Linux: b.ge)
-    emitter.instruction("b __rt_readfile_fail");                                // open failed → return failure sentinel
-    emitter.label("__rt_readfile_open_ok");
-    emitter.instruction(&format!("str x0, [sp, #{}]", fd_off));                 // save fd
-
-    // -- loop: read(fd, buf, N); if 0 done; write(1, buf, n); accumulate --
-    emitter.label("__rt_readfile_loop");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
-    emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
-    emitter.instruction(&format!("mov x2, #{}", buf_size));                     // requested chunk size
-    emitter.syscall(3);                                                         // read(fd, buf, count)
-    if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: negative read result means failure
-    }
-    emitter.instruction(&emitter.platform.branch_on_syscall_success("__rt_readfile_read_ok")); // continue only when read succeeded
-    emitter.instruction("b __rt_readfile_read_error");                          // read failed → close fd and return -1
-    emitter.label("__rt_readfile_read_ok");
-    emitter.instruction("cmp x0, #0");                                          // bytes read?
-    emitter.instruction("b.eq __rt_readfile_done");                             // EOF → stop
-    emitter.instruction("mov x9, x0");                                          // preserve byte count for write
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", total_off));             // current total
-    emitter.instruction("add x10, x10, x9");                                    // accumulate total
-    emitter.instruction(&format!("str x10, [sp, #{}]", total_off));             // persist updated total
-    emitter.instruction(&format!("add x1, sp, #{}", buf_off));                  // buffer pointer
-    emitter.instruction("mov x2, x9");                                          // length to write
-    emitter.instruction("bl __rt_vd_write");                                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-    emitter.instruction("b __rt_readfile_loop");                                // continue copying
-
-    emitter.label("__rt_readfile_done");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd
-    emitter.syscall(6);                                                         // close(fd)
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", total_off));              // total bytes copied
-    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address
-    emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
-    emitter.instruction("ret");                                                 // return total bytes
-
-    emitter.label("__rt_readfile_read_error");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd before returning a read-error result
-    emitter.syscall(6);                                                         // close(fd) after the failed read
-    emitter.instruction("mov x0, #-1");                                         // read failure sentinel, matching PHP's -1 byte count
-    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address (read-error path)
-    emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame (read-error path)
-    emitter.instruction("ret");                                                 // return read failure sentinel
-
-    emitter.label("__rt_readfile_fail");
-    emitter.instruction("mov x0, #-2");                                         // open failure sentinel for PHP false
-    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address (failure path)
-    emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame (failure path)
-    emitter.instruction("ret");                                                 // return failure sentinel
+    emit_native_readfile(emitter);
 
     // ================================================================
     // __rt_fpassthru: copy remaining contents of an open fd to stdout.
     // Input:  x0 = fd
     // Output: x0 = total bytes copied
-    // Frame: same as __rt_readfile (1 KiB buffer + total counter slot)
+    // Frame: 1 KiB buffer, borrowed descriptor, and byte count.
     // ================================================================
+    let buf_size = 1024usize;
+    let buf_off = 32usize;
+    let frame_size = ((buf_off + buf_size) + 15) & !15;
+    let save_off = 0usize;
+    let fd_off = 16usize;
+    let total_off = 24usize;
+
     emitter.blank();
     emitter.raw("    .p2align 2");                                              // ensure 4-byte alignment for the next runtime helper
     emitter.comment("--- runtime: fpassthru ---");
@@ -299,58 +327,7 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
 
     let buf_size = 4096usize;
 
-    // -- readfile --
-    emitter.blank();
-    emitter.comment("--- runtime: readfile ---");
-    emitter.label_global("__rt_readfile");
-    emitter.instruction("push rbp");                                            // preserve caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish stable frame base
-    emitter.instruction(&format!("sub rsp, {}", buf_size + 16));                // reserve frame for buffer + counters
-    emitter.instruction("call __rt_cstr");                                      // path → C string in rax
-    emitter.instruction("mov rdi, rax");                                        // first libc open arg
-    emitter.instruction("xor esi, esi");                                        // O_RDONLY
-    emitter.instruction("call open");                                           // libc open(path, O_RDONLY)
-    emitter.instruction("cmp eax, 0");                                          // did libc open() return a negative C int?
-    emitter.instruction("jl __rt_readfile_fail_x86");                           // failure → PHP false sentinel
-    emitter.instruction("cdqe");                                                // normalize the successful C int fd into a 64-bit runtime descriptor
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save fd
-    emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // total bytes copied = 0
-
-    emitter.label("__rt_readfile_loop_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
-    emitter.instruction(&format!("lea rsi, [rbp - {}]", buf_size + 16));        // buffer
-    emitter.instruction(&format!("mov rdx, {}", buf_size));                     // count
-    emitter.instruction("call read");                                           // libc read()
-    emitter.instruction("cmp rax, 0");                                          // bytes?
-    emitter.instruction("jl __rt_readfile_read_error_x86");                     // read failure → return PHP's -1 byte count
-    emitter.instruction("je __rt_readfile_done_x86");                           // EOF → stop
-    emitter.instruction("add QWORD PTR [rbp - 16], rax");                       // total += bytes read
-    emitter.instruction("mov rdx, rax");                                        // count to write
-    emitter.instruction(&format!("lea rsi, [rbp - {}]", buf_size + 16));        // buffer
-    emitter.instruction("call __rt_vd_write");                                  // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
-    emitter.instruction("jmp __rt_readfile_loop_x86");                          // continue
-
-    emitter.label("__rt_readfile_done_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
-    emitter.instruction("call close");                                          // libc close
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return total
-    emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return total bytes
-
-    emitter.label("__rt_readfile_read_error_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fd
-    emitter.instruction("call close");                                          // close fd after the failed read
-    emitter.instruction("mov rax, -1");                                         // read failure sentinel, matching PHP's -1 byte count
-    emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return read failure sentinel
-
-    emitter.label("__rt_readfile_fail_x86");
-    emitter.instruction("mov rax, -2");                                         // open failure → PHP false sentinel
-    emitter.instruction(&format!("add rsp, {}", buf_size + 16));                // release frame
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return failure sentinel
+    emit_native_readfile(emitter);
 
     // -- fpassthru --
     emitter.blank();
