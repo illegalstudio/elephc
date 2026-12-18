@@ -79,8 +79,7 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
 
     // -- seed php_user_filter::$params before onCreate() observes $this --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x6", "x0");
-    abi::emit_symbol_address(emitter, "x7", "_user_filter_vtable_ptrs");
-    emitter.instruction("ldr x7, [x7, x6, lsl #3]");                            // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "x7", "x6");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "x9",
@@ -145,8 +144,7 @@ pub fn emit_stream_filter_attach_user(emitter: &mut Emitter) {
     //    If the method is absent in the vtable, the slot is null and we
     //    fall through. --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x6", "x0");
-    abi::emit_symbol_address(emitter, "x7", "_user_filter_vtable_ptrs");
-    emitter.instruction("ldr x7, [x7, x6, lsl #3]");                            // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "x7", "x6");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "x8",
@@ -226,8 +224,7 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
 
     // -- seed php_user_filter::$params before onCreate() observes $this --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r11", "_user_filter_vtable_ptrs");       // load runtime data address
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "r9",
@@ -287,8 +284,7 @@ fn emit_stream_filter_attach_user_linux_x86_64(emitter: &mut Emitter) {
 
     // -- onCreate() lifecycle hook (vtable slot 1) , see ARM64 path. --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r11", "_user_filter_vtable_ptrs");       // load runtime data address
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "r11",

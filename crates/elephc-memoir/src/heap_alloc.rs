@@ -14,6 +14,11 @@ use super::heap_consolidate::{HEAP_BIN_MAX, HEAP_BIN_TABLE_BYTES, HEAP_CONSOLIDA
 use crate::Emitter;
 use crate::Arch;
 
+/// Allocates an untyped heap block of the size already in the target result register.
+pub fn emit_allocate_raw(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_heap_alloc");
+}
+
 
 
 

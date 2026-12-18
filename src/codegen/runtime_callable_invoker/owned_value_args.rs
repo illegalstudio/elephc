@@ -57,9 +57,8 @@ pub(super) fn coerce(
     if source_ty.codegen_repr() == PhpType::Mixed
         && target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::Str)
     {
-        let string_label = ctx.next_label("owned_string_argument");
-        let persist_label = ctx.next_label("persist_string_argument");
-        abi::emit_owned_mixed_string(emitter, &string_label, &persist_label);
+        let owned = ctx.next_label("owned_string_argument");
+        abi::emit_owned_mixed_string(emitter, &owned);
         return (PhpType::Str, false);
     }
     let coerced = super::coerce_current_value_to_target(emitter, ctx, data, source_ty, target_ty);

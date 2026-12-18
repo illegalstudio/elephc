@@ -21,41 +21,6 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// The probe loop never inserts on a non-live slot directly: tombstones advance the probe and
-    /// only the absent path picks the insertion slot, on every target.
-    #[test]
-    fn hash_set_probes_past_tombstones_on_every_target() {
-        for name in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_hash_set(&mut emitter);
-            let assembly = emitter.output();
-            let probe = assembly.split("__rt_hash_set_probe:\n").nth(1).unwrap();
-            let loop_body = probe.split("__rt_hash_set_absent:\n").next().unwrap();
-            let (to_insert, to_absent, to_advance) = if name == "linux-x86_64" {
-                ("jne __rt_hash_set_insert", "je __rt_hash_set_absent", "jmp __rt_hash_set_advance")
-            } else {
-                ("b.ne __rt_hash_set_insert", "b.ge __rt_hash_set_absent", "b __rt_hash_set_advance")
-            };
-            assert!(!loop_body.contains(to_insert), "{name}: probe loop inserts on a non-live slot directly");
-            assert!(loop_body.contains(to_absent), "{name}: probe loop must reach the absent path on an empty slot");
-            assert!(loop_body.contains(to_advance), "{name}: a tombstone must advance the probe");
-            assert!(assembly.contains("__rt_hash_set_absent:\n"), "{name}: missing absent path");
-            assert!(assembly.contains("__rt_hash_set_scan_found:\n"), "{name}: absent path must scan for the first non-live slot");
-            let compact = assembly.split("__rt_hash_set_compact:\n").nth(1).unwrap_or_else(|| panic!("{name}: missing compaction path"));
-            let call = if name == "linux-x86_64" { "call __rt_hash_compact" } else { "bl __rt_hash_compact" };
-            let retry = if name == "linux-x86_64" { "jmp __rt_hash_set_no_grow_x" } else { "b __rt_hash_set_no_grow" };
-            let compact = compact.split("__rt_hash_set_insert:\n").next().unwrap();
-            assert!(compact.contains(call), "{name}: compaction must rebuild the entries");
-            assert!(compact.contains(retry), "{name}: compaction must redo the hash and the insertion");
-        }
-    }
-
     /// Mixed variadic hashes preserve boxed invoker markers and update caller storage on every ABI.
     #[test]
     fn hash_set_writes_through_boxed_invoker_reference_markers_on_every_target() {

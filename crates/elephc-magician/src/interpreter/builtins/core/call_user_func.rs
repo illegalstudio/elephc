@@ -57,7 +57,8 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_as(
         };
     }
     with_eval_callback_operand(&args[0], context, scope, values, |name, callback, context, scope, values| {
-        if let Some(name) = name {
+        // Forwarding binds from an internal frame and must also check class scope.
+        if let Some(name) = name.filter(|_| !forwarding) {
             let arguments = args[1..].iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
             return with_runtime_owners(callback, || {
                 eval_builtin_call_by_value(name, &arguments, context, scope, values)
@@ -66,7 +67,7 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_as(
         with_eval_operand_iter(Some(callback.take()), args[1..].iter(), context, scope, values,
             |operands, context, scope, values| {
                 let borrowed = operands.iter().copied().map(RuntimeCellHandle::borrowed).collect();
-                eval_call_user_func_with_values_from_scope(borrowed, Some(scope), context, values)
+                eval_call_user_func_values_as(function_name, borrowed, Some(scope), context, values)
             },
         )
     })

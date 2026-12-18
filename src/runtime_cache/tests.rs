@@ -86,6 +86,7 @@ use super::*;
             RuntimeFeatures { popen_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { pgsql_legacy_resources: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { directory_resource: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { handler_state: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { object_clone: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { native_reference_validation: true, ..RuntimeFeatures::none() },

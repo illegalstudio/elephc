@@ -69,6 +69,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     //   [sp, #96] = destructor rescan state
     //   [sp, #104] = pending cleanup exception
     //   [sp, #112] = enclosing GC suppression
+    //   [sp, #120] = collected object-cycle count
     emitter.instruction("sub sp, sp, #128");                                    // allocate collector stack frame
     emitter.instruction("str x19, [sp, #48]");                                  // preserve the callee-saved scratch register used during child scans
     emitter.instruction("str x20, [sp, #56]");                                  // preserve the callee-saved payload-size register used during heap scans
@@ -91,6 +92,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("str x10, [sp, #8]");                                   // save the initial heap end for the metadata passes
     emitter.instruction("str x9, [sp, #0]");                                    // initialize the scan pointer to the heap base
     emitter.instruction("str xzr, [sp, #80]");                                  // initialize the collected graph-node count
+    emitter.instruction("str xzr, [sp, #120]");                                 // initialize the collected object-cycle count
 
     // -- pass 1: clear all transient GC metadata while preserving kind + array value_type --
     emitter.label("__rt_gc_collect_cycles_clear_loop");
@@ -150,7 +152,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_hash");              // scan hash payload children
     crate::heap_kind::emit_compare_kind(emitter, "x15", crate::layout::MIXED_KIND); // is this a boxed mixed cell?
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_mixed");             // scan the boxed mixed child pointer
-    emitter.instruction("b __rt_gc_collect_cycles_count_object");               // remaining refcounted kind 4 is an object
+    emitter.instruction("b __rt_gc_collect_cycles_count_unreachable_object");   // remaining refcounted kind 4 is an object
     emitter.label("__rt_gc_collect_cycles_count_callable");
     emitter.instruction("add x0, x9, #16");                                     // pass the current descriptor payload, keeping the header cursor saved
     emitter.instruction("mov x1, #0");                                          // ARM counts every actual child in its transient header
@@ -240,7 +242,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.label("__rt_gc_collect_cycles_count_mixed");
     emitter.instruction("ldr x15, [x12]");                                      // load the boxed mixed runtime value_tag
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::RESOURCE);
-    emitter.instruction("b.eq __rt_gc_collect_cycles_count_resource");           // visit PHP cells retained by an eval handle
+    emitter.instruction("b.eq __rt_gc_collect_cycles_count_resource");          // visit PHP cells retained by an eval handle
     crate::emit_compare_value_tag(emitter, "x15", crate::REFCOUNTED_VALUE_TAGS.first()); // does the boxed mixed value hold a heap-backed child?
     emitter.instruction("b.lo __rt_gc_collect_cycles_count_next");              // scalar/string/null mixed payloads contribute no graph edges
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::CALLABLE);  // callable slots own descriptors with managed capture graphs
@@ -257,9 +259,9 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("mov x1, xzr");                                         // count incoming edges directly in each child header
     emitter.instruction("mov x2, xzr");                                         // select incoming-edge counting
     crate::abi::emit_call_label(emitter, crate::gc_eval_object_children::RESOURCE_CHILDREN);
-    emitter.instruction("b __rt_gc_collect_cycles_count_next");                  // resume at the next heap node
+    emitter.instruction("b __rt_gc_collect_cycles_count_next");                 // resume at the next heap node
 
-    emitter.label("__rt_gc_collect_cycles_count_object");
+    emitter.label("__rt_gc_collect_cycles_count_unreachable_object");
     emitter.instruction("mov x0, x12");                                         // pass the owning object to the optional eval-edge walker
     emitter.instruction("mov x1, xzr");                                         // ARM64 counts every edge directly in the child header
     emitter.instruction("mov x2, xzr");                                         // select incoming-edge counting rather than marking
@@ -467,6 +469,17 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("ldr x10, [sp, #80]");                                  // load the number of graph nodes selected so far
     emitter.instruction("add x10, x10, #1");                                    // count this unreachable graph node
     emitter.instruction("str x10, [sp, #80]");                                  // persist the updated collection result
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::OBJECT_KIND);
+    emitter.instruction("b.eq __rt_gc_collect_cycles_free_object_count");       // count object cycles separately from array payloads
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::THROWABLE_KIND);
+    emitter.instruction("b.eq __rt_gc_collect_cycles_free_object_count");       // count throwable objects
+    crate::heap_kind::emit_compare_kind(emitter, "x14", crate::layout::CALLABLE_KIND);
+    emitter.instruction("b.ne __rt_gc_collect_cycles_free_object_count_done");  // ignore storage-only nodes in the object count
+    emitter.label("__rt_gc_collect_cycles_free_object_count");
+    emitter.instruction("ldr x10, [sp, #120]");                                 // load the object-cycle count
+    emitter.instruction("add x10, x10, #1");                                    // count this unreachable object
+    emitter.instruction("str x10, [sp, #120]");                                 // retain the count across deep free
+    emitter.label("__rt_gc_collect_cycles_free_object_count_done");
     emitter.instruction("add x10, x9, x11");                                    // compute the next header before reclaiming this block
     emitter.instruction("add x10, x10, #16");                                   // account for the 16-byte heap header
     scans::next(emitter, "x10", "r10", "[sp]", "[rbp - 24]", "arm_sweep");
@@ -536,7 +549,11 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
     emitter.instruction("bl __rt_exception_chain");                             // keep an earlier destructor throw behind the cleanup throw
     emitter.label("__rt_gc_collect_cycles_cleanup_done");
-    emitter.instruction("ldr x0, [sp, #80]");                                   // return the collection count when no exception escaped
+    emitter.instruction("ldr x0, [sp, #80]");                                   // load the reclaimed-node count
+    emitter.instruction("ldr x1, [sp, #120]");                                  // load the separate object-cycle count
+    emitter.instruction("cbz x1, __rt_gc_collect_cycles_use_node_count");       // array-only graphs report their node count
+    emitter.instruction("mov x0, x1");                                          // report object cycles without their array payload nodes
+    emitter.label("__rt_gc_collect_cycles_use_node_count");
     emitter.instruction("ldr x19, [sp, #48]");                                  // restore the callee-saved scratch register after collection
     emitter.instruction("ldr x20, [sp, #56]");                                  // restore the callee-saved payload-size register after collection
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address

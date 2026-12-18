@@ -22,6 +22,7 @@ use elephc_memoir::runtime_owner_frame::{
     OwnerFrameHooks, consume_runtime_cell, finish_result_with_cleanup, replace_runtime_cell,
     retire_owner_batch,
 };
+pub(crate) use elephc_memoir::runtime_owner_frame::ResultErrorPrecedence;
 #[cfg(not(test))]
 use elephc_memoir::runtime_owner_frame::{with_mutable_owner_frame, with_owner_frame};
 use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};

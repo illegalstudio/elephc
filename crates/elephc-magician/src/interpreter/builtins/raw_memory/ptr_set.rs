@@ -74,8 +74,5 @@ pub(super) fn eval_exact_float_payload(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    super::super::collection_builder::with_collection_cells(values, |values, owners| {
-        let float = owners.stage(values.cast_float(value)?);
-        values.raw_value_word(float.borrowed()).map(f64::from_bits)
-    })
+    eval_float_value(value, values)
 }

@@ -1106,6 +1106,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "report_error",
+                ty: TypeSpec::Bool,
+                default: None,
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,

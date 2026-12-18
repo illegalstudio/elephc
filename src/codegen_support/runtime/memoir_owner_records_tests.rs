@@ -45,7 +45,7 @@ fn memoir_owner_records_preserve_assembly() {
                 let mut labels = emitter.take_internal_labels().into_iter().collect::<Vec<_>>();
                 labels.sort();
                 let target = Target::parse(name).unwrap();
-                let mut fixed = data::emit_runtime_data_fixed(
+                let mut fixed = data::emit_fixed_data_for_memory_fingerprint(
                     262_144,
                     target,
                     PhpVersion::default(),

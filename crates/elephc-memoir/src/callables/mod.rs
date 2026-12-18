@@ -14,6 +14,7 @@ pub mod argument_owners;
 pub mod callback_environment;
 pub mod invoke_owned_args;
 pub mod invoker_frame;
+pub mod invoker_exit;
 
 pub mod storage;
 pub mod layout;

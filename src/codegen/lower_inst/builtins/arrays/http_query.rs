@@ -16,14 +16,12 @@
 //!   published first.
 
 use super::*;
-use crate::codegen::sentinels::TAGGED_SCALAR_TAG_NULL;
 use crate::codegen_support::runtime::HTTP_QUERY_DEFAULT_SEPARATOR;
 
-/// Runtime value tag of an object.
-const OBJECT_TAG: i64 = 6;
+use elephc_memoir::{ValueTag, values::stack_cell::BORROWED_MIXED_ARG_CELL_BYTES};
 
 /// Bytes of the borrowed `$data` triple on the temporary stack.
-const BORROWED_BYTES: usize = 32;
+const BORROWED_BYTES: usize = BORROWED_MIXED_ARG_CELL_BYTES;
 
 /// Validates `$data`, stages the options and returns the walker's persisted text.
 pub(crate) fn lower_http_build_query(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -45,7 +43,7 @@ pub(crate) fn lower_http_build_query(ctx: &mut FunctionContext<'_>, inst: &Instr
             let container = ctx.next_label("http_build_query_container");
             crate::codegen::lower_inst::call_operands::load_value_to_first_int_arg(ctx, data)?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            emit_branch_if_tag(ctx, result, OBJECT_TAG, &container);
+            emit_branch_if_tag(ctx, result, ValueTag::OBJECT, &container);
             ctx.load_value_to_result(data)?;
             super::mixed_array_argument_guard::emit_mixed_array_argument_guard(
                 ctx,
@@ -106,7 +104,7 @@ fn load_separator(ctx: &mut FunctionContext<'_>, separator: Option<ValueId>, nam
             let done = ctx.next_label("http_build_query_separator");
             crate::codegen::lower_inst::call_operands::load_value_to_first_int_arg(ctx, separator)?;
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            emit_branch_if_tag(ctx, abi::int_result_reg(ctx.emitter), TAGGED_SCALAR_TAG_NULL, &default);
+            emit_branch_if_tag(ctx, abi::int_result_reg(ctx.emitter), ValueTag::NULL, &default);
             super::super::strings::load_value_as_string_to_regs(ctx, separator, name, pointer, length)?;
             abi::emit_jump(ctx.emitter, &done);
             ctx.emitter.label(&default);
@@ -127,15 +125,7 @@ fn load_default_separator(ctx: &mut FunctionContext<'_>, length: usize) {
 }
 
 /// Branches to `label` when `register` holds the runtime value tag `tag`.
-fn emit_branch_if_tag(ctx: &mut FunctionContext<'_>, register: &str, tag: i64, label: &str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {register}, #{tag}"));        // is this the tag the caller asks about?
-            ctx.emitter.instruction(&format!("b.eq {label}"));                  // take its arm
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {register}, {tag}"));         // is this the tag the caller asks about?
-            ctx.emitter.instruction(&format!("je {label}"));                    // take its arm
-        }
-    }
+fn emit_branch_if_tag(ctx: &mut FunctionContext<'_>, register: &str, tag: ValueTag, label: &str) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, register, tag);
+    abi::emit_branch_if_equal_wide(ctx.emitter, label);
 }

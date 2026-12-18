@@ -19,6 +19,9 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::interop::c_strings::CStringPairFrame;
+
+const COLLATION_OPERANDS: CStringPairFrame = CStringPairFrame::new(40, 128);
 
 /// Emits the flag-selected key comparator and its helpers for the active target.
 ///
@@ -100,11 +103,11 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #64]");                                   // pass the right byte length
     emitter.instruction("bl __rt_key_sort_clip_nul");                           // strcoll reads a C string, so stop at the first NUL
     emitter.instruction("str x0, [sp, #64]");                                   // save the clipped right length
-    elephc_memoir::interop::c_strings::emit_stage_owned_c_string_pair(emitter);
+    COLLATION_OPERANDS.emit_stage(emitter, "__rt_kcf_locale");
     emitter.bl_c("strcoll");                                                    // collate under the active LC_COLLATE
     emitter.instruction("sxtw x0, w0");                                         // strcoll returns int; widen its sign for the 64-bit caller
     emitter.instruction("str x0, [sp, #136]");                                  // park the collation result
-    elephc_memoir::interop::c_strings::emit_release_owned_c_string_pair(emitter);
+    COLLATION_OPERANDS.emit_release(emitter);
     emitter.instruction("ldr x0, [sp, #136]");                                  // publish the collation result
     emitter.instruction("b __rt_kcf_done");                                     // share the comparator epilogue
 
@@ -286,11 +289,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // pass the right byte length
     emitter.instruction("call __rt_key_sort_clip_nul");                         // strcoll reads a C string, so stop at the first NUL
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the clipped right length
-    elephc_memoir::interop::c_strings::emit_stage_owned_c_string_pair(emitter);
+    COLLATION_OPERANDS.emit_stage(emitter, "__rt_kcf_locale");
     emitter.bl_c("strcoll");                                                    // collate under the active LC_COLLATE
     emitter.instruction("movsxd rax, eax");                                     // strcoll returns int; widen its sign for the 64-bit caller
     emitter.instruction("mov QWORD PTR [rbp - 144], rax");                      // park the collation result
-    elephc_memoir::interop::c_strings::emit_release_owned_c_string_pair(emitter);
+    COLLATION_OPERANDS.emit_release(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 144]");                      // publish the collation result
     emitter.instruction("jmp __rt_kcf_done");                                   // share the comparator epilogue
 

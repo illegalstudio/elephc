@@ -303,9 +303,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("b __rt_object_to_hash_value_ready");                   // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
-    emitter.instruction("mov x2, #0");                                          // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box");
     // Call `__rt_mixed_from_value` with the prepared projection arguments
     mixed_boxing::emit_prepared(emitter);
@@ -340,9 +338,11 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_object_to_hash_done");                          // finish the projection through `__rt_object_to_hash_done`
 
     emitter.label("__rt_object_to_hash_incomplete");
-    emitter.instruction(&format!("ldr x12, [x0, #{PROPERTY_HASH}]"));           // load the current object/descriptor operand for `ldr x12, [x0, #24]`
+    incomplete_object::emit_load_property_hash(emitter, "x12", "x0");
     emitter.instruction("cbz x12, __rt_object_to_hash_empty");                  // use `__rt_object_to_hash_empty` when the object or metadata is absent
-    emitter.instruction("ldr x9, [x12]");                                       // load the current object/descriptor operand for `ldr x9, [x12]`
+    elephc_memoir::hash_layout::emit_load_header_field(
+        emitter, "x9", "x12", elephc_memoir::hash_layout::HeaderField::Count,
+    );
     emitter.instruction("lsl x0, x9, #1");                                      // derive the current descriptor/property offset with `lsl x0, x9, #1`
     emitter.instruction("add x0, x0, #16");                                     // derive the current descriptor/property offset with `add x0, x0, #16`
     emitter.instruction("mov x1, #7");                                          // prepare the projection argument or result with `mov x1, #7`
@@ -363,7 +363,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_set");                                    // call `__rt_hash_set` with the prepared projection arguments
     emitter.instruction("str x0, [sp, #16]");                                   // save the result-hash slot across nested runtime calls
     emitter.instruction("ldr x1, [sp, #0]");                                    // load the object pointer slot for `ldr x1, [sp, #0]`
-    emitter.instruction(&format!("ldr x1, [x1, #{PROPERTY_HASH}]"));            // load the current object/descriptor operand for `ldr x1, [x1, #24]`
+    incomplete_object::emit_load_property_hash(emitter, "x1", "x1");
     emitter.instruction("bl __rt_hash_project_spread");                         // copy retained incomplete-object properties with PHP array keys
     emitter.instruction("str x0, [sp, #16]");                                   // save the result-hash slot across nested runtime calls
     emitter.instruction("b __rt_object_to_hash_done");                          // finish the projection through `__rt_object_to_hash_done`
@@ -608,9 +608,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // preserve value copy-on-write without sharing mutable zval identity
     emitter.instruction("jmp __rt_object_to_hash_value_ready_x");               // transfer the copied value to the result hash
     emitter.label("__rt_object_to_hash_null_slot_x");
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
-    emitter.instruction("xor esi, esi");                                        // null carries no high payload word
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
     emitter.label("__rt_object_to_hash_box_x");
     // Call `__rt_mixed_from_value` with the prepared projection arguments
     mixed_boxing::emit_prepared(emitter);
@@ -629,7 +627,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_object_to_hash_dynamic_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // load the object pointer slot for `mov r10, QWORD PTR [rbp - 8]`
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the current object/descriptor operand for `mov r11, QWORD PTR [r10]`
+    object_storage::emit_load_class_id(emitter, "r11", "r10");
     emitter.instruction("lea r12, [rip + _class_object_dynamic_prop_flags]");   // materialize the metadata symbol used by `lea r12, [rip + _class_object_dynamic_prop_flags]`
     emitter.instruction("cmp QWORD PTR [r12 + r11 * 8], 0");                    // evaluate `cmp QWORD PTR [r12 + r11 * 8], 0` before selecting the projection branch
     emitter.instruction("je __rt_object_to_hash_done_x");                       // finish the projection through `__rt_object_to_hash_done_x`
@@ -644,10 +642,12 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_object_to_hash_done_x");                      // finish the projection through `__rt_object_to_hash_done_x`
 
     emitter.label("__rt_object_to_hash_incomplete_x");
-    emitter.instruction(&format!("mov r10, QWORD PTR [rax + {PROPERTY_HASH}]")); // load the current object/descriptor operand for `mov r10, QWORD PTR [rax + 24]`
+    incomplete_object::emit_load_property_hash(emitter, "r10", "rax");
     emitter.instruction("test r10, r10");                                       // evaluate `test r10, r10` before selecting the projection branch
     emitter.instruction("jz __rt_object_to_hash_empty_x");                      // use `__rt_object_to_hash_empty_x` when the object or metadata is absent
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the current object/descriptor operand for `mov r11, QWORD PTR [r10]`
+    elephc_memoir::hash_layout::emit_load_header_field(
+        emitter, "r11", "r10", elephc_memoir::hash_layout::HeaderField::Count,
+    );
     emitter.instruction("lea rdi, [r11 * 2 + 16]");                             // derive the fresh hash capacity with `lea rdi, [r11 * 2 + 16]`
     emitter.instruction("mov rsi, 7");                                          // prepare the projection argument or result with `mov rsi, 7`
     emitter.instruction("call __rt_hash_new");                                  // call `__rt_hash_new` with the prepared projection arguments
@@ -667,7 +667,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_set");                                  // call `__rt_hash_set` with the prepared projection arguments
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result-hash slot across nested runtime calls
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // load the object pointer slot for `mov r10, QWORD PTR [rbp - 8]`
-    emitter.instruction(&format!("mov rsi, QWORD PTR [r10 + {PROPERTY_HASH}]")); // load the current object/descriptor operand for `mov rsi, QWORD PTR [r10 + 24]`
+    incomplete_object::emit_load_property_hash(emitter, "rsi", "r10");
     emitter.instruction("mov rdi, rax");                                        // prepare the projection argument or result with `mov rdi, rax`
     emitter.instruction("call __rt_hash_project_spread");                       // copy retained incomplete-object properties with PHP array keys
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result-hash slot across nested runtime calls

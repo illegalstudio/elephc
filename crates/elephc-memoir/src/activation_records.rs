@@ -173,6 +173,13 @@ pub fn emit_save_frame_try_prefix(emitter: &mut impl TargetAbi, scratch: &str, o
     });
 }
 
+/// Restores the full rewind prefix of a native frame, including the saved activation.
+pub fn emit_restore_frame_try_prefix(emitter: &mut impl TargetAbi, scratch: &str, offset: usize) {
+    emit_restore_try_fields(emitter, scratch, &REWIND_FIELDS, |emitter, register, field| {
+        emitter.load_at_offset(register, offset - field);
+    });
+}
+
 /// Unlinks a callback boundary stored at a negative frame-pointer displacement.
 pub fn emit_restore_frame_try_handler(emitter: &mut impl TargetAbi, scratch: &str, offset: usize) {
     emit_restore_try_fields(emitter, scratch, &CALLBACK_REWIND_FIELDS, |emitter, register, field| {

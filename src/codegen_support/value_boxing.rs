@@ -217,6 +217,31 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
+    /// Memoir selects the native null constructor arguments for ordinary and tail calls.
+    #[test]
+    fn mixed_null_boxing_uses_the_same_abi_for_calls_and_tail_calls() {
+        use elephc_memoir::values::mixed_boxing;
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            mixed_boxing::emit_null(&mut emitter);
+            mixed_boxing::emit_tail_null(&mut emitter);
+            let assembly = emitter.output();
+            let (arguments, calls) = if name == "linux-x86_64" {
+                (["mov eax, 8", "xor edi, edi", "xor esi, esi"], ["call", "jmp"])
+            } else {
+                (["mov x0, #8", "mov x1, xzr", "mov x2, xzr"], ["bl", "b"])
+            };
+            for argument in arguments {
+                assert_eq!(assembly.matches(argument).count(), 2, "{name}: {assembly}");
+            }
+            for call in calls {
+                assert_eq!(assembly.matches(&format!(" {call} __rt_mixed_from_value")).count(), 1,
+                    "{name}: {assembly}");
+            }
+        }
+    }
+
     /// Mixed-element array boxing preserves runtime hash promotion without accepting object storage.
     #[test]
     fn mixed_element_array_boxing_uses_the_actual_container_kind() {

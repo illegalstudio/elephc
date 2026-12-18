@@ -28,7 +28,7 @@
 //!   slot's high word holds `UNINITIALIZED_TYPED_PROPERTY_SENTINEL`) and counts only the rest,
 //!   as PHP does; an unset `Closure` property therefore serializes instead of throwing.
 
-use elephc_memoir::values::incomplete_object::{CLASS_ID, NAME_LEN, NAME_PTR, PROPERTY_HASH};
+use elephc_memoir::values::incomplete_object::{self, CLASS_ID};
 use elephc_memoir::values::property_descriptor::{self, SerializedField};
 use elephc_memoir::values::{object_storage, serialize_registry, wire_reference_state};
 use elephc_memoir::strings::scoped_stream;
@@ -700,16 +700,16 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload incomplete-object payload
     emit_append_literal_aarch64(emitter, &[b'O', b':'], "the incomplete-object prefix");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload incomplete-object payload after literal append
-    emitter.instruction(&format!("ldr x0, [x10, #{NAME_LEN}]"));                // persisted original class-name length
+    incomplete_object::emit_load_name_len(emitter, "x0", "x10");
     emitter.instruction("bl __rt_serialize_uint");                              // append the original class-name length digits
     emit_append_literal_aarch64(emitter, &[b':', b'"'], "the incomplete class-name open quote");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload incomplete-object payload
-    emitter.instruction(&format!("ldr x0, [x10, #{NAME_PTR}]"));                // persisted original class-name pointer
-    emitter.instruction(&format!("ldr x1, [x10, #{NAME_LEN}]"));                // persisted original class-name length
+    incomplete_object::emit_load_name_ptr(emitter, "x0", "x10");
+    incomplete_object::emit_load_name_len(emitter, "x1", "x10");
     emitter.instruction("bl __rt_ser_append");                                  // append original class-name bytes
     emit_append_literal_aarch64(emitter, &[b'"', b':'], "the incomplete class-name close");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload incomplete-object payload
-    emitter.instruction(&format!("ldr x0, [x10, #{PROPERTY_HASH}]"));           // semantic property hash with boxed Mixed values
+    incomplete_object::emit_load_property_hash(emitter, "x0", "x10");
     emitter.instruction("bl __rt_serialize_hash_body");                         // emit count/body while rebasing nested references
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
@@ -1700,16 +1700,16 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload incomplete-object payload
     emit_append_literal_x86_64(emitter, &[b'O', b':'], "the incomplete-object prefix");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload incomplete-object payload after literal append
-    emitter.instruction(&format!("mov rax, QWORD PTR [r10 + {NAME_LEN}]"));     // persisted original class-name length
+    incomplete_object::emit_load_name_len(emitter, "rax", "r10");
     emitter.instruction("call __rt_serialize_uint");                            // append the original class-name length digits
     emit_append_literal_x86_64(emitter, &[b':', b'"'], "the incomplete class-name open quote");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload incomplete-object payload
-    emitter.instruction(&format!("mov rdi, QWORD PTR [r10 + {NAME_PTR}]"));     // persisted original class-name pointer
-    emitter.instruction(&format!("mov rsi, QWORD PTR [r10 + {NAME_LEN}]"));     // persisted original class-name length
+    incomplete_object::emit_load_name_ptr(emitter, "rdi", "r10");
+    incomplete_object::emit_load_name_len(emitter, "rsi", "r10");
     emitter.instruction("call __rt_ser_append");                                // append original class-name bytes
     emit_append_literal_x86_64(emitter, &[b'"', b':'], "the incomplete class-name close");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload incomplete-object payload
-    emitter.instruction(&format!("mov rax, QWORD PTR [r10 + {PROPERTY_HASH}]")); // semantic property hash with boxed Mixed values
+    incomplete_object::emit_load_property_hash(emitter, "rax", "r10");
     emitter.instruction("call __rt_serialize_hash_body");                       // emit count/body while rebasing nested references
     emitter.instruction("add rsp, 64");                                         // deallocate the object frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

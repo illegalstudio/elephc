@@ -82,6 +82,12 @@ pub(in crate::interpreter) fn eval_fsockopen_and_write_outputs(
     error_code_target: Option<&EvalReferenceTarget>, error_message_target: Option<&EvalReferenceTarget>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // By-reference calls bypass the evaluated-argument dispatcher's NUL check.
+    if let Some(spec) = eval_declared_builtin_spec("fsockopen") {
+        if let Some(refusal) = eval_refuse_path_nul(spec, &[host, port], context, values)? {
+            return Ok(refusal);
+        }
+    }
     with_collection_result(values, |values, result| {
         let (connection, error_code, error_message) = eval_fsockopen_with_error_result(host, port, context, values)?;
         result.replace(Some(connection));

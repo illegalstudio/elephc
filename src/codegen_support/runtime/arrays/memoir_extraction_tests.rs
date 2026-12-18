@@ -12,7 +12,7 @@ use super::*;
 use crate::codegen_support::{emit::Emitter, platform::Target};
 use sha2::{Digest, Sha256};
 
-// Captured before extraction from main 67760076f89c9d0eaaa0863b0fe25e3ce67d5b75.
+// Initially captured before extraction. Updated for main's separate object-cycle count.
 const BASELINE: [[&str; 6]; 3] = [
     [
         "74a07c04e1d0c105a93caeec3c74b1135cf3e20dcb95fb42637333b22ca2af8c",

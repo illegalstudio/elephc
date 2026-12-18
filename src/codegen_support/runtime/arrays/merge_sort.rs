@@ -65,7 +65,7 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.load(0, NBYTES);
     a.shift(0, 1, true);
     a.emitter.bl_c("malloc");                                                   // allocate both ping-pong scratch buffers outside the PHP heap
-    a.save_result(ALLOC);
+    abi::store_at_offset(a.emitter, abi::int_result_reg(a.emitter), ALLOC);
     a.cmp_result(Cond::Ne, "__rt_merge_sort_allocated");
     a.jump("__rt_heap_allocation_failed");
     a.label("__rt_merge_sort_allocated");

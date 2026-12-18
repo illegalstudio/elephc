@@ -209,8 +209,7 @@ pub fn emit_apply_user_stream_filter(emitter: &mut Emitter) {
 
     // -- look up the filter() method pointer in the class's user-filter vtable --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x6", "x0");
-    abi::emit_symbol_address(emitter, "x7", "_user_filter_vtable_ptrs");
-    emitter.instruction("ldr x7, [x7, x6, lsl #3]");                            // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "x7", "x6");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "x8",
@@ -269,8 +268,7 @@ fn emit_apply_user_stream_filter_linux_x86_64(emitter: &mut Emitter) {
 
     // -- look up the filter() method pointer in the class's user-filter vtable --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
-    abi::emit_symbol_address(emitter, "r10", "_user_filter_vtable_ptrs");       // load runtime data address
-    emitter.instruction("mov r10, QWORD PTR [r10 + r11 * 8]");                  // per-class user-filter vtable
+    stream_tables::StreamClassTable::FilterMethods.emit_load(emitter, "r10", "r11");
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         "r8",

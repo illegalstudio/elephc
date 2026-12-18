@@ -30,8 +30,8 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::arrays::hash_layout;
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::buffers::native_words;
+use elephc_memoir::values::hash_sort_owners as sort_frame;
 
 /// Mode word selecting an ascending key sort (`ksort`).
 pub(super) const MODE_KEY_ASCENDING: i64 = 0;
@@ -123,28 +123,6 @@ pub(super) fn key_entry_points() -> [(&'static str, i64, &'static str); 2] {
     ]
 }
 
-/// Frame of a user-comparator entry: the try handler plus nine bookkeeping words.
-const USER_FRAME: usize = TRY_HANDLER_SLOT_SIZE + 96;
-/// Frame offset of the try handler the entry installs around the engine.
-const USER_HANDLER: usize = USER_FRAME - 16;
-/// Frame offset of the hash table being sorted.
-const USER_TABLE: usize = 8;
-/// Frame offset of the order buffer the engine stages each pass in.
-const USER_BUFFER: usize = 16;
-/// Frame offset of the exception that was active when the sort began.
-const USER_PREVIOUS: usize = 24;
-/// Frame offset of the exception a comparator threw.
-const USER_PENDING: usize = 32;
-/// Frame offset of the caller's value of the comparator register.
-const USER_SAVED_CALLBACK: usize = 40;
-/// Frame offset of the caller's value of the capture-environment register.
-const USER_SAVED_ENVIRONMENT: usize = 48;
-/// Frame offsets of a boxed-key sort's two in-flight key boxes, left then right. The left slot
-/// is the lower address: the box register holds its address and the right box sits 8 bytes above.
-const USER_BOXES: [usize; 2] = [64, 56];
-/// Frame offset of the caller's value of the box register.
-const USER_SAVED_BOX_REG: usize = 72;
-
 /// Emits a user-sort entry that runs the shared engine under an exception boundary.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
@@ -177,22 +155,14 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
         null_scratch,
         &format!("{label}_empty"),
     );
-    abi::emit_frame_prologue(emitter, USER_FRAME);
-    abi::store_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::store_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
-    abi::store_at_offset(emitter, table, USER_TABLE);
+    abi::emit_frame_prologue(emitter, sort_frame::FRAME_BYTES);
+    abi::store_at_offset(emitter, callback_reg, sort_frame::SAVED_CALLBACK);
+    abi::store_at_offset(emitter, environment_reg, sort_frame::SAVED_ENVIRONMENT);
+    abi::store_at_offset(emitter, table, sort_frame::TABLE);
     let boxed = mode & MODE_USER_BOXED_KEYS != 0;
     if boxed {
-        // The comparison records its in-flight key boxes in this frame, through the box register.
-        if let Some(box_reg) = box_reg {
-            abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
-            abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
-        }
-        abi::emit_load_int_immediate(emitter, result, 0);
-        for slot in USER_BOXES {
-            abi::store_at_offset(emitter, result, slot);
-        }
-        abi::load_at_offset(emitter, table, USER_TABLE);
+        sort_frame::emit_initialize_keys(emitter);
+        abi::load_at_offset(emitter, table, sort_frame::TABLE);
     }
     match emitter.target.arch {
         Arch::X86_64 => {
@@ -218,80 +188,63 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
             emitter.instruction("add x0, x0, #1");                              // plus one so an empty table still gets a buffer
         }
     }
-    abi::store_at_offset(emitter, table, USER_BUFFER);
+    abi::store_at_offset(emitter, table, sort_frame::ORDER_BUFFER);
     native_words::emit_allocate_frame_vector(
         emitter,
-        USER_BUFFER,
-        USER_BUFFER,
+        sort_frame::ORDER_BUFFER,
+        sort_frame::ORDER_BUFFER,
         &buffer_ready,
     );
     emitter.label(&buffer_ready);
     abi::emit_load_int_immediate(emitter, result, 0);
-    abi::store_at_offset(emitter, result, USER_PENDING);
-    elephc_memoir::cleanup::boundary::CleanupBoundary::new(
-        elephc_memoir::FrameOffset::new(USER_HANDLER),
-    )
-        .emit_install_with_previous(
-            emitter,
-            elephc_memoir::FrameOffset::new(USER_PREVIOUS),
-            &caught,
-        );
-    abi::load_at_offset(emitter, table, USER_TABLE);
+    abi::store_at_offset(emitter, result, sort_frame::PENDING.bytes());
+    elephc_memoir::cleanup::boundary::CleanupBoundary::new(sort_frame::HANDLER)
+        .emit_install_with_previous(emitter, sort_frame::PREVIOUS, &caught);
+    abi::load_at_offset(emitter, table, sort_frame::TABLE);
     abi::emit_load_int_immediate(emitter, mode_reg, mode);
-    abi::load_at_offset(emitter, buffer, USER_BUFFER);
-    if boxed && box_reg.is_none() {
-        // No register survives the comparator here: hand the engine the box slots' address.
-        abi::emit_frame_slot_address(emitter, boxes_arg, USER_BOXES[0]);
+    abi::load_at_offset(emitter, buffer, sort_frame::ORDER_BUFFER);
+    if boxed {
+        sort_frame::emit_pass_keys_to_engine(emitter);
     }
     abi::emit_call_label(emitter, "__rt_hash_sort_links");
     elephc_memoir::exception_state::emit_restore_from_frame(
-        emitter, elephc_memoir::FrameOffset::new(USER_PREVIOUS),
+        emitter, sort_frame::PREVIOUS,
     );
     restore_user_boundary(emitter);
-    native_words::emit_release_frame_vector(emitter, USER_BUFFER);
-    abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
-    abi::emit_frame_restore(emitter, USER_FRAME);
+    if boxed {
+        sort_frame::emit_restore_key_address(emitter);
+    }
+    native_words::emit_release_frame_vector(emitter, sort_frame::ORDER_BUFFER);
+    abi::load_at_offset(emitter, callback_reg, sort_frame::SAVED_CALLBACK);
+    abi::load_at_offset(emitter, environment_reg, sort_frame::SAVED_ENVIRONMENT);
+    abi::emit_frame_restore(emitter, sort_frame::FRAME_BYTES);
     emitter.label(&format!("{label}_empty"));
     abi::emit_return(emitter);
 
     emitter.label(&caught);
     elephc_memoir::exception_state::emit_take_to_frame(
-        emitter, elephc_memoir::FrameOffset::new(USER_PENDING),
+        emitter, sort_frame::PENDING,
     );
-    native_words::emit_release_frame_vector(emitter, USER_BUFFER);
+    if boxed {
+        sort_frame::emit_retire_interrupted_keys(emitter);
+    }
+    native_words::emit_release_frame_vector(emitter, sort_frame::ORDER_BUFFER);
     elephc_memoir::exception_state::emit_chain_frame_pending(
         emitter,
-        elephc_memoir::FrameOffset::new(USER_PENDING),
-        elephc_memoir::FrameOffset::new(USER_PREVIOUS),
+        sort_frame::PENDING,
+        sort_frame::PREVIOUS,
     );
     restore_user_boundary(emitter);
-    abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
-    abi::emit_frame_restore(emitter, USER_FRAME);
+    abi::load_at_offset(emitter, callback_reg, sort_frame::SAVED_CALLBACK);
+    abi::load_at_offset(emitter, environment_reg, sort_frame::SAVED_ENVIRONMENT);
+    abi::emit_frame_restore(emitter, sort_frame::FRAME_BYTES);
     abi::emit_jump(emitter, "__rt_throw_current");
-}
-
-/// Returns the callee-saved register through which a boxed-key comparison reaches its entry's
-/// in-flight box slots, if the target has one that survives compiled PHP code.
-///
-/// AArch64 uses `x21`: callee-saved, so it survives the comparator, and saved per context by
-/// fiber switches. On x86_64, compiled frames restore only `rbx` and `r12` (the comparator), and
-/// compiled code and runtime helpers can clobber `r13`-`r15`, so there the slot address travels
-/// as the engine's fourth argument instead.
-fn boxed_keys_reg(emitter: &Emitter) -> Option<&'static str> {
-    match emitter.target.arch {
-        Arch::X86_64 => None,
-        Arch::AArch64 => Some("x21"),
-    }
 }
 
 /// Restores the enclosing try handler and warning-suppression depth saved by a user-sort entry.
 fn restore_user_boundary(emitter: &mut Emitter) {
-    elephc_memoir::cleanup::boundary::CleanupBoundary::new(
-        elephc_memoir::FrameOffset::new(USER_HANDLER),
-    )
-    .emit_restore(emitter);
+    elephc_memoir::cleanup::boundary::CleanupBoundary::new(sort_frame::HANDLER)
+        .emit_restore(emitter);
 }
 
 #[cfg(test)]
@@ -350,6 +303,13 @@ mod tests {
                 assert!(normal_free < caught, "{what}: the normal exit frees the buffer");
                 let unwind = &entry[caught..];
                 let free = line_of(unwind, &call_free, &what);
+                let release_key = format!("{call} __rt_decref_mixed");
+                let retired_keys = unwind[..free].iter().filter(|line| **line == release_key).count();
+                assert_eq!(
+                    retired_keys,
+                    if label == "__rt_hash_uksort_boxed" { 2 } else { 0 },
+                    "{what}: only the boxed entry retires two keys before freeing the buffer",
+                );
                 let previous_load = match target.arch {
                     Arch::AArch64 => "ldur x1, [x29, #-24]",
                     Arch::X86_64 => "mov rdi, QWORD PTR [rbp - 24]",

@@ -7,8 +7,8 @@
 //!
 //! Key details:
 //! - The digest is deterministic, includes ordered Rust source paths and bytes, and emits rerun directives.
-//! - Reads nothing outside the package: the published crate builds from `src/` and
-//!   `shared/` alone. The extension ABI header and value-layout facts are committed
+//! - In a checkout, hashes Memoir sources that affect runtime emission. The published
+//!   crate builds from `src/` and `shared/` alone. The extension ABI header and value-layout facts are committed
 //!   snapshots under `shared/zend/`, checked against elephc-zend by
 //!   `tests/shared_snapshot_tests.rs`.
 //! - Embeds the bridge bundle index the release leaves in `release/bridge-bundles.json`, or an
@@ -99,9 +99,11 @@ fn main() {
     // invalidates the cache when a runtime source is added or removed.
     println!("cargo:rerun-if-changed=src");
     hash_rust_sources(Path::new("src"), &mut state);
-    println!("cargo:rerun-if-changed=crates/elephc-memoir/src");
-    hash_rust_sources(Path::new("crates/elephc-memoir/src"), &mut state);
-    println!("cargo:rustc-env=ELEPHC_RUNTIME_BUILD_ID={state:016x}");
+    let memoir_sources = Path::new("crates/elephc-memoir/src");
+    if memoir_sources.is_dir() {
+        println!("cargo:rerun-if-changed={}", memoir_sources.display());
+        hash_rust_sources(memoir_sources, &mut state);
+    }
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 

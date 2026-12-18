@@ -156,6 +156,7 @@ fn test_uksort_mixed_keys_throwing_and_nested_comparators_under_heap_debug() {
 }
 
 /// Throwing and nested user key comparators over mixed-key hashes.
+/// Reusing `$e` for a later catch forces the original hash into boxed local storage.
 const UKSORT_THROWS_AND_NESTED: &str = r#"<?php
 $e = ['z' => 1, 1 => 2];
 try { uksort($e, function ($a, $b) { throw new Exception("t"); }); } catch (Exception $x) { echo "caught ", $x->getMessage(), "\n"; }
@@ -199,6 +200,25 @@ in
 kept 2
 done
 "#;
+
+/// A successful comparator preserves a shared copy and balances the receiver's deferred retain.
+#[test]
+fn test_uksort_mixed_keys_retires_boxed_receiver_after_success() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$entry = ['z' => 1, 1 => 2];
+$copy = $entry;
+try {
+    uksort($entry, function ($a, $b) { return strcmp("$a", "$b"); });
+    echo json_encode($entry), ":", json_encode($copy), "\n";
+    throw new Exception('second');
+} catch (Exception $entry) {
+    echo $entry->getMessage();
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "{\"1\":2,\"z\":1}:{\"z\":1,\"1\":2}\nsecond");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
 
 /// Integer-keyed hashes keep the raw-key comparator path: plain, capturing, typed, and throwing.
 #[test]

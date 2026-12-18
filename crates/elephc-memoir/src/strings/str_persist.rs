@@ -17,6 +17,11 @@
 
 use crate::{Emitter, Arch};
 
+/// Persists the string pointer and length already placed in the runtime result registers.
+pub fn emit_persist_prepared(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_str_persist");
+}
+
 /// Emits a probe that accepts only the exact payload base of a live transient concat block.
 ///
 /// A range check plus `[pointer - 8]` kind load is insufficient for string slices because their

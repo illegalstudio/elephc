@@ -17,7 +17,9 @@
 //!   an enum case there, or `null` behind `?->`.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// PHP's `E_FATAL_ERRORS`: the levels `@` keeps reporting.
 const FATAL_ERROR_LEVELS: i64 = 1 | 4 | 16 | 64 | 256 | 4096;
@@ -39,18 +41,13 @@ pub(super) fn eval_error_suppressed_expr(
     if !silenced {
         return result;
     }
-    let result = result.map(RuntimeOwnerSlot::new);
-    with_runtime_owners(&result.as_ref().ok(), || {
-        let restored = restore_error_reporting(saved, context, values);
-        match (&result, restored) {
-            (Ok(value), Ok(())) => Ok(value.take()),
-            (Ok(value), Err(status)) => {
-                let _ = release_expr_result(value.take(), context, values);
-                Err(status)
-            }
-            (Err(status), _) => Err(*status),
-        }
-    })
+    finish_runtime_result(
+        result,
+        ResultErrorPrecedence::Operation,
+        &mut (context, values),
+        |(context, values)| restore_error_reporting(saved, context, *values),
+        |(context, values), result| release_expr_result(result, context, *values),
+    )
 }
 
 /// Raises the operand of a `throw` expression through eval's Throwable channel.

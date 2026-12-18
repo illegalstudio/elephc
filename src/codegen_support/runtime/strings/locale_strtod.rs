@@ -17,7 +17,6 @@
 //! - The input pointer and optional end pointer survive the `newlocale` call in the
 //!   helper's frame, so callers keep libc's end-pointer contract.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::{Arch, Platform};
 
@@ -44,15 +43,10 @@ pub fn emit_locale_strtod(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish a stable helper frame
     emitter.instruction("str x0, [sp, #0]");                                    // keep the caller's numeric spelling
     emitter.instruction("str x1, [sp, #8]");                                    // keep the caller's end-pointer slot
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_elephc_c_locale", 0);
-    emitter.instruction("cbnz x9, __rt_locale_strtod_have_locale");             // reuse the process-wide C locale once it exists
-    abi::emit_load_int_immediate(emitter, "x0", numeric_mask(emitter.target.platform));
-    abi::emit_symbol_address(emitter, "x1", "_elephc_c_locale_name");
-    abi::emit_load_int_immediate(emitter, "x2", 0);
-    emitter.bl_c("newlocale");                                                  // create the numeric-only C locale
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_elephc_c_locale", 0);
-    emitter.instruction("mov x9, x0");                                          // publish the new handle to the parse path
-    emitter.label("__rt_locale_strtod_have_locale");
+    let mask = numeric_mask(emitter.target.platform);
+    elephc_memoir::interop::locale_handle::emit_get_or_create(
+        emitter, mask, "_elephc_c_locale_name", "__rt_locale_strtod_have_locale",
+    );
     emitter.instruction("cbz x9, __rt_locale_strtod_fallback");                 // defensive: parse with the process locale if allocation failed
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the numeric spelling
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the caller's end-pointer slot
@@ -91,16 +85,10 @@ fn emit_locale_strtod_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 32");                                         // reserve slots for the input and end pointers
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // keep the caller's numeric spelling
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // keep the caller's end-pointer slot
-    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_c_locale", 0);
-    emitter.instruction("test r9, r9");                                         // has the process-wide C locale been created?
-    emitter.instruction("jnz __rt_locale_strtod_have_locale_x");                // reuse it for every later conversion
-    abi::emit_load_int_immediate(emitter, "rdi", numeric_mask(emitter.target.platform));
-    abi::emit_symbol_address(emitter, "rsi", "_elephc_c_locale_name");
-    abi::emit_load_int_immediate(emitter, "rdx", 0);
-    emitter.bl_c("newlocale");                                                  // create the numeric-only C locale
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_elephc_c_locale", 0);
-    emitter.instruction("mov r9, rax");                                         // publish the new handle to the parse path
-    emitter.label("__rt_locale_strtod_have_locale_x");
+    let mask = numeric_mask(emitter.target.platform);
+    elephc_memoir::interop::locale_handle::emit_get_or_create(
+        emitter, mask, "_elephc_c_locale_name", "__rt_locale_strtod_have_locale_x",
+    );
     emitter.instruction("test r9, r9");                                         // did locale creation succeed?
     emitter.instruction("jz __rt_locale_strtod_fallback_x");                    // defensive fallback for an allocation failure
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the numeric spelling

@@ -17,6 +17,7 @@ use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::ir::{Immediate, Instruction, Op};
 use crate::types::PhpType;
+use elephc_memoir::values::class_metadata::ClassNameTable;
 
 use super::super::context::FunctionContext;
 use super::{
@@ -54,11 +55,11 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
         .ok_or_else(|| CodegenIrError::missing_entry("class data", data_id.as_raw()))?
         .clone();
     if class_name == "static" {
-        lower_late_static_class_name(ctx, "_class_name_entries")?;
+        lower_late_static_class_name(ctx, ClassNameTable::Visible)?;
         return store_if_result(ctx, inst);
     }
     if class_name == crate::ir::LATE_STATIC_IDENTITY_CLASS {
-        lower_late_static_class_name(ctx, "_class_identity_name_entries")?;
+        lower_late_static_class_name(ctx, ClassNameTable::Identity)?;
         return store_if_result(ctx, inst);
     }
     let (label, len) = ctx.intern_class_name_data(data_id)?;
@@ -70,7 +71,7 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
 
 /// Lowers `static::class` by resolving the forwarded called-class id at runtime through the
 /// class-id indexed name `table`.
-fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_late_static_class_name_arm64(ctx, table),
         Arch::X86_64 => lower_late_static_class_name_x86_64(ctx, table),
@@ -78,7 +79,7 @@ fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> R
 }
 
 /// Emits the AArch64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -86,7 +87,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str
     elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "x10");
     ctx.emitter.instruction("cmp x12, x10");                                    // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("b.hs {}", missing));                      // use an empty class name when metadata is unavailable
-    elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "x11");
+    table.emit_class_name_table_address(ctx.emitter, "x11");
     elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "x11", "x11", "x12", "x13");
     elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "x1", "x2", "x11");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the missing-metadata fallback
@@ -98,7 +99,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str
 }
 
 /// Emits the x86_64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: ClassNameTable) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -106,7 +107,7 @@ fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &st
     elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "r9");
     ctx.emitter.instruction("cmp r8, r9");                                      // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("jae {}", missing));                       // use an empty class name when metadata is unavailable
-    elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "r10");
+    table.emit_class_name_table_address(ctx.emitter, "r10");
     elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "r10", "r10", "r8", "r11");
     elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "rax", "rdx", "r10");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the missing-metadata fallback

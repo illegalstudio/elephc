@@ -73,7 +73,7 @@ pub fn emit_getenv_all(emitter: &mut Emitter) {
 
     emit_load_environ(emitter, "x19");                                          // x19 = the live entry vector
     emitter.instruction("mov x0, #128");                                        // capacity: a shell environment is ~60 entries and the table grows past 75% load, so 128 clears it without a rebuild
-    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value type 7 = mixed, the shape a boxed assoc array is read as
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::STRING);
     abi::emit_call_label(emitter, "__rt_hash_new");                             // allocate the destination hash
     emitter.instruction("mov x20, x0");                                         // x20 = hash, updated after every insert
 
@@ -153,7 +153,7 @@ fn emit_getenv_all_linux_x86_64(emitter: &mut Emitter) {
 
     emit_load_environ(emitter, "rbx");                                          // rbx = the live entry vector
     emitter.instruction("mov rdi, 128");                                        // capacity: a shell environment is ~60 entries and the table grows past 75% load, so 128 clears it without a rebuild
-    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value type 7 = mixed, the shape a boxed assoc array is read as
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::STRING);
     abi::emit_call_label(emitter, "__rt_hash_new");                             // allocate the destination hash
     emitter.instruction("mov r12, rax");                                        // r12 = hash
 

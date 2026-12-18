@@ -10,6 +10,14 @@
 //! - An ordinary overwrite stores the replacement BEFORE releasing the old value and never
 //!   touches the table afterwards: the release can run a destructor that reads, grows or
 //!   replaces the table, as PHP's own assignment order allows.
+//! - The probe never stops at a tombstone: only an empty slot (or having probed every slot)
+//!   proves the key absent, and the new entry then takes the FIRST non-live slot of the chain
+//!   so tombstones are reused instead of accumulating.
+//! - When that walk reached min(256, max(8, capacity / 4)) slots and the chosen slot is a
+//!   tombstone, the entries are rebuilt without tombstones (`__rt_hash_compact`) and the write
+//!   restarts from the hash. A compacted table has no tombstone, so the restart cannot compact
+//!   again. The ceiling keeps the walk short on large tables; a rebuild costs O(capacity) and
+//!   needs about a fifth of the slots to have turned into tombstones first, so it amortizes.
 //! - `__rt_hash_set` is the PHP element-assignment entry point. Overwriting an entry that
 //!   carries runtime value tag 11 writes through its managed reference cell: the previous cell
 //!   payload is released and the replacement is published to every alias in the set, so a live
