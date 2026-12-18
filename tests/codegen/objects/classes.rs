@@ -1748,6 +1748,47 @@ echo ref_class_name(new RefClassNameBox), "\n";
     assert_eq!(out, "Cannot use \"::class\" on null\nRefClassNameBox\n");
 }
 
+/// Verifies `$value::class` on a `mixed` or a non-object union receiver compiles and is decided
+/// at run time: an object answers its class, any other value raises PHP's TypeError.
+#[test]
+fn test_object_class_name_on_mixed_and_union_receivers_is_checked_at_run_time() {
+    let out = compile_and_run(
+        r#"<?php
+class RefClassNameMixedBox { }
+function mixed_class_name(mixed $value) {
+    try { return $value::class; } catch (TypeError $error) { return $error->getMessage(); }
+}
+function union_class_name(object|string $value) {
+    try { return $value::class; } catch (TypeError $error) { return $error->getMessage(); }
+}
+function scalar_union_class_name(int|RefClassNameMixedBox $value) {
+    try { return $value::class; } catch (TypeError $error) { return $error->getMessage(); }
+}
+foreach ([new RefClassNameMixedBox, null, 5, "abc", [1], 1.5, true] as $value) {
+    echo mixed_class_name($value), "\n";
+}
+echo union_class_name(new RefClassNameMixedBox), "\n", union_class_name("abc"), "\n";
+echo scalar_union_class_name(new RefClassNameMixedBox), "\n", scalar_union_class_name(3), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "RefClassNameMixedBox\n",
+            "Cannot use \"::class\" on null\n",
+            "Cannot use \"::class\" on int\n",
+            "Cannot use \"::class\" on string\n",
+            "Cannot use \"::class\" on array\n",
+            "Cannot use \"::class\" on float\n",
+            "Cannot use \"::class\" on bool\n",
+            "RefClassNameMixedBox\n",
+            "Cannot use \"::class\" on string\n",
+            "RefClassNameMixedBox\n",
+            "Cannot use \"::class\" on int\n",
+        )
+    );
+}
+
 /// Verifies a runtime-named write to a readonly class names the actual property in PHP's
 /// dynamic-creation Error.
 #[test]
