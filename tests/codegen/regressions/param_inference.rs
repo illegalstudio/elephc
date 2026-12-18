@@ -87,3 +87,58 @@ echo f(90.5, 2), "|", f(2, 90.5);
     );
     assert_eq!(out, "90.5,2|2,90.5");
 }
+
+/// An untyped variadic whose argument is a call that always throws collects `mixed`, so the
+/// call compiles and the exception reaches the catch while the arguments are evaluated (#2838).
+/// The `D("1")` built before the throwing argument is released by the unwind.
+#[test]
+fn test_untyped_variadic_with_never_returning_argument_throws_at_the_call() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "d{$this->n}\n"; } }
+function boom() { throw new Exception("boom"); }
+function take(...$rest) { echo "body\n"; }
+function take2(...$rest) { echo "body\n"; }
+try { take(boom()); } catch (Exception $e) { echo "caught\n"; }
+try { take2(new D("1"), boom()); } catch (Exception $e) { echo "caught\n"; }
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "caught\nd1\ncaught\nend\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A `null` argument to an untyped variadic is collected as PHP null, first or after an int.
+#[test]
+fn test_untyped_variadic_collects_null_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function first(...$rest) { var_dump($rest); }
+function later(...$rest) { var_dump($rest); }
+first(null);
+later(1, null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(1) {\n  [0]=>\n  NULL\n}\narray(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  NULL\n}\n"
+    );
+}
+
+/// An untyped variadic joins the argument types of every collected argument and every call,
+/// so a string or float argument after an int is not stored in an `array<int>` slot.
+#[test]
+fn test_untyped_variadic_heterogeneous_arguments_infer_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+function same(...$rest) { echo implode(",", $rest), "|"; }
+function show(...$rest) { foreach ($rest as $v) { echo gettype($v), ":", $v, ";"; } echo "|"; }
+same(1, 2);
+same(3);
+show(1, "a");
+show(2.5);
+"#,
+    );
+    assert_eq!(out, "1,2|3|integer:1;string:a;|double:2.5;|");
+}

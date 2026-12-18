@@ -363,6 +363,8 @@ pub(crate) struct LoweringSnapshot {
     argument_guards: HashMap<ValueId, ValueId>,
     /// Pending call scopes order capture cleanup by PHP parameter position.
     argument_guard_scopes: Vec<Vec<(usize, ValueId)>>,
+    /// Containers handed out of a published construction slot: as fresh as an `ArrayNew`.
+    constructed_containers: HashSet<ValueId>,
     eval_barrier_active: bool,
     /// Variable reads on active null-probe spines; indices, names and call arguments stay normal.
     quiet_undefined_reads: Vec<Option<(String, Span)>>,
@@ -720,6 +722,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     argument_guards: HashMap<ValueId, ValueId>,
     /// Pending call scopes order capture cleanup by PHP parameter position.
     argument_guard_scopes: Vec<Vec<(usize, ValueId)>>,
+    /// Containers handed out of a published construction slot: as fresh as an `ArrayNew`.
+    constructed_containers: HashSet<ValueId>,
     /// Set while a container write BORROWS its value operand — the reference belongs to a
     /// hidden temporary that outlives the write. See `with_borrowed_write_operand`.
     write_operand_is_borrowed: bool,
@@ -952,6 +956,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             property_ref_alias_sources: HashMap::new(),
             argument_guards: HashMap::new(),
             argument_guard_scopes: Vec::new(),
+            constructed_containers: HashSet::new(),
             write_operand_is_borrowed: false,
             promotable_view_suppressed: false,
             eval_barrier_active: false,
@@ -1039,6 +1044,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             property_ref_alias_sources: self.property_ref_alias_sources.clone(),
             argument_guards: self.argument_guards.clone(),
             argument_guard_scopes: self.argument_guard_scopes.clone(),
+            constructed_containers: self.constructed_containers.clone(),
             eval_barrier_active: self.eval_barrier_active,
             quiet_undefined_reads: self.quiet_undefined_reads.clone(),
             eval_executed: self.eval_executed,
@@ -1161,6 +1167,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.property_ref_alias_sources = snapshot.property_ref_alias_sources;
         self.argument_guards = snapshot.argument_guards;
         self.argument_guard_scopes = snapshot.argument_guard_scopes;
+        self.constructed_containers = snapshot.constructed_containers;
         self.eval_barrier_active = snapshot.eval_barrier_active;
         self.quiet_undefined_reads = snapshot.quiet_undefined_reads;
         self.eval_executed = snapshot.eval_executed;
@@ -5966,6 +5973,17 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             PhpType::Int, Effects::WRITES_GLOBAL, Some(span));
         self.argument_guards.insert(value.value, token.value);
         self.argument_guard_scopes.last_mut().expect("active call capture scope").push((parameter, token.value));
+    }
+
+    /// Records a container that left its construction slot and has no PHP place of its own.
+    pub(crate) fn mark_constructed_container(&mut self, value: ValueId) {
+        self.constructed_containers.insert(value);
+    }
+
+    /// Reports whether a value is a freshly constructed container, built in place or in a slot.
+    pub(crate) fn is_fresh_container(&self, value: ValueId) -> bool {
+        matches!(self.builder.value_defining_op(value), Some(Op::ArrayNew | Op::HashNew))
+            || self.constructed_containers.contains(&value)
     }
 
     /// Reports whether construction already registered exceptional ownership for this call operand.

@@ -18,12 +18,31 @@ impl Checker {
     /// Determines the element type for a variadic parameter's container.
     ///
     /// If the element type is `Iterable`, returns `Mixed` since iterables can
-    /// hold heterogeneous values at runtime. Otherwise returns the element type unchanged.
+    /// hold heterogeneous values at runtime. A `null` or never-returning argument (`Void` or
+    /// `Never`) also returns `Mixed`: the collector boxes that PHP null instead of stamping an
+    /// `array<void>` no backend can append to. Otherwise returns the element type unchanged.
     pub(super) fn variadic_container_elem_ty(elem_ty: PhpType) -> PhpType {
-        if matches!(elem_ty, PhpType::Iterable) {
+        if matches!(elem_ty, PhpType::Iterable | PhpType::Void | PhpType::Never) {
             PhpType::Mixed
         } else {
             elem_ty
+        }
+    }
+
+    /// Joins one more collected argument type into an untyped variadic's element type.
+    ///
+    /// Lowering stores every collected value in the element type unconverted, apart from
+    /// boxing it into a `mixed` element, so arguments that disagree (`take(1, "a")`, or a
+    /// `null` or never-returning argument after an int) widen the element to `Mixed`.
+    pub(in crate::types::checker) fn join_untyped_variadic_elem_ty(
+        existing: &PhpType,
+        incoming: PhpType,
+    ) -> PhpType {
+        let incoming = Self::variadic_container_elem_ty(incoming);
+        if *existing == incoming {
+            incoming
+        } else {
+            PhpType::Mixed
         }
     }
 
@@ -877,11 +896,22 @@ impl Checker {
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
                     let first = &args[decl.params.len()];
-                    if self.spreads_reference_entry_hash(first, caller_env) {
+                    let first_ty = if self.spreads_reference_entry_hash(first, caller_env) {
                         PhpType::Mixed
                     } else {
                         self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                    };
+                    let mut elem_ty = Self::variadic_container_elem_ty(first_ty);
+                    for arg in &args[decl.params.len() + 1..] {
+                        if matches!(arg.kind, ExprKind::Spread(_)) {
+                            continue;
+                        }
+                        let arg_ty = self.infer_type(arg, caller_env).unwrap_or(PhpType::Int);
+                        elem_ty = Self::join_untyped_variadic_elem_ty(&elem_ty, arg_ty);
                     }
+                    self.param_specialization_seen
+                        .insert((name.to_string(), decl.params.len()));
+                    elem_ty
                 } else {
                     PhpType::Int
                 };

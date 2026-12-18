@@ -180,8 +180,12 @@ pub(super) fn lower_variadic_tail_array(
             span,
         );
     }
+    // The tail is the only owner of the arguments already collected, and a later argument
+    // can throw, so it is published for the whole construction and reloaded after each push.
+    let owner = publish_constructed_container(ctx, array, span);
     for item in tail {
         let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
+        let array = load_published_container(ctx, owner, array_ty.clone(), item.span);
         ctx.emit_void(
             Op::ArrayPush,
             vec![array.value, value.value],
@@ -189,9 +193,10 @@ pub(super) fn lower_variadic_tail_array(
             Op::ArrayPush.default_effects(),
             Some(item.span),
         );
+        ctx.refresh_argument_array_guard(array, item.span);
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, item.span);
     }
-    array
+    take_published_container(ctx, owner, array_ty, span)
 }
 
 /// Computes the PHP positional count represented by a named call plan.
