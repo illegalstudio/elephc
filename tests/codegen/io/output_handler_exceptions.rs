@@ -30,6 +30,68 @@ fn clean(source: &str, expected: &str) {
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// Keeps each owned object conversion result and each borrowed scalar conversion result alive through the flush.
+#[test]
+fn test_output_handler_object_cast_transfers_owned_result() {
+    clean(r#"<?php
+class OutputText {
+    public function __toString(): string {
+        return str_repeat("AB", 3);
+    }
+}
+function objectOutput(string $_value, int $_phase): OutputText {
+    return new OutputText();
+}
+function integerOutput(string $value, int $_phase): int {
+    return strlen($value);
+}
+for ($i = 0; $i < 3; $i++) {
+    ob_start(objectOutput(...));
+    echo "ab";
+    ob_end_flush();
+    ob_start(integerOutput(...));
+    echo "abc";
+    ob_end_flush();
+}
+"#, "ABABAB3ABABAB3ABABAB3");
+}
+
+/// Releases the callback cell after a thrown cast and the replacement bytes after a thrown destructor.
+#[test]
+fn test_output_handler_object_cast_and_destructor_retire_owners_on_throw() {
+    clean(r#"<?php
+class ThrowingOutputText {
+    public function __toString(): string {
+        throw new RuntimeException("cast");
+    }
+}
+class DestructorOutputText {
+    public function __toString(): string {
+        return str_repeat("AB", 3);
+    }
+    public function __destruct() {
+        throw new RuntimeException("destruct");
+    }
+}
+function throwFromOutputCast(string $_value, int $_phase): ThrowingOutputText {
+    return new ThrowingOutputText();
+}
+function throwFromOutputDestructor(string $_value, int $_phase): DestructorOutputText {
+    return new DestructorOutputText();
+}
+
+ob_start(throwFromOutputCast(...));
+echo "data";
+try { ob_end_clean(); }
+catch (RuntimeException $error) { echo $error->getMessage(), "|"; unset($error); }
+
+ob_start(throwFromOutputDestructor(...));
+echo "data";
+try { ob_end_clean(); }
+catch (RuntimeException $error) { echo $error->getMessage(), "|"; unset($error); }
+"#, "cast|destruct|");
+}
+
 #[derive(Clone, Copy)]
 struct OutputOperation {
     name: &'static str,
