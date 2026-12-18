@@ -290,9 +290,52 @@ pub(super) fn lower_subscript_receiver_silently(
     array: &Expr,
 ) -> LoweredValue {
     if let ExprKind::ArrayAccess { array: inner_array, index: inner_index } = &array.kind {
+        if array_access_expr_probes_offset_exists(ctx, inner_array) {
+            return lower_array_access_object_probe(ctx, inner_array, inner_index, array);
+        }
         return lower_array_access_with_missing_warning(ctx, inner_array, inner_index, array, false);
     }
     lower_element_receiver(ctx, array)
+}
+
+/// Lowers a silent `$object[$key]` read on an `ArrayAccess` receiver (the value side of `??`,
+/// or an inner subscript of an `isset()`/`empty()`/`??` chain) the way PHP reads a dimension in
+/// `BP_VAR_IS` mode: `offsetExists` decides first, and `offsetGet` is called only when it said
+/// yes; otherwise the value is null.
+///
+/// The receiver and the key are each evaluated once, in source order, into hidden temps that
+/// both calls name and that are released as soon as the probe has its value.
+pub(super) fn lower_array_access_object_probe(
+    ctx: &mut LoweringContext<'_, '_>,
+    array: &Expr,
+    index: &Expr,
+    value: &Expr,
+) -> LoweredValue {
+    let receiver = lower_subscript_receiver_silently(ctx, array);
+    let receiver_type = ctx.builder.value_php_type(receiver.value);
+    let receiver_temp = ctx.declare_hidden_temp(receiver_type.clone());
+    store_value_into_temp(ctx, &receiver_temp, receiver_type, receiver, value.span);
+    let object = Expr::new(ExprKind::Variable(receiver_temp.clone()), value.span);
+    let (key, key_temp) = evaluate_once(ctx, index, value);
+    let access = Expr::new(
+        ExprKind::ArrayAccess { array: Box::new(object), index: Box::new(key) },
+        value.span,
+    );
+    let probe = Expr::new(
+        ExprKind::Ternary {
+            condition: Box::new(Expr::new(
+                ExprKind::FunctionCall { name: Name::unqualified("isset"), args: vec![access.clone()] },
+                value.span,
+            )),
+            then_expr: Box::new(access),
+            else_expr: Box::new(Expr::new(ExprKind::Null, value.span)),
+        },
+        value.span,
+    );
+    let result = lower_expr(ctx, &probe);
+    release_evaluated_once(ctx, key_temp, value.span);
+    release_evaluated_once(ctx, Some(receiver_temp), value.span);
+    result
 }
 
 /// Probes a typed property before indexing it without erasing the initialized value's type.
@@ -1009,6 +1052,16 @@ pub(super) fn array_access_offset_get_return_type(
     class_method_return_type_for_ir(ctx, class_name, &method_key)
         .or_else(|| interface_method_return_type_for_ir(ctx, "ArrayAccess", &method_key))
         .map(normalize_value_php_type)
+}
+
+/// Returns true when a silent (`BP_VAR_IS`) read of a syntactic array receiver must ask
+/// `offsetExists` before `offsetGet`, as php's standard dimension handler does.
+pub(super) fn array_access_expr_probes_offset_exists(
+    ctx: &LoweringContext<'_, '_>,
+    array: &Expr,
+) -> bool {
+    let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, array);
+    type_probes_offset_exists_for_ir(ctx, &ty)
 }
 
 /// Returns true when a syntactic array receiver is statically known as `ArrayAccess`.
