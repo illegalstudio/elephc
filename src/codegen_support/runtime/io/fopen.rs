@@ -667,18 +667,24 @@ const X86_LINUX_ST_MODE_OFFSET: usize = 24;
 ///
 /// Records the mode string verbatim (first 15 bytes, stopping at NUL) for a stream `fopen()`
 /// opens without `__rt_fopen`: the `php://stdin`, `php://stdout`, `php://stderr` and
-/// `php://fd/N` duplicates made by `__rt_fopen_php_url` (`php://input` / `php://output` pass
-/// PHP's fixed `rb` / `wb`), except that a socket descriptor records `r+`, as php-src opens
-/// it as a socket stream. It also sets the entry's byte 15 so `stream_get_meta_data()`
+/// `php://fd/N` duplicates made by `__rt_fopen_php_url`, except that a socket descriptor
+/// records `r+`, as php-src opens it as a socket stream. `__rt_fd_record_mode_fixed` takes
+/// the same arguments and skips that socket rule, for `php://input` / `php://output`, whose
+/// fixed `rb` / `wb` PHP reports whatever the descriptor is. Both set the entry's byte 15 so
+/// `stream_get_meta_data()`
 /// reports an empty mode as `""`. Arguments follow the C ABI (AArch64 x0/x1/x2, x86_64
 /// rdi/rsi/rdx); the fd comes back in x0/rax. A negative fd lands in the table's write sink,
 /// so a failed open needs no special case.
 pub fn emit_fd_record_mode(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fd_record_mode ---");
-    emitter.label_global("__rt_fd_record_mode");
     match emitter.target.arch {
         Arch::AArch64 => {
+            // -- a fixed mode (php://input rb, php://output wb) skips the socket rule --
+            emitter.label_global("__rt_fd_record_mode_fixed");
+            emitter.instruction("mov x12, #0");                                 // record the passed mode even for a socket
+            emitter.instruction("b __rt_fd_record_mode_store");                 // skip the fstat probe
+            emitter.label_global("__rt_fd_record_mode");
             let plat = emitter.platform;
             let stat_size = plat.stat_buf_size();
             let frame = stat_size + 32;
@@ -698,6 +704,7 @@ pub fn emit_fd_record_mode(emitter: &mut Emitter) {
             emitter.instruction(&format!("ldp x0, x1, [sp, #{}]", stat_size));  // restore the fd and mode pointer
             emitter.instruction(&format!("ldr x2, [sp, #{}]", stat_size + 16)); // restore the mode length
             emitter.instruction(&format!("add sp, sp, #{}", frame));            // release the stat buffer
+            emitter.label_shared("__rt_fd_record_mode_store");
             fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "x0", "x9");
             emitter.instruction("stp xzr, xzr, [x9]");                          // NUL-pad the whole 16-byte mode entry first
             emitter.instruction("mov w10, #1");                                 // marker: a mode was recorded, even an empty one
@@ -723,6 +730,13 @@ pub fn emit_fd_record_mode(emitter: &mut Emitter) {
             emitter.instruction("ret");                                         // x0 still holds the descriptor
         }
         Arch::X86_64 => {
+            // -- a fixed mode (php://input rb, php://output wb) skips the socket rule --
+            emitter.label_global("__rt_fd_record_mode_fixed");
+            emitter.instruction("push rbp");                                    // align the stack for the table-grow call
+            emitter.instruction("mov rbp, rsp");                                // establish the helper frame
+            emitter.instruction("xor r9d, r9d");                                // record the passed mode even for a socket
+            emitter.instruction("jmp __rt_fd_record_mode_store_x86");           // skip the fstat probe
+            emitter.label_global("__rt_fd_record_mode");
             emitter.instruction("push rbp");                                    // align the stack for the table-grow call
             emitter.instruction("mov rbp, rsp");                                // establish the helper frame
             emitter.instruction(&format!("sub rsp, {}", X86_STAT_FRAME));       // stat buffer plus the three argument slots, 16-byte aligned
@@ -743,6 +757,7 @@ pub fn emit_fd_record_mode(emitter: &mut Emitter) {
             emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // restore the mode pointer
             emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");               // restore the mode length
             emitter.instruction("mov rsp, rbp");                                // release the stat buffer
+            emitter.label_shared("__rt_fd_record_mode_store_x86");
             fd_tables::emit_fd_slot_grow_address(emitter, FdTable::StreamMode, "rdi", "r10");
             emitter.instruction("mov QWORD PTR [r10], 0");                      // NUL-pad the low half of the mode entry
             emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // NUL-pad the high half of the mode entry

@@ -8369,6 +8369,24 @@ foreach (["r", "rb", "w", "a+", "xyz", ""] as $m) {
     assert_eq!(out, passed, "regular file stdin");
 }
 
+/// Verifies php://input keeps PHP's fixed `rb` mode when stdin is a socket, while
+/// php://stdin on the same socket reports the socket stream's `r+`.
+#[test]
+fn test_php_input_mode_stays_rb_on_socket_stdin() {
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let source = r#"<?php
+foreach (["php://input", "php://stdin"] as $u) {
+    $h = fopen($u, "w");
+    echo $u, " => ", stream_get_meta_data($h)["mode"], "\n";
+    fclose($h);
+}
+"#;
+    let (ours, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let out = compile_and_run_with_stdin_stdio(source, Stdio::from(OwnedFd::from(ours)), "");
+    assert_eq!(out, "php://input => rb\nphp://stdin => r+\n");
+}
+
 /// Verifies fopen() and file_put_contents() create files with mode 0666 narrowed by the umask, like PHP.
 #[test]
 fn test_fopen_and_file_put_contents_create_files_with_0666_narrowed_by_umask() {
