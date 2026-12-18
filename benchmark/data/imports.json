@@ -27438,5 +27438,549 @@
         }
       }
     }
+  },
+  "17110611023": {
+    "timestamp": "2026-12-17T11:36:54Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "c5c35b1e6cf11e65c9cc2eeb6826c05fe890598d",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T11:36:54Z",
+        "run_id": 50038574033,
+        "run_attempt": 1,
+        "artifact_id": 17110611023,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T11:36:54Z",
+        "run_id": 50038574033,
+        "run_attempt": 1,
+        "artifact_id": 17110611023,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T11:36:54Z",
+        "run_id": 50038574033,
+        "run_attempt": 1,
+        "artifact_id": 17110611023,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17118785149": {
+    "timestamp": "2026-12-17T12:45:30Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "098433e3eff6b771159f4a448821889c4c569d69",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T12:45:30Z",
+        "run_id": 50051049042,
+        "run_attempt": 1,
+        "artifact_id": 17118785149,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T12:45:30Z",
+        "run_id": 50051049042,
+        "run_attempt": 1,
+        "artifact_id": 17118785149,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T12:45:30Z",
+        "run_id": 50051049042,
+        "run_attempt": 1,
+        "artifact_id": 17118785149,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17121975660": {
+    "timestamp": "2026-12-17T13:24:51Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "77278f7b7ca856676746199f10efa44055bd9139",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T13:24:51Z",
+        "run_id": 50058205232,
+        "run_attempt": 1,
+        "artifact_id": 17121975660,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T13:24:51Z",
+        "run_id": 50058205232,
+        "run_attempt": 1,
+        "artifact_id": 17121975660,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T13:24:51Z",
+        "run_id": 50058205232,
+        "run_attempt": 1,
+        "artifact_id": 17121975660,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.13 (cli) (built: Nov 17 2026 14:30:51) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17137351554": {
+    "timestamp": "2026-12-17T16:11:59Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "92de8e0a6a83fde9f13fbaa815e01ab2e5b5ed7c",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T16:11:59Z",
+        "run_id": 50092637581,
+        "run_attempt": 1,
+        "artifact_id": 17137351554,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T16:11:59Z",
+        "run_id": 50092637581,
+        "run_attempt": 1,
+        "artifact_id": 17137351554,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T16:11:59Z",
+        "run_id": 50092637581,
+        "run_attempt": 1,
+        "artifact_id": 17137351554,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17143528167": {
+    "timestamp": "2026-12-17T17:30:40Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "afbad4cc729a22d5e81e351768ce964b211db4a3",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:30:40Z",
+        "run_id": 50111233176,
+        "run_attempt": 1,
+        "artifact_id": 17143528167,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:30:40Z",
+        "run_id": 50111233176,
+        "run_attempt": 1,
+        "artifact_id": 17143528167,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:30:40Z",
+        "run_id": 50111233176,
+        "run_attempt": 1,
+        "artifact_id": 17143528167,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17144127952": {
+    "timestamp": "2026-12-17T17:15:34Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "6a4570704bfe08661a3823f78c2b221238829379",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:15:34Z",
+        "run_id": 50106589378,
+        "run_attempt": 1,
+        "artifact_id": 17144127952,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:15:34Z",
+        "run_id": 50106589378,
+        "run_attempt": 1,
+        "artifact_id": 17144127952,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T17:15:34Z",
+        "run_id": 50106589378,
+        "run_attempt": 1,
+        "artifact_id": 17144127952,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17162561833": {
+    "timestamp": "2026-12-17T20:42:44Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "7c0bd2035ec00149d06b03e882f743fa382985d8",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T20:42:44Z",
+        "run_id": 50149390195,
+        "run_attempt": 1,
+        "artifact_id": 17162561833,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T20:42:44Z",
+        "run_id": 50149390195,
+        "run_attempt": 1,
+        "artifact_id": 17162561833,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T20:42:44Z",
+        "run_id": 50149390195,
+        "run_attempt": 1,
+        "artifact_id": 17162561833,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
+  },
+  "17166487411": {
+    "timestamp": "2026-12-17T21:28:10Z",
+    "suites": [
+      "hot-path",
+      "magician",
+      "native"
+    ],
+    "archive_sha": "3c950845226a45d22c4567b211b080425b9f0807",
+    "samples": {
+      "hot-path": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T21:28:10Z",
+        "run_id": 50158392657,
+        "run_attempt": 1,
+        "artifact_id": 17166487411,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "magician": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T21:28:10Z",
+        "run_id": 50158392657,
+        "run_attempt": 1,
+        "artifact_id": 17166487411,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      },
+      "native": {
+        "date": "2026-12-17",
+        "timestamp": "2026-12-17T21:28:10Z",
+        "run_id": 50158392657,
+        "run_attempt": 1,
+        "artifact_id": 17166487411,
+        "environment": {
+          "architecture": "arm64",
+          "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+          "iterations": 3,
+          "measurement": "process-wall",
+          "os": "Darwin",
+          "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+          "php_mode": "CLI; OPcache and tracing JIT enabled",
+          "runner": "macos-15",
+          "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+          "warmup": 1
+        }
+      }
+    }
   }
 }
