@@ -464,3 +464,128 @@ echo stream_get_contents(fopen(path("compress.zlib://https://127.0.0.1:{zlib_por
     ));
     assert_eq!(out, "FILTERED OVER HTTPS\nplain bytes over https\n");
 }
+
+/// A wrapper's inner resource can be a `data:` URL (php's RFC 2397 rules: optional `//`,
+/// validated media type and parameters, strict base64, url-decoded text, exact `data:`
+/// spelling) or a `php://` stream: `fd/N` and `stdin` read standard input, `input` is empty in
+/// the CLI and cannot be cast, `output` reads empty, and an unknown name warns under the
+/// calling function. Failures stay quiet, as php's inner opens do.
+#[test]
+fn test_runtime_wrappers_over_data_urls_and_php_streams() {
+    let out = compile_and_run_with_stdin(
+        r##"<?php
+set_error_handler(function (int $level, string $message): bool { echo "[$level] $message\n"; return true; });
+function path(string $name): string { return strrev(strrev($name)); }
+$h = fopen("php://filter/read=string.toupper/resource=data://text/plain,hello", "r");
+var_dump(stream_get_contents($h));
+$cases = ["data://text/plain,a%41+b", "data:text/plain,x", "data:,plain", "data://,x", "DATA://text/plain,up", "data://text/plain", "data://text,bad",
+  "data://;base64,aGk=", "data://text/plain;base64,aGk", "data://text/plain;base64,a", "data://text/plain;base64,aG%20k=", "data://text/plain;base64,aG k=", "data://text/plain;base64,a*Gk=",
+  "data://text/plain;charset=utf-8;base64,aGk=", "data://text/plain;charset=utf-8,y", "data://text/plain;foo,z", "data://text/plain;base64;x=y,aGk=",
+  "data://;x=y,q", "data://;foo=ba,q", "data://text/plain;base64,aGk==", "data://text/plain;base64,aGk=x", "data://text/plain;mediatype=a/b,w", "data://a/b;c=d;base64x,q",
+  "data://text;a=b/c,v", "data:text/plain;=v,e", "data://text/plain;a=,f", "data://,", "data:"];
+foreach ($cases as $c) { echo $c, " => "; var_dump(file_get_contents(path("php://filter/read=string.rot13/resource=$c"))); }
+var_dump(file_get_contents("compress.zlib://data://text/plain;base64,H4sIAAAAAAAAA0uvUsjMU0hJLEnkAgAkHpBCCwAAAA=="));
+var_dump(file_get_contents("compress.zlib://data:text/plain,plain"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://fd/0"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://stdin"));
+var_dump(file_get_contents("compress.zlib://php://stdin"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://input"));
+var_dump(file_get_contents("compress.zlib://php://input"));
+var_dump(file_get_contents("compress.zlib://php://output"));
+var_dump(file_get_contents("php://filter/resource=php://output"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://fd/x"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://fd/99"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://fd/-1"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://bogus"));
+var_dump(file_get_contents("compress.zlib://php://bogus"));
+$h = fopen(path("php://filter/read=string.toupper/resource=php://bogus"), "r");
+var_dump($h);
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://filter"));
+"##,
+        "stdin text\n",
+    );
+    assert_eq!(
+        out,
+        r##"string(5) "HELLO"
+data://text/plain,a%41+b => string(4) "nN o"
+data:text/plain,x => string(1) "k"
+data:,plain => string(5) "cynva"
+data://,x => string(1) "k"
+DATA://text/plain,up => [2] file_get_contents(php://filter/read=string.rot13/resource=DATA://text/plain,up): Failed to open stream: operation failed
+bool(false)
+data://text/plain => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain): Failed to open stream: operation failed
+bool(false)
+data://text,bad => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text,bad): Failed to open stream: operation failed
+bool(false)
+data://;base64,aGk= => string(2) "uv"
+data://text/plain;base64,aGk => string(2) "uv"
+data://text/plain;base64,a => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64,a): Failed to open stream: operation failed
+bool(false)
+data://text/plain;base64,aG%20k= => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64,aG%20k=): Failed to open stream: operation failed
+bool(false)
+data://text/plain;base64,aG k= => string(2) "uv"
+data://text/plain;base64,a*Gk= => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64,a*Gk=): Failed to open stream: operation failed
+bool(false)
+data://text/plain;charset=utf-8;base64,aGk= => string(2) "uv"
+data://text/plain;charset=utf-8,y => string(1) "l"
+data://text/plain;foo,z => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;foo,z): Failed to open stream: operation failed
+bool(false)
+data://text/plain;base64;x=y,aGk= => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64;x=y,aGk=): Failed to open stream: operation failed
+bool(false)
+data://;x=y,q => [2] file_get_contents(php://filter/read=string.rot13/resource=data://;x=y,q): Failed to open stream: operation failed
+bool(false)
+data://;foo=ba,q => [2] file_get_contents(php://filter/read=string.rot13/resource=data://;foo=ba,q): Failed to open stream: operation failed
+bool(false)
+data://text/plain;base64,aGk== => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64,aGk==): Failed to open stream: operation failed
+bool(false)
+data://text/plain;base64,aGk=x => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text/plain;base64,aGk=x): Failed to open stream: operation failed
+bool(false)
+data://text/plain;mediatype=a/b,w => string(1) "j"
+data://a/b;c=d;base64x,q => [2] file_get_contents(php://filter/read=string.rot13/resource=data://a/b;c=d;base64x,q): Failed to open stream: operation failed
+bool(false)
+data://text;a=b/c,v => [2] file_get_contents(php://filter/read=string.rot13/resource=data://text;a=b/c,v): Failed to open stream: operation failed
+bool(false)
+data:text/plain;=v,e => string(1) "r"
+data://text/plain;a=,f => string(1) "s"
+data://, => string(0) ""
+data: => [2] file_get_contents(php://filter/read=string.rot13/resource=data:): Failed to open stream: operation failed
+bool(false)
+string(11) "gz in data
+"
+string(5) "plain"
+string(11) "STDIN TEXT
+"
+string(0) ""
+string(0) ""
+string(0) ""
+[2] file_get_contents(): Cannot represent a stream of type Input as a File Descriptor
+[2] file_get_contents(compress.zlib://php://input): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(compress.zlib://php://output): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Unable to locate filter "resource=php:"
+[2] file_get_contents(): Unable to create filter (resource=php:)
+[2] file_get_contents(): Unable to locate filter "output"
+[2] file_get_contents(): Unable to create filter (output)
+string(0) ""
+[2] file_get_contents(php://filter/read=string.toupper/resource=php://fd/x): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(php://filter/read=string.toupper/resource=php://fd/99): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(php://filter/read=string.toupper/resource=php://fd/-1): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Invalid php:// URL specified
+[2] file_get_contents(php://filter/read=string.toupper/resource=php://bogus): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Invalid php:// URL specified
+[2] file_get_contents(compress.zlib://php://bogus): Failed to open stream: operation failed
+bool(false)
+[2] fopen(): Invalid php:// URL specified
+[2] fopen(php://filter/read=string.toupper/resource=php://bogus): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Invalid php:// URL specified
+[2] file_get_contents(php://filter/read=string.toupper/resource=php://filter): Failed to open stream: operation failed
+bool(false)
+"##
+    );
+}

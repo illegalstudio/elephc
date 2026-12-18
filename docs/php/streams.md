@@ -279,8 +279,10 @@ its TLS 1.2/1.3 policy internally.
 `compress.bzip2://` and `php://filter/.../resource=...` URLs at run time, so the URL can
 come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
 that a filtered stream cannot be cast) and a `php://filter` resource can be any path or
-URL these readers open, `https://` and `phar://` included. Like PHP, the compress wrappers
-refuse an inner `phar://` entry, which cannot be cast to a descriptor.
+URL these readers open, `https://`, `phar://` and `data:` included, as can the `php://`
+streams (`stdin`, `fd/N`, `input`, `output`, `memory`, `temp`). Like PHP, the compress
+wrappers refuse an inner stream that cannot be cast to a descriptor (`phar://`,
+`php://memory`, `php://input`, a filtered stream).
 
 - `compress.zlib://` follows `gzread()`: gzip members decode one after another, trailing
   bytes that are not gzip are ignored, and input without a gzip header passes through. A

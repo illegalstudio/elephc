@@ -38,6 +38,9 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_diag_cast_bzip2", "Cannot represent a stream of type BZip2 as a File Descriptor\n"),
     ("_stream_diag_cast_memory", "Cannot represent a stream of type MEMORY as a File Descriptor\n"),
     ("_stream_diag_cast_phar", "Cannot represent a stream of type phar stream as a File Descriptor\n"),
+    ("_stream_diag_cast_input", "Cannot represent a stream of type Input as a File Descriptor\n"),
+    ("_stream_diag_cast_output", "Cannot represent a stream of type Output as a File Descriptor\n"),
+    ("_stream_diag_invalid_php_url", "Invalid php:// URL specified\n"),
     ("_stream_diag_cast_filtered", "Cannot cast a filtered stream on this system\n"),
     ("_stream_diag_locate", "Unable to locate filter \""),
     ("_stream_diag_create_or_locate", "Unable to create or locate filter \""),
@@ -56,6 +59,7 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_msg_no_resource", "No URL resource specified"),
     ("_stream_fn_file_get_contents", "file_get_contents"),
     ("_stream_fn_fopen", "fopen"),
+    ("_stream_mode_rb", "rb"),
 ];
 
 /// Wrapper kinds returned by `__rt_stream_url_kind`, with the URL prefix each one matches.
@@ -162,7 +166,7 @@ pub(super) fn emit_prefix_test(
 }
 
 /// Emits a prefix test that compares letters without regard to ASCII case.
-fn emit_ci_prefix_test(emitter: &mut Emitter, ptr: &str, len: &str, offset: usize, pattern: &str, fail: &str) {
+pub(super) fn emit_ci_prefix_test(emitter: &mut Emitter, ptr: &str, len: &str, offset: usize, pattern: &str, fail: &str) {
     emit_prefix_test(emitter, ptr, len, offset, pattern, fail, true);
 }
 
@@ -420,14 +424,33 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_suc_not_filter");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // reload the inner path
+    emitter.instruction("cmp x2, #11");                                         // exactly strlen("php://input")?
+    emitter.instruction("b.eq __rt_suc_try_input");                             // check for php://input
     emitter.instruction("cmp x2, #12");                                         // exactly strlen("php://memory")?
     emitter.instruction("b.ne __rt_suc_read_inner");                            // no: read the inner stream
-    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://memory", "__rt_suc_read_inner");
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://memory", "__rt_suc_try_output");
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_memory"),
     ]);
     emitter.instruction("b __rt_suc_fail");                                     // php://memory cannot be cast
+    emitter.label("__rt_suc_try_output");
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://output", "__rt_suc_read_inner");
+    emitter.instruction(&format!("ldr x10, [sp, #{C_KIND}]"));                  // reload the wrapper kind
+    emitter.instruction("cmp x10, #2");                                         // bzip2 casts php://output directly
+    emitter.instruction("b.ne __rt_suc_fail");                                  // zlib's seekable copy of it fails without a cast warning
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_output"),
+    ]);
+    emitter.instruction("b __rt_suc_fail");                                     // php://output cannot be cast
+    emitter.label("__rt_suc_try_input");
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://input", "__rt_suc_read_inner");
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_input"),
+    ]);
+    emitter.instruction("b __rt_suc_fail");                                     // php://input cannot be cast
 
     emitter.label("__rt_suc_read_inner");
     emitter.instruction(&format!("ldp x1, x2, [sp, #{C_INNER}]"));              // inner path
@@ -606,14 +629,32 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_suc_not_filter_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // reload the inner path pointer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {C_INNER_LEN}]"));  // reload the inner path length
+    emitter.instruction("cmp rdx, 11");                                         // exactly strlen("php://input")?
+    emitter.instruction("je __rt_suc_try_input_x86");                           // check for php://input
     emitter.instruction("cmp rdx, 12");                                         // exactly strlen("php://memory")?
     emitter.instruction("jne __rt_suc_read_inner_x86");                         // no: read the inner stream
-    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://memory", "__rt_suc_read_inner_x86");
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://memory", "__rt_suc_try_output_x86");
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
         DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_memory"),
     ]);
     emitter.instruction("jmp __rt_suc_fail_x86");                               // php://memory cannot be cast
+    emitter.label("__rt_suc_try_output_x86");
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://output", "__rt_suc_read_inner_x86");
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {C_KIND}], 2"));         // bzip2 casts php://output directly
+    emitter.instruction("jne __rt_suc_fail_x86");                               // zlib's seekable copy of it fails without a cast warning
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_output"),
+    ]);
+    emitter.instruction("jmp __rt_suc_fail_x86");                               // php://output cannot be cast
+    emitter.label("__rt_suc_try_input_x86");
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://input", "__rt_suc_read_inner_x86");
+    emit_diag(emitter, &[
+        DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
+        DiagPart::Text("_stream_diag_call_tail"), DiagPart::Text("_stream_diag_cast_input"),
+    ]);
+    emitter.instruction("jmp __rt_suc_fail_x86");                               // php://input cannot be cast
 
     emitter.label("__rt_suc_read_inner_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {C_INNER}]"));      // inner path pointer
@@ -759,6 +800,15 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://temp", "__rt_sir_not_temp");
     emitter.instruction("b __rt_sir_empty");                                    // a fresh temp stream is empty
     emitter.label("__rt_sir_not_temp");
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "data:", "__rt_sir_not_data");
+    emitter.instruction("bl __rt_stream_data_url");                             // decode the data: URL
+    emitter.instruction("b __rt_sir_return");                                   // return its payload
+    emitter.label("__rt_sir_not_data");
+    emit_ci_prefix_test(emitter, "x1", "x2", 0, "php://", "__rt_sir_not_php");
+    emitter.instruction(&format!("ldp x3, x4, [sp, #{I_FN}]"));                 // calling function name
+    emitter.instruction("bl __rt_stream_php_inner");                            // read the php:// stream
+    emitter.instruction("b __rt_sir_return");                                   // return its bytes
+    emitter.label("__rt_sir_not_php");
     emit_ci_prefix_test(emitter, "x1", "x2", 0, "file://localhost/", "__rt_sir_not_localhost");
     emitter.instruction("add x1, x1, #16");                                     // keep the path from its leading slash
     emitter.instruction("sub x2, x2, #16");                                     // local path length
@@ -844,6 +894,16 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://temp", "__rt_sir_not_temp_x86");
     emitter.instruction("jmp __rt_sir_empty_x86");                              // a fresh temp stream is empty
     emitter.label("__rt_sir_not_temp_x86");
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "data:", "__rt_sir_not_data_x86");
+    emitter.instruction("call __rt_stream_data_url");                           // decode the data: URL
+    emitter.instruction("jmp __rt_sir_return_x86");                             // return its payload
+    emitter.label("__rt_sir_not_data_x86");
+    emit_ci_prefix_test(emitter, "rax", "rdx", 0, "php://", "__rt_sir_not_php_x86");
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {I_FN}]"));         // calling function name pointer
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {I_FN_LEN}]"));     // calling function name length
+    emitter.instruction("call __rt_stream_php_inner");                          // read the php:// stream
+    emitter.instruction("jmp __rt_sir_return_x86");                             // return its bytes
+    emitter.label("__rt_sir_not_php_x86");
     emit_ci_prefix_test(emitter, "rax", "rdx", 0, "file://localhost/", "__rt_sir_not_localhost_x86");
     emitter.instruction("add rax, 16");                                         // keep the path from its leading slash
     emitter.instruction("sub rdx, 16");                                         // local path length

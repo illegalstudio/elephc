@@ -29,6 +29,9 @@
 //!   suffix ("must be specified in the form"), N negative or at/above `getdtablesize()`
 //!   (which also covers N > INT_MAX, so a huge N never truncates into a valid C int),
 //!   and a `dup()` failure, reported with errno and `strerror()`.
+//!   While `_stream_open_quiet` is set (a stream wrapper reading `php://fd/N` as its inner
+//!   resource, see `stream_inner_sources`), the three failures return -1 silently, as
+//!   php's inner opens do.
 //! - A runtime `filter/...` URL keeps the previous behaviour (falls through to
 //!   `__rt_fopen`, which fails with the generic warning); any other unknown name warns
 //!   `Invalid php:// URL specified`.
@@ -194,6 +197,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("b __rt_fopen_php_url_fd_range");                       // report it
     // -- unparsable N: "php://fd/ stream must be specified in the form php://fd/<orig fd>" --
     emitter.label("__rt_fopen_php_url_fd_form");
+    emit_quiet_fd_failure_aarch64(emitter);
     abi::emit_symbol_address(emitter, "x1", "_diag_fopen_url_prefix");
     emitter.instruction("mov x2, #15");                                         // fragment byte length
     emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
@@ -219,6 +223,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("sxtw x0, w0");                                         // preserve a negative C int failure
     emitter.instruction("cmp x0, #0");                                          // did dup() succeed?
     emitter.instruction("b.ge __rt_fopen_php_url_dup_ok");                      // yes: return the owned duplicate
+    emit_quiet_fd_failure_aarch64(emitter);
 
     // -- dup() failed: "Error duping file descriptor N; possibly it doesn't exist: [errno]: text" --
     let errno_fn = if emitter.platform == crate::codegen_support::platform::Platform::MacOS { "__error" } else { "__errno_location" };
@@ -260,6 +265,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
 
     // -- N too large: "The file descriptors must be non-negative numbers smaller than LIMIT" --
     emitter.label("__rt_fopen_php_url_fd_range");
+    emit_quiet_fd_failure_aarch64(emitter);
     abi::emit_symbol_address(emitter, "x1", "_diag_fopen_url_prefix");
     emitter.instruction("mov x2, #15");                                         // fragment byte length
     emitter.instruction("bl __rt_diag_warning_fragment");                       // append this warning fragment
@@ -341,6 +347,9 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the dispatch frame
     emitter.instruction("ret");                                                 // return the descriptor or -1
+    emitter.label("__rt_fopen_php_url_quiet_fail");
+    emitter.instruction("mov x0, #-1");                                         // a quiet inner open fails without a warning
+    emitter.instruction("b __rt_fopen_php_url_ret");                            // share the common epilogue
 }
 
 /// Emits the Linux x86_64 variant of `__rt_fopen_php_url`.
@@ -478,6 +487,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_fopen_php_url_fd_range_x86");                 // report it
     // -- unparsable N: "php://fd/ stream must be specified in the form php://fd/<orig fd>" --
     emitter.label("__rt_fopen_php_url_fd_form_x86");
+    emit_quiet_fd_failure_x86_64(emitter);
     abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_url_prefix");
     emitter.instruction("mov esi, 15");                                         // fragment byte length
     emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
@@ -503,6 +513,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsxd rax, eax");                                     // preserve a negative C int failure
     emitter.instruction("test rax, rax");                                       // did dup() succeed?
     emitter.instruction("jns __rt_fopen_php_url_dup_ok_x86");                   // yes: return the owned duplicate
+    emit_quiet_fd_failure_x86_64(emitter);
 
     // -- dup() failed: "Error duping file descriptor N; possibly it doesn't exist: [errno]: text" --
     emitter.instruction("call __errno_location");                               // rax = address of the thread-local errno
@@ -549,6 +560,7 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
 
     // -- N too large: "The file descriptors must be non-negative numbers smaller than LIMIT" --
     emitter.label("__rt_fopen_php_url_fd_range_x86");
+    emit_quiet_fd_failure_x86_64(emitter);
     abi::emit_symbol_address(emitter, "rdi", "_diag_fopen_url_prefix");
     emitter.instruction("mov esi, 15");                                         // fragment byte length
     emitter.instruction("call __rt_diag_warning_fragment");                     // append this warning fragment
@@ -637,4 +649,23 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 64");                                         // release the dispatch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the descriptor or -1
+    emitter.label("__rt_fopen_php_url_quiet_fail_x86");
+    emitter.instruction("mov rax, -1");                                         // a quiet inner open fails without a warning
+    emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // share the common epilogue
+}
+
+/// Emits the AArch64 check at the top of each `fd/N` failure: when a stream wrapper opens
+/// this URL as its inner resource (`_stream_open_quiet` set), php reports nothing, so the
+/// helper returns -1 without its warning.
+fn emit_quiet_fd_failure_aarch64(emitter: &mut Emitter) {
+    abi::emit_symbol_address(emitter, "x9", "_stream_open_quiet");
+    emitter.instruction("ldr x9, [x9]");                                        // is this a wrapper's quiet inner open?
+    emitter.instruction("cbnz x9, __rt_fopen_php_url_quiet_fail");              // yes: fail without the warning
+}
+
+/// Emits the x86_64 twin of `emit_quiet_fd_failure_aarch64`.
+fn emit_quiet_fd_failure_x86_64(emitter: &mut Emitter) {
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_stream_open_quiet", 0);
+    emitter.instruction("test r10, r10");                                       // is this a wrapper's quiet inner open?
+    emitter.instruction("jnz __rt_fopen_php_url_quiet_fail_x86");               // yes: fail without the warning
 }
