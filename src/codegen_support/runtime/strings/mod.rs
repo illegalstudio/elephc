@@ -125,6 +125,7 @@ mod base64_encode;
 mod base64_decode;
 mod base64_decode_len;
 mod sprintf;
+mod sprintf_argcount;
 mod sprintf_mixed_cast;
 mod sprintf_pack_mixed;
 mod sprintf_x86_64;
