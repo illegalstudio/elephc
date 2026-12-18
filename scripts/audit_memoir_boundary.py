@@ -852,6 +852,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_clear_fd_byte(",
             "pub fn emit_load_fd_word(",
             "pub fn emit_publish_fd_word(",
+            "pub fn emit_reserve_fd_word(",
+            "pub fn emit_reserve_fd_byte(",
             "pub fn emit_clear_fd_word(",
             "pub fn emit_take_fd_word(",
             "pub fn emit_replace_fd_word(",
@@ -1224,6 +1226,25 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required_before_each": (
             ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_fn"'),
             ("fd_tables::emit_reserve_fd_word(", '"_elephc_tls_attach_fd_client_cert_fn"'),
+        ),
+    },
+    "src/codegen_support/stream_filters/zlib.rs": {
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(emitter, FdTable::ZstreamHandles", "stream_state::emit_zeroed("),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters", "stream_state::emit_zeroed("),
+        ),
+    },
+    "src/codegen_support/stream_filters/bzip2.rs": {
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(emitter, FdTable::BzstreamHandles", "stream_state::emit_zeroed("),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters", "stream_state::emit_zeroed("),
+        ),
+    },
+    "src/codegen_support/stream_filters/iconv_write.rs": {
+        "required_before_each": (
+            ("fd_tables::emit_reserve_fd_word(emitter, FdTable::IconvHandles", 'emitter.bl_c("iconv_open")'),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::WriteFilters", 'emitter.bl_c("iconv_open")'),
+            ("fd_tables::emit_reserve_fd_byte(emitter, FdTable::IconvWriteOptions", 'emitter.bl_c("iconv_open")'),
         ),
     },
     "src/codegen_support/runtime/io/http.rs": {
