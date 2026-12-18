@@ -27,19 +27,40 @@ impl NativeFdOwner {
 
     /// Publishes a descriptor after open has reported success.
     pub fn emit_adopt(emitter: &mut impl Emitter) {
-        emit_adopt_with_cleanup(emitter, 0, Self::CLEANUP);
+        Self::emit_adopt_at(emitter, 0);
+    }
+
+    /// Publishes a descriptor in a caller-selected stack slot.
+    pub fn emit_adopt_at(emitter: &mut impl Emitter, slot: usize) {
+        emit_adopt_with_cleanup(emitter, slot, Self::CLEANUP);
     }
 
     /// Borrows the descriptor in the first native syscall or C argument register.
     pub fn emit_load_fd(emitter: &mut impl Emitter) {
-        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), Self::FD);
+        Self::emit_load_fd_at(emitter, 0);
+    }
+
+    /// Borrows a descriptor from a caller-selected stack slot.
+    pub fn emit_load_fd_at(emitter: &mut impl Emitter, slot: usize) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), slot + Self::FD);
     }
 
     /// Removes the normal-path cleanup obligation and closes the descriptor.
     pub fn emit_close(emitter: &mut impl Emitter) {
-        emit_unlink(emitter, 0);
-        Self::emit_load_fd(emitter);
+        Self::emit_close_at(emitter, 0);
+    }
+
+    /// Detaches and retires a descriptor in a caller-selected stack slot.
+    pub fn emit_close_at(emitter: &mut impl Emitter, slot: usize) {
+        emit_unlink(emitter, slot);
+        Self::emit_load_fd_at(emitter, slot);
         emit_native_close(emitter);
+    }
+
+    /// Detaches a descriptor that the caller will immediately adopt.
+    pub fn emit_transfer_at(emitter: &mut impl Emitter, slot: usize) {
+        emit_unlink(emitter, slot);
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), slot + Self::FD);
     }
 
     /// Closes the descriptor of an activation already detached by the unwinder.

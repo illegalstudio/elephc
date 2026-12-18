@@ -1203,6 +1203,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
     },
+    "src/codegen_support/runtime/io/http.rs": {
+        "required": (
+            "NativeFdOwner::emit_adopt_at(",
+            "NativeFdOwner::emit_close_at(",
+            "NativeFdOwner::emit_transfer_at(",
+        ),
+        "production_forbidden": ('instruction("call close"', 'emitter.syscall(6)'),
+    },
     "src/codegen_support/runtime/io/readfile_wrapper.rs": {
         "required": (
             "WrapperStreamOwners::emit_begin(", "WrapperStreamOwners::emit_consume_chunk(",
