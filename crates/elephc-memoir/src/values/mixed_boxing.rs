@@ -334,22 +334,32 @@ pub fn emit_pointer(emitter: &mut impl Emitter, tag: ValueTag) {
 
 /// Boxes a nullable raw pointer as PHP null or an integer-like address.
 pub fn emit_nullable_pointer(emitter: &mut impl Emitter) {
+    emit_nullable_word(emitter, ValueTag::INT);
+}
+
+/// Boxes a borrowed object as a retained object or PHP null when the pointer is zero.
+pub fn emit_nullable_object(emitter: &mut impl Emitter) {
+    emit_nullable_word(emitter, ValueTag::OBJECT);
+}
+
+/// Chooses a runtime tag for a known zero-or-live native result before boxing it.
+fn emit_nullable_word(emitter: &mut impl Emitter, live_tag: ValueTag) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("mov x1, x0");
-            emitter.instruction("mov x2, xzr");
-            emitter.instruction("cmp x1, #0");
+            emitter.instruction("mov x1, x0");                                  // pass the native word as the low payload
+            emitter.instruction("mov x2, xzr");                                 // clear the unused high payload word
+            emitter.instruction("cmp x1, #0");                                  // test whether the word represents PHP null
             crate::emit_load_value_tag(emitter, "x9", ValueTag::NULL);
-            crate::emit_load_value_tag(emitter, "x10", ValueTag::INT);
-            emitter.instruction("csel x0, x9, x10, eq");
+            crate::emit_load_value_tag(emitter, "x10", live_tag);
+            emitter.instruction("csel x0, x9, x10, eq");                        // choose the null tag only for zero
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rdi, rax");
-            emitter.instruction("xor rsi, rsi");
-            crate::emit_load_value_tag(emitter, "rax", ValueTag::INT);
+            emitter.instruction("mov rdi, rax");                                // pass the native word as the low payload
+            emitter.instruction("xor rsi, rsi");                                // clear the unused high payload word
+            crate::emit_load_value_tag(emitter, "rax", live_tag);
             crate::emit_load_value_tag(emitter, "r11", ValueTag::NULL);
-            emitter.instruction("test rdi, rdi");
-            emitter.instruction("cmovz rax, r11");
+            emitter.instruction("test rdi, rdi");                               // test whether the word represents PHP null
+            emitter.instruction("cmovz rax, r11");                              // choose the null tag only for zero
         }
     }
     emitter.emit_call_label("__rt_mixed_from_value");

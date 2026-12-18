@@ -32,11 +32,9 @@
 //!   boundary, so a throwing destructor leaks neither; the exception propagates afterwards.
 
 use crate::codegen_support::callable_descriptor::{
-    CallableDescriptorShape, CALLABLE_DESC_ENTRY_OFFSET, CALLABLE_DESC_INVOCATION_OFFSET,
+    CallableDescriptorShape,
     CALLABLE_DESC_KIND_CLOSURE, CALLABLE_DESC_KIND_FIRST_CLASS,
     CALLABLE_DESC_KIND_INSTANCE_METHOD, CALLABLE_DESC_KIND_OBJECT_INVOKE,
-    CALLABLE_DESC_NAME_LENGTH_OFFSET, CALLABLE_DESC_NAME_OFFSET,
-    CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET,
 };
 use elephc_memoir::callables::layout::{self, DescriptorField};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -88,9 +86,6 @@ const INVOCATION_METHOD: usize = 24;
 const INVOCATION_METHOD_LENGTH: usize = 32;
 /// The method an invokable object normalizes to, eight bytes compared as one word.
 const INVOKE_NAME: &[u8; 8] = b"__invoke";
-
-/// The receiver of a receiver-bound descriptor, in its first runtime capture slot.
-const RECEIVER_OFFSET: usize = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
 
 /// Emits `__rt_tick_count`, `__rt_tick_register`, `__rt_tick_run`, `__rt_tick_call`,
 /// `__rt_tick_unregister`, `__rt_callable_same_target` and `__rt_tick_release`.
@@ -356,29 +351,29 @@ fn emit_same_target(emitter: &mut Emitter) {
     a.load_word(other, right_copy, 0);
     a.keep_low(other, 8);
     a.br(Cond::Ne, kind, other, "different");
-    a.load_word(word, left_copy, CALLABLE_DESC_ENTRY_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_ENTRY_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, left_copy, DescriptorField::Entry);
+    layout::emit_load_descriptor_field(a.e, other_word, right_copy, DescriptorField::Entry);
     a.br(Cond::Ne, word, other_word, "different");
     a.note("-- the same method entry on two objects is two targets --");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64, "receiver");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_OBJECT_INVOKE as i64, "receiver");
-    a.load_word(word, left_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, left_copy, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "names");
     a.load_word(word, word, INVOCATION_SHAPE);
     a.bri(Cond::Ne, word, CallableDescriptorShape::InstanceMethod as i64, "names");
     a.label("receiver");
-    a.load_word(word, left_copy, RECEIVER_OFFSET);
-    a.load_word(other_word, right_copy, RECEIVER_OFFSET);
+    layout::emit_load_runtime_capture_word(a.e, word, left_copy, 0, 0);
+    layout::emit_load_runtime_capture_word(a.e, other_word, right_copy, 0, 0);
     a.br(Cond::Ne, word, other_word, "different");
 
     a.label("names");
     let length = word;
-    a.load_word(length, left_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
+    layout::emit_load_descriptor_field(a.e, length, left_copy, DescriptorField::NameLength);
+    layout::emit_load_descriptor_field(a.e, other_word, right_copy, DescriptorField::NameLength);
     a.br(Cond::Ne, length, other_word, "different");
     let (name, other_name) = (kind, other);
-    a.load_word(name, left_copy, CALLABLE_DESC_NAME_OFFSET);
-    a.load_word(other_name, right_copy, CALLABLE_DESC_NAME_OFFSET);
+    layout::emit_load_descriptor_field(a.e, name, left_copy, DescriptorField::Name);
+    layout::emit_load_descriptor_field(a.e, other_name, right_copy, DescriptorField::Name);
     a.note("-- both names are read now, so the descriptor copies become the loop's scratch --");
     let (index, byte, other_byte) = (left_copy, other_word, right_copy);
     a.li(index, 0);
@@ -422,7 +417,7 @@ fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, wor
     a.keep_low(word, 2);
     a.bri(Cond::Ne, word, 0, &callable);
     a.note("-- an invokable object normalizes to its receiver-bound __invoke --");
-    a.load_word(word, descriptor, CALLABLE_DESC_INVOCATION_OFFSET);
+    layout::emit_load_descriptor_field(a.e, word, descriptor, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "different");
     a.load_word(kind, word, INVOCATION_SHAPE);
     a.bri(Cond::Ne, kind, CallableDescriptorShape::InstanceMethod as i64, "different");

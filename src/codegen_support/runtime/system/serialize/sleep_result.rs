@@ -129,7 +129,7 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     emit_names_warning(emitter);
     emitter.label("__rt_sleep_name_convert");
     abi::emit_frame_slot_address(emitter, result, VALUE_TAG);
-    abi::emit_owned_mixed_string(emitter, "__rt_sleep_name_string", "__rt_sleep_name_persist");
+    abi::emit_owned_mixed_string(emitter, "__rt_sleep_name_owned");
     let (string, length) = abi::string_result_regs(emitter);
     abi::load_at_offset(emitter, scratch, CONTEXT);
     abi::emit_store_to_address(emitter, string, scratch, 8);

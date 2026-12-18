@@ -61,9 +61,9 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     //   [sp+48..55] = format index
     //   [sp+56..63] = UTC flag (1 = gmtime, 0 = localtime)
     //   [sp+80..95] = saved x29, x30
-    emitter.instruction("sub sp, sp, #160");                                    // reserve the formatter frame and string buffer descriptor
-    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // set new frame pointer
+    emitter.instruction("sub sp, sp, #192");                                    // allocate 192 bytes (c/r format-include slots and the decimal scratch)
+    emitter.instruction("stp x29, x30, [sp, #176]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #176");                                    // set new frame pointer
 
     // -- save inputs --
     emitter.instruction("str x0, [sp, #0]");                                    // save timestamp (the lowering always passes a real one, -1 included)
@@ -754,8 +754,8 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_date_done");
     output.emit_finish(emitter, false);
     // -- tear down stack frame --
-    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #160");                                    // deallocate stack frame
+    emitter.instruction("ldp x29, x30, [sp, #176]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #192");                                    // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
 
     // -- helper: write 2-digit zero-padded number from x0 to output --

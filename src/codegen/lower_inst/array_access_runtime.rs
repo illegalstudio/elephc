@@ -484,6 +484,7 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed indexed-array payload to the Mixed conversion helper
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty); // give the conversion a consumable owner
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
             elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "x9", "x1");
             elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // kind 3 = a hash promoted by a skipping key
@@ -491,6 +492,9 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
         }
         Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed indexed-array payload into the incref argument register
+            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained indexed-array payload to the conversion helper
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
             ctx.emitter.instruction("mov r10, rsi");                            // copy the header to test the storage kind
             elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "r10", "r10");

@@ -804,6 +804,8 @@ fn capture_concat_base(ctx: &mut FunctionContext<'_>) {
 pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("epilogue + exit(0)");
+    // PHP runs shutdown callbacks before flushing open output buffers.
+    abi::emit_shutdown_functions_call(ctx.emitter, false);
     emit_main_terminal_cleanup_body(ctx);
     // The exact root brackets every PHP callback that shutdown can invoke:
     // output handlers above and object destructors from the cleanup paths. If
@@ -855,6 +857,7 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
     let (static_properties, hosting_tables) =
         super::runtime_metadata::static_properties_hosting_last(ctx.module);
     emit_main_persistent_root_stabilization(ctx, &static_properties);
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_tick_release");
     // Hosted extensions end the request (RSHUTDOWN) after the program's destructors, then their
     // hosting tables release the engine objects (`free_obj` may still use module state), and the
     // exit sequence's hook runs MSHUTDOWN last: php-src's `php_request_shutdown` frees the object
@@ -884,6 +887,15 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
     emit_main_persistent_root_stabilization(ctx, &final_properties);
     emit_eval_context_epilogue_cleanup(ctx);
     emit_main_persistent_root_stabilization(ctx, &final_properties);
+    // Retire the string retained by strtok after the last callback can replace it.
+    emit_terminal_cleanup_call(ctx.emitter, elephc_memoir::strings::tokenizer_state::SHUTDOWN);
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_include_path_release");
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_time_limit_release");
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_reset");
+    if !ctx.module.web_application {
+        emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_callback_release_startup");
+    }
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_error_clear_last");
     ctx.unwinding_cleanup = inherited_unwinding;
     if !inherited_unwinding {
         emit_pending_shutdown_exception(ctx.emitter);

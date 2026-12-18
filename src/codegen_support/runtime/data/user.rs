@@ -15,7 +15,7 @@ use elephc_memoir::values::property_descriptor::{
     PropertyValueDescriptor, SerializedPropertyDescriptor,
 };
 use elephc_memoir::ValueTag;
-use elephc_memoir::values::class_metadata::{ClassLookupRow, ClassNameRow};
+use elephc_memoir::values::class_metadata::{ClassLookupRow, ClassNameRow, ClassNameTable};
 use elephc_memoir::values::reflection_metadata::{ClassRow, MemberRow, NameRow};
 use elephc_memoir::callables::layout::{
     FunctionNameRow, MethodNameRow, StaticMethodNameRow,
@@ -23,7 +23,7 @@ use elephc_memoir::callables::layout::{
 use elephc_memoir::buffers::stream_tables::{
     USER_WRAPPER_ADAPTED_RETURNS, USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_REFERENCE,
     USER_WRAPPER_DISCARD_STRING,
-    USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
+    StreamClassTable, USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
     UserWrapperMethod, UserWrapperVtable,
 };
 
@@ -84,18 +84,12 @@ fn emit_class_native_xml_table(
     class_name_by_id: &HashMap<u64, &String>,
     classes: &HashMap<String, ClassInfo>,
 ) {
-    out.push_str(".globl _class_native_xml\n_class_native_xml:\n");
-    match max_class_id {
-        Some(max) => {
-            for class_id in 0..=max {
-                let native = class_name_by_id.get(&class_id).is_some_and(|name| {
-                    crate::types::builtin_classes::has_native_dimensions(name, classes)
-                });
-                out.push_str(&format!("    .byte {}\n", u8::from(native)));
-            }
-        }
-        None => out.push_str("    .byte 0\n"),
-    }
+    let flags = (0..=max_class_id.unwrap_or(0)).map(|class_id| {
+        max_class_id.is_some() && class_name_by_id.get(&class_id).is_some_and(|name| {
+            crate::types::builtin_classes::has_native_dimensions(name, classes)
+        })
+    });
+    elephc_memoir::values::class_metadata::append_native_xml_class_flags(out, flags);
 }
 
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
@@ -1172,55 +1166,28 @@ pub(crate) fn emit_runtime_data_user(
     }
     out.push_str(".globl _class_has_call_missing\n_class_has_call_missing:\n    .byte 0\n");
 
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_wrapper_vtable_ptrs\n_user_wrapper_vtable_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let class_publishes_wrapper_method = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_user_wrapper_method(class_info));
-            if class_publishes_wrapper_method {
-                out.push_str(&format!("    .quad _user_wrapper_vtable_{}\n", class_id));
-            } else {
-                out.push_str("    .quad _user_wrapper_vtable_missing\n");
-            }
+    let class_ids = max_class_id.into_iter().flat_map(|max| 0..=max);
+    StreamClassTable::WrapperMethods.append_rows(&mut out, class_ids.clone().map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_user_wrapper_method(info)) {
+            format!("_user_wrapper_vtable_{class_id}")
+        } else {
+            "_user_wrapper_vtable_missing".into()
         }
-    }
-
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_wrapper_context_ptrs\n_user_wrapper_context_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let has_setter = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_public_set_method(class_info));
-            if has_setter {
-                out.push_str(&format!(
-                    "    .quad {}\n",
-                    crate::names::function_symbol(&format!(
-                        "__elephc_user_wrapper_context_{class_id}"
-                    ))
-                ));
-            } else {
-                out.push_str("    .quad 0\n");
-            }
+    }));
+    StreamClassTable::WrapperContext.append_rows(&mut out, class_ids.clone().map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_public_set_method(info)) {
+            crate::names::function_symbol(&format!("__elephc_user_wrapper_context_{class_id}"))
+        } else {
+            "0".into()
         }
-    }
-
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_filter_vtable_ptrs\n_user_filter_vtable_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let class_publishes_filter_method = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_user_filter_method(class_info));
-            if class_publishes_filter_method {
-                out.push_str(&format!("    .quad _user_filter_vtable_{}\n", class_id));
-            } else {
-                out.push_str("    .quad _user_filter_vtable_missing\n");
-            }
+    }));
+    StreamClassTable::FilterMethods.append_rows(&mut out, class_ids.map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_user_filter_method(info)) {
+            format!("_user_filter_vtable_{class_id}")
+        } else {
+            "_user_filter_vtable_missing".into()
         }
-    }
+    }));
 
     out.push_str(".globl _class_interfaces_missing\n_class_interfaces_missing:\n");
     out.push_str("    .quad 0\n");
@@ -1609,7 +1576,11 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str(&format!("    .quad {word}\n"));
         }
         for (prop_index, (prop_name, prop_ty)) in &public_props {
-            let mut tag = json_property_payload_descriptor(prop_ty);
+            let mut tag = if property_slot_is_null_only(class_info, *prop_index, prop_name, prop_ty) {
+                PropertyValueDescriptor::from_value_tag(ValueTag::NULL)
+            } else {
+                json_property_payload_descriptor(prop_ty)
+            };
             if class_info.property_slot_is_reference(*prop_index, prop_name) {
                 tag = tag.with_json_reference();
             }
@@ -1739,8 +1710,8 @@ pub(crate) fn emit_runtime_data_user(
                 .property_offsets
                 .get(*prop_name)
                 .copied()
-                .unwrap_or(8 + prop_index * 16);
-            let mut tag = serialized_property_payload_tag(prop_ty);
+                .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(*prop_index));
+            let mut tag = property_row_payload_tag(class_info, *prop_index, prop_name, prop_ty);
             if class_info.property_slot_is_reference(*prop_index, prop_name) {
                 tag = tag.with_serialized_reference();
             }
@@ -2142,9 +2113,8 @@ fn global_definition_symbol(line: &str) -> Option<&str> {
 
 /// Emits a dense class-id to class-name lookup table for runtime `get_class()`.
 ///
-/// Each `_class_name_entries` item is emitted through Memoir's `ClassNameRow`.
-/// Missing class ids point at `_class_name_missing` with length zero so runtime
-/// lookups can fail to an empty string without branching into undefined labels.
+/// Memoir emits the dense rows for the name visible to PHP and the compiled identity used by
+/// `new static`. Both share a class-id space and point missing ids at the same empty string.
 fn emit_class_name_lookup_data(
     out: &mut String,
     max_class_id: Option<u64>,
@@ -2162,39 +2132,26 @@ fn emit_class_name_lookup_data(
         "    .quad {}\n",
         max_class_id.map_or(0, |class_id| class_id + 1)
     ));
-    out.push_str(".globl _class_name_entries\n_class_name_entries:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let row = if let Some(class_name) = class_name_by_id.get(&class_id) {
+    for table in [ClassNameTable::Visible, ClassNameTable::Identity] {
+        let rows = max_class_id.into_iter().flat_map(|max| 0..=max).map(|class_id| {
+            if matches!(table, ClassNameTable::Identity) {
+                if let Some(compiled) = renamed(&class_id) {
+                    return ClassNameRow {
+                        name: format!("_class_identity_name_{class_id}"),
+                        name_len: compiled.len().to_string(),
+                    };
+                }
+            }
+            if let Some(class_name) = class_name_by_id.get(&class_id) {
                 ClassNameRow {
                     name: format!("_class_name_{class_id}"),
                     name_len: class_name.len().to_string(),
                 }
             } else {
-                ClassNameRow {
-                    name: "_class_name_missing".to_string(),
-                    name_len: "0".to_string(),
-                }
-            };
-            for word in row.into_words() {
-                out.push_str(&format!("    .quad {word}\n"));
+                ClassNameRow { name: "_class_name_missing".into(), name_len: "0".into() }
             }
-        }
-    }
-    out.push_str(".globl _class_identity_name_entries\n_class_identity_name_entries:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            if let Some(compiled) = renamed(&class_id) {
-                out.push_str(&format!("    .quad _class_identity_name_{}\n", class_id));
-                out.push_str(&format!("    .quad {}\n", compiled.len()));
-            } else if let Some(class_name) = class_name_by_id.get(&class_id) {
-                out.push_str(&format!("    .quad _class_name_{}\n", class_id));
-                out.push_str(&format!("    .quad {}\n", class_name.len()));
-            } else {
-                out.push_str("    .quad _class_name_missing\n");
-                out.push_str("    .quad 0\n");
-            }
-        }
+        });
+        table.append_rows(out, rows);
     }
     out.push_str(".globl _class_name_missing\n_class_name_missing:\n");
     out.push_str("    .byte 0\n");
@@ -2229,6 +2186,7 @@ fn emit_ffi_dump_name_data(out: &mut String, classes: &HashMap<String, ClassInfo
     emit_one_ffi_dump_name(out, classes, "FFI\\CType", "_ffi_ctype");
 }
 
+/// Publishes the diagnostic class id and its optional hidden type-name slot.
 fn emit_one_ffi_dump_name(
     out: &mut String,
     classes: &HashMap<String, ClassInfo>,
@@ -2247,7 +2205,7 @@ fn emit_one_ffi_dump_name(
             .iter()
             .position(|(name, _)| name == "__elephc_type_name")
         {
-            offset = (8 + index * 16) as u64;
+            offset = elephc_memoir::layout::object_declared_slot_offset(index) as u64;
         }
     }
     out.push_str(&format!(".globl {symbol_prefix}_class_id\n{symbol_prefix}_class_id:\n"));
@@ -3459,18 +3417,20 @@ fn emit_classes_by_name_table(
     out.push_str(".globl _classes_by_name_count\n_classes_by_name_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_classes.len() + php_name_owners.len()));
     out.push_str(".globl _classes_by_name\n_classes_by_name:\n");
-    let object_size = |class_name: &str, class_info: &ClassInfo| {
-        class_object_payload_size(class_name, class_info)
-            + usize::from(crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes).is_some()) * 8
-    };
-    for (class_name, class_info) in sorted_classes {
+    let rows = sorted_classes
+        .iter()
+        .map(|&(class_name, class_info)| ("name", class_name, class_info, class_name))
+        .chain(php_name_owners.into_iter().map(|(class_name, class_info, php_name)| {
+            ("php_name", class_name, class_info, php_name)
+        }));
+    for (label_kind, class_name, class_info, lookup_name) in rows {
         let creation_line = crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes);
-        let obj_size = class_object_payload_size(class_name, class_info, creation_line.is_some());
+        let object_size = class_object_payload_size(class_name, class_info, creation_line.is_some());
         let row = ClassLookupRow {
-            name: format!("_class_by_name_str_{}", class_info.class_id),
-            name_len: class_name.len().to_string(),
+            name: format!("_class_by_{label_kind}_str_{}", class_info.class_id),
+            name_len: lookup_name.len().to_string(),
             class_id: class_info.class_id.to_string(),
-            object_size: obj_size.to_string(),
+            object_size: object_size.to_string(),
         };
         for word in row.into_words() {
             out.push_str(&format!("    .quad {word}\n"));
@@ -3613,6 +3573,18 @@ fn user_wrapper_boxed_result_mask(class_info: &ClassInfo) -> u64 {
         }
     }
     mask
+}
+
+/// Returns true when the class declares a PUBLIC `__set` (the engine's wrapper-context
+/// property write reaches it before `stream_open`).
+fn class_has_public_set_method(class_info: &ClassInfo) -> bool {
+    class_info.methods.keys().any(|method| {
+        php_symbol_key(method) == "__set"
+            && class_info
+                .method_visibilities
+                .get(method)
+                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+    })
 }
 
 /// Returns true when the class declares a PUBLIC `__call` (PHP's dynamic-call fallback).
@@ -3897,9 +3869,15 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
     out.push_str(".globl _class_callable_static_method_count\n_class_callable_static_method_count:\n");
     out.push_str(&format!("    .quad {}\n", entries.len() + aliases.len()));
     out.push_str(".globl _class_callable_static_method_table\n_class_callable_static_method_table:\n");
-    for (class_id, class_name, method_name) in entries {
+    let rows = entries
+        .into_iter()
+        .map(|(class_id, class_name, method_name)| ("class_name", class_id, class_name, method_name))
+        .chain(aliases.into_iter().map(|(class_id, php_name, method_name)| {
+            ("php_name", class_id, php_name, method_name)
+        }));
+    for (label_kind, class_id, class_name, method_name) in rows {
         let row = StaticMethodNameRow {
-            class_name: format!("_class_callable_static_class_name_{class_id}"),
+            class_name: format!("_class_callable_static_{label_kind}_{class_id}"),
             class_name_len: class_name.len().to_string(),
             method_name: format!(
                 "_class_callable_static_method_name_{}_{}",
@@ -4456,7 +4434,7 @@ fn var_dump_descriptor_rows(
                         .property_offsets
                         .get(&prop_name)
                         .copied()
-                        .unwrap_or(8 + layout_index * 16),
+                        .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)),
                     tag: prop_value_tag(metadata, &prop_name, prop_ty, layout_index),
                     type_name: var_dump_property_type_name(prop_ty),
                 })
@@ -4494,7 +4472,7 @@ fn var_dump_descriptor_rows(
                     .property_offsets
                     .get(prop_name)
                     .copied()
-                    .unwrap_or(8 + layout_index * 16),
+                    .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)),
                 tag: prop_value_tag(metadata, prop_name, prop_ty, layout_index),
                 type_name: var_dump_property_type_name(prop_ty),
             })
@@ -4724,7 +4702,7 @@ fn enum_case_property_offset(class_info: &ClassInfo, property_name: &str) -> i64
                 .property_offsets
                 .get(prop_name)
                 .copied()
-                .unwrap_or(8 + layout_index * 16) as i64
+                .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)) as i64
         })
         .unwrap_or(-1)
 }
@@ -4967,7 +4945,7 @@ fn serprop_widens_int_to_float(prop_ty: &PhpType) -> bool {
 fn prop_value_tag(
     class_info: &ClassInfo, prop_name: &str, prop_ty: &PhpType, index: usize,
 ) -> PropertyValueDescriptor {
-    let mut descriptor = serialized_property_payload_tag(prop_ty);
+    let mut descriptor = property_row_payload_tag(class_info, index, prop_name, prop_ty);
     if class_info.property_slot_is_reference(index, prop_name) {
         descriptor = descriptor.with_serialized_reference();
     }
@@ -5033,9 +5011,9 @@ fn property_slot_is_null_only(class: &ClassInfo, index: usize, name: &str, ty: &
 /// A null-only slot is runtime tag 8 so the walkers render it as null without reading the
 /// word; every other slot keeps the tag [`serialized_property_payload_tag`] derives from its
 /// storage type.
-fn property_row_payload_tag(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> u64 {
+fn property_row_payload_tag(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> PropertyValueDescriptor {
     if property_slot_is_null_only(class, index, name, ty) {
-        NULL_ONLY_PROPERTY_TAG
+        PropertyValueDescriptor::from_value_tag(ValueTag::NULL)
     } else {
         serialized_property_payload_tag(ty)
     }

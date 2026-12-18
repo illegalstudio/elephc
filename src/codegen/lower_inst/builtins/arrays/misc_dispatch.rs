@@ -514,7 +514,7 @@ pub(crate) fn lower_array_diff_assoc(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_comparison(ctx, inst, "array_diff_assoc", false)
+    lower_hash_comparison(ctx, inst, "array_diff_assoc", false, "__rt_assoc_diff_intersect")
 }
 
 /// Lowers `array_intersect_assoc()` via the shared associative diff/intersect helper (mode 1 = intersect).
@@ -522,12 +522,12 @@ pub(crate) fn lower_array_intersect_assoc(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_comparison(ctx, inst, "array_intersect_assoc", true)
+    lower_hash_comparison(ctx, inst, "array_intersect_assoc", true, "__rt_assoc_diff_intersect")
 }
 
 /// Passes borrowed operands and their physical shape to the guarded runtime comparison.
-fn lower_assoc_comparison(
-    ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str, intersect: bool,
+pub(super) fn lower_hash_comparison(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str, intersect: bool, runtime: &str,
 ) -> Result<()> {
     use elephc_memoir::values::hash_comparison::INDEXED_INPUT_BITS;
 
@@ -547,7 +547,7 @@ fn lower_assoc_comparison(
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 1), result);
     abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), flags);
-    abi::emit_call_label(ctx.emitter, "__rt_assoc_diff_intersect");
+    abi::emit_call_label(ctx.emitter, runtime);
     store_if_result(ctx, inst)
 }
 

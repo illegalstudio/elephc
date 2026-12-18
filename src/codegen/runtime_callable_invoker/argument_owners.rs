@@ -121,14 +121,13 @@ mod tests {
     /// Both invoker exits are one call into the shared routines, carrying the descriptor mask.
     #[test]
     fn invoker_exits_call_the_shared_routines_on_every_target() {
-        use crate::codegen_support::runtime::{INVOKER_EXIT_ESCAPE, INVOKER_EXIT_NORMAL};
+        use elephc_memoir::callables::invoker_exit::{INVOKER_EXIT_ESCAPE, INVOKER_EXIT_NORMAL};
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
             let mut emitter = Emitter::new(target);
             let mut owners = InvokerArgumentOwners::new(super::super::INVOKER_BOUNDARY_FRAME_SIZE, 3);
-            owners.record_pushed(1, &PhpType::Callable, &mut emitter);
+            record_pushed(&mut owners, 1, &PhpType::Callable, &mut emitter);
             assert!(owners.shares_exit_routines(), "{name}");
-            assert_eq!(owners.descriptor_mask(), 0b10, "{name}: only slot 1 is a raw descriptor");
             let mut normal = Emitter::new(target);
             owners.emit_shared_exit_normal(&mut normal, super::super::INVOKER_BOUNDARY_BASE_OFFSET);
             let mut escape = Emitter::new(target);

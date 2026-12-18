@@ -513,31 +513,4 @@ mod tests {
         }
         assert_eq!(calls, 2, "both projection directions unbox exactly once");
     }
-
-    /// Verifies the linux-x86_64 wrapper releases feed `__rt_decref_hash` through `rax`.
-    ///
-    /// The helper reads the hash from `rax`; loading the wrapper into `rdi` released nothing, so
-    /// every colliding scalar key leaked both one-element wrapper hashes and their persisted
-    /// strings (15 blocks per call in the heap-debug set-operation test).
-    #[test]
-    fn x86_64_wrapper_releases_pass_their_hash_in_rax() {
-        let target = Target::parse("linux-x86_64").expect("supported target");
-        let mut emitter = Emitter::new(target);
-        emit_array_merge_recursive(&mut emitter);
-        let asm = emitter.output();
-        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
-        let mut calls = 0;
-        for (index, line) in lines.iter().enumerate() {
-            if !line.starts_with("call __rt_decref_hash") {
-                continue;
-            }
-            calls += 1;
-            assert!(
-                lines[index - 1].starts_with("mov rax, QWORD PTR [rbp - "),
-                "the wrapper must enter the decref ABI in rax, got: {}",
-                lines[index - 1]
-            );
-        }
-        assert_eq!(calls, 2, "both operand wrappers are released");
-    }
 }

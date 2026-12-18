@@ -281,12 +281,12 @@ pub fn emit_cleanup_steps(emitter: &mut impl Emitter, callback: &str, count: usi
     for index in 0..count {
         let step = format!("{callback}_owner_{index}");
         abi::emit_symbol_address(emitter, if arm { "x0" } else { "rdi" }, &step);
-        emitter.instruction(if arm { "mov x1, x29" } else { "mov rsi, rbp" }); // pass the still-readable original frame to this cleanup step
-        emitter.instruction(if arm { "mov x2, sp" } else { "mov rdx, rsp" }); // retain pending status in this walker's own stack storage
+        emitter.instruction(if arm { "mov x1, x29" } else { "mov rsi, rbp" });  // pass the still-readable original frame to this cleanup step
+        emitter.instruction(if arm { "mov x2, sp" } else { "mov rdx, rsp" });   // retain pending status in this walker's own stack storage
         abi::emit_call_label(emitter, "__rt_cleanup_call");
     }
     emitter.instruction(if arm { "ldr x0, [sp]" } else { "mov rax, QWORD PTR [rsp]" }); // report whether any owner cleanup produced a throwable
-    emitter.instruction(if arm { "lsl x0, x0, #1" } else { "shl eax, 1" }); // convert the cleanup flag to the shared pending status
+    emitter.instruction(if arm { "lsl x0, x0, #1" } else { "shl eax, 1" });     // convert the cleanup flag to the shared pending status
 }
 
 /// Saves the suspended-frame visitor's independent native context on its private stack.
@@ -299,7 +299,7 @@ pub fn emit_save_visit_context(emitter: &mut impl Emitter) {
 pub fn emit_load_visit_context(emitter: &mut impl Emitter) {
     emitter.instruction(if emitter.arch() == Arch::AArch64 {
         "ldr x2, [sp, #8]"
-    } else { "mov rdx, QWORD PTR [rsp + 8]" });                                  // restore the visitor's private context
+    } else { "mov rdx, QWORD PTR [rsp + 8]" });                                 // restore the visitor's private context
 }
 
 /// Passes the real slot address, its normalization tag and the suspended-frame visitor context.

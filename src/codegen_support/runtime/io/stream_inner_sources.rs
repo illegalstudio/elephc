@@ -59,11 +59,9 @@ pub fn emit_stream_inner_sources(emitter: &mut Emitter) {
 /// Emits the stores that clear a descriptor's EOF, php:// wrapper and origin state, as
 /// `__rt_fopen` does for a new descriptor. The descriptor is in `fd` (kept).
 fn emit_fd_state_reset(emitter: &mut Emitter, fd: &str) {
-    let arm = emitter.target.arch == Arch::AArch64;
-    let (slot, a, b) = if arm { ("x9", "x9", "x10") } else { ("r9", "r9", "r10") };
+    let (a, b) = if emitter.target.arch == Arch::AArch64 { ("x9", "x10") } else { ("r9", "r10") };
     for table in [FdTable::EofFlags, FdTable::PhpWrapperFds, FdTable::StreamOrigin] {
-        fd_tables::emit_fd_slot_address(emitter, table, fd, a, b);
-        emitter.instruction(&if arm { format!("strb wzr, [{slot}]") } else { format!("mov BYTE PTR [{slot}], 0") }); // clear this per-descriptor state
+        fd_tables::emit_clear_fd_byte(emitter, table, fd, a, b);
     }
 }
 
@@ -88,7 +86,7 @@ fn emit_opened_take(emitter: &mut Emitter) {
         emitter.instruction("bl __rt_stream_get_contents");                     // x1/x2 = every remaining byte
         emitter.instruction("stp x1, x2, [sp, #24]");                           // keep them across the close
         emitter.instruction("ldr x0, [sp, #16]");                               // the descriptor
-        emitter.bl_c("close");                                                  // release it
+        elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it
         emitter.instruction("ldr x0, [sp, #16]");                               // the closed descriptor number
         emit_fd_state_reset(emitter, "x0");
         emitter.instruction("ldp x1, x2, [sp, #24]");                           // the bytes read
@@ -114,7 +112,7 @@ fn emit_opened_take(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                   // keep them across the close
         emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                   // and their length
         emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // the descriptor
-        emitter.bl_c("close");                                                  // release it
+        elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it
         emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // the closed descriptor number
         emit_fd_state_reset(emitter, "rax");
         emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                   // the bytes read
@@ -146,13 +144,13 @@ fn emit_opened_release(emitter: &mut Emitter) {
         emitter.instruction("cbz x2, __rt_sor_done");                           // no descriptor to close
         emitter.instruction("sub x0, x2, #1");                                  // the open descriptor
         emitter.instruction("str x0, [sp, #16]");                               // keep it across the close
-        emitter.bl_c("close");                                                  // release it unread
+        elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it unread
         emitter.instruction("ldr x0, [sp, #16]");                               // the closed descriptor number
         emit_fd_state_reset(emitter, "x0");
         emitter.instruction("b __rt_sor_done");                                 // done
         emitter.label("__rt_sor_free");
         emitter.instruction("mov x0, x1");                                      // the string
-        emitter.instruction("bl __rt_heap_free_safe");                          // release it
+        elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                          // release it
         emitter.label("__rt_sor_done");
         emitter.instruction("ldp x29, x30, [sp], #32");                         // restore frame pointer and return address
     } else {
@@ -166,12 +164,12 @@ fn emit_opened_release(emitter: &mut Emitter) {
         emitter.instruction("jz __rt_sor_done_x86");                            // no: nothing to close
         emitter.instruction("lea rdi, [rdx - 1]");                              // the open descriptor
         emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                    // keep it across the close
-        emitter.bl_c("close");                                                  // release it unread
+        elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(emitter);                                                  // release it unread
         emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // the closed descriptor number
         emit_fd_state_reset(emitter, "rax");
         emitter.instruction("jmp __rt_sor_done_x86");                           // done
         emitter.label("__rt_sor_free_x86");
-        emitter.instruction("call __rt_heap_free_safe");                        // release the string
+        elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                        // release the string
         emitter.label("__rt_sor_done_x86");
         emitter.instruction("leave");                                           // release the frame and restore the caller frame pointer
     }
@@ -242,12 +240,12 @@ fn emit_inner_own_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #-32]!");                           // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
     emitter.instruction("str x1, [sp, #16]");                                   // remember the transient source
-    emitter.instruction("bl __rt_str_persist");                                 // x1/x2 = owned copy, or the source adopted in place
+    elephc_memoir::strings::str_persist::emit_persist_prepared(emitter);                                 // x1/x2 = owned copy, or the source adopted in place
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the source
     emitter.instruction("cmp x0, x1");                                          // was the source adopted?
     emitter.instruction("b.eq __rt_sio_done");                                  // yes: it is the result now
     emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the owned copy across the release
-    emitter.instruction("bl __rt_heap_free_safe");                              // release a heap-backed source; scratch is skipped
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release a heap-backed source; scratch is skipped
     emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the owned copy
     emitter.label("__rt_sio_done");
     emitter.instruction("ldp x29, x30, [sp], #32");                             // restore frame pointer and return address
@@ -263,12 +261,12 @@ fn emit_inner_own_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
     emitter.instruction("sub rsp, 16");                                         // two slots, keeping the stack 16-byte aligned
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // remember the transient source
-    emitter.instruction("call __rt_str_persist");                               // rax/rdx = owned copy, or the source adopted in place
+    elephc_memoir::strings::str_persist::emit_persist_prepared(emitter);                               // rax/rdx = owned copy, or the source adopted in place
     emitter.instruction("cmp rax, QWORD PTR [rbp - 8]");                        // was the source adopted?
     emitter.instruction("je __rt_sio_done_x86");                                // yes: it is the result now
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // keep the owned length across the release
     emitter.instruction("xchg rax, QWORD PTR [rbp - 8]");                       // keep the owned copy, load the source
-    emitter.instruction("call __rt_heap_free_safe");                            // release a heap-backed source; scratch is skipped
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // release a heap-backed source; scratch is skipped
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the owned copy
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload its length
     emitter.label("__rt_sio_done_x86");
@@ -641,7 +639,7 @@ fn emit_php_inner_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spi_empty");
     emitter.instruction("mov x1, #0");                                          // no bytes
     emitter.instruction("mov x2, #0");                                          // zero length
-    emitter.instruction("bl __rt_str_persist");                                 // owned empty string
+    elephc_memoir::strings::str_persist::emit_persist_prepared(emitter);                                 // owned empty string
     emitter.instruction("b __rt_spi_return");                                   // return it
 
     // -- standard streams and fd/N: a quiet duplicate, read to its end --
@@ -730,7 +728,7 @@ fn emit_php_inner_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spi_empty_x86");
     emitter.instruction("xor eax, eax");                                        // no bytes
     emitter.instruction("xor edx, edx");                                        // zero length
-    emitter.instruction("call __rt_str_persist");                               // owned empty string
+    elephc_memoir::strings::str_persist::emit_persist_prepared(emitter);                               // owned empty string
     emitter.instruction("jmp __rt_spi_return_x86");                             // return it
 
     // -- standard streams and fd/N: a quiet duplicate, read to its end --

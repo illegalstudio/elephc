@@ -845,22 +845,7 @@ fn build_throwable(
 ) {
     let [t0, t1, t2, ..] = a.t;
     let ret = a.ret;
-    a.li(ret, 56);
-    a.call("__rt_heap_alloc");
-    match a.e.target.arch {
-        Arch::AArch64 => {
-            a.e.instruction("mov x9, #6");                                      // heap kind 6 = object instance
-            a.e.instruction("str x9, [x0, #-8]");                               // stamp the allocation as a runtime object
-        }
-        Arch::X86_64 => {
-            a.e.instruction(&format!(
-                "mov r10, 0x{:x}",
-                crate::codegen_support::sentinels::x86_64_heap_kind_word(6)
-            ));                                                                 // the canonical x86_64 heap-kind word for an object
-            a.e.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp the allocation as a runtime object
-        }
-    }
-    a.call("__rt_object_handle_acquire");
+    elephc_memoir::values::throwable_storage::emit_allocate(a.e);
     a.store(ret, payload_slot);
     let known = a.fresh("class_known");
     a.symbol(t1, class_symbol);

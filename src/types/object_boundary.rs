@@ -16,6 +16,11 @@
 //! - Sources are boxed: `mixed`, generic `object`, or a union that names generic `object`
 //!   (`object|null`). A union of named classes keeps the static rules, which already prove it
 //!   or refuse it.
+//! - A by-value PARAMETER additionally accepts PHP's `array` contract as a member (`array`,
+//!   `?array`, `array|A|null`): `declared_param_boundary`. Its storage is the boxed
+//!   packed-or-hash payload, so the checked value is bound unchanged. A written `array<T>`,
+//!   and the raw `Array(Mixed)` of a compiler-synthesized `array` hint, are storage contracts
+//!   and stay outside. Returns and typed properties keep the class-only boundary.
 
 use super::PhpType;
 
@@ -159,6 +164,47 @@ mod tests {
         ] {
             assert_eq!(declared_object_boundary(&rejected), None, "{rejected:?}");
         }
+    }
+
+    /// Verifies a by-value parameter also accepts PHP's boxed `array` contract, alone or in a
+    /// union with classes and `null`, and refuses raw array layouts and scalar members.
+    #[test]
+    fn declared_param_boundary_adds_the_boxed_array_contract() {
+        let class = PhpType::Object("Timer".into());
+        let packed = PhpType::Array(Box::new(PhpType::Mixed));
+        let hash = PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        };
+        assert_eq!(
+            declared_param_boundary(&PhpType::php_array()),
+            Some(ObjectBoundary { classes: vec![], nullable: false, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&PhpType::Union(vec![packed.clone(), hash.clone(), PhpType::Void])),
+            Some(ObjectBoundary { classes: vec![], nullable: true, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&PhpType::Union(vec![class.clone(), PhpType::php_array(), PhpType::Void])),
+            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: true, array: true })
+        );
+        assert_eq!(
+            declared_param_boundary(&class),
+            Some(ObjectBoundary { classes: vec!["Timer".into()], nullable: false, array: false })
+        );
+        for rejected in [
+            packed.clone(),
+            hash.clone(),
+            PhpType::Array(Box::new(PhpType::Int)),
+            PhpType::Union(vec![packed.clone(), PhpType::Void]),
+            PhpType::Union(vec![packed, hash, PhpType::Str]),
+            PhpType::Iterable,
+            PhpType::Mixed,
+        ] {
+            assert_eq!(declared_param_boundary(&rejected), None, "{rejected:?}");
+        }
+        assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Mixed).is_some());
+        assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Int).is_none());
     }
 
     /// Verifies boxed `mixed` and generic-object sources earn the runtime check.

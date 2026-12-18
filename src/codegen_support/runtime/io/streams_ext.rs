@@ -303,6 +303,7 @@ pub fn emit_streams_ext(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload fd as the return value
     fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "x0", "x9", "x10");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", tmpl_save));        // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", tmpl_frame));               // deallocate frame
     emitter.instruction("ret");                                                 // return fd
@@ -428,6 +429,7 @@ fn emit_streams_ext_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return fd
     fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "rax", "r10", "r11");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
+    fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
     emitter.instruction("add rsp, 48");                                         // release frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return fd

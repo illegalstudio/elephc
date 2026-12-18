@@ -150,8 +150,7 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter, owners: &WrapperSta
 
     // -- look up url_stat in the per-class user-wrapper vtable (slot 9) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x10", "x9");
     stream_tables::emit_load_user_wrapper_result_adapter(emitter, "x10", UserWrapperMethod::UrlStat);
     stream_tables::emit_load_user_wrapper_method(
         emitter,
@@ -274,8 +273,7 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter, owners: &Wrapp
 
     // -- look up url_stat in the per-class user-wrapper vtable (slot 9) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r10", "r9");
     stream_tables::emit_load_user_wrapper_result_adapter(emitter, "r10", UserWrapperMethod::UrlStat);
     stream_tables::emit_load_user_wrapper_method(
         emitter,

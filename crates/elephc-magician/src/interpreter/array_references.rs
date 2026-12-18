@@ -44,9 +44,9 @@ pub(in crate::interpreter) fn eval_owned_reference_target_value(
         },
         EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
             let index = materialize_array_reference_key(key, values)?;
-            owners.push(index);
+            owners.stage(index);
             let array = eval_owned_reference_target_value(array_target, context, values, owners)?;
-            owners.push(array);
+            owners.stage(array);
             values.array_get(array, index)
         },
         EvalReferenceTarget::ObjectProperty { object, property, access_scope } => {

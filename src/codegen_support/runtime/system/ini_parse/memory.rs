@@ -1,145 +1,119 @@
 //! Purpose:
-//! Emits the memory routines of the ini parser: `__rt_ini_alloc`, the bump allocator of its
-//! strings, and `__rt_ini_release`, which frees everything a parse context owns.
+//! Adapts the INI parser's portable assembler to Memoir's arena and context-owner emitter.
 //!
 //! Called from:
-//! - The scanner and the semantic actions, for the strings they build.
-//! - `__rt_parse_ini_core` and its unwind callback (`super`), when a parse ends or a throw
-//!   leaves it.
+//! - The scanner and semantic actions for parse-local strings.
+//! - The parser entry and unwind callback for complete context release.
 //!
 //! Key details:
-//! - The strings of a parse live in an arena of heap chunks linked through their first word:
-//!   php-src allocates and frees each `zval` string, but nothing outside the parse keeps one,
-//!   so they are released together. A value stored in the result is persisted first.
-//! - Allocations are rounded up to 8 bytes and never answer a null pointer, even for an empty
-//!   string.
+//! - Memoir owns allocation and release; this adapter supplies the target-specific primitives.
 
 use super::layout::*;
-use super::ops::{self, CTX};
+use super::ops;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
+use elephc_memoir::buffers::ini_arena::{self, IniArenaAsm, IniArenaCond, IniArenaLayout};
 
 /// The arena allocator's symbol.
 pub(super) const ALLOC: &str = "__rt_ini_alloc";
 /// The context release's symbol.
 pub(super) const RELEASE: &str = "__rt_ini_release";
 
-/// The bytes of a chunk header: the link to the previous chunk, and padding.
-const CHUNK_HEADER: u32 = 16;
-/// The smallest chunk the arena allocates.
-const CHUNK_MIN: i64 = 4096;
-
-// Frame slots of the allocator.
-const SIZE: usize = 16;
-const CHUNK: usize = 24;
-const ALLOC_FRAME: usize = 48;
-
-/// Emits both memory routines.
-pub(crate) fn emit_ini_memory(emitter: &mut Emitter) {
-    emit_alloc(emitter);
-    emit_release(emitter);
+/// Selects the parser context words that Memoir owns.
+fn layout() -> IniArenaLayout {
+    IniArenaLayout {
+        arena: C_ARENA,
+        atop: C_ATOP,
+        aend: C_AEND,
+        input: C_BUF,
+        scanner_stack: C_SSTACK,
+        state_stack: C_SS,
+        value_stack: C_VS,
+        result: C_RESULT,
+    }
 }
 
-/// Emits `__rt_ini_alloc(ctx, size)`: answers `size` bytes of the arena.
-fn emit_alloc(emitter: &mut Emitter) {
+/// Emits both memory routines through Memoir's ownership policy.
+pub(crate) fn emit_ini_memory(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ini parser arena ---");
     emitter.label_global(ALLOC);
-    abi::emit_frame_prologue(emitter, ALLOC_FRAME);
+    abi::emit_frame_prologue(emitter, ini_arena::ALLOC_FRAME);
     let mut a = Asm::new(emitter, ALLOC);
-    let [t0, t1, t2, t3, ..] = a.t;
-    let ret = a.ret;
-    let (context, size) = (a.arg(0), a.arg(1));
-    a.store(context, CTX);
-    a.note("-- round up to a word, keeping at least one, so no answer is a null pointer --");
-    a.mov(t0, size);
-    a.addi(t0, 8);
-    a.li(t1, -8);
-    ops::and(&mut a, t0, t1);
-    a.store(t0, SIZE);
-    ops::ctx_load(&mut a, t1, C_ATOP);
-    ops::ctx_load(&mut a, t2, C_AEND);
-    a.mov(t3, t1);
-    a.add(t3, t0);
-    a.br(Cond::Hi, t3, t2, "chunk");
-    a.bri(Cond::Eq, t1, 0, "chunk");
-    ops::ctx_store(&mut a, t3, C_ATOP, t2);
-    a.mov(ret, t1);
-    a.jmp("done");
-
-    a.label("chunk");
-    a.note("-- a new chunk, large enough for the request, becomes the head of the list --");
-    a.mov(ret, t0);
-    a.addi(ret, CHUNK_HEADER);
-    a.li(t1, CHUNK_MIN);
-    a.br(Cond::Hs, ret, t1, "sized");
-    a.mov(ret, t1);
-    a.label("sized");
-    a.store(ret, CHUNK);
-    a.call("__rt_heap_alloc");
-    a.load(t2, CTX);
-    a.load_word(t1, t2, C_ARENA);
-    a.store_word(t1, ret, 0);
-    a.store_word(ret, t2, C_ARENA);
-    a.load(t1, CHUNK);
-    a.mov(t3, ret);
-    a.add(t3, t1);
-    a.store_word(t3, t2, C_AEND);
-    a.mov(t3, ret);
-    a.addi(t3, CHUNK_HEADER);
-    a.load(t1, SIZE);
-    a.mov(t0, t3);
-    a.add(t0, t1);
-    a.store_word(t0, t2, C_ATOP);
-    a.mov(ret, t3);
-    a.label("done");
-    abi::emit_frame_restore(a.e, ALLOC_FRAME);
+    ini_arena::emit_alloc(&mut a, layout());
+    abi::emit_frame_restore(a.e, ini_arena::ALLOC_FRAME);
     abi::emit_return(a.e);
-}
 
-// Frame slots of the release.
-const NEXT: usize = 16;
-const RELEASE_FRAME: usize = 32;
-
-/// Emits `__rt_ini_release(ctx)`: frees the arena, the input copy, the stacks, the result
-/// hash when the context still owns one, and the context itself.
-fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ini parser release ---");
     emitter.label_global(RELEASE);
-    abi::emit_frame_prologue(emitter, RELEASE_FRAME);
+    abi::emit_frame_prologue(emitter, ini_arena::RELEASE_FRAME);
     let mut a = Asm::new(emitter, RELEASE);
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    let context = a.arg(0);
-    a.store(context, CTX);
-    a.note("-- the arena's chunks --");
-    ops::ctx_load(&mut a, t0, C_ARENA);
-    a.store(t0, NEXT);
-    a.label("chunk");
-    a.load(ret, NEXT);
-    a.bri(Cond::Eq, ret, 0, "chunks_freed");
-    a.load_word(t0, ret, 0);
-    a.store(t0, NEXT);
-    a.call("__rt_heap_free");
-    a.jmp("chunk");
-    a.label("chunks_freed");
-    for word in [C_BUF, C_SSTACK, C_SS, C_VS] {
-        let skip = a.fresh("freed");
-        ops::ctx_load(&mut a, ret, word);
-        a.branch_const(Cond::Eq, ret, 0, &skip);
-        a.call("__rt_heap_free");
-        a.bind(&skip);
-    }
-    a.note("-- the result, unless the caller took it --");
-    ops::ctx_load(&mut a, ret, C_RESULT);
-    a.bri(Cond::Eq, ret, 0, "result_released");
-    a.call("__rt_decref_hash");
-    a.label("result_released");
-    a.load(ret, CTX);
-    a.call("__rt_heap_free");
-    abi::emit_frame_restore(a.e, RELEASE_FRAME);
+    ini_arena::emit_release(&mut a, layout());
+    abi::emit_frame_restore(a.e, ini_arena::RELEASE_FRAME);
     abi::emit_return(a.e);
+}
+
+/// Maps Memoir's arena predicates to the portable assembler's predicates.
+fn condition(condition: IniArenaCond) -> Cond {
+    match condition {
+        IniArenaCond::Eq => Cond::Eq,
+        IniArenaCond::Hi => Cond::Hi,
+        IniArenaCond::Hs => Cond::Hs,
+    }
+}
+
+impl IniArenaAsm for Asm<'_> {
+    type Host = Emitter;
+
+    /// Returns the active assembly emitter.
+    fn host(&mut self) -> &mut Self::Host { self.e }
+    /// Returns the six target temporary registers.
+    fn temps(&self) -> [&'static str; 6] { self.t }
+    /// Returns the allocator's result register.
+    fn result(&self) -> &'static str { self.ret }
+    /// Returns a native argument register.
+    fn arg(&self, index: usize) -> &'static str { Asm::arg(self, index) }
+    /// Loads a frame slot.
+    fn load(&mut self, dst: &str, slot: usize) { Asm::load(self, dst, slot); }
+    /// Stores a frame slot.
+    fn store(&mut self, src: &str, slot: usize) { Asm::store(self, src, slot); }
+    /// Loads a record word.
+    fn load_word(&mut self, dst: &str, base: &str, offset: usize) { Asm::load_word(self, dst, base, offset); }
+    /// Stores a record word.
+    fn store_word(&mut self, src: &str, base: &str, offset: usize) { Asm::store_word(self, src, base, offset); }
+    /// Copies a register.
+    fn mov(&mut self, dst: &str, src: &str) { Asm::mov(self, dst, src); }
+    /// Loads an integer literal.
+    fn li(&mut self, dst: &str, value: i64) { Asm::li(self, dst, value); }
+    /// Adds one register to another.
+    fn add(&mut self, dst: &str, src: &str) { Asm::add(self, dst, src); }
+    /// Adds an immediate.
+    fn addi(&mut self, dst: &str, amount: u32) { Asm::addi(self, dst, amount); }
+    /// Applies a bit mask.
+    fn and(&mut self, dst: &str, src: &str) { ops::and(self, dst, src); }
+    /// Branches after comparing registers.
+    fn br(&mut self, pred: IniArenaCond, left: &str, right: &str, label: &str) {
+        Asm::br(self, condition(pred), left, right, label);
+    }
+    /// Branches after comparing an immediate.
+    fn bri(&mut self, pred: IniArenaCond, left: &str, right: i64, label: &str) {
+        Asm::bri(self, condition(pred), left, right, label);
+    }
+    /// Branches to a generated label after comparing an immediate.
+    fn branch_const(&mut self, pred: IniArenaCond, left: &str, right: i64, label: &str) {
+        Asm::branch_const(self, condition(pred), left, right, label);
+    }
+    /// Emits a named local label.
+    fn label(&mut self, name: &str) { Asm::label(self, name); }
+    /// Returns a unique local label name.
+    fn fresh(&mut self, name: &str) -> String { Asm::fresh(self, name) }
+    /// Binds a unique local label.
+    fn bind(&mut self, label: &str) { Asm::bind(self, label); }
+    /// Jumps to a named local label.
+    fn jmp(&mut self, label: &str) { Asm::jmp(self, label); }
+    /// Emits an assembly comment.
+    fn note(&mut self, text: &str) { Asm::note(self, text); }
 }
 
 #[cfg(test)]
@@ -147,7 +121,7 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Verifies every target emits both routines with the heap helpers they rely on.
+    /// Verifies every target emits arena allocation and release through Memoir.
     #[test]
     fn memory_routines_are_emitted_for_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {

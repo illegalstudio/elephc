@@ -118,11 +118,12 @@ fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x13");
     emitter.instruction("cmp x12, x13");                                        // check the class metadata bounds before any table access
     emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // reject unknown runtime class IDs
-    abi::emit_symbol_address(emitter, "x13", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // load the wrapper class's method table
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x13", "x12");
     emitter.instruction(&format!("cbz x13, __rt_finfo_{suffix}_empty"));        // tolerate classes without a wrapper vtable
     if missing_stat {
-        emitter.instruction("ldr x14, [x13, #64]");                             // vtable slot eight is stream_stat
+        stream_tables::emit_load_user_wrapper_method(
+            emitter, "x14", "x13", stream_tables::UserWrapperMethod::StreamStat,
+        );
         emitter.instruction(&format!("cbnz x14, __rt_finfo_{suffix}_empty"));   // implemented methods need no missing-method warning
     }
     elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x13");
@@ -149,12 +150,14 @@ fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r9");
     emitter.instruction("cmp rax, r9");                                         // check class metadata bounds before any table access
     emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // reject unknown runtime class IDs
-    abi::emit_symbol_address(emitter, "r8", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("mov r8, QWORD PTR [r8 + rax * 8]");                    // load the wrapper class's method table
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r8", "rax");
     emitter.instruction("test r8, r8");                                         // detect a class without a wrapper vtable
     emitter.instruction(&format!("jz __rt_finfo_{suffix}_empty"));              // tolerate classes without a wrapper method table
     if missing_stat {
-        emitter.instruction("cmp QWORD PTR [r8 + 64], 0");                      // vtable slot eight is stream_stat
+        stream_tables::emit_load_user_wrapper_method(
+            emitter, "r10", "r8", stream_tables::UserWrapperMethod::StreamStat,
+        );
+        emitter.instruction("test r10, r10");                                   // detect a stream_stat implementation
         emitter.instruction(&format!("jne __rt_finfo_{suffix}_empty"));         // implemented methods need no missing-method warning
     }
     elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r8");

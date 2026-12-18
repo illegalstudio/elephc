@@ -768,24 +768,22 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         // releases it itself, before the old value, and leaves 0 there).
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         let cell = abi::int_result_reg(ctx.emitter);
+        // Scalar targets coerce the boxed value through the same casts as an assignment.
         elephc_memoir::reference_cells::emit_load_low(ctx.emitter, cell, cell);
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match writeback.source_ty.codegen_repr() {
             PhpType::Str => {
                 // Every writeback needs its own branch labels: one call can coerce several
                 // boxed results to strings, and fixed names collide in the same assembly unit.
-                let string_payload = ctx.next_label("ref_arg_writeback_string_payload");
-                let string_persist = ctx.next_label("ref_arg_writeback_string_persist");
-                crate::codegen_support::abi::emit_owned_mixed_string(
-                    ctx.emitter,
-                    &string_payload,
-                    &string_persist,
-                );
+                let owned = ctx.next_label("ref_arg_writeback_string_owned");
+                abi::emit_owned_mixed_string(ctx.emitter, &owned);
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
             PhpType::Float => {
-                emit_ref_writeback_tag_guard(ctx, elephc_memoir::ValueTag::FLOAT);
-                emit_low_payload_to_float_result(ctx);
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
+                store_current_scalar_result_to_ref_source(ctx, writeback)?;
+            }
+            PhpType::Int => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
             }
             PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_) => {

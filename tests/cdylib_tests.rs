@@ -1484,6 +1484,80 @@ int main(int argc, char **argv) {
     ftp_server.join().unwrap();
 }
 
+/// A runtime php://filter read must retire its open descriptor if decoding exhausts the heap.
+#[test]
+fn test_cdylib_runtime_php_filter_closes_fd_on_allocation_failure() {
+    let dir = make_test_dir("elephc_cdylib_filter_read_fd");
+    fs::write(
+        dir.join("filter_read.php"),
+        r#"<?php
+#[Export]
+function read_filtered_file(string $path): string {
+    return (string) file_get_contents("php://filter/read=string.toupper/resource=" . $path);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("small.bin"), b"abc").unwrap();
+    fs::File::create(dir.join("oversize.bin"))
+        .unwrap()
+        .set_len(9_000_000)
+        .unwrap();
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--heap-size=65536", "filter_read.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "filter-read cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_linked_c_host(
+        &dir,
+        r#"
+#include "libfilter_read.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    char *result = NULL;
+    size_t length = 0;
+    if (elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (read_filtered_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "ABC", 3) != 0) return 2;
+    elephc_free(result);
+
+    int next_fd = open("/dev/null", O_RDONLY);
+    if (next_fd < 0 || close(next_fd) != 0) return 3;
+    if (read_filtered_file("oversize.bin", 12, &result, &length) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        result != NULL || length != 0) return 4;
+    if (fcntl(next_fd, F_GETFD) != -1 || errno != EBADF) {
+        fprintf(stderr, "runtime php filter leaked descriptor %d after exhaustion\n", next_fd);
+        return 5;
+    }
+    if (read_filtered_file("small.bin", 9, &result, &length) != ELEPHC_STATUS_OK ||
+        length != 3 || memcmp(result, "ABC", 3) != 0) return 6;
+    elephc_free(result);
+    elephc_shutdown();
+    return 0;
+}
+"#,
+        "filter-read-host",
+        "filter_read",
+    );
+    let run = Command::new(&host).current_dir(&dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "filter-read C host failed (exit {:?}):\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// A throwing HTTP notification must retire the live socket or response file before returning to C.
 #[test]
 fn test_cdylib_http_notification_throw_closes_native_descriptors() {

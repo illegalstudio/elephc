@@ -236,6 +236,7 @@ impl RuntimeOwners for EvalReferenceTarget {
                 array_target.visit_owned_slots(visit);
                 index.visit_owned_slots(visit);
             }
+            Self::PersistentArrayElement { array_target, .. } => array_target.visit_owned_slots(visit),
             Self::ObjectProperty { object, .. } => object.visit_owned_slots(visit),
             Self::Cell { cell } => cell.visit_owned_slots(visit),
             Self::Variable { .. }

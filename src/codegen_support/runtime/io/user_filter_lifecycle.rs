@@ -89,8 +89,9 @@ pub(crate) fn emit_user_filter_release_fd(emitter: &mut Emitter) {
         elephc_memoir::values::object_storage::emit_load_class_id(
             emitter, if arm { "x10" } else { "r10" }, arg,
         );
-        abi::emit_symbol_address(emitter, if arm { "x11" } else { "r11" }, "_user_filter_vtable_ptrs");
-        emitter.instruction(if arm { "ldr x11, [x11, x10, lsl #3]" } else { "mov r11, QWORD PTR [r11 + r10 * 8]" }); // borrow the class filter method table
+        stream_tables::StreamClassTable::FilterMethods.emit_load(
+            emitter, if arm { "x11" } else { "r11" }, if arm { "x10" } else { "r10" },
+        );
         stream_tables::emit_load_user_filter_vtable_field(
             emitter,
             if arm { "x11" } else { "r11" },

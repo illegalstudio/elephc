@@ -82,6 +82,12 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     if ctx.module.web_application {
         fd_tables::emit_retire_fd_metadata(ctx.emitter, abi::int_result_reg(ctx.emitter));
     }
+    let fd = abi::int_result_reg(ctx.emitter);
+    let (address, scratch) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10"),
+        Arch::X86_64 => ("r9", "r10"),
+    };
+    fd_tables::emit_clear_fd_byte(ctx.emitter, FdTable::StreamOrigin, fd, address, scratch);
     if matches!(ctx.emitter.target.arch, Arch::X86_64) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
@@ -106,6 +112,14 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov x0, #1");                              // return true when the stream close succeeded
         }
         Arch::X86_64 => {
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::DirHandles, "rax", "r10", "r9", "r10");
+            fd_tables::emit_load_fd_word(ctx.emitter, FdTable::GlobHandles, "rax", "r9", "r11", "r9");
+            ctx.emitter.instruction("or r9, r10");                              // combine the directory and glob handle state
+            ctx.emitter.instruction(&format!("jz {}", native_close_label));     // neither: close the plain descriptor
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the directory descriptor to closedir
+            abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
+            ctx.emitter.instruction("mov rax, 1");                              // the directory handle is closed
+            ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the plain close of a descriptor closedir() released
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor

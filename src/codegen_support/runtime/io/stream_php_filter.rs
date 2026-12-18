@@ -144,25 +144,19 @@ fn emit_nested_filter_test(emitter: &mut Emitter, other: &str) {
 /// frame owns.
 fn emit_guard_link(emitter: &mut Emitter) {
     let scratch = if emitter.target.arch == Arch::AArch64 { "x10" } else { "r10" };
-    abi::emit_load_symbol_to_reg(emitter, scratch, "_exc_call_frame_top", 0);
-    abi::emit_store_to_sp(emitter, scratch, P_GUARD);
-    abi::emit_symbol_address(emitter, scratch, "__rt_php_filter_unwind");
-    abi::emit_store_to_sp(emitter, scratch, P_GUARD + 8);
     abi::emit_temporary_stack_address(emitter, scratch, 0);
-    abi::emit_store_to_sp(emitter, scratch, P_GUARD + 16);
-    abi::emit_load_int_immediate(emitter, scratch, 0);
-    for offset in [24, 32, 40] {
-        abi::emit_store_to_sp(emitter, scratch, P_GUARD + offset);
-    }
-    abi::emit_temporary_stack_address(emitter, scratch, P_GUARD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+    elephc_memoir::owner_records::publish_cleanup_stack(
+        emitter, scratch, P_GUARD,
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
+        "__rt_php_filter_unwind",
+    );
 }
 
 /// Unlinks the frame's cleanup record on return; keeps the return registers.
 fn emit_guard_unlink(emitter: &mut Emitter) {
-    let scratch = if emitter.target.arch == Arch::AArch64 { "x10" } else { "r10" };
-    abi::emit_load_temporary_stack_slot(emitter, scratch, P_GUARD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_exc_call_frame_top", 0);
+    elephc_memoir::owner_records::pop_stack(
+        emitter, P_GUARD, elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(),
+    );
 }
 
 /// Emits `__rt_php_filter_unwind`, the cleanup callback the exception unwinder calls with the
@@ -181,7 +175,7 @@ fn emit_unwind(emitter: &mut Emitter) {
         emitter.instruction(&format!("str xzr, [x0, #{P_SCRATCH}]"));           // released once
         emitter.instruction("cbz x9, __rt_pfu_scratch_done");                   // not allocated yet
         emitter.instruction("mov x0, x9");                                      // the name buffer
-        emitter.instruction("bl __rt_heap_free_safe");                          // release it
+        elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                          // release it
         emitter.label("__rt_pfu_scratch_done");
         emitter.instruction("ldr x9, [sp, #16]");                               // the unwound reader frame
         emitter.instruction(&format!("ldp x1, x2, [x9, #{P_DATA}]"));           // the resource it holds
@@ -199,7 +193,7 @@ fn emit_unwind(emitter: &mut Emitter) {
         emitter.instruction(&format!("mov QWORD PTR [rdi + {P_SCRATCH}], 0"));  // released once
         emitter.instruction("test rax, rax");                                   // allocated yet?
         emitter.instruction("jz __rt_pfu_scratch_done_x86");                    // no
-        emitter.instruction("call __rt_heap_free_safe");                        // release it
+        elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                        // release it
         emitter.label("__rt_pfu_scratch_done_x86");
         emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // the unwound reader frame
         emitter.instruction(&format!("mov rax, QWORD PTR [r9 + {P_DATA}]"));    // the resource it holds
@@ -664,7 +658,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("str x0, [sp, #{P_STATUS}]"));                 // save the decoder status
     emitter.instruction(&format!("ldr x0, [sp, #{P_DATA}]"));                   // the compressed bytes
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // keep the decoded bytes
-    emitter.instruction("bl __rt_heap_free_safe");                              // release the compressed bytes
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release the compressed bytes
     emitter.instruction(&format!("ldr x9, [sp, #{P_STATUS}]"));                 // reload the decoder status
     emitter.instruction("cbz x9, __rt_pfc_token");                              // decoded cleanly
     emitter.instruction(&format!("ldr x10, [sp, #{P_ID}]"));                    // which decoder?
@@ -742,7 +736,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pfc_grow_step");                                // next step
     emitter.label("__rt_pfc_grow_done");
     emitter.instruction(&format!("ldr x0, [sp, #{P_DATA}]"));                   // the input bytes
-    emitter.instruction("bl __rt_heap_free_safe");                              // release them
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release them
     emitter.instruction(&format!("ldr x9, [sp, #{P_OUT}]"));                    // the encoded bytes
     emitter.instruction(&format!("ldr x10, [sp, #{P_OUT_LEN}]"));               // their length
     emitter.instruction(&format!("stp x9, x10, [sp, #{P_DATA}]"));              // become the bytes
@@ -782,12 +776,12 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_take_failed");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
     emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release it
     emitter.instruction("b __rt_pfc_fail");                                     // the stream cannot be read
     emitter.label("__rt_pfc_opened");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
     emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release it
     emitter.instruction(&format!("ldr x0, [sp, #{P_CREATED}]"));                // created filters
     emitter.instruction("cmp x0, #0");                                          // was any created?
     emitter.instruction("cset x0, ne");                                         // then php cannot cast this stream
@@ -800,7 +794,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_done");
     emitter.instruction(&format!("ldr x0, [sp, #{P_SCRATCH}]"));                // the name buffer
     emitter.instruction(&format!("str xzr, [sp, #{P_SCRATCH}]"));               // released once
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "x0");                              // release it
     emitter.instruction("mov x0, #0");                                          // not a cast failure
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // return the filtered bytes
     emitter.instruction("b __rt_pfc_return");                                   // done
@@ -1087,7 +1081,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // keep the decoded bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // and their length
     emitter.instruction("mov rax, r8");                                         // release the compressed bytes
-    emitter.instruction("call __rt_heap_free_safe");                            // free them
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // free them
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {P_STATUS}]"));      // reload the decoder status
     emitter.instruction("test r9, r9");                                         // decoded cleanly?
     emitter.instruction("jz __rt_pfc_token_x86");                               // yes: next name
@@ -1156,7 +1150,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_pfc_grow_step_x86");                          // next step
     emitter.label("__rt_pfc_grow_done_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // the input bytes
-    emitter.instruction("call __rt_heap_free_safe");                            // release them
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // release them
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {P_OUT}]"));         // the encoded bytes
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], r9"));        // become the bytes
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {P_OUT_LEN}]"));     // their length
@@ -1203,12 +1197,12 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_take_failed_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
-    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // release it
     emitter.instruction("jmp __rt_pfc_fail_x86");                               // the stream cannot be read
     emitter.label("__rt_pfc_opened_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
-    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // release it
     emitter.instruction("xor ecx, ecx");                                        // assume no filter
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_CREATED}], 0"));      // was any created?
     emitter.instruction("setne cl");                                            // then php cannot cast this stream
@@ -1221,7 +1215,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pfc_done_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_SCRATCH}]"));    // the name buffer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_SCRATCH}], 0"));      // released once
-    emitter.instruction("call __rt_heap_free_safe");                            // release it
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(emitter, "rax");                            // release it
     emitter.instruction("xor ecx, ecx");                                        // not a cast failure
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // return the filtered bytes
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // and their length

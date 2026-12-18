@@ -84,7 +84,9 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::data::append_string_scratch_storage(&mut out, heap_size, &target);
 
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
-    out.push_str(&comm_directive(super::PROC_RELEASE_SLOT, 8, target));
+    if features.process_resource {
+        elephc_memoir::values::mixed_free_deep::PROC_RELEASE.append(&mut out, &target);
+    }
     // User boundary code reads this value from its linked runtime, including cached objects.
     elephc_memoir::data::append_string_scratch_capacity(&mut out, heap_size);
 
@@ -111,6 +113,14 @@ pub(crate) fn emit_runtime_data_fixed(
         ));
     }
     elephc_memoir::scoped_owners::append_unserialize_storage(&mut out, &target);
+    out.push_str(&format!(
+        ".globl _html_entity_decode_doctype_msg\n_html_entity_decode_doctype_msg:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::strings::DOCTYPE_UNSUPPORTED_MSG,
+    ));
+    elephc_memoir::interop::locale_handle::append_storage(&mut out, &target);
+    out.push_str(".globl _elephc_c_locale_name\n_elephc_c_locale_name:\n    .asciz \"C\"\n");
+    // `sysconf(_SC_ARG_MAX)`, read once by the first `escapeshellarg()`/`escapeshellcmd()`.
+    out.push_str(&comm_directive(crate::codegen_support::runtime::strings::CMD_MAX_LEN_SYMBOL, 8, target));
     for (symbol, message) in [
         ("_sleep_warning_prefix", super::SLEEP_WARNING_PREFIX),
         ("_sleep_warning_suffix", super::SLEEP_WARNING_SUFFIX),
@@ -422,6 +432,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // Default-timezone state: the "TZ=<id>" env buffer (kept alive for putenv), the stored
     // identifier length (0 = none set → date_default_timezone_get returns "UTC"), and the
     // "UTC" literal returned in that default case.
+    // Static broken-down time written by `__rt_tm_fill`: libc's `struct tm` layout (56 bytes)
+    // plus the full signed 64-bit year at offset 56.
+    out.push_str(&comm_directive("_date_tm_buf", 64, target));
     system_scratch::TIMEZONE_ENV.append(&mut out, &target);
     system_scratch::TIMEZONE_LENGTH.append(&mut out, &target);
     system_scratch::TIMEZONE_SAVE.append(&mut out, &target);
@@ -726,6 +739,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // Occupancy lives in the value word (id 0 = empty slot; minted ids start at 5).
     elephc_memoir::values::resource_weak::append_storage(&mut out, &target);
     elephc_memoir::data::append_gc_state(&mut out, &target);
+    for symbol in ["_cmp_guard_obj", "_cmp_guard_depth"] {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     out.push_str(&format!(
         ".globl _php_error_reporting\n_php_error_reporting:\n    .quad {}\n",
         php_version.error_reporting_mask()
@@ -770,7 +786,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // and for `php -r`. elephc already renders STDIN/STDOUT/STDERR as 1/2/3, so
     // starting user resources at 5 reproduces reference numbering end to end.
     elephc_memoir::values::resource_weak::append_id_cursor(&mut out, 5);
-    elephc_memoir::data::append_heap_limits(&mut out, heap_size, memory_limit);
+    elephc_memoir::data::append_heap_limits(&mut out, heap_size, memory_limit, &target);
 
     out.push_str(&format!(
         ".globl _stack_err_msg\n_stack_err_msg:\n    .ascii {:?}\n",
@@ -1795,6 +1811,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _ftp_pbsz_cmd\n_ftp_pbsz_cmd:\n    .ascii \"PBSZ 0\\x0d\\n\"\n");
     out.push_str(".globl _ftp_prot_p_cmd\n_ftp_prot_p_cmd:\n    .ascii \"PROT P\\x0d\\n\"\n");
     elephc_memoir::strings::owned_handoff::append_socket_storage(&mut out, &target);
+    elephc_memoir::strings::tokenizer_state::append_storage(&mut out, &target);
     io_scratch::PROTOCOLS.append(&mut out, &target);
     out.push_str(".globl _etc_protocols_path\n_etc_protocols_path:\n    .asciz \"/etc/protocols\"\n");
     io_scratch::SERVICES.append(&mut out, &target);
@@ -1845,7 +1862,9 @@ pub(crate) fn emit_runtime_data_fixed(
         }
     }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
-    out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
+    if features.process_resource {
+        out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
+    }
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
     out.push_str(".globl _fmt_g\n_fmt_g:\n    .asciz \"%.14G\"\n");
     out.push_str(".globl _fmt_star_e\n_fmt_star_e:\n    .asciz \"%.*e\"\n");
@@ -1992,7 +2011,9 @@ pub(crate) fn emit_runtime_data_fixed(
     ));
     out.push_str(".globl _locale_env_name\n_locale_env_name:\n    .asciz \"\"\n");
     out.push_str(&system::emit_json_data());
-    out.push_str(&system::emit_preg_mark_data());
+    if features.regex {
+        out.push_str(&system::emit_preg_mark_data());
+    }
     out.push_str(&system::emit_preg_error_data());
     out.push_str(&system::emit_date_data());
     out.push_str(&system::emit_strtotime_data());
@@ -2048,6 +2069,24 @@ fn emit_builtin_callable_data(target: Target) -> String {
         out.push_str(&format!("    .quad {}\n", name.len()));
     }
     out
+}
+
+/// Emits the fixed runtime data covered by the memory assembly fingerprints.
+///
+/// The compiler's callable catalogue changes when builtins are added or Cargo features
+/// change. Its placement in this data section is independent of Memoir's storage.
+#[cfg(test)]
+pub(crate) fn emit_fixed_data_for_memory_fingerprint(
+    heap_size: usize,
+    target: Target,
+    php_version: PhpVersion,
+    features: crate::codegen_support::RuntimeFeatures,
+) -> String {
+    let mut fixed = emit_runtime_data_fixed(heap_size, target, php_version, features);
+    let callable_data = emit_builtin_callable_data(target);
+    let start = fixed.find(&callable_data).expect("fixed data contains the callable table");
+    fixed.replace_range(start..start + callable_data.len(), "");
+    fixed
 }
 
 /// Emit the `php_uname_mode_len_msg` and `php_uname_mode_value_msg`

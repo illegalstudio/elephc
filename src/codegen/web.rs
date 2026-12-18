@@ -114,9 +114,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     let restart = labels.next("request_root_drain");
     emitter.label(&restart);
-    for record in data.static_locals() {
-        emit_static_local_reset(emitter, record, &mut labels);
-    }
+    // The static locals and ordinary globals are released first, as the request's epilogue
+    // already did; this call only reaches what a first request or an application worker left.
+    abi::emit_call_label(emitter, "__rt_web_release_roots");
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in &static_properties {
         emit_static_property_release(emitter, symbol, php_type, &mut labels,
@@ -134,7 +134,6 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         if !data.has_comm(&symbol) {
             continue;
         }
-        emit_ordinary_global_reset(emitter, &symbol, &mut labels);
         owned_globals.push(symbol);
     }
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
@@ -198,7 +197,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
     // The string `strtok()` holds lives in the arena reset below: forget it first.
-    abi::emit_call_label(emitter, "__rt_strtok_release");
+    abi::emit_call_label(emitter, elephc_memoir::strings::tokenizer_state::SHUTDOWN);
     // php-src restores the ini directives a request changed (`zend_ini_deactivate`).
     abi::emit_call_label(emitter, "__rt_include_path_release");
     abi::emit_call_label(emitter, "__rt_time_limit_release");
@@ -274,6 +273,49 @@ fn emit_root_rescan(
             emitter, symbol, restart, &labels.next("root_empty"),
         );
     }
+}
+
+/// Emits `__rt_web_release_roots` (`forget` false) or `__rt_web_forget_roots` (`forget` true).
+///
+/// Both walk the request's function static locals and ordinary PHP globals and zero them. The
+/// release routine also decrefs what they own, so the destructors run while the request's frame
+/// and output are alive: the epilogue calls it, and `__rt_web_reset` calls it again as a backstop.
+/// The forget routine only zeroes: the epilogue's exit landing uses it after a destructor called
+/// `exit()`, because php runs no further destructor then, and the heap arena reset reclaims the
+/// storage.
+fn emit_web_roots_routine(
+    emitter: &mut Emitter,
+    module: &Module,
+    data: &DataSection,
+    labels: &mut LabelGen,
+    forget: bool,
+) {
+    let name = if forget { "__rt_web_forget_roots" } else { "__rt_web_release_roots" };
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.raw(".align 2");
+    }
+    emitter.blank();
+    emitter.comment(&format!("--- runtime: {name} ---"));
+    emitter.label_global(name);
+    abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
+    for record in data.static_locals() {
+        emit_static_local_reset(emitter, record, labels, forget);
+    }
+    for name in &module.data.global_names {
+        if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
+            continue;
+        }
+        // Only names that own native global storage have a symbol to reset. An eval-aware
+        // constant fetch registers its name for the eval runtime but never writes the native
+        // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
+        let symbol = ir_global_symbol(name);
+        if !data.has_comm(&symbol) {
+            continue;
+        }
+        emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
+    }
+    abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
+    abi::emit_return(emitter);
 }
 
 /// Discards output buffers abandoned by the previous request.
@@ -663,8 +705,10 @@ fn emit_static_local_reset(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
-    let drain = labels.next("drain_static_local");
-    abi::emit_drain_static_owner(emitter, &record.symbol, &ty, &drain, Some(0));
+    if !forget {
+        let drain = labels.next("drain_static_local");
+        abi::emit_drain_static_owner(emitter, &record.symbol, &ty, &drain, Some(0));
+    }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 8);
@@ -712,9 +756,26 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
-fn emit_ordinary_global_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
+fn emit_ordinary_global_reset(
+    emitter: &mut Emitter,
+    data: &DataSection,
+    name: &str,
+    symbol: &str,
+    labels: &mut LabelGen,
+    forget: bool,
+) {
+    // The written marker is request state too: a name defined by one request must not appear
+    // in the next request's `$GLOBALS` projection after its payload was released.
+    let marker = ir_global_written_symbol(name);
+    if data.has_comm(&marker) {
+        abi::emit_store_zero_to_symbol(emitter, &marker, 0);
+    }
     emitter.comment(&format!("reset ordinary global {}", symbol));
-    abi::emit_drain_static_owner(emitter, symbol, &PhpType::Mixed, &labels.next("drain_global"), None);
+    if forget {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    } else {
+        abi::emit_drain_static_owner(emitter, symbol, &PhpType::Mixed, &labels.next("drain_global"), None);
+    }
 }
 
 /// Branches to `label` when the integer result register equals the uninitialized

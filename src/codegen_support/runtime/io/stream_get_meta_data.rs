@@ -110,14 +110,11 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.label("__rt_sgmd_regular");
     // -- directory handles and php://memory / php://temp report their own shapes --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9", "x10");
     emitter.instruction("cbnz x10, __rt_sgmd_glob");                            // opendir(glob://...) handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (0 past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9", "x10");
     emitter.instruction("cbnz x10, __rt_sgmd_dir");                             // opendir() handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // php:// origin stamp for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::StreamOrigin, "x0", "w10", "x9", "x10");
     emitter.instruction("cbnz w10, __rt_sgmd_php");                             // php://memory or php://temp stream
 
     emitter.label("__rt_sgmd_probe");
@@ -232,8 +229,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("str x9, [sp, #40]");                                   // save the mode pointer
     emitter.instruction("str x11, [sp, #48]");                                  // save the mode length
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("ldrb w10, [x9]");                                      // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "x0", "w10", "x9", "x10");
     emitter.instruction("cmp w10, #0");                                         // has end-of-file been observed?
     emitter.instruction("cset x10, ne");                                        // eof = 1 when the flag byte is set
     emitter.instruction("str x10, [sp, #32]");                                  // save the eof flag
@@ -444,8 +440,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     fd_tables::emit_load_fd_word(emitter, FdTable::DirHandles, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // is a directory owner present?
     emitter.instruction("jne __rt_sgmd_dir_x86");                               // opendir() handle
-    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11d, BYTE PTR [r10]");                          // php:// origin stamp for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::StreamOrigin, "rdi", "r11d", "r10", "r11");
     emitter.instruction("test r11d, r11d");                                     // is this a php://memory or php://temp stream?
     emitter.instruction("jnz __rt_sgmd_php_x86");                               // build the php:// shape
 
@@ -559,8 +554,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the mode pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], r11");                       // save the mode length
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
-    emitter.instruction("movzx r11, BYTE PTR [r10]");                           // load _eof_flags[fd] (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // has end-of-file been observed?
     emitter.instruction("setne r11b");                                          // eof = 1 when the flag byte is set
     emitter.instruction("movzx r11, r11b");                                     // widen the eof flag to a full word

@@ -279,61 +279,18 @@ fn emit_refusal(
         parameter.name,
         crate::types::diagnostic_names::php_type_name(&parameter.declared),
     );
-    // A static callee name is already in the prefix; otherwise the descriptor supplies it.
-    let descriptor = guards.callee.is_none().then_some(INVOKER_DESCRIPTOR_OFFSET);
-    let boolean = ctx.next_label("scalar_param_bool");
-    let object = ctx.next_label("scalar_param_object");
-    let arms = crate::codegen::lower_inst::RUNTIME_TAGS
-        .iter()
-        .filter(|(tag, _)| {
-            *tag != elephc_memoir::ValueTag::BOOL
-                && *tag != elephc_memoir::ValueTag::OBJECT
-        })
-        .map(|(tag, name)| (*tag, *name, ctx.next_label("scalar_param_tag")))
-        .collect::<Vec<_>>();
-    // -- refused: dispatch on the value's tag to PHP's type name --
+    let target = emitter.target;
+    let (prefix_label, prefix_len) = data.add_string(prefix.as_bytes());
+    // -- refused: the boxed argument, the message prefix and the descriptor go to the routine --
     emitter.label(refuse);
     abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 0);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    branch_tag(emitter, elephc_memoir::ValueTag::BOOL, &boolean);
-    branch_tag(emitter, elephc_memoir::ValueTag::OBJECT, &object);
-    for (tag, _, label) in &arms {
-        branch_tag(emitter, *tag, label);
-    }
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "mixed");
-    for (_, name, label) in &arms {
-        emitter.label(label);
-        refuse_invoker_argument_static(emitter, data, descriptor, &prefix, name);
-    }
-    // -- an object is named by its runtime class --
-    emitter.label(&object);
-    let fallback = data.add_string(b"object");
-    let fallback_label = ctx.next_label("scalar_param_object_fallback");
-    let done_label = ctx.next_label("scalar_param_object_done");
-    crate::codegen::lower_inst::emit_invoker_class_name_lookup(
-        emitter, payload, &fallback, &fallback_label, &done_label,
-    );
-    refuse_invoker_argument_loaded(emitter, data, descriptor, &prefix);
-    // -- a boolean is named by its value --
-    emitter.label(&boolean);
-    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), payload);
-    let falsy = ctx.next_label("scalar_param_false");
-    abi::emit_branch_if_int_result_zero(emitter, &falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "true");
-    emitter.label(&falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "false");
-}
-
-/// Branches to `label` when the unboxed tag in the integer result register equals `tag`.
-fn branch_tag(emitter: &mut Emitter, tag: elephc_memoir::ValueTag, label: &str) {
-    elephc_memoir::emit_compare_value_tag(emitter, abi::int_result_reg(emitter), tag);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("b.eq {label}"));                      // name this value category
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("je {label}"));                        // name this value category
-        }
+    abi::emit_symbol_address(emitter, abi::int_arg_reg_name(target, 1), &prefix_label);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 2), prefix_len as i64);
+    // A static callee name is already in the prefix; otherwise the descriptor supplies it.
+    if guards.callee.is_none() {
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 3), INVOKER_DESCRIPTOR_OFFSET);
+    } else {
+        abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 3), 0);
     }
     abi::emit_jump(emitter, INVOKER_REFUSE_ARGUMENT_HELPER);
 }

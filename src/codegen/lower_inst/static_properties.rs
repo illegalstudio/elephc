@@ -1057,10 +1057,9 @@ fn load_static_property_store_value_to_result(
     }
     if matches!(value_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         if slot_ty.codegen_repr() == PhpType::Str {
-            let string = ctx.next_label("static_store_string_payload");
-            let persist = ctx.next_label("static_store_string_persist");
+            let owned = ctx.next_label("static_store_string_owned");
             ctx.load_value_to_result(value)?;
-            abi::emit_owned_mixed_string(ctx.emitter, &string, &persist);
+            abi::emit_owned_mixed_string(ctx.emitter, &owned);
             return Ok(());
         }
         load_value_to_first_int_arg(ctx, value)?;

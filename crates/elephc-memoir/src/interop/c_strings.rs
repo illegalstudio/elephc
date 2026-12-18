@@ -344,105 +344,131 @@ pub fn emit_copy_raw_bytes_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov rax, r8");                                         // return the owned string payload pointer in the x86_64 string result register
 }
 
-/// Allocates one block and writes two NUL-terminated copies from staged byte pairs.
-/// Returns the two C pointers in the native C argument registers.
-pub fn emit_stage_owned_c_string_pair(emitter: &mut impl Emitter) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.blank();
-            emitter.comment("-- stage both operands as NUL-terminated C strings in one heap block --");
-            emitter.instruction("ldr x0, [sp, #48]");                           // left byte count
-            emitter.instruction("ldr x9, [sp, #64]");                           // right byte count
-            emitter.instruction("add x0, x0, x9");                              // bytes needed by both operands
-            emitter.instruction("add x0, x0, #2");                              // plus one NUL per operand
-            emitter.instruction("bl __rt_heap_alloc");                          // one allocation serves strcoll's two operands
-            emitter.instruction("str x0, [sp, #128]");                          // keep the staging block base
-            emitter.instruction("ldr x1, [sp, #40]");                           // left operand source
-            emitter.instruction("ldr x2, [sp, #48]");                           // left operand length
-            emitter.instruction("mov x9, #0");                                  // copy from the first byte
-            emitter.instruction("cbz x2, __rt_kcf_locale_left_done");           // an empty operand has no bytes to copy
-            emitter.label("__rt_kcf_locale_left_copy");
-            emitter.instruction("ldrb w10, [x1, x9]");                          // load the next left byte
-            emitter.instruction("strb w10, [x0, x9]");                          // store it into the staged operand
-            emitter.instruction("add x9, x9, #1");                              // advance
-            emitter.instruction("cmp x9, x2");                                  // copied the whole operand?
-            emitter.instruction("b.lo __rt_kcf_locale_left_copy");              // keep copying
-            emitter.label("__rt_kcf_locale_left_done");
-            emitter.instruction("strb wzr, [x0, x2]");                          // NUL-terminate the left operand
-            emitter.instruction("add x0, x0, x2");                              // step past the left operand
-            emitter.instruction("add x0, x0, #1");                              // and past its NUL
-            emitter.instruction("ldr x1, [sp, #56]");                           // right operand source
-            emitter.instruction("ldr x2, [sp, #64]");                           // right operand length
-            emitter.instruction("mov x9, #0");                                  // copy from the first byte
-            emitter.instruction("cbz x2, __rt_kcf_locale_right_done");          // an empty operand has no bytes to copy
-            emitter.label("__rt_kcf_locale_right_copy");
-            emitter.instruction("ldrb w10, [x1, x9]");                          // load the next right byte
-            emitter.instruction("strb w10, [x0, x9]");                          // store it into the staged operand
-            emitter.instruction("add x9, x9, #1");                              // advance
-            emitter.instruction("cmp x9, x2");                                  // copied the whole operand?
-            emitter.instruction("b.lo __rt_kcf_locale_right_copy");             // keep copying
-            emitter.label("__rt_kcf_locale_right_done");
-            emitter.instruction("strb wzr, [x0, x2]");                          // NUL-terminate the right operand
-            emitter.instruction("ldr x0, [sp, #128]");                          // pass the staged left C string
-            emitter.instruction("ldr x9, [sp, #48]");                           // left byte count
-            emitter.instruction("add x1, x0, x9");                              // step past the left operand
-            emitter.instruction("add x1, x1, #1");                              // and past its NUL: the staged right C string
-        }
-        Arch::X86_64 => {
-            emitter.blank();
-            emitter.comment("-- stage both operands as NUL-terminated C strings in one heap block --");
-            emitter.instruction("mov rax, QWORD PTR [rbp - 56]");               // left byte count
-            emitter.instruction("add rax, QWORD PTR [rbp - 72]");               // bytes needed by both operands
-            emitter.instruction("add rax, 2");                                  // plus one NUL per operand
-            emitter.instruction("call __rt_heap_alloc");                        // one allocation serves strcoll's two operands
-            emitter.instruction("mov QWORD PTR [rbp - 136], rax");              // keep the staging block base
-            emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");               // left operand source
-            emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");               // left operand length
-            emitter.instruction("xor edx, edx");                                // copy from the first byte
-            emitter.instruction("test rcx, rcx");                               // an empty operand has no bytes to copy
-            emitter.instruction("jz __rt_kcf_locale_left_done");                // skip the copy loop
-            emitter.label("__rt_kcf_locale_left_copy");
-            emitter.instruction("mov r8b, BYTE PTR [rsi + rdx]");               // load the next left byte
-            emitter.instruction("mov BYTE PTR [rax + rdx], r8b");               // store it into the staged operand
-            emitter.instruction("inc rdx");                                     // advance
-            emitter.instruction("cmp rdx, rcx");                                // copied the whole operand?
-            emitter.instruction("jb __rt_kcf_locale_left_copy");                // keep copying
-            emitter.label("__rt_kcf_locale_left_done");
-            emitter.instruction("mov BYTE PTR [rax + rcx], 0");                 // NUL-terminate the left operand
-            emitter.instruction("add rax, rcx");                                // step past the left operand
-            emitter.instruction("inc rax");                                     // and past its NUL
-            emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");               // right operand source
-            emitter.instruction("mov rcx, QWORD PTR [rbp - 72]");               // right operand length
-            emitter.instruction("xor edx, edx");                                // copy from the first byte
-            emitter.instruction("test rcx, rcx");                               // an empty operand has no bytes to copy
-            emitter.instruction("jz __rt_kcf_locale_right_done");               // skip the copy loop
-            emitter.label("__rt_kcf_locale_right_copy");
-            emitter.instruction("mov r8b, BYTE PTR [rsi + rdx]");               // load the next right byte
-            emitter.instruction("mov BYTE PTR [rax + rdx], r8b");               // store it into the staged operand
-            emitter.instruction("inc rdx");                                     // advance
-            emitter.instruction("cmp rdx, rcx");                                // copied the whole operand?
-            emitter.instruction("jb __rt_kcf_locale_right_copy");               // keep copying
-            emitter.label("__rt_kcf_locale_right_done");
-            emitter.instruction("mov BYTE PTR [rax + rcx], 0");                 // NUL-terminate the right operand
-            emitter.instruction("mov rdi, QWORD PTR [rbp - 136]");              // pass the staged left C string
-            emitter.instruction("mov rsi, rdi");                                // start the right C string at the block base...
-            emitter.instruction("add rsi, QWORD PTR [rbp - 56]");               // ...past the left operand...
-            emitter.instruction("inc rsi");                                     // ...and past its NUL
-        }
-    }
+/// Four staged byte-view words and the owner of their two NUL-terminated copies.
+///
+/// Offsets count from SP on AArch64. The x86-64 frame uses the same offsets plus
+/// one word, measured below RBP, so an AArch64 offset of zero maps to `[rbp - 8]`.
+#[derive(Clone, Copy)]
+pub struct CStringPairFrame {
+    operands: usize,
+    owner: usize,
 }
 
-/// Releases the staged pair after the caller has consumed its C pointers.
-pub fn emit_release_owned_c_string_pair(emitter: &mut impl Emitter) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x0, [sp, #128]");                          // release the staging block
-            emitter.instruction("bl __rt_heap_free");                           // return the block to the runtime heap
+impl CStringPairFrame {
+    /// Selects the first of four consecutive operand words and the separate owner slot.
+    pub const fn new(operands: usize, owner: usize) -> Self {
+        Self { operands, owner }
+    }
+
+    /// Allocates one block and writes both NUL-terminated copies.
+    /// Leaves the two C pointers in the native C argument registers.
+    pub fn emit_stage(self, emitter: &mut impl Emitter, label: &str) {
+        let first = self.operands + if emitter.arch() == Arch::X86_64 { 8 } else { 0 };
+        let [left, left_len, right, right_len] = [first, first + 8, first + 16, first + 24];
+        let owner = self.owner_offset(emitter.arch());
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.blank();
+                emitter.comment("-- stage both operands as NUL-terminated C strings in one heap block --");
+                emitter.instruction(&format!("ldr x0, [sp, #{left_len}]"));     // left byte count
+                emitter.instruction(&format!("ldr x9, [sp, #{right_len}]"));    // right byte count
+                emitter.instruction("add x0, x0, x9");                          // bytes needed by both operands
+                emitter.instruction("add x0, x0, #2");                          // plus one NUL per operand
+                emitter.instruction("bl __rt_heap_alloc");                      // one allocation serves strcoll's two operands
+                emitter.instruction(&format!("str x0, [sp, #{owner}]"));        // keep the staging block base
+                emitter.instruction(&format!("ldr x1, [sp, #{left}]"));         // left operand source
+                emitter.instruction(&format!("ldr x2, [sp, #{left_len}]"));     // left operand length
+                emitter.instruction("mov x9, #0");                              // copy from the first byte
+                emitter.instruction(&format!("cbz x2, {label}_left_done"));     // an empty operand has no bytes to copy
+                emitter.label(&format!("{label}_left_copy"));
+                emitter.instruction("ldrb w10, [x1, x9]");                      // load the next left byte
+                emitter.instruction("strb w10, [x0, x9]");                      // store it into the staged operand
+                emitter.instruction("add x9, x9, #1");                          // advance
+                emitter.instruction("cmp x9, x2");                              // copied the whole operand?
+                emitter.instruction(&format!("b.lo {label}_left_copy"));        // keep copying
+                emitter.label(&format!("{label}_left_done"));
+                emitter.instruction("strb wzr, [x0, x2]");                      // NUL-terminate the left operand
+                emitter.instruction("add x0, x0, x2");                          // step past the left operand
+                emitter.instruction("add x0, x0, #1");                          // and past its NUL
+                emitter.instruction(&format!("ldr x1, [sp, #{right}]"));        // right operand source
+                emitter.instruction(&format!("ldr x2, [sp, #{right_len}]"));    // right operand length
+                emitter.instruction("mov x9, #0");                              // copy from the first byte
+                emitter.instruction(&format!("cbz x2, {label}_right_done"));    // an empty operand has no bytes to copy
+                emitter.label(&format!("{label}_right_copy"));
+                emitter.instruction("ldrb w10, [x1, x9]");                      // load the next right byte
+                emitter.instruction("strb w10, [x0, x9]");                      // store it into the staged operand
+                emitter.instruction("add x9, x9, #1");                          // advance
+                emitter.instruction("cmp x9, x2");                              // copied the whole operand?
+                emitter.instruction(&format!("b.lo {label}_right_copy"));       // keep copying
+                emitter.label(&format!("{label}_right_done"));
+                emitter.instruction("strb wzr, [x0, x2]");                      // NUL-terminate the right operand
+                emitter.instruction(&format!("ldr x0, [sp, #{owner}]"));        // pass the staged left C string
+                emitter.instruction(&format!("ldr x9, [sp, #{left_len}]"));     // left byte count
+                emitter.instruction("add x1, x0, x9");                          // step past the left operand
+                emitter.instruction("add x1, x1, #1");                          // and past its NUL: the staged right C string
+            }
+            Arch::X86_64 => {
+                emitter.blank();
+                emitter.comment("-- stage both operands as NUL-terminated C strings in one heap block --");
+                emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {left_len}]"));               // left byte count
+                emitter.instruction(&format!("add rax, QWORD PTR [rbp - {right_len}]"));               // bytes needed by both operands
+                emitter.instruction("add rax, 2");                              // plus one NUL per operand
+                emitter.instruction("call __rt_heap_alloc");                    // one allocation serves strcoll's two operands
+                emitter.instruction(&format!("mov QWORD PTR [rbp - {owner}], rax"));              // keep the staging block base
+                emitter.instruction(&format!("mov rsi, QWORD PTR [rbp - {left}]"));               // left operand source
+                emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {left_len}]"));               // left operand length
+                emitter.instruction("xor edx, edx");                            // copy from the first byte
+                emitter.instruction("test rcx, rcx");                           // an empty operand has no bytes to copy
+                emitter.instruction(&format!("jz {label}_left_done"));          // skip the copy loop
+                emitter.label(&format!("{label}_left_copy"));
+                emitter.instruction("mov r8b, BYTE PTR [rsi + rdx]");           // load the next left byte
+                emitter.instruction("mov BYTE PTR [rax + rdx], r8b");           // store it into the staged operand
+                emitter.instruction("inc rdx");                                 // advance
+                emitter.instruction("cmp rdx, rcx");                            // copied the whole operand?
+                emitter.instruction(&format!("jb {label}_left_copy"));          // keep copying
+                emitter.label(&format!("{label}_left_done"));
+                emitter.instruction("mov BYTE PTR [rax + rcx], 0");             // NUL-terminate the left operand
+                emitter.instruction("add rax, rcx");                            // step past the left operand
+                emitter.instruction("inc rax");                                 // and past its NUL
+                emitter.instruction(&format!("mov rsi, QWORD PTR [rbp - {right}]"));               // right operand source
+                emitter.instruction(&format!("mov rcx, QWORD PTR [rbp - {right_len}]"));               // right operand length
+                emitter.instruction("xor edx, edx");                            // copy from the first byte
+                emitter.instruction("test rcx, rcx");                           // an empty operand has no bytes to copy
+                emitter.instruction(&format!("jz {label}_right_done"));         // skip the copy loop
+                emitter.label(&format!("{label}_right_copy"));
+                emitter.instruction("mov r8b, BYTE PTR [rsi + rdx]");           // load the next right byte
+                emitter.instruction("mov BYTE PTR [rax + rdx], r8b");           // store it into the staged operand
+                emitter.instruction("inc rdx");                                 // advance
+                emitter.instruction("cmp rdx, rcx");                            // copied the whole operand?
+                emitter.instruction(&format!("jb {label}_right_copy"));         // keep copying
+                emitter.label(&format!("{label}_right_done"));
+                emitter.instruction("mov BYTE PTR [rax + rcx], 0");             // NUL-terminate the right operand
+                emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {owner}]"));              // pass the staged left C string
+                emitter.instruction("mov rsi, rdi");                            // start the right C string at the block base...
+                emitter.instruction(&format!("add rsi, QWORD PTR [rbp - {left_len}]"));               // ...past the left operand...
+                emitter.instruction("inc rsi");                                 // ...and past its NUL
+            }
         }
-        Arch::X86_64 => {
-            emitter.instruction("mov rax, QWORD PTR [rbp - 136]");              // release the staging block
-            emitter.instruction("call __rt_heap_free");                         // return the block to the runtime heap
+    }
+
+    /// Releases the staged pair after the caller has consumed its C pointers.
+    pub fn emit_release(self, emitter: &mut impl Emitter) {
+        let owner = self.owner_offset(emitter.arch());
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("ldr x0, [sp, #{owner}]"));        // release the staging block
+                emitter.instruction("bl __rt_heap_free");                       // return the block to the runtime heap
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {owner}]"));              // release the staging block
+                emitter.instruction("call __rt_heap_free");                     // return the block to the runtime heap
+            }
         }
+    }
+
+    /// Converts the native owner slot offset for the active architecture.
+    const fn owner_offset(self, arch: Arch) -> usize {
+        self.owner + if matches!(arch, Arch::X86_64) { 8 } else { 0 }
     }
 }
 
@@ -525,16 +551,16 @@ pub fn emit_release_failed_path_buffer(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x0, [sp, #{aarch64_spill}]"));     // detach the unused owned path buffer
+            emitter.instruction(&format!("ldr x0, [sp, #{aarch64_spill}]"));    // detach the unused owned path buffer
             emitter.emit_call_label("__rt_heap_free_safe");
-            emitter.instruction("mov x1, #0");                                 // return the empty path pointer sentinel
-            emitter.instruction("mov x2, #0");                                 // return zero path bytes
+            emitter.instruction("mov x1, #0");                                  // return the empty path pointer sentinel
+            emitter.instruction("mov x2, #0");                                  // return zero path bytes
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {x86_frame_spill}]")); // detach the unused owned path buffer
             emitter.emit_call_label("__rt_heap_free_safe");
-            emitter.instruction("xor eax, eax");                               // return the empty path pointer sentinel
-            emitter.instruction("xor edx, edx");                               // return zero path bytes
+            emitter.instruction("xor eax, eax");                                // return the empty path pointer sentinel
+            emitter.instruction("xor edx, edx");                                // return zero path bytes
         }
     }
 }

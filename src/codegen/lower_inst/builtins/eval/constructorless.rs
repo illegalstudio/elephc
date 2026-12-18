@@ -57,7 +57,7 @@ pub(in crate::codegen::lower_inst) fn lower_pgsql_runtime_fetch(
     ctx: &mut FunctionContext<'_>, inst: &Instruction,
 ) -> Result<()> {
     if !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
-        calls::emit_core_mixed_null_cell(ctx);
+        elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter);
         return store_if_result(ctx, inst);
     }
     let stack_bytes = eval_function_call_stack_bytes(inst.operands.len());
@@ -75,7 +75,7 @@ pub(in crate::codegen::lower_inst) fn lower_pgsql_runtime_fetch(
     EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&missing);
-    calls::emit_core_mixed_null_cell(ctx);
+    elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter);
     ctx.emitter.label(&done);
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
     store_if_result(ctx, inst)

@@ -118,7 +118,7 @@ impl PackedMixedCopy {
                 emitter.instruction("bl __rt_incref");                          // retain source Mixed cell for result array
                 emitter.instruction("b __rt_spl_fixed_to_array_store");         // store retained slot
                 emitter.label("__rt_spl_fixed_to_array_null");
-                emit_boxed_null(emitter);
+                crate::values::mixed_boxing::emit_null(emitter);
                 emitter.label("__rt_spl_fixed_to_array_store");
                 emitter.instruction(&format!("ldr x9, [sp, #{array}]"));        // reload result array
                 emitter.instruction(&format!("ldr x11, [sp, #{cursor}]"));      // reload copy cursor
@@ -143,7 +143,7 @@ impl PackedMixedCopy {
                 emitter.instruction("call __rt_incref");                        // retain source Mixed cell for result array
                 emitter.instruction("jmp __rt_spl_fixed_to_array_store");       // store retained slot
                 emitter.label("__rt_spl_fixed_to_array_null");
-                emit_boxed_null(emitter);
+                crate::values::mixed_boxing::emit_null(emitter);
                 emitter.label("__rt_spl_fixed_to_array_store");
                 emitter.instruction(&format!("mov r9, QWORD PTR [rbp - {array}]")); // reload result array
                 emitter.instruction(&format!("mov r11, QWORD PTR [rbp - {cursor}]")); // reload copy cursor
@@ -154,24 +154,6 @@ impl PackedMixedCopy {
                 emitter.instruction("jmp __rt_spl_fixed_to_array_loop");        // continue copying slots
                 emitter.label("__rt_spl_fixed_to_array_done");
             }
-        }
-    }
-}
-
-/// Materializes an owned null cell for an empty slot.
-fn emit_boxed_null(emitter: &mut impl Emitter) {
-    match emitter.arch() {
-        Arch::AArch64 => {
-            crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::NULL);  // return the canonical null tag
-            emitter.instruction("mov x1, xzr");                                 // null payload low word is empty
-            emitter.instruction("mov x2, xzr");                                 // null payload high word is empty
-            emitter.instruction("bl __rt_mixed_from_value");                    // allocate boxed null Mixed cell
-        }
-        Arch::X86_64 => {
-            crate::emit_load_value_tag(emitter, "rax", crate::ValueTag::NULL); // return the canonical null tag
-            emitter.instruction("xor rdi, rdi");                                // null payload low word is empty
-            emitter.instruction("xor rsi, rsi");                                // null payload high word is empty
-            emitter.instruction("call __rt_mixed_from_value");                  // allocate boxed null Mixed cell
         }
     }
 }

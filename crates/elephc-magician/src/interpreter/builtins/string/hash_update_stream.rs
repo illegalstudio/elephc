@@ -57,9 +57,9 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
     } else {
         Some(eval_resource_payload(stream, values)?)
     };
-    let is_directory = stream.is_some_and(|id| context.stream_resources().has_directory(id));
+    let is_directory = stream.is_some_and(|id| context.resource_context(id).stream_resources().has_directory(id));
     let is_stream =
-        is_directory || stream.is_some_and(|id| context.stream_resources().has_stream(id));
+        is_directory || stream.is_some_and(|id| context.resource_context(id).stream_resources().has_stream(id));
     if !is_stream && crate::eval_php_profile::eval_php_version_id() >= 80_500 {
         return eval_throw_type_error(
             "hash_update_stream(): Argument #2 ($stream) must be an open stream resource",
@@ -87,10 +87,12 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
     let mut consumed: i64 = 0;
     while remaining != Some(0) {
         let want = remaining.map_or(CHUNK, |left| left.min(CHUNK));
-        let read = match eval_user_wrapper_read_bytes(stream, want, context, values)? {
-            Some(bytes) => Some(bytes),
-            None => context.stream_resources_mut().read(stream, want),
-        };
+        let read = with_eval_resource_origin(stream, context, values, |origin, values| {
+            match eval_user_wrapper_read_bytes(stream, want, origin, values)? {
+                Some(bytes) => Ok(Some(bytes)),
+                None => Ok(origin.stream_resources_mut().read(stream, want)),
+            }
+        })?;
         let Some(mut bytes) = read else {
             break;
         };
@@ -99,7 +101,7 @@ pub(in crate::interpreter) fn eval_hash_update_stream_result(
         if bytes.is_empty() {
             break;
         }
-        context.stream_resources_mut().update_hash_context(id, &bytes);
+        context.resource_context_mut(id).stream_resources_mut().update_hash_context(id, &bytes);
         consumed += i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
         remaining = remaining.map(|left| left - bytes.len());
     }

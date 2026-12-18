@@ -569,12 +569,12 @@ fn emit_boxed_builtin_bool_argument(
     // -- dispatch on the boxed value's tag --
     emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 3, &convert);
+    super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::BOOL, &convert);
     if !param.strict {
-        for scalar in [0, 1, 2] {
+        for scalar in [ValueTag::INT, ValueTag::STRING, ValueTag::FLOAT] {
             super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
         }
-        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+        super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::NULL, &null_arg);
     }
     abi::emit_jump(ctx.emitter, &refuse);
     if !param.strict {
@@ -715,13 +715,13 @@ fn emit_boxed_builtin_string_argument(
     ctx.load_value_to_result(value)?;
     emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 1, &convert);
+    super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::STRING, &convert);
     if !param.strict {
-        for scalar in [0, 2, 3] {
+        for scalar in [ValueTag::INT, ValueTag::FLOAT, ValueTag::BOOL] {
             super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
         }
-        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
-        super::enums::emit_mixed_tag_branch(ctx, tag, 6, &object);
+        super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::NULL, &null_arg);
+        super::enums::emit_mixed_tag_branch(ctx, tag, ValueTag::OBJECT, &object);
     }
     abi::emit_jump(ctx.emitter, &refuse);
     if !param.strict {

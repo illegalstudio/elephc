@@ -44,6 +44,8 @@ pub enum ResourceCleanupKind {
     PopenPipe,
     /// Kind 4: an `opendir()` stream released through `__rt_closedir`.
     Directory,
+    /// Kind 15: a `proc_open()` handle released through its bridge.
+    Process,
 }
 
 impl ResourceCleanupKind {
@@ -53,6 +55,7 @@ impl ResourceCleanupKind {
             Self::StreamFd => elephc_memoir::ResourceKind::STREAM,
             Self::PopenPipe => elephc_memoir::ResourceKind::POPEN,
             Self::Directory => elephc_memoir::ResourceKind::DIRECTORY,
+            Self::Process => elephc_memoir::ResourceKind::PROCESS,
         }
     }
 }
@@ -1787,8 +1790,10 @@ impl RuntimeFnId {
             // arbitrary PHP. Discarded calls must retain these observable effects.
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
-            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags |
-            RuntimeFnId::ArrayDiffAssoc | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip
+            | RuntimeFnId::StripTags | RuntimeFnId::ArrayChangeKeyCase
+            | RuntimeFnId::ArrayDiff | RuntimeFnId::ArrayDiffAssoc
+            | RuntimeFnId::ArrayIntersect | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
@@ -1797,10 +1802,8 @@ impl RuntimeFnId {
             RuntimeFnId::Acos |
             RuntimeFnId::Acosh |
             RuntimeFnId::ArrayColumn |
-            RuntimeFnId::ArrayDiff |
             RuntimeFnId::ArrayDiffKey |
             RuntimeFnId::ArrayFillKeys |
-            RuntimeFnId::ArrayIntersect |
             RuntimeFnId::ArrayIntersectKey |
             RuntimeFnId::ArrayIsList |
             RuntimeFnId::ArrayKeyExists |
@@ -3204,6 +3207,7 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::Popen => Some(ResourceCleanupKind::PopenPipe),
             RuntimeFnId::Opendir => Some(ResourceCleanupKind::Directory),
+            RuntimeFnId::ElephcProcResource => Some(ResourceCleanupKind::Process),
             _ => None,
         }
     }
@@ -3573,6 +3577,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ArrayCombine
                 | RuntimeFnId::ArrayDiff
                 | RuntimeFnId::ArrayDiffAssoc
+                | RuntimeFnId::ArrayMergeRecursive
                 // The key-set helpers build their result with `__rt_hash_new` and retain each
                 // copied value, so the hash is never an argument. Left in the default
                 // `MayAliasArguments` bucket, the result of `array_diff_key($h, $g)` and

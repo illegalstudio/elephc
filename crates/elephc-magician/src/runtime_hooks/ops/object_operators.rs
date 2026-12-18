@@ -11,6 +11,9 @@
 use super::*;
 use crate::abi::ElephcEvalContext;
 use crate::interpreter::{self, EvalOutcome};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 impl ElephcRuntimeOps {
     /// Calls a static adapter with the same binding rules as an explicit PHP method call.
@@ -52,9 +55,9 @@ impl ElephcRuntimeOps {
             } else {
                 args.push(cell.borrowed());
             }
-            Some(crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new(cell))
+            Some(RuntimeOwnerSlot::new(cell))
         } else { None };
-        crate::runtime_hooks::owner_frames::with_runtime_owners(&caller, || {
+        with_runtime_owners(&caller, || {
             let outcome = interpreter::execute_context_method_call_outcome(
                 context,
                 object.borrowed(),
@@ -62,22 +65,13 @@ impl ElephcRuntimeOps {
                 args,
                 self,
             )
-            .and_then(|outcome| Self::operator_outcome(context, outcome))
-            .map(crate::runtime_hooks::owner_frames::RuntimeOwnerSlot::new);
-            crate::runtime_hooks::owner_frames::with_runtime_owners(
-                &outcome.as_ref().ok(),
-                || {
-                    if let Some(caller) = caller.as_ref() {
-                        if let Err(status) = self.release(caller.take()) {
-                            if let Ok(value) = &outcome { self.release(value.take())?; }
-                            return Err(status);
-                        }
-                    }
-                    match &outcome {
-                        Ok(value) => Ok(value.take()),
-                        Err(status) => Err(*status),
-                    }
-                },
+            .and_then(|outcome| Self::operator_outcome(context, outcome));
+            finish_runtime_result(
+                outcome,
+                ResultErrorPrecedence::Cleanup,
+                self,
+                |values| caller.as_ref().map_or(Ok(()), |caller| values.release(caller.take())),
+                |values, result| values.release(result),
             )
         })
     }

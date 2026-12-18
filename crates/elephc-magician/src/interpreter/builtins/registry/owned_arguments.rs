@@ -146,14 +146,31 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
             )?;
             // call_user_func forwards variadic names to its target, rather than binding them to
             // its own `args` parameter. Keep the same owner lease around that named dispatch.
-            if name == "call_user_func" && evaluated.iter().any(|argument| argument.name.is_some()) {
+            if matches!(name, "call_user_func" | "forward_static_call")
+                && evaluated.iter().any(|argument| argument.name.is_some())
+            {
+                // forward_static_call() refuses its unknown named parameters in its body, after
+                // php-src has bound the arguments; a `callback:` overwriting the positional callback
+                // fails that binding first, with the `Error` the named dispatch below throws.
+                let duplicate_callback = evaluated.first().is_some_and(|argument| argument.name.is_none())
+                    && evaluated.iter().any(|argument| argument.name.as_deref() == Some("callback"));
+                if name == "forward_static_call"
+                    && !duplicate_callback
+                    && evaluated.iter().any(|argument| argument.name.as_deref().is_some_and(|name| name != "callback"))
+                {
+                    return crate::interpreter::throwables::eval_throw_argument_count_error(
+                        "forward_static_call() does not accept unknown named parameters",
+                        context,
+                        values,
+                    );
+                }
                 ordered.extend(evaluated.iter().map(|argument| argument.value));
                 let borrowed = evaluated.iter().cloned().map(|mut argument| {
                     argument.value = argument.value.borrowed();
                     argument
                 }).collect();
                 return eval_call_user_func_with_call_args_from_scope(
-                    borrowed, lexical_scope.as_deref(), context, values,
+                    name, borrowed, lexical_scope.as_deref(), context, values,
                 ).and_then(|result| promote_borrowed_result(result, values));
             }
             ordered = bind_builtin_arguments(name, evaluated.clone(), values, Some(&owners))?;

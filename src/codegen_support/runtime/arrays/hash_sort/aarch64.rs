@@ -405,6 +405,7 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hsort_cmp_done");                               // return that result
     emitter.label("__rt_hsort_cmp_user");
     emitter.instruction("tbnz x2, #1, __rt_hsort_cmp_user_value");              // bit 1 selects entry values; otherwise the comparator sees keys
+    emitter.instruction("tbnz x2, #4, __rt_hsort_cmp_user_boxed");              // bit 4 hands a mixed-key comparator boxed keys
     hash_layout::emit_load_entry_field(emitter, "x9", "x0", hash_layout::EntryField::KeyLow);
     hash_layout::emit_load_entry_field(emitter, "x1", "x1", hash_layout::EntryField::KeyLow);
     emitter.instruction("b __rt_hsort_cmp_user_call");                          // call the comparator with the two keys
@@ -419,44 +420,21 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("blr x19");                                             // call the user comparator; its signed result is the order
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame and return that result
     emitter.label("__rt_hsort_cmp_user_boxed");
-    emit_box_entry_key_aarch64(emitter);
-    emitter.instruction("str x0, [sp, #24]");                                   // save the boxed left key
-    emitter.instruction("str x0, [x21]");                                       // record the left box in the sort entry's frame
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the right entry address
-    emit_box_entry_key_aarch64(emitter);
-    emitter.instruction("str x0, [sp, #32]");                                   // save the boxed right key
-    emitter.instruction("str x0, [x21, #8]");                                   // record the right box in the sort entry's frame
-    emitter.instruction("mov x1, x0");                                          // pass the boxed right key as the second argument
-    emitter.instruction("ldr x0, [sp, #24]");                                   // pass the boxed left key as the first argument
-    emitter.instruction("cbz x20, __rt_hsort_cmp_user_boxed_go");               // keep the two-argument ABI when the comparator captures nothing
-    emitter.instruction("mov x2, x20");                                         // pass the capture environment after the compared pair
-    emitter.label("__rt_hsort_cmp_user_boxed_go");
-    emitter.instruction("blr x19");                                             // call the user comparator with the borrowed boxes
-    emitter.instruction("str x0, [sp, #40]");                                   // save the signed order across the releases
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed left key
-    emitter.instruction("bl __rt_decref_mixed");                                // release the left box
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed right key
-    emitter.instruction("bl __rt_decref_mixed");                                // release the right box
-    emitter.instruction("stp xzr, xzr, [x21]");                                 // no key box is in flight any more
-    emitter.instruction("ldr x0, [sp, #40]");                                   // return the comparator's signed order
+    super::sort_frame::emit_with_boxed_keys(
+        emitter,
+        |emitter| emitter.instruction("ldr x0, [sp, #0]"),                      // reload the right entry
+        |emitter| {
+            emitter.instruction("cbz x20, __rt_hsort_cmp_user_boxed_go");       // keep the two-argument ABI when the comparator captures nothing
+            emitter.instruction("mov x2, x20");                                 // pass the capture environment after the compared pair
+            emitter.label("__rt_hsort_cmp_user_boxed_go");
+            emitter.instruction("blr x19");                                     // call the user comparator with the borrowed boxes
+        },
+    );
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame
     emitter.label("__rt_hsort_cmp_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the comparison frame
     emitter.instruction("ret");                                                 // return the signed comparison result in x0
-}
-
-/// Boxes the key of the hash entry at `x0` into a new Mixed cell returned in `x0`.
-///
-/// An integer key (high word `-1`) boxes with tag 0; any other key is a string whose low word
-/// is its pointer and high word its length, boxed with tag 1 (copied into the cell).
-fn emit_box_entry_key_aarch64(emitter: &mut Emitter) {
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the key's low word (integer or string pointer)
-    emitter.instruction("ldr x2, [x0, #16]");                                   // load the key length or the integer-key sentinel
-    emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string key
-    emitter.instruction("cmn x2, #1");                                          // is this the integer-key sentinel?
-    emitter.instruction("csel x0, xzr, x0, eq");                                // runtime tag 0 = integer key
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the key into an owned Mixed cell
 }
 
 /// Emits the operand reader that maps an entry key or value to a PHP comparison triple.

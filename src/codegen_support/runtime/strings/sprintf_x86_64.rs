@@ -803,35 +803,7 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_sprintf_overlap_dest_x64");                   // yes → the body starts at the write cursor
     emitter.instruction("add rdx, rcx");                                        // right alignment places the body after its leading padding
     emitter.label("__rt_sprintf_overlap_dest_x64");
-    emitter.instruction("cmp r10, rdx");                                        // is the body already at its final destination?
-    emitter.instruction("je __rt_sprintf_overlap_done_x64");                    // yes → no relocation is needed
-    emitter.instruction("lea rax, [r10 + r11]");                                // one-past-the-end source address
-    emitter.instruction("cmp rax, rbx");                                        // does the source finish before the complete output starts?
-    emitter.instruction("jbe __rt_sprintf_overlap_done_x64");                   // yes → ordinary forward copy cannot clobber it
-    emitter.instruction("cmp r8, r10");                                         // does the complete padded output finish before the source starts?
-    emitter.instruction("jbe __rt_sprintf_overlap_done_x64");                   // yes → the ranges do not overlap
-    emitter.instruction("cmp rdx, r10");                                        // which direction makes this memmove safe?
-    emitter.instruction("jb __rt_sprintf_overlap_forward_x64");                 // lower destination copies from the beginning
-    emitter.instruction("mov rsi, r11");                                        // backward-copy byte count
-    emitter.label("__rt_sprintf_overlap_backward_x64");
-    emitter.instruction("test rsi, rsi");                                       // every overlapping byte has reached its final slot?
-    emitter.instruction("jz __rt_sprintf_overlap_moved_x64");                   // yes → publish the relocated source
-    emitter.instruction("sub rsi, 1");                                          // walk both ranges from their final byte
-    emitter.instruction("movzx edi, BYTE PTR [r10 + rsi]");                     // load before a higher destination can overwrite the source
-    emitter.instruction("mov BYTE PTR [rdx + rsi], dil");                       // place the byte at its final body position
-    emitter.instruction("jmp __rt_sprintf_overlap_backward_x64");               // continue toward the start of the body
-    emitter.label("__rt_sprintf_overlap_forward_x64");
-    emitter.instruction("xor esi, esi");                                        // forward-copy byte index
-    emitter.label("__rt_sprintf_overlap_forward_loop_x64");
-    emitter.instruction("cmp rsi, r11");                                        // copied the whole overlapping body?
-    emitter.instruction("jae __rt_sprintf_overlap_moved_x64");                  // yes → publish the relocated source
-    emitter.instruction("movzx edi, BYTE PTR [r10 + rsi]");                     // read the next byte before the lower destination touches it
-    emitter.instruction("mov BYTE PTR [rdx + rsi], dil");                       // place the byte at its final body position
-    emitter.instruction("add rsi, 1");                                          // advance through the body
-    emitter.instruction("jmp __rt_sprintf_overlap_forward_loop_x64");           // keep copying toward the end
-    emitter.label("__rt_sprintf_overlap_moved_x64");
-    emitter.instruction("mov r10, rdx");                                        // subsequent padding/copy reads from the safe final location
-    emitter.label("__rt_sprintf_overlap_done_x64");
+    elephc_memoir::strings::format_buffer::emit_relocate_overlapping_field_x86_64(emitter);
     emitter.instruction("movzx r9d, BYTE PTR [rbp - 96]");                      // pad character
     emitter.instruction("test QWORD PTR [rbp - 88], 1");                        // is the left-align flag set?
     emitter.instruction("jnz __rt_sprintf_emit_left_x64");                      // yes → body first, padding after

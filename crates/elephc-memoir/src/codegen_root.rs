@@ -19,6 +19,9 @@ pub use emitter::{AssemblyEmitter, Emitter, GcStatusSelectors, MemoryContext, Ta
 mod contracts;
 pub use contracts::{FrameOffset, GuardLayout, HeapKind, RecordOffset};
 
+pub mod deferred_free;
+pub mod bridge_memory;
+pub mod gc_mark_stack;
 pub mod decref_any;
 pub mod decref_array;
 pub mod decref_hash;

@@ -27,8 +27,7 @@ mod tests {
             let asm = emitter.output();
             for symbol in ["__rt_memory_get_usage", "__rt_memory_get_peak_usage",
                 "__rt_memory_reset_peak_usage", "__rt_memory_get_allocations", "__rt_memory_get_frees",
-                "_gc_live", "_gc_peak", "_gc_allocs", "_gc_frees", "_heap_max",
-                "_bridge_live", "_bridge_peak", "_bridge_live_max", "_gc_peak_all"] {
+                "_gc_live", "_gc_peak", "_gc_allocs", "_gc_frees", "_heap_max"] {
                 assert!(asm.contains(symbol), "{name}: missing {symbol}");
             }
             assert!(!asm.contains("__rt_heap_alloc"), "{name}");

@@ -20,10 +20,14 @@ mod serialization;
 pub(crate) use elephc_memoir::interop::serializable::SerializableReturnAbi;
 
 pub(crate) use fixed::emit_runtime_data_fixed;
+#[cfg(test)]
+pub(crate) use fixed::emit_fixed_data_for_memory_fingerprint;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;
 pub(crate) use user::{is_user_filter_contract_method, is_user_wrapper_contract_method};
+
+pub(crate) use elephc_memoir::diagnostics::{HEAP_FATAL_CLOSE, HEAP_FATAL_MIDDLE, HEAP_FATAL_PREFIX};
 
 /// Optional native stream closer installed only by an application worker after its startup reset.
 pub(crate) use elephc_memoir::diagnostics::WEB_STREAM_CLOSE_SLOT;
@@ -113,6 +117,12 @@ pub(crate) const DIRNAME_LEVELS_MSG: &str =
 /// stack left), so it reports the same condition without the byte count and location.
 pub(crate) const STACK_OVERFLOW_MSG: &str =
     "Fatal error: Maximum call stack size reached. Infinite recursion?\n";
+/// Catchable Error message when `==` or `===` nests deeper than the native stack allows.
+pub(crate) const COMPARE_STACK_ERROR_MSG: &str =
+    "Maximum call stack size reached during comparison";
+/// Catchable Error message when `==` re-enters an object it is already comparing.
+pub(crate) const COMPARE_CYCLE_ERROR_MSG: &str =
+    "Nesting level too deep - recursive dependency?";
 /// Catchable Error message when PHP_INT_MAX is already occupied during array append.
 pub(crate) const HASH_APPEND_ERROR_MSG: &str =
     "Cannot add element to the array as the next element is already occupied";

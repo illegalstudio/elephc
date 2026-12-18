@@ -86,13 +86,18 @@ impl ElephcEvalContext {
     /// Retires each exported cell before its context lease, chaining both teardown results.
     pub(crate) fn release_pcntl_foreign_callables(
         &mut self,
-        mut pending: Option<RuntimeCellHandle>,
+        pending: Option<RuntimeCellHandle>,
         mut release: impl FnMut(RuntimeCellHandle, Option<RuntimeCellHandle>) -> Option<RuntimeCellHandle>,
     ) -> Option<RuntimeCellHandle> {
-        for (callback, owner) in self.pcntl_foreign_callables.take_all() {
-            pending = owner.retire(release(callback, pending));
+        let records = self.pcntl_foreign_callables.take_all();
+        if records.is_empty() {
+            return pending;
         }
-        pending
+        crate::runtime_hooks::owner_frames::with_runtime_owners(&records, || {
+            records.retire(pending, |callback, owner, pending| {
+                owner.retire(release(callback, pending))
+            })
+        })
     }
 
     /// Returns true when the context has a dynamic or native function with this lowercase PHP name.

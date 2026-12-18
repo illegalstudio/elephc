@@ -17,9 +17,6 @@ pub(crate) use arrays::{
 };
 mod buffers;
 mod callables;
-pub(crate) use callables::{
-    invoker_exit_arg_regs, INVOKER_EXIT_ESCAPE, INVOKER_EXIT_MAX_OWNERS, INVOKER_EXIT_NORMAL,
-};
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.
 mod compare;
 /// `ext/curl` easy-handle runtime helpers (`__rt_curl_*`) over the `elephc_curl` bridge.
@@ -53,7 +50,6 @@ mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
-pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
 mod round_mode;
@@ -97,6 +93,10 @@ pub(crate) use exceptions::emit_guarded_cleanup_call;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.
 /// Every object-allocation site in codegen calls `emit_acquire_object_handle`.
 pub(crate) use objects::emit_acquire_object_handle;
+
+/// The strict-types flag of `__rt_assert`'s description kind, which the `assert()` lowering sets.
+pub(crate) use system::DESCRIPTION_STRICT as ASSERT_DESCRIPTION_STRICT;
+pub(crate) use system::{BINDING_CURRENT as ASSERT_BINDING_CURRENT, BINDING_STARTUP as ASSERT_BINDING_STARTUP};
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,
@@ -117,6 +117,17 @@ pub(crate) use arrays::HashMapResultKind;
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
+/// The tick list's head, tail and counter words, which the `--web` exit landing forgets.
+pub(crate) use system::TICK_WORDS;
+pub(crate) use system::{
+    MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
+    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_WORDS,
+};
+/// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
+pub(crate) use system::emit_startup_locale_call;
+/// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached
+/// `sysconf(_SC_ARG_MAX)` their `ValueError` messages quote.
+pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 pub(crate) use exceptions::guards as exception_guards;
 
 mod memoir;

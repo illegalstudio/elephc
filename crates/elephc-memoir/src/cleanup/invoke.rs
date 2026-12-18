@@ -31,6 +31,18 @@ pub fn emit_cleanup_invoke(emitter: &mut impl Emitter, scalar_tags: &[ValueTag])
     let scratch = abi::secondary_scratch_reg(emitter);
     emitter.blank();
     emitter.label_global("__rt_cleanup_invoke");
+    let stack_pointer = match emitter.arch() { Arch::AArch64 => "sp", Arch::X86_64 => "rsp" };
+    abi::emit_cmp_reg_to_symbol(emitter, stack_pointer, crate::stacks::STACK_LIMIT_SYMBOL);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("b.hs __rt_cleanup_invoke_stack_ok");           // still above the published stack floor
+            emitter.instruction("b __rt_stack_overflow");                       // take the controlled fatal for non-deferred cleanup
+            emitter.label("__rt_cleanup_invoke_stack_ok");
+        }
+        Arch::X86_64 => {
+            emitter.instruction("jb __rt_stack_overflow");                      // take the controlled fatal for non-deferred cleanup
+        }
+    }
     scalar_mixed::emit_fast_path(emitter, scalar_tags);
     // -- save the callback and install a handler whose lifetime ends before returning --
     abi::emit_frame_prologue(emitter, FRAME);

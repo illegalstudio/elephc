@@ -117,7 +117,7 @@ fn emit_core(emitter: &mut Emitter) {
     a.li(low, 0);
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.label("done");
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
@@ -143,7 +143,7 @@ fn release_owned_input(a: &mut Asm<'_>, kept: &str) {
     a.load(t0, OWNED);
     a.bri(Cond::Eq, t0, 0, kept);
     a.load(ret, INPUT);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(a.e, ret);
     a.li(t0, 0);
     a.store(t0, OWNED);
     a.label(kept);
@@ -196,7 +196,7 @@ fn truncate_at_nul(a: &mut Asm<'_>) {
 fn allocate_into(a: &mut Asm<'_>, word: usize) {
     let [t0, ..] = a.t;
     let ret = a.ret;
-    a.call("__rt_heap_alloc");
+    elephc_memoir::heap_alloc::emit_allocate_raw(a.e);
     a.load(t0, CTX);
     a.store_word(ret, t0, word);
 }
@@ -207,7 +207,7 @@ fn allocate_context(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
     a.li(ret, C_SIZE as i64);
-    a.call("__rt_heap_alloc");
+    elephc_memoir::heap_alloc::emit_allocate_raw(a.e);
     a.store(ret, CTX);
     a.li(t0, 0);
     for word in (0..C_SIZE).step_by(8) {
@@ -293,25 +293,17 @@ fn run(a: &mut Asm<'_>) {
     let ret = a.ret;
     let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
     a.note("-- a warning's error handler can throw: the record releases the context then --");
-    a.area(t0, GUARD);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, UNWIND);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    elephc_memoir::owner_records::publish_cleanup_stack(
+        a.e, frame, FRAME - 16 - GUARD,
+        elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol(), UNWIND,
+    );
     let context = a.arg(0);
     a.load(context, CTX);
     a.call(parser::PARSE);
     a.store(ret, STATUS);
     let record = a.arg(0);
     a.area(record, GUARD);
-    a.call("__rt_exception_unguard_owned");
+    elephc_memoir::guarded_owners::emit_detach_addressed(a.e);
 
     a.load(t0, STATUS);
     a.bri(Cond::Ne, t0, 0, "failed");
@@ -328,10 +320,10 @@ fn run(a: &mut Asm<'_>) {
     a.load(low, RESULT);
     a.li(high, 0);
     a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.load(ret, RESULT);
-    a.call("__rt_decref_hash");
+    elephc_memoir::buffers::ini_arena::emit_release_result_hash(a.e);
     a.load(ret, BOX);
     a.jmp("done");
 

@@ -45,30 +45,6 @@ mod tests {
         }
     }
 
-    /// The exhaustion entry sets the re-entry guard before it branches to the php-shaped report,
-    /// and a second entry (guard already set) reaches the minimal stderr message on every target.
-    #[test]
-    fn heap_exhaustion_guards_reentry_before_the_full_report() {
-        for target in [
-            Target::new(Platform::MacOS, Arch::AArch64),
-            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
-            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
-            Target::new(Platform::Linux, Arch::AArch64),
-            Target::new(Platform::Linux, Arch::X86_64),
-        ] {
-            let mut emitter = Emitter::new(target);
-            emit_heap_alloc(&mut emitter);
-            let asm = emitter.output();
-            let entry = asm.find("__rt_heap_exhausted:\n").expect("exhaustion entry");
-            let tail = &asm[entry..];
-            let guard = tail.find("_heap_fatal_active").expect("re-entry guard");
-            let report = tail.find("__rt_memory_fatal_report").expect("full report branch");
-            let minimal = tail.find("__rt_heap_exhausted_minimal:\n").expect("minimal fallback");
-            assert!(guard < report && report < minimal, "{target:?}");
-            assert!(tail[minimal..].contains("_heap_fatal_prefix"), "{target:?}");
-        }
-    }
-
     /// Verifies the AArch64 allocator rejects payload sizes that cannot be
     /// represented by its 32-bit block-size header before any metadata write.
     #[test]

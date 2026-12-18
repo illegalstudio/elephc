@@ -44,7 +44,7 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_cast_float_from_float");               // floats reuse their stored payload directly
     elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_bool");                // bools widen from their 0/1 payloads
-    emitter.instruction("cmp x0, #6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("b.eq __rt_mixed_cast_float_from_object");              // objects warn and cast to 1.0 like PHP
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads cast to 0.0 for now
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register
@@ -69,7 +69,7 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_cast_float_done");                        // return the converted bool payload
 
     emitter.label("__rt_mixed_cast_float_from_object");
-    emitter.instruction("ldr x9, [x1]");                                        // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x1");
     abi::emit_symbol_address(emitter, "x10", "_ffi_cdata_class_id");            // resolve the FFI CData class id symbol
     emitter.instruction("ldr x10, [x10]");                                      // load the CData class id (-1 without FFI)
     emitter.instruction("cmp x9, x10");                                         // is this an FFI CData object?
@@ -115,7 +115,7 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_cast_float_from_float_linux_x86_64");    // floats reuse their stored payload directly
     elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // does the mixed payload hold a bool?
     emitter.instruction("je __rt_mixed_cast_float_from_bool_linux_x86_64");     // bools widen from their 0/1 payloads
-    emitter.instruction("cmp rax, 6");                                          // does the mixed payload hold an object?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("je __rt_mixed_cast_float_from_object_linux_x86_64");   // objects warn and cast to 1.0 like PHP
     emitter.instruction("xor rax, rax");                                        // null and unsupported payloads cast to 0 before widening to 0.0
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register
@@ -141,7 +141,7 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_cast_float_done_linux_x86_64");         // return the converted bool payload
 
     emitter.label("__rt_mixed_cast_float_from_object_linux_x86_64");
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the object's runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "rdi");
     abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_class_id");            // resolve the FFI CData class id symbol
     emitter.instruction("cmp rax, QWORD PTR [r10]");                            // is this an FFI CData object?
     emitter.instruction("jne __rt_mixed_cast_float_object_non_cdata_linux_x86_64"); // other objects keep the previous zero result
