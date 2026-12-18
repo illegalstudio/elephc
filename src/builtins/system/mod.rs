@@ -140,6 +140,7 @@ pub mod memory_reset_peak_usage;
 mod memory_support;
 pub mod microtime;
 pub mod mktime;
+pub mod parse_ini_file;
 pub mod parse_ini_string;
 pub mod passthru;
 pub mod pcntl_alarm;

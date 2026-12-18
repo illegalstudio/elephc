@@ -6439,6 +6439,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::StripTags
                         | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::ParseIniString
+                        | crate::ir::RuntimeFnId::ParseIniFile
                         | crate::ir::RuntimeFnId::Assert
                         | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode

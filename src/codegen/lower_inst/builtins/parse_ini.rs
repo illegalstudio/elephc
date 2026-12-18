@@ -1,6 +1,6 @@
 //! Purpose:
-//! Lowers `parse_ini_string()` onto `__rt_parse_ini_core`, with the lookup tables its
-//! constants and `${name}` references read.
+//! Lowers `parse_ini_string()` onto `__rt_parse_ini_core` and `parse_ini_file()` onto
+//! `__rt_parse_ini_file`, with the lookup tables their constants and `${name}` references read.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::runtime_functions::group_11`.
@@ -24,6 +24,12 @@
 //!   known at run time to be an array, an object or (strictly) the wrong scalar throws instead of
 //!   being cast. A `Stringable` object's text is a fresh heap string, guarded while the flags
 //!   bind and handed over to the core (bit 1 of its flags word), which frees it once copied.
+//! - `parse_ini_file()` binds the same way, then refuses a name with a NUL byte as soon as it is
+//!   bound (php's `Z_PARAM_PATH`, before the later arguments) and an empty one after all three
+//!   (php's own check). Its name stays the caller's while the file is read and parsed: the
+//!   runtime names it in its warnings and syntax errors through a `[pointer, length]` record in
+//!   the argument area, so the area and the cleanup record that releases an owned name stay
+//!   live across the call, and the name is freed after it.
 
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{abi, CodegenIrError, Result};
@@ -151,6 +157,91 @@ pub(crate) fn lower_parse_ini_string(ctx: &mut FunctionContext<'_>, inst: &Instr
     abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 4), &env);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 5), 0);
     abi::emit_call_label(ctx.emitter, crate::codegen_support::runtime::PARSE_INI_CORE);
+    store_if_result(ctx, inst)
+}
+
+/// php-src's `ValueError` texts for `parse_ini_file()`'s `$filename`.
+const FILE_NAME_NUL: &str = "parse_ini_file(): Argument #1 ($filename) must not contain any null bytes";
+const FILE_NAME_EMPTY: &str = "parse_ini_file(): Argument #1 ($filename) must not be empty";
+
+/// Lowers `parse_ini_file($filename[, $process_sections[, $scanner_mode]])`.
+pub(crate) fn lower_parse_ini_file(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let name = "parse_ini_file";
+    if inst.operands.is_empty() || inst.operands.len() > 3 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 1 to 3 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let env = environment_record(ctx);
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+    let target = ctx.emitter.target;
+    let result = abi::int_result_reg(ctx.emitter);
+    let strict = matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    );
+    abi::emit_reserve_temporary_stack(ctx.emitter, ARG_AREA);
+    let param = BuiltinScalarParam { function: name, position: 1, name: "filename", strict };
+    emit_builtin_string_argument(ctx, inst, expect_operand(inst, 0)?, &param, ARG_OWNER)?;
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    abi::emit_store_to_sp(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_store_to_sp(ctx.emitter, length, ARG_TEXT_LEN);
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+    // -- from here on the record releases an owned name if anything throws --
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    for word in (0..crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE).step_by(8) {
+        abi::emit_store_to_sp(ctx.emitter, result, ARG_RECORD + word);
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
+    abi::emit_guard_owned_at_stack(ctx.emitter, result, "__rt_exception_release_owned", ARG_RECORD);
+    // -- php's Z_PARAM_PATH refuses a NUL byte before the later arguments bind --
+    abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
+    let scan = ctx.next_label("parse_ini_file_nul_scan");
+    let nul = ctx.next_label("parse_ini_file_nul");
+    let clean = ctx.next_label("parse_ini_file_no_nul");
+    crate::codegen::lower_inst::str_nul_guard::emit_nul_scan(ctx, &scan, &nul, &clean);
+    ctx.emitter.label(&nul);
+    super::super::exceptions::emit_value_error(ctx, FILE_NAME_NUL);
+    ctx.emitter.label(&clean);
+    match inst.operands.get(1).copied() {
+        Some(sections) => {
+            let param = BuiltinScalarParam { function: name, position: 2, name: "process_sections", strict };
+            emit_builtin_bool_argument(ctx, sections, &param)?;
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+    }
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_SECTIONS);
+    match inst.operands.get(2).copied() {
+        Some(mode) => {
+            let param = BuiltinScalarParam { function: name, position: 3, name: "scanner_mode", strict };
+            emit_builtin_int_argument(ctx, mode, &param)?;
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+    }
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_MODE);
+    // -- php's own check, once every argument bound --
+    let named = ctx.next_label("parse_ini_file_named");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_TEXT_LEN);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &named);
+    super::super::exceptions::emit_value_error(ctx, FILE_NAME_EMPTY);
+    ctx.emitter.label(&named);
+    // -- the name record is the argument area's [pointer, length] pair --
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 0), ARG_TEXT);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 1), ARG_MODE);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 2), ARG_SECTIONS);
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 3), &env);
+    super::ini_config::load_startup_include_path(ctx, 4);
+    abi::emit_call_label(ctx.emitter, crate::codegen_support::runtime::PARSE_INI_FILE);
+    // -- the name was only lent: drop the record, then an owned name --
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_SECTIONS);
+    abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_SECTIONS);
+    abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     store_if_result(ctx, inst)
 }
 
