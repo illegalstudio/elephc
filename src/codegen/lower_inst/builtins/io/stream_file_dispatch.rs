@@ -11,87 +11,30 @@ use super::*;
 
 /// Emits native or userspace-wrapper streaming for a loaded `fpassthru()` handle.
 pub(super) fn emit_fpassthru_dispatch(ctx: &mut FunctionContext<'_>) {
-    let wrapper_label = ctx.next_label("fpt_wrapper");
-    let loop_label = ctx.next_label("fpt_loop");
-    let release_eof_label = ctx.next_label("fpt_release_eof");
-    let wrapper_done_label = ctx.next_label("fpt_done");
-    let done_label = ctx.next_label("fpt_after");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov w9, #0x4000");                         // materialize the high half of USER_WRAPPER_FD_BASE
-            ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
-            ctx.emitter.instruction("cmp x0, x9");                              // test whether this stream is a userspace-wrapper handle
-            ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));        // stream wrapper handles through the userspace read loop
-            abi::emit_call_label(ctx.emitter, "__rt_fpassthru");
-            ctx.emitter.instruction(&format!("b {}", done_label));              // skip the wrapper read loop after native streaming
-            ctx.emitter.label(&wrapper_label);
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve fd, byte total, and chunk scratch storage
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // preserve the synthetic wrapper fd
-            ctx.emitter.instruction("str xzr, [sp, #8]");                       // initialize copied byte total to zero
-            ctx.emitter.label(&loop_label);
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the wrapper fd for EOF probing
-            abi::emit_call_label(ctx.emitter, "__rt_feof");
-            ctx.emitter.instruction(
-                &format!("cbnz x0, {}", wrapper_done_label)
-            );                                                                  // stop streaming when stream_eof reports EOF
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the wrapper fd for reading
-            ctx.emitter.instruction("mov x1, #4096");                           // request a bounded wrapper read chunk
-            abi::emit_call_label(ctx.emitter, "__rt_fread");
-            ctx.emitter.instruction(&format!("cbz x2, {}", release_eof_label)); // stop defensively on empty wrapper reads
-            ctx.emitter.instruction("str x1, [sp, #16]");                       // preserve the owned chunk pointer for release
-            ctx.emitter.instruction("ldr x9, [sp, #8]");                        // load the current copied byte total
-            ctx.emitter.instruction("add x9, x9, x2");                          // add this chunk's byte length
-            ctx.emitter.instruction("str x9, [sp, #8]");                        // store the updated copied byte total
-            ctx.emitter.instruction("bl __rt_vd_write");                        // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the owned chunk pointer
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction(&format!("b {}", loop_label));              // continue draining the wrapper stream
-            ctx.emitter.label(&release_eof_label);
-            ctx.emitter.instruction("mov x0, x1");                              // pass the final empty chunk pointer to decref
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.label(&wrapper_done_label);
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the copied byte total
-            ctx.emitter.instruction("add sp, sp, #32");                         // release wrapper streaming scratch storage
-            ctx.emitter.label(&done_label);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r9d, 0x40000000");                     // materialize USER_WRAPPER_FD_BASE for synthetic handles
-            ctx.emitter.instruction("cmp rax, r9");                             // test whether this stream is a userspace-wrapper handle
-            ctx.emitter.instruction(&format!("jge {}", wrapper_label));         // stream wrapper handles through the userspace read loop
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the native fd to fpassthru
-            abi::emit_call_label(ctx.emitter, "__rt_fpassthru");
-            ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the wrapper read loop after native streaming
-            ctx.emitter.label(&wrapper_label);
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve fd, byte total, and chunk scratch storage
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve the synthetic wrapper fd
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 0");              // initialize copied byte total to zero
-            ctx.emitter.label(&loop_label);
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // reload the wrapper fd for EOF probing
-            abi::emit_call_label(ctx.emitter, "__rt_feof");
-            ctx.emitter.instruction("test rax, rax");                           // test whether stream_eof reported EOF
-            ctx.emitter.instruction(&format!("jnz {}", wrapper_done_label));    // stop streaming when stream_eof reports EOF
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // reload the wrapper fd for reading
-            ctx.emitter.instruction("mov rsi, 4096");                           // request a bounded wrapper read chunk
-            abi::emit_call_label(ctx.emitter, "__rt_fread");
-            ctx.emitter.instruction("test rdx, rdx");                           // test whether the wrapper returned an empty chunk
-            ctx.emitter.instruction(&format!("jz {}", release_eof_label));      // stop defensively on empty wrapper reads
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // preserve the owned chunk pointer for release
-            ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 8]");             // load the current copied byte total
-            ctx.emitter.instruction("add r8, rdx");                             // add this chunk's byte length
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], r8");             // store the updated copied byte total
-            ctx.emitter.instruction("mov rsi, rax");                            // pass the chunk pointer to write()
-            abi::emit_call_label(ctx.emitter, "__rt_vd_write");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the owned chunk pointer
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction(&format!("jmp {}", loop_label));            // continue draining the wrapper stream
-            ctx.emitter.label(&release_eof_label);
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.label(&wrapper_done_label);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // return the copied byte total
-            ctx.emitter.instruction("add rsp, 32");                             // release wrapper streaming scratch storage
-            ctx.emitter.label(&done_label);
-        }
+    let wrapper = ctx.next_label("fpt_wrapper");
+    let done = ctx.next_label("fpt_after");
+    let target = ctx.emitter.target;
+    let result = abi::int_result_reg(ctx.emitter);
+    let (threshold, branch) = match target.arch {
+        Arch::AArch64 => ("x9", "b.ge"),
+        Arch::X86_64 => ("r9", "jge"),
+    };
+    abi::emit_load_int_immediate(
+        ctx.emitter, threshold, i64::from(elephc_memoir::buffers::stream_tables::WRAPPER_FD_BASE),
+    );
+    ctx.emitter.instruction(&format!("cmp {result}, {threshold}"));             // distinguish native and wrapper descriptors
+    ctx.emitter.instruction(&format!("{branch} {wrapper}"));                    // route wrappers through the protected byte drain
+    let descriptor = abi::int_arg_reg_name(target, 0);
+    if descriptor != result {
+        abi::emit_reg_move(ctx.emitter, descriptor, result);
     }
+    abi::emit_call_label(ctx.emitter, "__rt_fpassthru");
+    abi::emit_jump(ctx.emitter, &done);
+
+    ctx.emitter.label(&wrapper);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 1), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_wrapper_stream_drain");
+    ctx.emitter.label(&done);
 }
 
 /// Lowers `feof(stream)` through the runtime EOF-flag table helper.
