@@ -42,6 +42,8 @@ mod modify;
 mod nul_byte_paths;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
+#[path = "io/stream_runtime_wrappers.rs"]
+mod stream_runtime_wrappers;
 #[path = "io/high_fds.rs"]
 mod high_fds;
 #[path = "io/feof_short_read.rs"]

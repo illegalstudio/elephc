@@ -73,7 +73,7 @@ pub fn file_get_contents_requirements(
         {
             vec![BuiltinRequirement::Bridge("elephc_tls")]
         }
-        Some(ExprKind::StringLiteral(_)) => Vec::new(),
+        Some(ExprKind::StringLiteral(url)) => stream_decoder_requirements(url),
         _ => vec![
             BuiltinRequirement::Bridge("elephc_tls"),
             BuiltinRequirement::Bridge("elephc_phar"),
@@ -81,6 +81,19 @@ pub fn file_get_contents_requirements(
             BuiltinRequirement::SystemLibrary("bz2"),
         ],
     }
+}
+
+/// Resolves the decoder libraries a literal `compress.*://` or `php://filter` URL reads through.
+fn stream_decoder_requirements(url: &str) -> Vec<BuiltinRequirement> {
+    let (zlib, bz2) = crate::codegen_support::stream_filters::catalog::literal_stream_url_libraries(url);
+    let mut requirements = Vec::new();
+    if zlib {
+        requirements.push(BuiltinRequirement::SystemLibrary("z"));
+    }
+    if bz2 {
+        requirements.push(BuiltinRequirement::SystemLibrary("bz2"));
+    }
+    requirements
 }
 
 /// Resolves PHAR libraries needed by `file_put_contents()` from its filename expression.
@@ -127,12 +140,7 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
     if filename.starts_with("https://") || filename.starts_with("ftps://") {
         requirements.push(BuiltinRequirement::Bridge("elephc_tls"));
     }
-    if filename.starts_with("compress.zlib://") {
-        requirements.push(BuiltinRequirement::SystemLibrary("z"));
-    }
-    if filename.starts_with("compress.bzip2://") {
-        requirements.push(BuiltinRequirement::SystemLibrary("bz2"));
-    }
+    requirements.extend(stream_decoder_requirements(filename));
     let write_mode = matches!(
         input.args.get(1).map(|arg| &arg.kind),
         Some(ExprKind::StringLiteral(mode))
@@ -316,6 +324,29 @@ mod tests {
             Span::dummy(),
         )];
         assert!(file_get_contents_requirements(&input(&local)).is_empty());
+        let literal = |url: &str| {
+            [Expr::new(ExprKind::StringLiteral(url.to_string()), Span::dummy())]
+        };
+        assert_eq!(
+            file_get_contents_requirements(&input(&literal("COMPRESS.ZLIB://a.gz"))),
+            vec![BuiltinRequirement::SystemLibrary("z")]
+        );
+        // A php://filter chain links the decoder each url-decoded name or nested wrapper reaches.
+        assert_eq!(
+            file_get_contents_requirements(&input(&literal(
+                "php://filter/read=bzip2%2Edecompress/resource=compress.zlib://a.gz"
+            ))),
+            vec![
+                BuiltinRequirement::SystemLibrary("z"),
+                BuiltinRequirement::SystemLibrary("bz2")
+            ]
+        );
+        assert!(
+            file_get_contents_requirements(&input(&literal(
+                "php://filter/read=string.toupper/resource=a.txt"
+            )))
+            .is_empty()
+        );
         let dynamic = [Expr::new(
             ExprKind::Variable("path".to_string()),
             Span::dummy(),

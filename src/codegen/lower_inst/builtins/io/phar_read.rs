@@ -101,8 +101,9 @@ fn emit_file_get_contents_bytes(
     let literal_cannot_be_a_wrapper = path_literal
         .as_deref()
         .is_some_and(|literal| !literal.contains("://"));
-    if path_literal.is_none() {
-        publish_dynamic_phar_function_pointers(ctx);
+    match path_literal.as_deref() {
+        Some(literal) => publish_literal_stream_decoders(ctx, literal),
+        None => publish_dynamic_phar_function_pointers(ctx),
     }
     load_string_to_result(ctx, path, "file_get_contents filename")?;
     abi::emit_call_label(
@@ -368,33 +369,43 @@ impl FileReadRange {
     }
 }
 
-/// Publishes bridge/decompressor entry points into runtime slots used by
-/// dynamic `phar://` reads.
+/// libz entry points the run-time stream layer decodes `compress.zlib://` and `zlib.inflate`
+/// through, with their runtime slots.
+const ZLIB_DECODER_ENTRIES: &[(&str, &str)] = &[
+    ("inflateInit2_", "_zlib_inflate_init2_fn"),
+    ("inflate", "_zlib_inflate_fn"),
+    ("inflateEnd", "_zlib_inflate_end_fn"),
+];
+
+/// libbz2 entry points the run-time stream layer decodes `compress.bzip2://` and
+/// `bzip2.decompress` through, with their runtime slots.
+const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
+    ("BZ2_bzDecompressInit", "_bz2_decompress_init_fn"),
+    ("BZ2_bzDecompress", "_bz2_decompress_fn"),
+    ("BZ2_bzDecompressEnd", "_bz2_decompress_end_fn"),
+];
+
+/// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
+/// path reads through (`phar://`, `compress.*://`, `php://filter`).
 pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
-    const ENTRIES: &[(&str, &str)] = &[
-        ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
-        ("inflateInit2_", "_phar_zlib_inflate_init2_fn"),
-        ("inflate", "_phar_zlib_inflate_fn"),
-        ("inflateEnd", "_phar_zlib_inflate_end_fn"),
-        ("BZ2_bzBuffToBuffDecompress", "_phar_bz2_decompress_fn"),
-    ];
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            for (c_name, slot) in ENTRIES {
-                let extern_sym = ctx.emitter.target.extern_symbol(c_name);
-                abi::emit_extern_symbol_address(ctx.emitter, "x9", &extern_sym);
-                abi::emit_symbol_address(ctx.emitter, "x10", slot);
-                ctx.emitter.instruction("str x9, [x10]");                       // publish the decompressor entry into its runtime slot
-            }
-        }
-        Arch::X86_64 => {
-            for (c_name, slot) in ENTRIES {
-                let extern_sym = ctx.emitter.target.extern_symbol(c_name);
-                abi::emit_extern_symbol_address(ctx.emitter, "r9", &extern_sym);
-                abi::emit_store_reg_to_symbol(ctx.emitter, "r9", slot, 0);     // publish the decompressor entry into its runtime slot
-            }
-        }
+    let mut entries = vec![("elephc_phar_extract_url", "_elephc_phar_extract_url_fn")];
+    entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
+    entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    publish_phar_bridge_entries(ctx, &entries);
+}
+
+/// Publishes the decoder entry points a literal stream URL reads through; the builtin's link
+/// requirements (`literal_stream_url_libraries`) link the same libraries.
+pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
+    let (zlib, bz2) = crate::codegen_support::stream_filters::catalog::literal_stream_url_libraries(url);
+    let mut entries = Vec::new();
+    if zlib {
+        entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
     }
+    if bz2 {
+        entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
+    publish_phar_bridge_entries(ctx, &entries);
 }
 
 /// Publishes a list of elephc-phar bridge entry points into runtime slots.

@@ -537,6 +537,8 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
+    // -- the run-time stream wrapper texts, quiet-open flag and filter-name table --
+    crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
@@ -1444,16 +1446,21 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_stream_grow_scratch", 65536, target));
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_zlib_close_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_init2_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_end_fn", 8, target));
+    // libz inflate entry points for `compress.zlib://`, `zlib.inflate` and phar reads,
+    // published by user code that can open those URLs.
+    out.push_str(&comm_directive("_zlib_inflate_init2_fn", 8, target));
+    out.push_str(&comm_directive("_zlib_inflate_fn", 8, target));
+    out.push_str(&comm_directive("_zlib_inflate_end_fn", 8, target));
     out.push_str(".globl _zlib_version\n_zlib_version:\n    .asciz \"1\"\n");
     // bzip2.compress write-filter state: the indirect fn-pointer slots the shared
     // runtime calls through so non-bzip2 programs never link -lbz2 (the per-fd
     // bz_stream table is the growable `_bzstream_handles`).
     out.push_str(&comm_directive("_bz2_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_bz2_close_fn", 8, target));
-    out.push_str(&comm_directive("_phar_bz2_decompress_fn", 8, target));
+    // libbz2 stream decoder entry points for `compress.bzip2://` and `bzip2.decompress`.
+    out.push_str(&comm_directive("_bz2_decompress_init_fn", 8, target));
+    out.push_str(&comm_directive("_bz2_decompress_fn", 8, target));
+    out.push_str(&comm_directive("_bz2_decompress_end_fn", 8, target));
     // convert.iconv.* WRITE-filter state: the indirect fn-pointer slots the shared
     // runtime calls through so it never names libc iconv (which needs -liconv on
     // macOS); the per-fd iconv_t table is the growable `_iconv_handles`.

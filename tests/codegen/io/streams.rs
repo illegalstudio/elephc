@@ -828,24 +828,28 @@ echo (strlen($packed) > 0 && strlen($packed) < strlen($data)) ? "compressed" : "
     assert_eq!(out, "compressed");
 }
 
-/// Verifies compiled PHP output for compress zlib wrapper round trips through deflate.
+/// Verifies compiled PHP output for compress zlib wrapper reads gzip and passes raw deflate through.
 #[test]
-fn test_compress_zlib_wrapper_round_trips_through_deflate() {
-    // compress.zlib:// opens a file and attaches the zlib.inflate read filter
-    // so subsequent reads see decompressed bytes. Pairs with zlib.deflate
-    // write to round-trip a payload through the filesystem.
+fn test_compress_zlib_wrapper_reads_gzip_and_passes_raw_deflate_through() {
+    // compress.zlib:// reads through gzread(): a gzip file decodes, while the raw deflate
+    // stream the zlib.deflate filter writes has no gzip header and reads back unchanged,
+    // as in PHP.
     let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
-$w = fopen("czlib_rt.bin", "w");
-stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
-fwrite($w, "elephc compress.zlib round-trip payload");
-fclose($w);
-$r = fopen("compress.zlib://czlib_rt.bin", "r");
+$payload = "elephc compress.zlib round-trip payload";
+$gzip = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . gzdeflate($payload) . pack("V", crc32($payload)) . pack("V", strlen($payload));
+file_put_contents("czlib_rt.gz", $gzip);
+$r = fopen("compress.zlib://czlib_rt.gz", "r");
 echo stream_get_contents($r);
 fclose($r);
+$w = fopen("czlib_raw.bin", "w");
+stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
+fwrite($w, $payload);
+fclose($w);
+echo "|", file_get_contents("compress.zlib://czlib_raw.bin") === file_get_contents("czlib_raw.bin") ? "raw" : "decoded";
 "#,
     );
-    assert_eq!(out, "elephc compress.zlib round-trip payload");
+    assert_eq!(out, "elephc compress.zlib round-trip payload|raw");
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper decompresses file.
@@ -908,7 +912,8 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, 9);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("compress.zlib://zp.bin", "r");
+$zr = fopen("zp.bin", "r");
+stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 
@@ -943,7 +948,8 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, ['level' => 9]);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("compress.zlib://zp.bin", "r");
+$zr = fopen("zp.bin", "r");
+stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 

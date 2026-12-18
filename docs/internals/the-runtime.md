@@ -1789,6 +1789,20 @@ Userspace `streamWrapper` classes registered with `stream_wrapper_register()` di
 
 A `convert.iconv.*` write filter keeps its libc `iconv_t` open across writes. Apple's iconv (Citrus-based since macOS 14) stores the `//TRANSLIT` and `//IGNORE` options on the converter it shares between every descriptor of one charset pair, and any `iconv_open()` for that pair, the iconv bridge's included, rewrites them. On Apple targets the attach therefore records the filter's own option bits in `_iconv_write_options[fd]`, and the write helper restores them with `iconvctl()` before each conversion, the same protocol the `elephc-iconv` bridge follows. The read transform needs no restore: it opens its descriptor immediately before its only conversion and closes it right after. glibc keeps the options per descriptor, so Linux code has neither step.
 
+### Run-time stream wrapper routines
+
+`compress.zlib://`, `compress.bzip2://` and `php://filter` URLs are read at run time by one layer that both `file_get_contents()` and `fopen()` reach through a hook at the top of their URL dispatchers.
+
+| Routine | What it does |
+|---|---|
+| `__rt_stream_url_kind` | Classify a path as `compress.zlib://` (1), `compress.bzip2://` (2), `php://filter/` (3) or none (0), ASCII case-insensitively; a user wrapper registered for the scheme in `_user_wrappers` answers 0 so it keeps the scheme |
+| `__rt_stream_url_contents` | Read a wrapper URL into an owned heap string with PHP's diagnostics: open the inner resource, refuse inner streams PHP cannot cast to a descriptor (`Cannot represent a stream of type ...`, `Cannot cast a filtered stream`), decode, and warn `Failed to open stream: operation failed` unless the caller asked for a quiet open; the caller passes its PHP function name for the messages |
+| `__rt_stream_inner_read` | Open a wrapper's inner path quietly: nested wrappers recurse, `php://memory` / `php://temp` read empty, `file://` and `file://localhost/` URLs strip to an absolute path, other URLs use `__rt_file_get_contents_maybe_url`, and plain paths use `__rt_file_get_contents_quiet` (the plain reader with its `_stream_open_quiet` flag set) |
+| `__rt_stream_url_fopen` | Apply each wrapper's `fopen()` mode rules: a reading mode decodes through `__rt_stream_url_contents` and hands the bytes to `__rt_data_stream`, a refused mode warns and fails, and a writing mode continues the generic open at the shared label `__rt_fopen_after_url_hook` |
+| `__rt_php_filter_contents` | Parse a `php://filter` URL with php-src's grammar and walk its filter list twice: pass 0 creates each filter and warns for names it cannot locate or create, pass 1 applies the read chain to the whole buffer; names come from the packed `_stream_filter_names` table that `stream_filters::catalog::runtime_filter_names()` generates |
+| `__rt_stream_inflate` / `__rt_stream_bunzip` | Streaming zlib and bzip2 decoders over 8 KiB input chunks, with a `gzread()` / `BZ2_bzread()` mode for the wrappers and a filter mode for `zlib.inflate` / `bzip2.decompress`, each keeping PHP's partial output on errors; libz and libbz2 are called only through the `_zlib_inflate_*_fn` / `_bz2_decompress_*_fn` slots that user code publishes, so an unpublished slot decodes nothing |
+| `__rt_stream_out_alloc` / `__rt_stream_out_grow` | Allocate and grow the decoders' output blocks |
+
 ### Phar archive routines
 
 | Routine | What it does |

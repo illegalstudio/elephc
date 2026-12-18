@@ -70,15 +70,15 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `file` | Normal filesystem streams. |
 | `php://stdin`, `php://stdout`, `php://stderr` | Standard descriptors 0, 1, and 2. `php://input` aliases stdin, and `php://output` aliases stdout. |
 | `php://memory`, `php://temp` | Seekable in-memory streams backed by an anonymous temporary buffer. `php://temp/maxmemory:N` is accepted and ignored. |
-| `php://filter` | Opens an underlying resource and attaches one built-in filter at open time, for example `php://filter/read=string.toupper/resource=php://temp`. |
+| `php://filter` | Opens an underlying resource and runs its read chain, for example `php://filter/read=string.toupper|string.rot13/resource=data.txt`. Literal and run-time URLs both work; see [Run-time stream wrappers](#run-time-stream-wrappers). |
 | `data://` | RFC 2397 inline payload streams. Base64 and percent-decoded payloads are supported. The URI must be a string literal. |
 | `phar://` | Read or write PHAR entries. Literal reads happen at compile time and embed the entry in the binary; non-literal reads happen at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native PHAR gzip/bzip2 entries and ZIP deflate entries are decoded transparently. |
 | `ftp://` | Anonymous binary passive FTP read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. Credentials in the URL are ignored in v1. |
 | `ftps://` | Explicit FTP over TLS using `AUTH TLS`, with TLS on both control and data channels. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. |
 | `http://` | HTTP/1.0 `GET` read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. v1 does not follow redirects and buffers up to 1 MiB. |
 | `https://` | Same as `http://`, but over TLS through the `elephc-tls` static library. Programs using it auto-link `-lelephc_tls`; programs that do not use TLS pay no extra link cost. |
-| `compress.zlib://` | Read-only wrapper that opens the underlying file and applies `zlib.inflate`. |
-| `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
+| `compress.zlib://` | Read-only wrapper that decodes gzip data like PHP's `gzread()`; input without a gzip header reads unchanged. |
+| `compress.bzip2://` | Read-only wrapper that decodes the first bzip2 stream through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
 
 The `php://stdin` … `php://temp` names above also work when the URL is a runtime
@@ -90,8 +90,7 @@ parses `N` like PHP (`strtol`: leading whitespace, a sign and leading zeros are
 accepted, so `php://fd/+1` and `php://fd/-0` open descriptors 1 and 0) and
 fails like PHP, with PHP's warning text, when the suffix is not a number, when
 `N` is negative or not below the descriptor table size (`getdtablesize()`), or
-when it names a descriptor that is not open. `php://filter` still requires a
-literal URL.
+when it names a descriptor that is not open.
 
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
@@ -273,6 +272,47 @@ and `ssl.passphrase` are not supported. `ssl.ciphers` and
 `ssl.security_level` are accepted as context options for source compatibility
 but are no-ops: rustls does not consume OpenSSL cipher-list strings and chooses
 its TLS 1.2/1.3 policy internally.
+
+## Run-time stream wrappers
+
+`file_get_contents()` and the reading `fopen()` modes open `compress.zlib://`,
+`compress.bzip2://` and `php://filter/.../resource=...` URLs at run time, so the URL can
+come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
+that a filtered stream cannot be cast) and a `php://filter` resource can be any path or
+URL these readers open.
+
+- `compress.zlib://` follows `gzread()`: gzip members decode one after another, trailing
+  bytes that are not gzip are ignored, and input without a gzip header passes through. A
+  truncated member keeps what decoded; a data error keeps only PHP's whole 8 KiB reads.
+- `compress.bzip2://` decodes the first bzip2 stream; plain, truncated or corrupt input
+  keeps only PHP's whole 8 KiB reads. An empty path reads standard input.
+- `php://filter` applies its `read=` filters (or bare segments) in order and creates the
+  `write=` ones only for their warnings. Names are url-decoded, `|` separates filters in
+  one segment, unknown names warn PHP's "Unable to locate filter" pair and are skipped,
+  and `zlib.inflate` or `bzip2.decompress` failures raise PHP's notice. The `string.*`,
+  `convert.base64-*`, `convert.quoted-printable-*`, `dechunk`, `consumed`, `zlib.inflate`
+  and `bzip2.decompress` filters run in a read chain.
+- `fopen()` accepts PHP's reading modes: for `compress.zlib://` the mode starts with `r`
+  and its last `r`, `w` or `a` is `r` (`rb`, `r9`), for `compress.bzip2://` the last `r`
+  or `w` is not `w`, and for `php://filter` the mode has an `r` and no `w`, `a` or `+`.
+  Modes PHP refuses fail with its warning.
+- A user wrapper registered for `compress.zlib`, `compress.bzip2` or `php` takes the
+  scheme over.
+
+Differences from PHP:
+
+- The stream is decoded when it opens, so a decoder notice appears at `fopen()` and names
+  `fopen()`; on corrupt data, PHP's `fread()` returns `false` for the read that reaches
+  the error, while elephc serves the bytes that decoded.
+- `zlib.deflate`, `bzip2.compress`, `convert.iconv.*` and user filters are not applied in
+  a run-time read chain: they warn "Unable to create filter" and are skipped.
+- Writing through `compress.zlib://` or `compress.bzip2://`, and a run-time
+  `php://filter` URL opened for writing, fail to open. A literal `php://filter` URL
+  opened for writing (or with `+`) still attaches its filters at compile time.
+- `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
+  is not supported.
+- Only `file_get_contents()` and `fopen()` read through this layer so far: `file()`,
+  `readfile()`, `hash_file()` and the other path readers do not decode these URLs.
 
 ## Stream contexts
 

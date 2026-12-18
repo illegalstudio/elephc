@@ -1,0 +1,355 @@
+//! Purpose:
+//! Checks the run-time stream layer behind `compress.zlib://`, `compress.bzip2://` and
+//! `php://filter` reads through `file_get_contents()` and `fopen()`.
+//!
+//! Called from:
+//! - The codegen integration harness, io domain.
+//!
+//! Key details:
+//! - Expected outputs come from PHP 8.5.10 built with ext/zlib and ext/bz2.
+//! - Every program writes its own fixtures; the corrupt zlib data is made of hand-built stored
+//!   blocks, so every zlib build decodes the same bytes.
+//! - `path()` hides a literal from the compiler, so a URL also takes the run-time route.
+
+use crate::support::*;
+
+/// `compress.zlib://` follows gzread(): gzip members decode in order, trailing bytes that are not
+/// gzip are ignored, plain input passes through, and literal and run-time URLs behave alike.
+#[test]
+fn test_runtime_compress_zlib_reads_gzip_members_like_gzread() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+function gz(string $data): string {
+    return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . gzdeflate($data) . pack("V", crc32($data)) . pack("V", strlen($data));
+}
+function path(string $name): string { return strrev(strrev($name)); }
+file_put_contents("one.gz", gz("gzip member\n"));
+file_put_contents("multi.gz", gz("first\n") . gz("second\n") . "trailing bytes");
+file_put_contents("plain.txt", "not compressed\n");
+echo file_get_contents("compress.zlib://one.gz");
+echo file_get_contents("compress.zlib://multi.gz");
+echo file_get_contents("compress.zlib://plain.txt");
+echo file_get_contents(path("COMPRESS.ZLIB://one.gz"));
+$h = fopen("compress.zlib://multi.gz", "r");
+echo fgets($h);
+var_dump(feof($h));
+echo stream_get_contents($h);
+var_dump(feof($h));
+fclose($h);
+$h = fopen(path("compress.zlib://one.gz"), path("rb"));
+echo fread($h, 4), "|", ftell($h), "\n";
+fclose($h);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"gzip member
+first
+second
+not compressed
+gzip member
+first
+bool(false)
+second
+bool(true)
+gzip|4
+"##
+    );
+}
+
+/// A truncated gzip member keeps what decoded, a data error keeps only php's whole 8 KiB reads, and
+/// the `zlib.inflate` filter drops the failing 8 KiB input chunk with php's notice.
+#[test]
+fn test_runtime_zlib_errors_keep_php_read_granularity() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+// Raw deflate built from stored blocks, so every zlib build reads the same bytes.
+function stored(string $data, int $block, int $broken = -1): string {
+    $out = "";
+    $count = intdiv(strlen($data) + $block - 1, $block);
+    for ($i = 0; $i < $count; $i++) {
+        $part = substr($data, $i * $block, $block);
+        $len = strlen($part);
+        $nlen = $i === $broken ? $len : $len ^ 0xffff;
+        $out .= chr($i === $count - 1 ? 1 : 0) . pack("v", $len) . pack("v", $nlen) . $part;
+    }
+    return $out;
+}
+function gz(string $deflate, string $data): string {
+    return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . $deflate . pack("V", crc32($data)) . pack("V", strlen($data));
+}
+$big = "";
+for ($i = 0; $i < 180000; $i++) {
+    $big .= chr(65 + ($i * 7 + intdiv($i, 26)) % 26);
+}
+set_error_handler(function (int $level, string $message): bool { echo "[$level] $message\n"; return true; });
+$member = gz(stored($big, 10000), $big);
+file_put_contents("trunc.gz", substr($member, 0, 70000));
+$out = file_get_contents("compress.zlib://trunc.gz");
+echo strlen($out), " ", $out === substr($big, 0, strlen($out)) ? "prefix" : "different", "\n";
+file_put_contents("corrupt.gz", gz(stored("kept member\n", 100), "kept member\n") . gz(stored($big, 10000, 10), $big));
+$out = file_get_contents("compress.zlib://corrupt.gz");
+echo strlen($out), " ", $out === substr("kept member\n" . $big, 0, strlen($out)) ? "prefix" : "different", "\n";
+file_put_contents("corrupt.deflate", stored($big, 10000, 10));
+$out = file_get_contents("php://filter/read=zlib.inflate/resource=corrupt.deflate");
+echo strlen($out), " ", $out === substr($big, 0, strlen($out)) ? "prefix" : "different", "\n";
+file_put_contents("whole.deflate", stored($big, 10000));
+$out = file_get_contents("php://filter/read=zlib.inflate/resource=whole.deflate");
+echo strlen($out), " ", $out === $big ? "same" : "different", "\n";
+$b64 = file_get_contents("php://filter/read=convert.base64-encode/resource=trunc.gz");
+echo strlen($b64), " ", $b64 === base64_encode(file_get_contents("trunc.gz")) ? "same" : "different", "\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"69955 prefix
+98304 prefix
+[8] file_get_contents(): zlib: data error
+98254 prefix
+180000 same
+93336 same
+"##
+    );
+}
+
+/// `compress.bzip2://` and `bzip2.decompress` read the first bzip2 stream; plain or truncated
+/// input reads empty, and fopen() modes follow php's bzip2 wrapper.
+#[test]
+fn test_runtime_compress_bzip2_reads_first_stream_with_php_modes() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+file_put_contents("two.bz2", hex2bin("425a68343141592653597813c082000001c10000100201a000219a68334d0cbc5dc914e14241e04f0208425a68343141592653592eb71ad700000141800010000084802000219a68334d073c5dc914e14240badc6b5c"));
+file_put_contents("plain.txt", "not compressed\n");
+echo file_get_contents("compress.bzip2://two.bz2");
+var_dump(file_get_contents("compress.bzip2://plain.txt"));
+echo file_get_contents("php://filter/read=bzip2.decompress/resource=two.bz2");
+$whole = file_get_contents("two.bz2");
+file_put_contents("trunc.bz2", substr($whole, 0, 30));
+var_dump(file_get_contents("compress.bzip2://trunc.bz2"));
+foreach (["r", "rb", "r+", "x", "9", "rx", "wr", "ab", "zz", ""] as $mode) {
+    $h = @fopen("compress.bzip2://two.bz2", $mode);
+    echo "'$mode': ", $h === false ? "false" : fread($h, 3), "\n";
+}
+echo file_get_contents("compress.zlib://compress.bzip2://two.bz2");
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"one
+string(0) ""
+one
+string(0) ""
+'r': one
+'rb': one
+'r+': one
+'x': one
+'9': one
+'rx': one
+'wr': one
+'ab': false
+'zz': false
+'': false
+one
+"##
+    );
+}
+
+/// Wrapper failures warn once with php's text, refused fopen() modes fail, and inner streams that
+/// cannot be cast to a descriptor warn as php does.
+#[test]
+fn test_runtime_compress_wrapper_failures_and_inner_streams() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+file_put_contents("plain.txt", "Hello wrapped world\n");
+set_error_handler(function (int $level, string $message): bool { echo "[$level] $message\n"; return true; });
+var_dump(file_get_contents("compress.zlib://missing.gz"));
+var_dump(fopen("compress.bzip2://missing.bz2", "r"));
+foreach (["r+", "x", "c", "", "e", "rz"] as $mode) {
+    $h = fopen("compress.zlib://plain.txt", $mode);
+    echo "'$mode': ", $h === false ? "false" : fread($h, 5), "\n";
+}
+try { file_get_contents("compress.zlib://"); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+var_dump(file_get_contents("compress.zlib://php://memory"));
+var_dump(file_get_contents("compress.zlib://php://temp"));
+var_dump(file_get_contents("compress.zlib://compress.zlib://plain.txt"));
+var_dump(file_get_contents("compress.bzip2://compress.bzip2://plain.txt"));
+var_dump(file_get_contents("compress.zlib://php://filter/read=string.toupper/resource=plain.txt"));
+echo file_get_contents("compress.zlib://php://filter/read=/resource=plain.txt");
+var_dump(file_get_contents("compress.zlib://file://relative.txt"));
+echo file_get_contents("compress.zlib://file://" . getcwd() . "/plain.txt");
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"[2] file_get_contents(compress.zlib://missing.gz): Failed to open stream: operation failed
+bool(false)
+[2] fopen(compress.bzip2://missing.bz2): Failed to open stream: operation failed
+bool(false)
+[2] fopen(compress.zlib://plain.txt): Failed to open stream: operation failed
+'r+': false
+[2] fopen(compress.zlib://plain.txt): Failed to open stream: operation failed
+'x': false
+[2] fopen(compress.zlib://plain.txt): Failed to open stream: operation failed
+'c': false
+[2] fopen(compress.zlib://plain.txt): Failed to open stream: operation failed
+'': false
+[2] fopen(compress.zlib://plain.txt): Failed to open stream: operation failed
+'e': false
+'rz': Hello
+ValueError: Path must not be empty
+[2] file_get_contents(): Cannot represent a stream of type MEMORY as a File Descriptor
+[2] file_get_contents(compress.zlib://php://memory): Failed to open stream: operation failed
+bool(false)
+string(0) ""
+[2] file_get_contents(): Cannot represent a stream of type ZLIB as a File Descriptor
+[2] file_get_contents(compress.zlib://compress.zlib://plain.txt): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Cannot represent a stream of type BZip2 as a File Descriptor
+[2] file_get_contents(compress.bzip2://compress.bzip2://plain.txt): Failed to open stream: operation failed
+bool(false)
+[2] file_get_contents(): Cannot cast a filtered stream on this system
+[2] file_get_contents(compress.zlib://php://filter/read=string.toupper/resource=plain.txt): Failed to open stream: operation failed
+bool(false)
+Hello wrapped world
+[2] file_get_contents(compress.zlib://file://relative.txt): Failed to open stream: operation failed
+bool(false)
+Hello wrapped world
+"##
+    );
+}
+
+/// Run-time `php://filter` URLs apply their read chain in order, with php's name matching, url
+/// decoding, nesting and the `consumed` filter.
+#[test]
+fn test_runtime_php_filter_read_chains() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+function path(string $name): string { return strrev(strrev($name)); }
+file_put_contents("plain.txt", "Hello wrapped world\n");
+file_put_contents("raw.deflate", gzdeflate("inflated through the filter\n"));
+echo file_get_contents("php://filter/read=string.toupper|string.rot13/resource=plain.txt");
+echo file_get_contents("php://filter/string.toupper/resource=plain.txt");
+echo file_get_contents("php://filter/read=string.rot13/read=string.toupper/resource=plain.txt");
+echo file_get_contents("php://filter/read=convert.base64-encode|convert.base64-decode/resource=plain.txt");
+echo file_get_contents("php://filter/read=convert.BASE64-encode/resource=plain.txt"), "\n";
+echo file_get_contents("php://filter/read=zlib.inflate/resource=raw.deflate");
+echo file_get_contents("php://filter/read=zlib.INFLATE/resource=raw.deflate");
+echo file_get_contents("php://filter/read=string.toupper%00ignored/resource=plain.txt");
+var_dump(file_get_contents("php://filter/read=consumed/resource=plain.txt"));
+echo file_get_contents("php://filter/read=string.rot13/resource=php://filter/read=string.toupper/resource=plain.txt");
+echo file_get_contents(path("php://filter/read=string.toupper/resource=plain.txt"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=php://temp"));
+$h = fopen("php://filter/read=string.toupper/resource=plain.txt", "r");
+echo fgets($h);
+fclose($h);
+$h = fopen(path("php://filter/read=convert.base64-encode/resource=plain.txt"), path("rb"));
+echo fread($h, 8), "\n";
+fclose($h);
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"URYYB JENCCRQ JBEYQ
+HELLO WRAPPED WORLD
+URYYB JENCCRQ JBEYQ
+Hello wrapped world
+SGVsbG8gd3JhcHBlZCB3b3JsZAo=
+inflated through the filter
+inflated through the filter
+HELLO WRAPPED WORLD
+string(0) ""
+URYYB JENCCRQ JBEYQ
+HELLO WRAPPED WORLD
+string(0) ""
+HELLO WRAPPED WORLD
+SGVsbG8g
+"##
+    );
+}
+
+/// Unknown filters warn and are skipped, a failing decoder notices, and a missing or empty
+/// resource fails like php.
+#[test]
+fn test_runtime_php_filter_diagnostics() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+file_put_contents("plain.txt", "Hello wrapped world\n");
+set_error_handler(function (int $level, string $message): bool { echo "[$level] $message\n"; return true; });
+echo file_get_contents("php://filter/read=nope|convert.nope|zlib.nope/resource=plain.txt");
+echo file_get_contents("php://filter/read=string.toupper%7Cstring.rot13/resource=plain.txt");
+echo file_get_contents("php://filter/read=string.toupper/write=bogus|string.rot13/resource=plain.txt");
+echo file_get_contents("php://filter/read=string+toupper/resource=plain.txt");
+echo file_get_contents("php://filter/resource=plain.txt");
+var_dump(file_get_contents("php://filter/read=zlib.inflate/resource=plain.txt"));
+var_dump(file_get_contents("php://filter/read=string.toupper/resource=missing.txt"));
+try { file_get_contents("php://filter/read=string.toupper"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { file_get_contents("php://filter/read=string.toupper/resource="); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"[2] file_get_contents(): Unable to locate filter "nope"
+[2] file_get_contents(): Unable to create filter (nope)
+[2] file_get_contents(): Unable to create or locate filter "convert.nope"
+[2] file_get_contents(): Unable to create filter (convert.nope)
+[2] file_get_contents(): Unable to create or locate filter "zlib.nope"
+[2] file_get_contents(): Unable to create filter (zlib.nope)
+Hello wrapped world
+[2] file_get_contents(): Unable to locate filter "string.toupper|string.rot13"
+[2] file_get_contents(): Unable to create filter (string.toupper|string.rot13)
+Hello wrapped world
+[2] file_get_contents(): Unable to locate filter "bogus"
+[2] file_get_contents(): Unable to create filter (bogus)
+HELLO WRAPPED WORLD
+[2] file_get_contents(): Unable to locate filter "string toupper"
+[2] file_get_contents(): Unable to create filter (string toupper)
+Hello wrapped world
+[2] file_get_contents(): Unable to locate filter "resource=plain.txt"
+[2] file_get_contents(): Unable to create filter (resource=plain.txt)
+Hello wrapped world
+[8] file_get_contents(): zlib: data error
+string(0) ""
+[2] file_get_contents(php://filter/read=string.toupper/resource=missing.txt): Failed to open stream: operation failed
+bool(false)
+Error: No URL resource specified
+ValueError: Path must not be empty
+"##
+    );
+}
+
+/// A user wrapper registered for `compress.zlib` takes the scheme over from the built-in reader.
+#[test]
+fn test_runtime_compress_zlib_yields_to_user_wrapper() {
+    let (out, _dir) = compile_and_run_in_dir(
+        r##"<?php
+class UpperWrapper {
+    public $context;
+    private string $data = "";
+    private int $pos = 0;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        $this->data = strtoupper($path);
+        return true;
+    }
+    public function stream_read(int $count): string|false {
+        $chunk = substr($this->data, $this->pos, $count);
+        $this->pos += strlen($chunk);
+        return $chunk;
+    }
+    public function stream_eof(): bool { return $this->pos >= strlen($this->data); }
+    public function stream_stat(): array|false { return []; }
+}
+stream_wrapper_unregister("compress.zlib");
+var_dump(stream_wrapper_register("compress.zlib", "UpperWrapper"));
+echo file_get_contents("compress.zlib://a.gz"), "\n";
+$h = fopen("compress.zlib://b.gz", "r");
+echo fread($h, 100), "\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"bool(true)
+COMPRESS.ZLIB://A.GZ
+COMPRESS.ZLIB://B.GZ
+"##
+    );
+}
