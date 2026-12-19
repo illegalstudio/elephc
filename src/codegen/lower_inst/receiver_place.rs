@@ -132,6 +132,9 @@ impl ReceiverPlace {
     /// containers unboxed from a Mixed raw local already carry a detached owner; releasing the
     /// superseded box transfers that owner into the helper. An unpromoted reference load instead
     /// borrows the payload, so the raw-local prepare acquires its lease before dropping the box.
+    /// A dynamic ref-cell slot whose reference binding was skipped is still raw at runtime: its
+    /// store-back overwrites without retiring, so that path transfers the slot's own owner like
+    /// a raw local and the extra owner is only taken once the slot holds a ref cell.
     pub(super) fn prepare_consuming_storeback(
         &self,
         ctx: &mut FunctionContext<'_>,
@@ -139,9 +142,17 @@ impl ReceiverPlace {
     ) -> Result<()> {
         match self {
             Self::Local(slot) => ctx.prepare_mutated_source_local_owner(*slot, value),
-            Self::RefCell(_) => {
+            Self::RefCell(slot) => {
                 let value_ty = ctx.load_value_to_result(value)?;
+                let raw_path = if ctx.local_ref_cell_representation_is_dynamic(*slot) {
+                    Some(branch_if_raw_at_runtime(ctx, *slot)?)
+                } else {
+                    None
+                };
                 abi::emit_incref_if_refcounted(ctx.emitter, &value_ty);
+                if let Some(label) = raw_path {
+                    ctx.emitter.label(&label);
+                }
                 Ok(())
             }
             // The symbol keeps its own owner of the cell and the helpers mutate the cell in
@@ -154,27 +165,30 @@ impl ReceiverPlace {
     ///
     /// `array_pop`, `array_shift` and `array_splice` split a ref-cell receiver and publish it with
     /// `Retire`, so the split and the store-back each need an owner to release. Every other
-    /// receiver kind needs nothing here. A slot whose reference binding may have been skipped is
-    /// still raw at runtime: its store-back overwrites without retiring, so that path keeps the
-    /// slot's own owner and the extra one is only taken once the slot holds a ref cell.
+    /// receiver kind needs nothing here; `prepare_consuming_storeback` skips the extra owner while
+    /// a dynamic slot is still raw at runtime.
+    ///
+    /// An array the cell already owns alone needs no split: `__rt_array_ensure_unique` would hand
+    /// back the same pointer, and the cell already holds it. Taking the extra owner there would
+    /// force a full copy on every call, so a loop draining an array through a reference would be
+    /// quadratic. For such an array this branches past the split and the store-back; the caller
+    /// places the returned label right after its store-back. The fast path is only taken when the
+    /// load is the stored container itself, not a converted copy that must be published.
     pub(super) fn prepare_ref_cell_consuming_split(
         &self,
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let Self::RefCell(slot) = self else {
-            return Ok(());
+            return Ok(None);
         };
-        let raw_path = if ctx.local_ref_cell_representation_is_dynamic(*slot) {
-            Some(branch_if_raw_at_runtime(ctx, *slot)?)
+        let unique = if ref_cell_load_is_stored_container(ctx, *slot, value)? {
+            Some(branch_if_array_unique(ctx, value)?)
         } else {
             None
         };
         self.prepare_consuming_storeback(ctx, value)?;
-        if let Some(label) = raw_path {
-            ctx.emitter.label(&label);
-        }
-        Ok(())
+        Ok(unique)
     }
 
     /// Re-prepares a receiver for a second consuming helper after a publish.
@@ -282,6 +296,33 @@ impl ReceiverPlace {
         }
     }
 
+    /// Publishes the pointer `array_splice()`'s replacement insert handed back.
+    ///
+    /// The insert reaches `__rt_array_grow`, which consumes the owner it was handed: a relocation
+    /// frees the block the receiver's place still points at. A ref-cell receiver gave that helper
+    /// no separate owner (the split's extra owner was spent by the split, and a sole-owned array
+    /// skipped the split without taking one), so the consumed owner is the cell's own and the new
+    /// pointer is published with `Keep`. Retiring the previous occupant there released the freed
+    /// block a second time. An insert that did not relocate hands back the cell's own pointer, so
+    /// `Keep` leaves the cell untouched. Every other receiver kind keeps `store_back`.
+    pub(super) fn store_back_after_growth(
+        &self,
+        ctx: &mut FunctionContext<'_>,
+        value: ValueId,
+        value_php_type: &PhpType,
+    ) -> Result<()> {
+        match self {
+            Self::RefCell(slot) => super::store_value_through_ref_cell_slot(
+                ctx,
+                *slot,
+                value,
+                value_php_type,
+                crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Keep,
+            ),
+            _ => self.store_back(ctx, value, value_php_type),
+        }
+    }
+
     /// Republishes a container an element-write helper may have relocated.
     ///
     /// `__rt_hash_set`, `__rt_hash_unset`, `__rt_hash_append`, `__rt_hash_spread` and the
@@ -326,7 +367,8 @@ impl ReceiverPlace {
     /// - A raw local's store overwrites the slot without retiring it, so the consumed owner is
     ///   the slot's and the new container simply replaces it.
     /// - A ref-cell receiver had an extra owner added by `prepare_consuming_storeback`; the
-    ///   consumed owner is that one, and `Retire` on the store drops the cell's own.
+    ///   consumed owner is that one, and `Retire` on the store drops the cell's own. A dynamic
+    ///   slot still raw at runtime took no extra owner and its store overwrites like a raw local.
     /// - A global symbol has no such extra owner: the helper consumed the symbol's, so the new
     ///   container is published with `Keep`, exactly as a container write-back publishes a
     ///   grown table. When nothing was shared the helper hands back the same pointer and the
@@ -380,6 +422,78 @@ fn value_is_borrowed_ref_cell_load(ctx: &FunctionContext<'_>, value: ValueId) ->
         .is_some_and(|inst| inst.op == Op::LoadRefCell)
 }
 
+/// Returns whether a ref-cell receiver load is the container its slot stores, unconverted.
+///
+/// Both the cell payload and a dynamic slot's raw storage must already have the receiver's
+/// representation; otherwise the load may be a converted copy that only a store-back publishes.
+fn ref_cell_load_is_stored_container(
+    ctx: &FunctionContext<'_>,
+    slot: LocalSlotId,
+    value: ValueId,
+) -> Result<bool> {
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !matches!(value_ty, PhpType::Array(_)) {
+        return Ok(false);
+    }
+    Ok(ctx.ref_cell_payload_type(slot)?.codegen_repr() == value_ty
+        && ctx.local_php_type(slot)?.codegen_repr() == value_ty)
+}
+
+/// Branches past a consuming split when the receiver array is already unique.
+///
+/// Mirrors the early exits of `__rt_array_ensure_unique`: a null pointer, the null-container
+/// sentinel and a refcount of at most one all come back unchanged, so neither the split nor the
+/// store-back has anything to do. Returns the label to place after the store-back.
+fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<String> {
+    let unique = ctx.next_label("consuming_split_unique");
+    let array_reg = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(value, array_reg)?;
+    // -- skip the split and its store-back when the array has no other owner --
+    match ctx.emitter.target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            ctx.emitter.instruction(                                            // a null array is already unique
+                &format!("cbz {}, {}", array_reg, unique)
+            );
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                scratch,
+                crate::codegen_support::sentinels::NULL_SENTINEL,
+            );
+            ctx.emitter.instruction(                                            // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            ctx.emitter.instruction(&format!("b.eq {}", unique));               // the sentinel has no header to split
+            ctx.emitter.instruction(                                            // load the array refcount from its header
+                &format!("ldr w10, [{}, #-12]", array_reg)
+            );
+            ctx.emitter.instruction("cmp w10, #1");                             // does anything besides the cell own it?
+            ctx.emitter.instruction(&format!("b.ls {}", unique));               // a sole owner is mutated in place
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            ctx.emitter.instruction(                                            // a null array is already unique
+                &format!("test {}, {}", array_reg, array_reg)
+            );
+            ctx.emitter.instruction(&format!("je {}", unique));                 // skip the split for a null array
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                scratch,
+                crate::codegen_support::sentinels::NULL_SENTINEL,
+            );
+            ctx.emitter.instruction(                                            // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            ctx.emitter.instruction(&format!("je {}", unique));                 // the sentinel has no header to split
+            ctx.emitter.instruction(                                            // load the array refcount from its header
+                &format!("mov r10d, DWORD PTR [{} - 12]", array_reg)
+            );
+            ctx.emitter.instruction("cmp r10d, 1");                             // does anything besides the cell own it?
+            ctx.emitter.instruction(&format!("jbe {}", unique));                // a sole owner is mutated in place
+        }
+    }
+    Ok(unique)
+}
+
 /// Branches past the code that follows when a dynamic ref-cell slot is still raw at runtime.
 ///
 /// Returns the label to place after the ref-cell-only code. The slot's representation flag is
@@ -391,9 +505,9 @@ fn branch_if_raw_at_runtime(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) ->
             slot.as_raw()
         ))
     })?;
-    let raw = ctx.next_label("consuming_split_raw_slot");
+    let raw = ctx.next_label("consuming_storeback_raw_slot");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    // -- skip the split's extra owner while the slot is still raw at runtime --
+    // -- skip the helper's extra owner while the slot is still raw at runtime --
     abi::load_at_offset(ctx.emitter, state_reg, state_offset);
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {

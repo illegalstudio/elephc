@@ -449,9 +449,12 @@ pub(crate) fn lower_array_splice(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     // A reference-cell load borrows the stored array. Keep a separate helper owner so the
     // consuming COW split and the subsequent store-back each retire their own reference.
-    receiver.prepare_ref_cell_consuming_split(ctx, array)?;
+    let unique = receiver.prepare_ref_cell_consuming_split(ctx, array)?;
     ensure_unique_array_pop_source(ctx, array)?;
     receiver.store_back(ctx, array, &receiver_ty)?;
+    if let Some(label) = unique {
+        ctx.emitter.label(&label);
+    }
     lower_array_splice_call(ctx, array, offset, length, &elem_ty)?;
     emit_splice_replacement_insert(ctx, array, receiver, &receiver_ty, &replacement, &elem_ty)?;
     normalize_array_splice_result(ctx, &elem_ty, &inst.result_php_type.codegen_repr())?;
