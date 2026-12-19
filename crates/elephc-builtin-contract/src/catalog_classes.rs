@@ -26,6 +26,7 @@ macro_rules! class {
         $(, no_dynamic: $no_dynamic:literal)? $(, not_serializable: $not_serializable:literal)?
         $(, dynamic_first: $dynamic_first:literal)?
         $(, hidden_properties: $hidden_properties:expr)?
+        $(, serialized_hidden: $serialized_hidden:expr)?
         $(, visible_methods: $visible_methods:expr)? $(,)?
     ) => {
         ClassContract {
@@ -45,6 +46,7 @@ macro_rules! class {
             extension: class!(@flag $($extension)?),
             internal: class!(@flag $($internal)?),
             hidden_properties: class!(@hidden_properties $($hidden_properties)?),
+            serialized_hidden_properties: class!(@hidden_properties $($serialized_hidden)?),
             php_visible_methods: class!(@visible_methods $($visible_methods)?),
             php_manual: None,
         }
@@ -90,8 +92,17 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("ArgumentCountError", "argumentcounterror", Class, Core, CheckerInjected),
     class!("ArithmeticError", "arithmeticerror", Class, Core, CheckerInjected),
     class!("ArrayAccess", "arrayaccess", Interface, Core, CheckerInjected),
-    class!("ArrayIterator", "arrayiterator", Class, Spl, CheckerInjected),
-    class!("ArrayObject", "arrayobject", Class, Spl, CheckerInjected),
+    class!("ArrayIterator", "arrayiterator", Class, Spl, CheckerInjected, visible_methods: &[
+        "__construct", "current", "key", "next", "rewind", "valid", "seek", "count",
+        "offsetExists", "offsetGet", "offsetSet", "offsetUnset", "append", "getArrayCopy",
+    ]),
+    class!("ArrayObject", "arrayobject", Class, Spl, CheckerInjected,
+        hidden_properties: &["__elephc_iterator_class", "__elephc_iterator_class_canonical"],
+        serialized_hidden: &["__elephc_iterator_class"],
+        visible_methods: &[
+        "__construct", "getIterator", "getIteratorClass", "setIteratorClass", "count",
+        "offsetExists", "offsetGet", "offsetSet", "offsetUnset", "append", "getArrayCopy",
+    ]),
     class!("AssertionError", "assertionerror", Class, Standard, CheckerInjected),
     class!("Attribute", "attribute", Class, Core, Prelude),
     class!("BackedEnum", "backedenum", Interface, Core, CheckerInjected, since: Php81),

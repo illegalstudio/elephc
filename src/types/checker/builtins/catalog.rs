@@ -39,6 +39,12 @@ fn is_supported_builtin_function_exact(name: &str) -> bool {
         || LANGUAGE_CONSTRUCT_FUNCTIONS.contains(&name)
 }
 
+/// Returns true for a builtin only compiler-synthesized code may call (see
+/// `Checker::can_name_function_at`); PHP source sees no such function.
+pub(crate) fn compiler_only_builtin(name: &str) -> bool {
+    crate::names::php_symbol_key(name.trim_start_matches('\\')) == "__elephc_array_iterator_allocate"
+}
+
 /// Returns true when `--strict-php` hides the (lowercase) name from user programs.
 ///
 /// Extension builtins have no PHP equivalent, so strict mode makes them behave

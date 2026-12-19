@@ -493,3 +493,61 @@ fn test_error_iterator_apply_rejects_array_source() {
         "iterator_apply() first argument must be Traversable",
     );
 }
+
+/// Verifies `ArrayObject::__construct()` accepts at most the PHP 8.5 three parameters.
+#[test]
+fn test_error_array_object_constructor_too_many_args() {
+    expect_error(
+        "<?php $o = new ArrayObject([], 0, \"ArrayIterator\", 4);",
+        "Constructor 'ArrayObject::__construct' expects 0 to 3 arguments, got 4",
+    );
+}
+
+/// Verifies `ArrayObject::setIteratorClass()` requires its class-name argument.
+#[test]
+fn test_error_array_object_set_iterator_class_requires_argument() {
+    expect_error(
+        "<?php $o = new ArrayObject([]); $o->setIteratorClass();",
+        "Method ArrayObject::setIteratorClass expects 1 arguments, got 0",
+    );
+}
+
+/// Verifies an unknown named constructor argument is rejected.
+#[test]
+fn test_error_array_object_constructor_unknown_named_argument() {
+    expect_error(
+        "<?php $o = new ArrayObject([], iterator_class: \"ArrayIterator\");",
+        "Constructor 'ArrayObject::__construct' has no parameter $iterator_class",
+    );
+}
+
+/// Verifies PHP code cannot call `ArrayObject`'s compiler-only iterator allocator.
+///
+/// It allocates without a constructor, abstract classes included, so only the synthesized
+/// `getIterator()` body may name it; PHP has no such function.
+#[test]
+fn test_error_array_iterator_allocator_is_not_callable_from_php() {
+    expect_error(
+        "<?php abstract class Abs {} var_dump(__elephc_array_iterator_allocate(\"Abs\"));",
+        "Undefined function: __elephc_array_iterator_allocate",
+    );
+}
+
+/// Verifies the compiler-only allocator is not a first-class callable either.
+#[test]
+fn test_error_array_iterator_allocator_is_not_a_first_class_callable() {
+    expect_error(
+        "<?php $f = __elephc_array_iterator_allocate(...);",
+        "Undefined function: __elephc_array_iterator_allocate",
+    );
+}
+
+/// Verifies reflection cannot look up the compiler-only allocator by name.
+#[test]
+fn test_error_array_iterator_allocator_is_not_reflectable() {
+    expect_error(
+        "<?php abstract class AbsIt extends ArrayIterator { abstract function zz(); }\n\
+         $r = new ReflectionFunction('__elephc_array_iterator_allocate'); $r->invoke('AbsIt');",
+        "ReflectionFunction::__construct(): Function __elephc_array_iterator_allocate() does not exist",
+    );
+}
