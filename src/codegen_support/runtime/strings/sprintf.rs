@@ -26,6 +26,9 @@
 //!   `%1$s`/`%1$d` on one argument — is therefore converted, never printed as a raw pointer.
 //! - PHP's `%e`/`%E` exponent is not zero-padded (`1.234568e+4`, not `e+04`), so the
 //!   libc output is compacted in place before it is emitted.
+//! - Float conversions of NaN/INF print PHP's `NaN`/`INF`/`-INF` without precision or width
+//!   (`%s` keeps `NAN`/`INF` and its padding), and integer conversions of a float use PHP's
+//!   modulo cast, warning when the float is not representable as an int.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -453,7 +456,7 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #104]");                                  // use that as the conversion precision
     emitter.instruction("mov w12, #71");                                        // reuse the 'G' float conversion
     emitter.instruction("str x12, [sp, #128]");                                 // record the substituted conversion character
-    emitter.instruction("b __rt_sprintf_t_flt");                                // format through the float path
+    emitter.instruction("b __rt_sprintf_flt_finite");                           // %s keeps NAN/INF spelling and padding
     emitter.label("__rt_sprintf_str_int");
     emitter.instruction("mov w12, #100");                                       // reuse the 'd' integer conversion
     emitter.instruction("str x12, [sp, #128]");                                 // record the substituted conversion character
@@ -535,7 +538,11 @@ fn emit_integer_conversion(emitter: &mut Emitter) {
     emitter.instruction("cmp x5, #2");                                          // is the payload a double?
     emitter.instruction("b.ne __rt_sprintf_int_ready");                         // no → the payload is already an integer
     emitter.instruction("fmov d0, x3");                                         // move the double bits into an FP register
-    emitter.instruction("fcvtzs x3, d0");                                       // truncate the double toward zero like PHP
+    abi::emit_symbol_address(emitter, "x9", "_concat_buf");
+    emitter.instruction("sub x10, x23, x9");                                    // bytes of the partial result already written
+    emitter.instruction("str x10, [x25]");                                      // keep a warning's formatting after the partial result
+    emitter.instruction("bl __rt_float_to_int_warned");                         // PHP's modulo int cast, warning when not representable
+    emitter.instruction("mov x3, x0");                                          // the converted integer becomes the operand
     emitter.instruction("b __rt_sprintf_int_ready");                            // the operand is an integer now
     emitter.label("__rt_sprintf_int_str");
     emitter.instruction("mov x1, x3");                                          // string pointer for the numeric parse
@@ -657,6 +664,11 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emitter.instruction("fmov x3, d0");                                         // keep the double bits in the record payload register
     emitter.instruction("ldrb w12, [sp, #128]");                                // reload the conversion character clobbered by the helper call
     emitter.label("__rt_sprintf_flt_bits");
+    emitter.instruction("lsl x9, x3, #1");                                      // drop the sign bit to inspect the exponent
+    abi::emit_load_int_immediate(emitter, "x10", 0xffe0000000000000_u64 as i64);
+    emitter.instruction("cmp x9, x10");                                         // is the exponent all ones (INF or NaN)?
+    emitter.instruction("b.hs __rt_sprintf_flt_nonfinite");                     // yes → PHP's fixed NaN/INF spelling
+    emitter.label("__rt_sprintf_flt_finite");
     emitter.instruction("cmp w12, #103");                                       // 'g' keeps PHP's negative-zero sign
     emitter.instruction("b.eq __rt_sprintf_flt_nz");                            // skip the negative-zero normalization
     emitter.instruction("cmp w12, #71");                                        // 'G' keeps PHP's negative-zero sign
@@ -711,6 +723,43 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emitter.instruction("add x2, sp, #160");                                    // the mini C format string
     emitter.bl_c("snprintf");                                                   // render the float body through libc
     emitter.instruction("b __rt_sprintf_snret");                                // clamp and take the result
+    emit_nonfinite_float(emitter);
+}
+
+/// Emits the AArch64 `NaN`/`INF`/`-INF` body of a float conversion.
+///
+/// Entered with the flags of the exponent comparison still set (`hi` means NaN). PHP ignores
+/// precision and width here. Its sign hoisting still applies: a right-aligned `'0'`-padded
+/// field with the `+` flag writes `+` over the first byte, so `%+05f` of INF is `+NF`.
+fn emit_nonfinite_float(emitter: &mut Emitter) {
+    emitter.label("__rt_sprintf_flt_nonfinite");
+    emitter.instruction("add x13, sp, #192");                                   // build the body in the conversion scratch
+    emitter.instruction("mov x4, #3");                                          // NaN and INF are three bytes long
+    emitter.instruction("b.hi __rt_sprintf_flt_nan");                           // a non-zero fraction is NaN
+    emitter.instruction("tbnz x3, #63, __rt_sprintf_flt_neginf");               // the sign bit selects -INF
+    abi::emit_load_int_immediate(emitter, "x10", 0x464E49);
+    emitter.instruction("b __rt_sprintf_flt_nf_store");                         // store "INF"
+    emitter.label("__rt_sprintf_flt_neginf");
+    abi::emit_load_int_immediate(emitter, "x10", 0x464E492D);
+    emitter.instruction("str w10, [x13]");                                      // store "-INF"
+    emitter.instruction("mov x4, #4");                                          // -INF is four bytes long
+    emitter.instruction("b __rt_sprintf_flt_nf_done");                          // the minus sign is already in place
+    emitter.label("__rt_sprintf_flt_nan");
+    abi::emit_load_int_immediate(emitter, "x10", 0x4E614E);
+    emitter.label("__rt_sprintf_flt_nf_store");
+    emitter.instruction("str w10, [x13]");                                      // store "INF" or "NaN"
+    emitter.instruction("ldr x9, [sp, #112]");                                  // parsed flags
+    emitter.instruction("tbnz x9, #0, __rt_sprintf_flt_nf_done");               // left alignment never hoists a sign
+    emitter.instruction("tbz x9, #1, __rt_sprintf_flt_nf_done");                // no force-sign flag
+    emitter.instruction("ldr x9, [sp, #120]");                                  // pad character
+    emitter.instruction("cmp w9, #48");                                         // only '0' padding hoists the sign
+    emitter.instruction("b.ne __rt_sprintf_flt_nf_done");                       // other padding leaves the body alone
+    emitter.instruction("mov w9, #43");                                         // '+' sign character
+    emitter.instruction("strb w9, [x13]");                                      // PHP writes the sign over the first byte
+    emitter.label("__rt_sprintf_flt_nf_done");
+    emitter.instruction("str xzr, [sp, #96]");                                  // PHP ignores the field width here
+    emitter.instruction("mov x3, x13");                                         // body pointer = conversion scratch
+    emitter.instruction("b __rt_sprintf_emit");                                 // copy the body
 }
 
 /// Emits the AArch64 post-`snprintf` clamp.
