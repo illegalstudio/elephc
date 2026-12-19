@@ -22,7 +22,7 @@
 use crate::names::php_symbol_key;
 use crate::ir::Module;
 use crate::parser::ast::{BinOp, Expr, ExprKind, StaticReceiver};
-use crate::types::{is_php_integer_array_key, ClassInfo, InterfaceInfo};
+use crate::types::{is_php_integer_array_key, ClassInfo, EnumCaseValue, InterfaceInfo};
 
 mod arrays;
 pub(in crate::codegen) use arrays::resolve_array_const_default;
@@ -435,6 +435,12 @@ fn resolve_constant_expression_const_default(
         ExprKind::ArrayAccess { array, index } => {
             arrays::resolve_array_offset_default(array, index, context, depth + 1)
         }
+        ExprKind::PropertyAccess { object, property } => {
+            resolve_enum_case_property_default(object, property, false, context, depth + 1)
+        }
+        ExprKind::NullsafePropertyAccess { object, property } => {
+            resolve_enum_case_property_default(object, property, true, context, depth + 1)
+        }
         ExprKind::BinaryOp { left, op, right } => {
             resolve_binary_expression_default(left, op, right, context, depth + 1)
         }
@@ -478,6 +484,48 @@ fn resolve_constant_expression_const_default(
                 Some(with_enum_reads(resolve_const_default_at(default, context, depth + 1)?, reads))
             }
         }
+        _ => None,
+    }
+}
+
+/// Folds `E::A->name` and a backed case's `->value` (PHP 8.2 constant expressions).
+///
+/// A constant expression may only fetch a property from an enum case, so any other object
+/// declines, and so does `->value` on a pure case. The folded scalar keeps the case among its
+/// evaluated reads: PHP materializes the singleton before it reads the property. A nullsafe
+/// fetch on a resolved `null` yields `null` without reading anything.
+fn resolve_enum_case_property_default(
+    object: &Expr,
+    property: &str,
+    nullsafe: bool,
+    context: &ConstDefaultContext<'_>,
+    depth: usize,
+) -> Option<ConstDefaultValue> {
+    let object = resolve_const_default_at(object, context, depth)?;
+    let mut reads = Vec::new();
+    collect_enum_reads(&object, &mut reads);
+    let value = match without_enum_effects(object) {
+        ConstDefaultValue::EnumCase { enum_name, case_name } => {
+            enum_case_property_value(context.module, &enum_name, &case_name, property)?
+        }
+        value if nullsafe && const_default_is_null(&value) => value,
+        _ => return None,
+    };
+    Some(with_enum_reads(value, reads))
+}
+
+/// Returns the `name` or backed `value` of one enum case as a resolved scalar.
+fn enum_case_property_value(
+    module: &Module,
+    enum_name: &str,
+    case_name: &str,
+    property: &str,
+) -> Option<ConstDefaultValue> {
+    let case = module.enum_infos.get(enum_name)?.cases.iter().find(|case| case.name == case_name)?;
+    match (property, case.value.as_ref()) {
+        ("name", _) => Some(ConstDefaultValue::String(case.name.clone())),
+        ("value", Some(EnumCaseValue::Int(value))) => Some(const_default_int_value(*value)),
+        ("value", Some(EnumCaseValue::Str(value))) => Some(ConstDefaultValue::String(value.clone())),
         _ => None,
     }
 }

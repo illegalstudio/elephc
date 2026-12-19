@@ -13,6 +13,7 @@
 //!   Level::Low;` is judged once they do (issue #566). It changes WHEN a default is checked,
 //!   never what counts as compatible — a missing case and an incompatible scalar constant are
 //!   both still rejected, from the pass that can tell them apart.
+//! - Untyped slots with such defaults get their semantic storage type here as well.
 
 use crate::errors::CompileError;
 use crate::names::{php_symbol_key, Name};
@@ -89,6 +90,8 @@ pub(crate) fn validate_deferred_declaration_defaults(
     }
 
     normalize_method_default_receivers(checker);
+    // Before selector normalization, whose eval-aware Mixed widening must stay authoritative.
+    super::untyped_default_slots::retype_untyped_scoped_constant_slots(checker);
     super::property_default_selectors::normalize(checker, program);
 
     errors

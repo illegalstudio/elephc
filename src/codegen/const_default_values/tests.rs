@@ -189,3 +189,54 @@ fn enum_dependent_keys_and_offsets_retain_ordered_reads_on_all_targets() {
         assert!(elements[1].key == Some(ConstDefaultArrayKey::String("z".into())), "{target}");
     }
 }
+
+/// Enum case `->name` and backed `->value` fold to scalars that keep the singleton read, while a
+/// pure case's `->value` or an unknown property declines and a nullsafe fetch on `null` is `null`.
+#[test]
+fn enum_case_property_fetches_fold_with_their_read_on_all_targets() {
+    let expr = |kind| Expr::new(kind, Span::dummy());
+    let case = |enum_name: &str, name: &str| expr(ExprKind::ScopedConstantAccess {
+        receiver: StaticReceiver::Named(enum_name.into()), name: name.into(),
+    });
+    let fetch = |object: Expr, property: &str| expr(ExprKind::PropertyAccess {
+        object: Box::new(object), property: property.into(),
+    });
+    let case_info = |name: &str, value| crate::types::EnumCaseInfo {
+        name: name.into(), value, span: None, deprecated_mt_rand_php: false,
+        attribute_names: Vec::new(), attribute_args: Vec::new(),
+    };
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut module = Module::new(Target::parse(target).unwrap());
+        module.enum_infos.insert("Pure".into(), crate::types::EnumInfo {
+            backing_type: None, cases: vec![case_info("A", None)],
+        });
+        module.enum_infos.insert("Text".into(), crate::types::EnumInfo {
+            backing_type: Some(crate::types::PhpType::Str),
+            cases: vec![case_info("A", Some(EnumCaseValue::Str("x".into())))],
+        });
+        module.enum_infos.insert("Number".into(), crate::types::EnumInfo {
+            backing_type: Some(crate::types::PhpType::Int),
+            cases: vec![case_info("A", Some(EnumCaseValue::Int(7)))],
+        });
+        let context = ConstDefaultContext { module: &module, current_class: None };
+        for (object, property, expected) in [
+            (case("Pure", "A"), "name", ConstDefaultValue::String("A".into())),
+            (case("Text", "A"), "value", ConstDefaultValue::String("x".into())),
+            (case("Number", "A"), "value", const_default_int_value(7)),
+        ] {
+            let enum_name = match &object.kind {
+                ExprKind::ScopedConstantAccess { receiver: StaticReceiver::Named(name), .. } => name.as_str().to_string(),
+                _ => unreachable!("the fixture fetches from a named enum case"),
+            };
+            let (literal, reads) = resolve_enum_read_scalar_default(&fetch(object, property), &context).expect(target);
+            assert!(literal == resolved_scalar_literal(expected).unwrap(), "{target}: {enum_name}->{property}");
+            assert_eq!(reads, [(enum_name, "A".to_string())], "{target}");
+        }
+        assert!(resolve_const_default(&fetch(case("Pure", "A"), "value"), &context).is_none(), "{target}");
+        assert!(resolve_const_default(&fetch(case("Text", "A"), "nope"), &context).is_none(), "{target}");
+        let nullsafe = expr(ExprKind::NullsafePropertyAccess {
+            object: Box::new(expr(ExprKind::Null)), property: "name".into(),
+        });
+        assert!(resolve_const_default(&nullsafe, &context) == Some(const_default_null()), "{target}");
+    }
+}
