@@ -1937,6 +1937,29 @@ class Child extends Base {
     assert_eq!(out, "hook:2:1x\nnamed:2y\n");
 }
 
+/// A prelude-provided builtin constructor counts its arguments like any internal function:
+/// `new $c(...)` with surplus arguments throws php's `ArgumentCountError`, also through a user
+/// subclass that inherits the constructor.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_prelude_builtins_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class MyDate extends DateTime {}
+function t(callable $f) { try { $o = $f(); echo get_class($o), " ok\n"; } catch (Throwable $t) { echo get_class($t), ": ", $t->getMessage(), "\n"; } }
+function e7(string $c) { return new $c("m", 3, 1, null, null, null, "extra"); }
+function d3(string $c) { return new $c("now", null, "extra"); }
+t(fn() => e7("ErrorException"));
+t(fn() => d3("DateTime"));
+t(fn() => d3("DateTimeImmutable"));
+t(fn() => d3("MyDate"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: ErrorException::__construct() expects at most 6 arguments, 7 given\nArgumentCountError: DateTime::__construct() expects at most 2 arguments, 3 given\nArgumentCountError: DateTimeImmutable::__construct() expects at most 2 arguments, 3 given\nArgumentCountError: DateTime::__construct() expects at most 2 arguments, 3 given\n"
+    );
+}
+
 /// A descendant `__call` does not intercept an inherited method that actually exists.
 #[test]
 fn test_inherited_method_ignores_descendant_call() {

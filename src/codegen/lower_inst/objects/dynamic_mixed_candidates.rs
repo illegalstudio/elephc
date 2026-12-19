@@ -225,8 +225,11 @@ pub(super) fn dynamic_new_mixed_refusals(
             continue;
         }
         // A builtin constructor counts its arguments like any internal function and refuses
-        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
-        if constructor.variadic.is_none()
+        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`). A hidden
+        // compiler collector is not a PHP variadic tail: it still declares a fixed upper bound.
+        let accepts_surplus = constructor.variadic.is_some()
+            && !crate::func_args::sig_collects_surplus_args(constructor);
+        if !accepts_surplus
             && arg_count > regular
             && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
         {
@@ -447,6 +450,7 @@ pub(super) fn constructor_is_builtin(
         .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
         .map_or(owner, String::as_str);
     known_dynamic_new_builtin_class_names().contains(&declaring)
+        || classes.get(declaring).is_some_and(|info| info.is_internal)
 }
 
 /// php's wording for a builtin constructor the site passes too many arguments to.

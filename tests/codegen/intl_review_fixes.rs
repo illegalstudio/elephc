@@ -274,6 +274,26 @@ try { $format($formatter); } catch (ArgumentCountError $e) { echo $e->getMessage
     assert_eq!(out, "numfmt_format() expects at least 2 arguments, 1 given\n");
 }
 
+/// Verifies a prelude-provided Intl builtin constructor refuses surplus arguments from
+/// `new $c(...)` with php's `ArgumentCountError`.
+#[test]
+fn test_review_dynamic_new_surplus_number_formatter_throws() {
+    if skip_without_intl("test_review_dynamic_new_surplus_number_formatter_throws") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("en_US", NumberFormatter::DECIMAL, null, "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("NumberFormatter");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: NumberFormatter::__construct() expects at most 3 arguments, 4 given\n"
+    );
+}
+
 /// Verifies a non-finite `NumberFormatter::parse()` result survives the bridge.
 ///
 /// The shim prints doubles with printf's lowercase `nan`, and PHP's `(float)"nan"`
