@@ -233,7 +233,10 @@ before recomputing.
   `php_resolve_path()` over `include_path`, then the executing file's directory, with a
   `phar://` entry serving the names inside its archive; a candidate its `url_stat` finds but
   that does not read (a directory) ends the search with a failed open, as in php
-  (`elephc_phar_url_stat`). The wrappers that open themselves
+  (`elephc_phar_url_stat`, from the archive's manifest alone). The phar bridge loads an
+  archive as php does for both reads and `url_stat`: one manifest walk per format, and a zip
+  with an entry in a method other than stored, deflate or bzip2 is refused whole. The
+  wrappers that open themselves
   (`php://`, `phar://`, `compress.*://`, `php://filter/`) are finished by
   `__rt_parse_ini_file`, and the bytes are read as `zend_stream_fixup()` reads them. A
   cleanup record is linked before the first allocation. User wrappers are not called (#2943)

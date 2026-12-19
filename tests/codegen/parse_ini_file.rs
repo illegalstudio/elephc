@@ -551,3 +551,68 @@ false
 "##
     );
 }
+
+/// A ZIP archive loads as php's zip loader loads it: one entry with a compression method php
+/// does not accept refuses the whole archive, so a direct read fails and a `phar://`
+/// `include_path` entry over it is passed over; an entry whose deflate stream is corrupt is
+/// still found by the phar `url_stat`, so its read fails and the search ends there, while its
+/// siblings read. The archives are written by the program (`hex2bin()`), as the fixture files
+/// are text. The expected output is the PHP 8.5.10 one except the failed opens, where php gives
+/// the phar wrapper's cause (`phar error: ...`, and zlib's `data error` notice) and elephc
+/// says `operation failed` (#2942).
+#[test]
+fn test_parse_ini_file_loads_zip_archives_as_php_does() {
+    let out = run_fixture(
+        &format!(
+            r##"file_put_contents("sib.zip", hex2bin("{sib}"));
+file_put_contents("bad.zip", hex2bin("{bad}"));
+foreach (["phar://sib.zip/a.ini", "phar://bad.zip/c.ini", "phar://bad.zip/a.ini"] as $name) {{
+    show($name);
+}}
+set_include_path("phar://sib.zip" . PATH_SEPARATOR . "later");
+show("a.ini");
+set_include_path("phar://bad.zip" . PATH_SEPARATOR . "later");
+show("c.ini");
+show("a.ini");
+"##,
+            sib = SIB_ZIP,
+            bad = BAD_ZIP,
+        ),
+        &[("later/a.ini", "x=later_a\n"), ("later/c.ini", "x=later_c\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://sib.zip/a.ini: [2] parse_ini_file(phar://sib.zip/a.ini): Failed to open stream: operation failed
+false
+-- phar://bad.zip/c.ini: [2] parse_ini_file(phar://bad.zip/c.ini): Failed to open stream: operation failed
+false
+-- phar://bad.zip/a.ini: {"x":"bad_a"}
+-- a.ini: {"x":"later_a"}
+-- c.ini: [2] parse_ini_file(phar://bad.zip/c.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"bad_a"}
+"##
+    );
+}
+
+/// A ZIP archive (as `hex2bin()` input) whose stored `a.ini` reads `x=sib`, beside a `b.bin`
+/// entry with compression method 99, which php's zip loader refuses.
+const SIB_ZIP: &str = concat!(
+    "504b03041400000000000000215cde4d9086060000000600000005000000612e696e69783d736962",
+    "0a504b03041400000063000000215c3c7ba019040000000400000005000000622e62696e7a7a7a7a",
+    "504b010214031400000000000000215cde4d90860600000006000000050000000000000000000000",
+    "800100000000612e696e69504b010214031400000063000000215c3c7ba019040000000400000005",
+    "0000000000000000000000800129000000622e62696e504b05060000000002000200660000005000",
+    "00000000",
+);
+
+/// A ZIP archive (as `hex2bin()` input) with a stored `a.ini` (`x=bad_a`) and a deflated
+/// `c.ini` whose first six stream bytes are flipped, so its payload does not decode.
+const BAD_ZIP: &str = concat!(
+    "504b03041400000000000000215c53dbda7d080000000800000005000000612e696e69783d626164",
+    "5f610a504b03041400000008000000215c7dc2656e0d000000a000000005000000632e696e69544f",
+    "b2b5b3764fe6aa18a43400504b010214031400000000000000215c53dbda7d080000000800000005",
+    "0000000000000000000000800100000000612e696e69504b010214031400000008000000215c7dc2",
+    "656e0d000000a000000005000000000000000000000080012b000000632e696e69504b0506000000",
+    "0002000200660000005b0000000000",
+);

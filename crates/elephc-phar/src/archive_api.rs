@@ -40,10 +40,11 @@ pub const URL_STAT_DIRECTORY: usize = 2;
 
 /// Reports what php's phar `url_stat` (`phar_wrapper_stat()`) finds at a `phar://` URL, which
 /// `php_resolve_path()` asks before it settles on a candidate: [`URL_STAT_FILE`] for an entry,
-/// [`URL_STAT_DIRECTORY`] for an explicit directory entry or a path some entry lies under (php's
-/// virtual directories), and [`URL_STAT_MISSING`] when the archive does not open under the
-/// policy [`extract_url_bytes`] reads it with, or holds neither. The entry name is split off as
-/// [`extract_url_bytes`] splits it, so the two agree on which archive a URL names.
+/// [`URL_STAT_DIRECTORY`] for a directory record (a tar type `5` record, a name ending in
+/// `/`) or a path some entry lies under (php's virtual directories), and [`URL_STAT_MISSING`]
+/// when the archive does not load or holds neither. The URL is split, read and authenticated
+/// as [`extract_url_bytes`] does, and the archive is loaded as its extraction loads it, from
+/// the manifest alone: an entry whose payload does not decode is still found, as in php.
 pub fn url_stat_kind(url: &[u8]) -> usize {
     let Some((archive_path, entry)) = strip_phar_scheme(url).and_then(split_archive_entry) else {
         return URL_STAT_MISSING;
@@ -51,23 +52,73 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
     let Ok(archive_path) = std::str::from_utf8(archive_path) else {
         return URL_STAT_MISSING;
     };
-    let Some((raw, archive)) = read_verified_archive(std::path::Path::new(archive_path)) else {
+    let path = std::path::Path::new(archive_path);
+    let Ok(data) = std::fs::read(path) else {
         return URL_STAT_MISSING;
     };
-    if archive.entries.iter().any(|candidate| candidate.name == entry) {
-        return URL_STAT_FILE;
+    let openssl_expected = archive_public_key_path(path).exists();
+    let public_key = read_archive_public_key(path);
+    let Some(names) = archive_manifest_names(&data, public_key.as_ref(), openssl_expected, require_hash()) else {
+        return URL_STAT_MISSING;
+    };
+    let mut found = URL_STAT_MISSING;
+    for (name, directory) in &names {
+        if name == entry {
+            return if *directory { URL_STAT_DIRECTORY } else { URL_STAT_FILE };
+        }
+        if name.len() > entry.len() && name.starts_with(entry) && name[entry.len()] == b'/' {
+            found = URL_STAT_DIRECTORY;
+        }
     }
-    let under = |name: &[u8]| name.len() > entry.len() && name.starts_with(entry) && name[entry.len()] == b'/';
-    if archive.entries.iter().any(|candidate| under(&candidate.name)) {
-        return URL_STAT_DIRECTORY;
+    found
+}
+
+/// Loads an archive's manifest as its extraction does (whole-archive gzip or bzip2 first,
+/// then the ZIP, tar or native PHAR walk, with the same authentication), without decoding an
+/// entry, and lists the names of its non-control entries with whether each is a directory
+/// record; a trailing `/` is dropped from a directory's name.
+fn archive_manifest_names(
+    archive: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Vec<(Vec<u8>, bool)>> {
+    if archive.starts_with(b"\x1f\x8b") {
+        return archive_manifest_names(&decompress_gzip_stream(archive)?, public_key, openssl_expected, require_hash);
     }
-    // The tar reader keeps regular files only; php's manifest also holds its directory records.
-    if matches!(archive.format, ArchiveFormat::Tar)
-        && uncompressed_archive_bytes(&raw).is_some_and(|data| tar_directory_named(&data, entry))
-    {
-        return URL_STAT_DIRECTORY;
+    if archive.starts_with(b"BZh") {
+        return archive_manifest_names(&decompress_bzip2_stream(archive)?, public_key, openssl_expected, require_hash);
     }
-    URL_STAT_MISSING
+    let names: Vec<(Vec<u8>, bool)> = if archive.starts_with(b"PK\x03\x04") || archive.starts_with(b"PK\x05\x06") {
+        zip_records(archive, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .map(|record| (record.name.to_vec(), false))
+            .collect()
+    } else if archive.get(257..262) == Some(b"ustar") {
+        tar_records(archive, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .map(|record| (record.name, record.directory))
+            .collect()
+    } else {
+        native_phar_records(archive, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .map(|record| (record.name.to_vec(), false))
+            .collect()
+    };
+    Some(
+        names
+            .into_iter()
+            .filter(|(name, _)| !is_phar_control_entry(name))
+            .map(|(mut name, directory)| {
+                if name.last() == Some(&b'/') {
+                    name.pop();
+                    (name, true)
+                } else {
+                    (name, directory)
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Reports whether a path is readable under the current `phar.require_hash` policy.

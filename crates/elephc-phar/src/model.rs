@@ -21,6 +21,9 @@ pub(super) const PHAR_OPENSSL_SHA256_SIGNATURE_TYPE: u32 = 0x0000_0011;
 pub(super) const PHAR_OPENSSL_SHA512_SIGNATURE_TYPE: u32 = 0x0000_0012;
 pub(super) const ZIP_METHOD_STORE: u16 = 0;
 pub(super) const ZIP_METHOD_DEFLATE: u16 = 8;
+/// ZIP method 12, bzip2: php loads an archive holding it (with ext/bz2), though this bridge
+/// does not decode such an entry.
+pub(super) const ZIP_METHOD_BZIP2: u16 = 12;
 /// ZIP general-purpose flag bit 0: the entry is encrypted (traditional ZipCrypto).
 pub(super) const ZIP_FLAG_ENCRYPTED: u16 = 0x0001;
 /// ZIP general-purpose flag bit 3: sizes/CRC are in a trailing data descriptor.

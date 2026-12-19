@@ -9,22 +9,40 @@
 
 use super::*;
 
-/// Authenticates a ZIP PHAR and decodes only the requested non-control entry.
-pub(super) fn parse_zip_entry_with_public_key(
-    data: &[u8],
-    entry: &[u8],
+/// One central-directory record of a ZIP PHAR: the entry name, borrowed from the archive,
+/// and what decoding its local payload needs.
+pub(super) struct ZipRecord<'a> {
+    pub(super) name: &'a [u8],
+    pub(super) method: u16,
+    pub(super) compressed_size: usize,
+    pub(super) uncompressed_size: usize,
+    pub(super) local_offset: usize,
+    pub(super) encrypted: bool,
+    pub(super) check_byte: u8,
+}
+
+/// Authenticates a ZIP PHAR and walks its central directory without decoding a payload, as
+/// php's zip loader (`phar_parse_zipfile()`) does before an entry opens or its `url_stat`
+/// answers. Like that loader it refuses the whole archive when any entry, control entries
+/// included, uses a compression method other than store, deflate or bzip2.
+pub(super) fn zip_records<'a>(
+    data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
-) -> Option<Vec<u8>> {
+) -> Option<Vec<ZipRecord<'a>>> {
     verify_zip_phar_signature(data, public_key, openssl_expected, require_hash)?;
     let (entry_count, central_dir_offset) = zip_eocd_info(data)?;
     let mut p = central_dir_offset;
+    let mut records = Vec::new();
     for _ in 0..entry_count {
         if le32(data, p)? != 0x0201_4b50 {
             return None;
         }
         let method = le16(data, p + 10)?;
+        if !matches!(method, ZIP_METHOD_STORE | ZIP_METHOD_DEFLATE | ZIP_METHOD_BZIP2) {
+            return None;
+        }
         let mut compressed_size = le32(data, p + 20)? as usize;
         let mut uncompressed_size = le32(data, p + 24)? as usize;
         let name_len = le16(data, p + 28)? as usize;
@@ -41,25 +59,46 @@ pub(super) fn parse_zip_entry_with_public_key(
             &mut compressed_size,
             &mut local_offset,
         )?;
-        let central_end = name_start
+        let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
+        records.push(ZipRecord {
+            name,
+            method,
+            compressed_size,
+            uncompressed_size,
+            local_offset,
+            encrypted,
+            check_byte,
+        });
+        p = name_start
             .checked_add(name_len)?
             .checked_add(extra_len)?
             .checked_add(entry_comment_len)?;
-        if name == entry && !is_phar_control_entry(name) {
-            let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
-            return decode_zip_local_entry(
-                data,
-                local_offset,
-                method,
-                compressed_size,
-                uncompressed_size,
-                encrypted,
-                check_byte,
-            );
-        }
-        p = central_end;
     }
-    None
+    Some(records)
+}
+
+/// Authenticates a ZIP PHAR and decodes only the requested non-control entry, the first of
+/// that name, after [`zip_records`] accepted the whole central directory.
+pub(super) fn parse_zip_entry_with_public_key(
+    data: &[u8],
+    entry: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Vec<u8>> {
+    let records = zip_records(data, public_key, openssl_expected, require_hash)?;
+    let record = records
+        .iter()
+        .find(|record| record.name == entry && !is_phar_control_entry(record.name))?;
+    decode_zip_local_entry(
+        data,
+        record.local_offset,
+        record.method,
+        record.compressed_size,
+        record.uncompressed_size,
+        record.encrypted,
+        record.check_byte,
+    )
 }
 
 /// Parses a zip-based phar into entries plus its global metadata and stub.

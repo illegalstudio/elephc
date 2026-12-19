@@ -108,6 +108,56 @@ pub(super) fn url_stat_finds_entries_and_directories_as_php_does() {
     assert_eq!((missing_archive, other_scheme), (URL_STAT_MISSING, URL_STAT_MISSING));
 }
 
+/// Returns the central-directory offset and the local-header offset of the ZIP entry `name`.
+fn zip_record_offsets(archive: &[u8], name: &str) -> (usize, usize) {
+    let mut p = 0;
+    while let Some(found) = archive[p..].windows(4).position(|window| window == b"PK\x01\x02") {
+        let central = p + found;
+        let name_len = u16::from_le_bytes([archive[central + 28], archive[central + 29]]) as usize;
+        if &archive[central + 46..central + 46 + name_len] == name.as_bytes() {
+            let local = u32::from_le_bytes(archive[central + 42..central + 46].try_into().unwrap()) as usize;
+            return (central, local);
+        }
+        p = central + 4;
+    }
+    panic!("no zip entry {name}");
+}
+
+/// Verifies a ZIP archive loads as php's zip loader loads it: an entry with a compression
+/// method php does not accept refuses the whole archive, for extraction and `url_stat` alike,
+/// while an entry whose deflate stream is corrupt is still found by `url_stat` and only its
+/// own extraction fails.
+#[test]
+pub(super) fn zip_archives_load_as_php_loads_them() {
+    let _policy = RequireHashGuard::relaxed();
+    let base = std::env::temp_dir().join(format!("elephc_phar_zip_load_{}", std::process::id()));
+    let refused_path = base.with_extension("refused.zip");
+    let corrupt_path = base.with_extension("corrupt.zip");
+    let mut refused = build_zip(&[("a.ini", b"x=1\n", false), ("b.bin", b"zzzz", false)]);
+    let (central, local) = zip_record_offsets(&refused, "b.bin");
+    refused[central + 10..central + 12].copy_from_slice(&99u16.to_le_bytes());
+    refused[local + 8..local + 10].copy_from_slice(&99u16.to_le_bytes());
+    let mut corrupt = build_zip(&[("a.ini", b"x=1\n", false), ("c.ini", &b"x=2\n".repeat(20), true)]);
+    let (_, local) = zip_record_offsets(&corrupt, "c.ini");
+    let payload = local + 30 + "c.ini".len();
+    for byte in &mut corrupt[payload..payload + 6] {
+        *byte ^= 0xff;
+    }
+    std::fs::write(&refused_path, &refused).unwrap();
+    std::fs::write(&corrupt_path, &corrupt).unwrap();
+    let url = |archive: &std::path::Path, entry: &str| format!("phar://{}/{entry}", archive.display());
+    let refused_read = extract_url_bytes(url(&refused_path, "a.ini").as_bytes());
+    let refused_stat = url_stat_kind(url(&refused_path, "a.ini").as_bytes());
+    let corrupt_read = extract_url_bytes(url(&corrupt_path, "c.ini").as_bytes());
+    let corrupt_stat = url_stat_kind(url(&corrupt_path, "c.ini").as_bytes());
+    let sibling_read = extract_url_bytes(url(&corrupt_path, "a.ini").as_bytes());
+    std::fs::remove_file(&refused_path).ok();
+    std::fs::remove_file(&corrupt_path).ok();
+    assert_eq!((refused_read, refused_stat), (None, URL_STAT_MISSING));
+    assert_eq!((corrupt_read, corrupt_stat), (None, URL_STAT_FILE));
+    assert_eq!(sibling_read.as_deref(), Some(&b"x=1\n"[..]));
+}
+
 /// Verifies entry-name listing across supported archive families.
 #[test]
 pub(super) fn lists_entry_names_for_supported_archive_families() {

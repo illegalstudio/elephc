@@ -83,21 +83,29 @@ pub(super) fn parse_tar_archive_with_public_key(
     })
 }
 
-/// Authenticates and scans a tar PHAR while copying only `entry`.
+/// One regular-file or directory record of a tar PHAR: its full name, whether it is a
+/// directory (type `5`), and its payload, borrowed from the archive.
+pub(super) struct TarRecord<'a> {
+    pub(super) name: Vec<u8>,
+    pub(super) directory: bool,
+    pub(super) payload: &'a [u8],
+}
+
+/// Authenticates a tar PHAR and walks its whole header chain without copying a payload, as
+/// php loads it before an entry opens or its `url_stat` answers: regular files and directory
+/// records are kept, other record types are skipped.
 ///
-/// The complete header chain remains validated so malformed trailing records are
-/// rejected, while unrelated payload bodies stay borrowed from the archive buffer.
-pub(super) fn parse_tar_entry_with_public_key(
-    data: &[u8],
-    entry: &[u8],
+/// The complete chain is validated, so malformed trailing records reject the archive.
+pub(super) fn tar_records<'a>(
+    data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
-) -> Option<Vec<u8>> {
+) -> Option<Vec<TarRecord<'a>>> {
     verify_tar_phar_signature(data, public_key, openssl_expected, require_hash)?;
     let mut p = 0usize;
     let mut first_header = true;
-    let mut selected: Option<&[u8]> = None;
+    let mut records = Vec::new();
     while p.checked_add(512)? <= data.len() {
         let header = &data[p..p + 512];
         if header.iter().all(|&byte| byte == 0) {
@@ -114,42 +122,31 @@ pub(super) fn parse_tar_entry_with_public_key(
         let payload_start = p.checked_add(512)?;
         let payload = data.get(payload_start..payload_start.checked_add(size)?)?;
         let typeflag = header[156];
-        if selected.is_none() && (typeflag == 0 || typeflag == b'0') {
+        if typeflag == 0 || typeflag == b'0' || typeflag == b'5' {
             let name = tar_entry_name(header)?;
-            if name == entry && !is_phar_control_entry(&name) {
-                selected = Some(payload);
-            }
+            records.push(TarRecord { name, directory: typeflag == b'5', payload });
         }
         p = payload_start.checked_add(round_up_to_512(size)?)?;
     }
-    selected.map(<[u8]>::to_vec)
+    Some(records)
 }
 
-/// Reports whether the uncompressed tar `data` holds a directory record (type `5`) named
-/// `entry`, with or without the trailing slash some tar writers keep, as php's tar reader
-/// adds one to the manifest. The archive was authenticated by the caller.
-pub(super) fn tar_directory_named(data: &[u8], entry: &[u8]) -> bool {
-    let mut p = 0usize;
-    while let Some(header) = p.checked_add(512).and_then(|end| data.get(p..end)) {
-        if header.iter().all(|&byte| byte == 0) {
-            return false;
-        }
-        let Some(size) = parse_tar_octal(&header[124..136]) else {
-            return false;
-        };
-        if header[156] == b'5' {
-            if let Some(name) = tar_entry_name(header) {
-                if name.strip_suffix(b"/").unwrap_or(&name) == entry {
-                    return true;
-                }
-            }
-        }
-        let Some(next) = round_up_to_512(size).and_then(|body| p.checked_add(512)?.checked_add(body)) else {
-            return false;
-        };
-        p = next;
-    }
-    false
+/// Authenticates and scans a tar PHAR while copying only `entry`, the first regular file of
+/// that name that is no control entry.
+///
+/// Unrelated payload bodies stay borrowed from the archive buffer.
+pub(super) fn parse_tar_entry_with_public_key(
+    data: &[u8],
+    entry: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Vec<u8>> {
+    let records = tar_records(data, public_key, openssl_expected, require_hash)?;
+    records
+        .iter()
+        .find(|record| !record.directory && record.name == entry && !is_phar_control_entry(&record.name))
+        .map(|record| record.payload.to_vec())
 }
 
 /// If `name` is a `.phar/.metadata/<path>/.metadata.bin` side entry, returns the

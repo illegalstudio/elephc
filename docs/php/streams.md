@@ -103,6 +103,10 @@ writable; ZIP writes preserve stored/deflated entries and compression controls
 can rewrite ZIP entries between stored and deflated forms. ZIP entries written
 with a streaming data descriptor are read transparently, and ZIP64 archives
 (over 65535 entries, or sizes/offsets over 4 GiB) are both read and written.
+As PHP's zip loader does, a read refuses the whole archive when any entry uses a
+compression method other than stored, deflate or bzip2 (bzip2 entries load, but
+elephc does not decode them yet:
+[#2969](https://github.com/illegalstudio/elephc/issues/2969)).
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted

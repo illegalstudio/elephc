@@ -286,7 +286,7 @@ $profile = parse_ini_file("staging.ini", true);
   (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
   names inside that archive, as in PHP; a name that is a directory there (or an entry that
   cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
-  candidate. `./`, `../` and absolute names, and any
+  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
   name while `include_path` is empty, resolve against the working directory only. A name that
   resolves nowhere is tried against the working directory and warns `Failed to open stream:
   No such file or directory`, naming the path as PHP does.

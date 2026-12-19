@@ -117,18 +117,26 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     })
 }
 
-/// Authenticates and scans a native PHAR while decoding only `entry`.
+/// One record of a native PHAR manifest: the entry name, its stored bytes, and the flags and
+/// uncompressed size its payload decodes with. Both slices borrow the archive.
+pub(super) struct NativeRecord<'a> {
+    pub(super) name: &'a [u8],
+    pub(super) stored: &'a [u8],
+    pub(super) flags: u32,
+    pub(super) uncompressed: usize,
+}
+
+/// Authenticates a native PHAR and walks its manifest without decoding any payload: what php
+/// loads before an entry opens or its `url_stat` answers.
 ///
-/// Every manifest record and stored-data extent is validated before the selected
-/// payload is decoded. Unrelated compressed entries therefore cannot consume the
-/// requested entry's decompression budget or force a second payload allocation.
-pub(super) fn parse_native_phar_entry_with_public_key(
-    data: &[u8],
-    entry: &[u8],
+/// Every manifest record and stored-data extent is validated, so a caller that decodes one
+/// payload afterwards spends no decompression budget or allocation on the others.
+pub(super) fn native_phar_records<'a>(
+    data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
-) -> Option<Vec<u8>> {
+) -> Option<Vec<NativeRecord<'a>>> {
     let halt = b"__HALT_COMPILER();";
     let halt_idx = find_subslice(data, halt)?;
     let mut p = halt_idx.checked_add(halt.len())?;
@@ -162,7 +170,7 @@ pub(super) fn parse_native_phar_entry_with_public_key(
         return None;
     }
     let mut data_offset = 0usize;
-    let mut selected: Option<(&[u8], u32, usize)> = None;
+    let mut records = Vec::new();
     for _ in 0..num_files {
         let name_len = le32(data, q)? as usize;
         q = q.checked_add(4)?;
@@ -179,13 +187,24 @@ pub(super) fn parse_native_phar_entry_with_public_key(
 
         let start = data_section.checked_add(data_offset)?;
         let stored = data.get(start..start.checked_add(compressed)?)?;
-        if selected.is_none() && name == entry {
-            selected = Some((stored, flags, uncompressed));
-        }
+        records.push(NativeRecord { name, stored, flags, uncompressed });
         data_offset = data_offset.checked_add(compressed)?;
     }
-    let (stored, flags, uncompressed) = selected?;
-    decode_phar_payload(stored, flags, uncompressed)
+    Some(records)
+}
+
+/// Authenticates and scans a native PHAR while decoding only `entry`, the first record of
+/// that name, after [`native_phar_records`] validated the whole manifest.
+pub(super) fn parse_native_phar_entry_with_public_key(
+    data: &[u8],
+    entry: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Vec<u8>> {
+    let records = native_phar_records(data, public_key, openssl_expected, require_hash)?;
+    let record = records.iter().find(|record| record.name == entry)?;
+    decode_phar_payload(record.stored, record.flags, record.uncompressed)
 }
 
 /// Extracts the PHAR compression mode from per-entry flags.
