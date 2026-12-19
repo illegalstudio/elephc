@@ -26,6 +26,7 @@ mod model;
 mod native;
 mod signature;
 mod streams;
+mod tar_manifest;
 mod tar_read;
 mod tar_write;
 mod zip_crypto;
@@ -52,6 +53,8 @@ use native::*;
 use signature::*;
 #[allow(unused_imports)]
 use streams::*;
+#[allow(unused_imports)]
+use tar_manifest::*;
 #[allow(unused_imports)]
 use tar_read::*;
 #[allow(unused_imports)]

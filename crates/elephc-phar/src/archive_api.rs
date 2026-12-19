@@ -30,7 +30,14 @@ pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
     let data = std::fs::read(path).ok()?;
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    extract_archive_entry(&data, entry, public_key.as_ref(), openssl_expected, require_hash())
+    extract_archive_entry(
+        &data,
+        archive_path.as_bytes(),
+        entry,
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash(),
+    )
 }
 
 /// What [`url_stat_kind`] finds: nothing, an entry of the manifest, or a directory.
@@ -40,9 +47,9 @@ pub const URL_STAT_DIRECTORY: usize = 2;
 
 /// Reports what php's phar `url_stat` (`phar_wrapper_stat()`) finds at a `phar://` URL, which
 /// `php_resolve_path()` asks before it settles on a candidate: [`URL_STAT_FILE`] for an entry,
-/// [`URL_STAT_DIRECTORY`] for a directory record (a tar type `5` record, a name ending in
-/// `/`) or a path some entry lies under (php's virtual directories), and [`URL_STAT_MISSING`]
-/// when the archive does not load or holds neither. The URL is split, read and authenticated
+/// [`URL_STAT_DIRECTORY`] for a directory record (a tar type `5` record, a ZIP or native name
+/// ending in `/`) or a path some entry lies under (php's virtual directories), and
+/// [`URL_STAT_MISSING`] when the archive does not load or holds neither. The URL is split, read and authenticated
 /// as [`extract_url_bytes`] does, and the archive is loaded as its extraction loads it, from
 /// the manifest alone: an entry whose payload does not decode is still found, as in php.
 pub fn url_stat_kind(url: &[u8]) -> usize {
@@ -58,7 +65,13 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
     };
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    let Some(names) = archive_manifest_names(&data, public_key.as_ref(), openssl_expected, require_hash()) else {
+    let Some(names) = archive_manifest_names(
+        &data,
+        archive_path.as_bytes(),
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash(),
+    ) else {
         return URL_STAT_MISSING;
     };
     let mut found = URL_STAT_MISSING;
@@ -73,52 +86,89 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
     found
 }
 
-/// Loads an archive's manifest as its extraction does (whole-archive gzip or bzip2 first,
-/// then the ZIP, tar or native PHAR walk, with the same authentication), without decoding an
-/// entry, and lists the names of its non-control entries with whether each is a directory
-/// record; a trailing `/` is dropped from a directory's name.
+/// The container php's `phar_open_from_fp()` takes an archive for.
+enum PharContainer {
+    Zip,
+    Tar,
+    Native,
+}
+
+/// Removes an archive's whole-file gzip and bzip2 layers and picks its container as php's
+/// `phar_open_from_fp()` does: fewer than 18 bytes (a `__HALT_COMPILER();` token) or a third
+/// compressed layer fail, a `PK\x03\x04` start is ZIP, a first header [`php_is_tar`] accepts
+/// (by checksum, or by the `.tar` in `archive_name`'s base name) is tar, and anything else is
+/// searched as a native PHAR.
+fn php_loader_container<'d>(
+    archive: &'d [u8],
+    archive_name: &[u8],
+) -> Option<(std::borrow::Cow<'d, [u8]>, PharContainer)> {
+    let mut bytes = std::borrow::Cow::Borrowed(archive);
+    let mut layers = 0;
+    loop {
+        if bytes.len() < 18 {
+            return None;
+        }
+        let gzip = bytes.starts_with(b"\x1f\x8b\x08");
+        if !gzip && !bytes.starts_with(b"BZh") {
+            break;
+        }
+        layers += 1;
+        if layers > 2 {
+            return None;
+        }
+        let inflated = if gzip {
+            decompress_gzip_stream(&bytes)?
+        } else {
+            decompress_bzip2_stream(&bytes)?
+        };
+        bytes = std::borrow::Cow::Owned(inflated);
+    }
+    let container = if bytes.starts_with(b"PK\x03\x04") {
+        PharContainer::Zip
+    } else if php_is_tar(&bytes, archive_name) {
+        PharContainer::Tar
+    } else {
+        PharContainer::Native
+    };
+    Some((bytes, container))
+}
+
+/// Loads an archive's manifest as its extraction does ([`php_loader_container`], then the ZIP,
+/// tar or native PHAR walk, with the same authentication), without decoding an entry, and
+/// lists the names php keys its entries under with whether each is a directory record. The
+/// `.phar/` files stay in, as php's stream wrapper reaches them, but for the ZIP signature
+/// record, which php's loader does not keep. A ZIP or native name loses the trailing `/` that
+/// makes it a directory; a tar record is a directory by its type.
 fn archive_manifest_names(
     archive: &[u8],
+    archive_name: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Vec<(Vec<u8>, bool)>> {
-    if archive.starts_with(b"\x1f\x8b") {
-        return archive_manifest_names(&decompress_gzip_stream(archive)?, public_key, openssl_expected, require_hash);
-    }
-    if archive.starts_with(b"BZh") {
-        return archive_manifest_names(&decompress_bzip2_stream(archive)?, public_key, openssl_expected, require_hash);
-    }
-    let names: Vec<(Vec<u8>, bool)> = if archive.starts_with(b"PK\x03\x04") || archive.starts_with(b"PK\x05\x06") {
-        zip_records(archive, public_key, openssl_expected, require_hash)?
+    let (bytes, container) = php_loader_container(archive, archive_name)?;
+    Some(match container {
+        PharContainer::Zip => zip_records(&bytes, public_key, openssl_expected, require_hash)?
             .into_iter()
-            .map(|record| (record.name.to_vec(), false))
-            .collect()
-    } else if archive.get(257..262) == Some(b"ustar") {
-        tar_records(archive, public_key, openssl_expected, require_hash)?
-            .into_iter()
-            .map(|record| (record.name, record.directory))
-            .collect()
-    } else {
-        native_phar_records(archive, public_key, openssl_expected, require_hash)?
-            .into_iter()
-            .map(|record| (record.name.to_vec(), false))
-            .collect()
-    };
-    Some(
-        names
-            .into_iter()
-            .filter(|(name, _)| !is_phar_control_entry(name))
-            .map(|(mut name, directory)| {
-                if name.last() == Some(&b'/') {
-                    name.pop();
-                    (name, true)
-                } else {
-                    (name, directory)
-                }
+            .filter(|record| zip_loader_name(record.name) != PHAR_SIGNATURE_ENTRY)
+            .map(|record| {
+                let name = zip_loader_name(record.name);
+                (name.to_vec(), name.len() != record.name.len())
             })
             .collect(),
-    )
+        PharContainer::Tar => load_tar_manifest(&bytes, public_key, openssl_expected, require_hash)?
+            .entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.directory))
+            .collect(),
+        PharContainer::Native => native_phar_records(&bytes, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .map(|record| match record.name.strip_suffix(b"/") {
+                Some(name) => (name.to_vec(), true),
+                None => (record.name.to_vec(), false),
+            })
+            .collect(),
+    })
 }
 
 /// Reports whether a path is readable under the current `phar.require_hash` policy.
@@ -194,45 +244,38 @@ pub fn archive_validation_error(archive_path: &[u8], is_data: bool) -> Option<St
 /// filesystem path from which to load `<archive>.pubkey`; use [`extract_url_bytes`]
 /// when signature authentication is required.
 pub fn extract_entry_bytes(archive: &[u8], entry: &[u8]) -> Option<Vec<u8>> {
-    extract_archive_entry(archive, entry, None, false, false)
+    extract_archive_entry(archive, b"", entry, None, false, false)
 }
 
-/// Extracts one entry after authenticating and dispatching the archive family.
+/// Extracts one entry after authenticating and dispatching the archive family as php's loader
+/// does ([`php_loader_container`]); `archive_name` is the archive's path, whose base name lets
+/// php take a `.tar` file for a tar archive even when its first checksum fails.
 ///
 /// Each container parser authenticates and scans archive structure globally but
 /// copies or decompresses only the requested payload.
 fn extract_archive_entry(
     archive: &[u8],
+    archive_name: &[u8],
     entry: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Vec<u8>> {
-    // Whole-archive gzip/bzip2 wrappers are decoded transparently before extraction.
-    if archive.starts_with(b"\x1f\x8b") {
-        return extract_archive_entry(
-            &decompress_gzip_stream(archive)?,
+    let (bytes, container) = php_loader_container(archive, archive_name)?;
+    match container {
+        PharContainer::Zip => {
+            parse_zip_entry_with_public_key(&bytes, entry, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Tar => {
+            parse_tar_entry_with_public_key(&bytes, entry, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Native => parse_native_phar_entry_with_public_key(
+            &bytes,
             entry,
             public_key,
             openssl_expected,
             require_hash,
-        );
-    }
-    if archive.starts_with(b"BZh") {
-        return extract_archive_entry(
-            &decompress_bzip2_stream(archive)?,
-            entry,
-            public_key,
-            openssl_expected,
-            require_hash,
-        );
-    }
-    if archive.starts_with(b"PK\x03\x04") || archive.starts_with(b"PK\x05\x06") {
-        parse_zip_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
-    } else if archive.get(257..262) == Some(b"ustar") {
-        parse_tar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
-    } else {
-        parse_native_phar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
+        ),
     }
 }
 

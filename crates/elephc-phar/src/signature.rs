@@ -272,16 +272,17 @@ pub(super) fn signature_bin_payload(flag: u32, sig: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Detects the archive family of `data` for signature operations: zip (PK magic),
-/// tar (ustar magic at offset 257), or native PHAR (default). Returns `None` for a
-/// gzip/bzip2-wrapped archive, where signature rewriting is not supported.
+/// Detects the archive family of `data` for signature operations: zip (PK magic), tar (a
+/// first header php's `phar_is_tar()` accepts by its checksum), or native PHAR (default).
+/// Returns `None` for a gzip/bzip2-wrapped archive, where signature rewriting is not
+/// supported.
 pub(super) fn signing_format(data: &[u8]) -> Option<ArchiveFormat> {
     if data.starts_with(&[0x50, 0x4b, 0x03, 0x04]) || data.starts_with(&[0x50, 0x4b, 0x05, 0x06]) {
         Some(ArchiveFormat::Zip)
-    } else if data.get(257..262) == Some(b"ustar") {
-        Some(ArchiveFormat::Tar)
     } else if data.starts_with(&[0x1f, 0x8b]) || data.starts_with(b"BZh") {
         None
+    } else if php_is_tar(data, b"") {
+        Some(ArchiveFormat::Tar)
     } else {
         Some(ArchiveFormat::NativePhar)
     }
@@ -416,25 +417,10 @@ pub(super) fn parse_signature_bin(payload: &[u8]) -> Option<(u32, Vec<u8>)> {
     (end == payload.len()).then_some((flag, payload.get(8..end)?.to_vec()))
 }
 
-/// Returns the raw `.phar/signature.bin` payload from a tar phar, if present.
+/// Returns the raw `.phar/signature.bin` payload of a tar phar, if php's loader would find
+/// one: the record [`walk_tar_manifest`] takes for the signature.
 pub(super) fn read_tar_signature(data: &[u8]) -> Option<Vec<u8>> {
-    let mut p = 0usize;
-    while p.checked_add(512)? <= data.len() {
-        let header = &data[p..p + 512];
-        if header.iter().all(|&b| b == 0) {
-            break;
-        }
-        let size = parse_tar_octal(&header[124..136])?;
-        let payload_start = p.checked_add(512)?;
-        let typeflag = header[156];
-        if (typeflag == 0 || typeflag == b'0') && tar_entry_name(header)? == PHAR_SIGNATURE_ENTRY {
-            return data
-                .get(payload_start..payload_start.checked_add(size)?)
-                .map(<[u8]>::to_vec);
-        }
-        p = payload_start.checked_add(round_up_to_512(size)?)?;
-    }
-    None
+    walk_tar_manifest(data)?.signature.map(|signature| signature.payload.to_vec())
 }
 
 /// Returns the raw `.phar/signature.bin` payload from a zip phar, if present.
@@ -482,71 +468,19 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// Authenticates a tar PHAR signature before any entry is exposed.
-///
-/// Tar signatures cover every byte before the signature entry's header. OpenSSL
-/// signatures require the archive's external public key. `openssl_expected`
-/// mirrors the adjacent `<archive>.pubkey` sidecar: when it exists, an OpenSSL
-/// signature must be present and only that signature type is accepted
-/// (CVE-2026-128090). `require_hash` mirrors `phar.require_hash`: an unsigned
-/// archive is rejected when true.
+/// Authenticates a tar PHAR signature before any entry is exposed, loading the archive as
+/// php does ([`load_tar_manifest`]): the signature covers every byte before its record's
+/// header. OpenSSL signatures require the archive's external public key. `openssl_expected`
+/// mirrors the adjacent `<archive>.pubkey` sidecar: when it exists, an OpenSSL signature must
+/// be present and only that signature type is accepted (CVE-2026-128090). `require_hash`
+/// mirrors `phar.require_hash`: an unsigned archive holding `.phar/stub.php` is rejected.
 pub(super) fn verify_tar_phar_signature(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<()> {
-    let mut p = 0usize;
-    // `phar.require_hash` applies to executable phars; a plain tar data archive
-    // without `.phar/stub.php` is a PharData container and stays readable.
-    let mut has_stub = false;
-    while p.checked_add(512)? <= data.len() {
-        let header = &data[p..p + 512];
-        if header.iter().all(|&byte| byte == 0) {
-            break;
-        }
-        let size = parse_tar_octal(&header[124..136])?;
-        let payload_start = p.checked_add(512)?;
-        if matches!(header[156], 0 | b'0' | b'5') {
-            // php's tar loader keys an entry without the trailing `/` a directory may carry,
-            // so a `.phar/stub.php` directory makes the archive executable to it too.
-            let name = tar_entry_name(header)?;
-            if name.strip_suffix(b"/").unwrap_or(&name) == PHAR_STUB_ENTRY {
-                has_stub = true;
-            }
-        }
-        if header[156] == 0 || header[156] == b'0' {
-            let name = tar_entry_name(header)?;
-            if name == PHAR_SIGNATURE_ENTRY {
-                let payload = data.get(payload_start..payload_start.checked_add(size)?)?;
-                let (flag, expected) = parse_signature_bin(payload)?;
-                let trailing = payload_start.checked_add(round_up_to_512(size)?)?;
-                if data.get(trailing..)?.iter().any(|&byte| byte != 0) {
-                    return None;
-                }
-                if is_openssl_signature_flag(flag) {
-                    return rsa_openssl_verify(
-                        data.get(..p)?,
-                        &expected,
-                        public_key?,
-                        flag,
-                    );
-                }
-                if openssl_expected {
-                    return None;
-                }
-                signature_digest_len(flag)?;
-                let actual = compute_signature(flag, None, data.get(..p)?)?;
-                return (actual == expected).then_some(());
-            }
-        }
-        p = payload_start.checked_add(round_up_to_512(size)?)?;
-    }
-    if openssl_expected || (require_hash && has_stub) {
-        None
-    } else {
-        Some(())
-    }
+    load_tar_manifest(data, public_key, openssl_expected, require_hash).map(|_| ())
 }
 
 /// Authenticates a ZIP PHAR signature before any entry is exposed.
@@ -679,7 +613,7 @@ pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
     let (data, _) = read_verified_archive(fs_path)?;
     match signing_format(&data)? {
         ArchiveFormat::Zip => parse_signature_bin(&read_zip_signature(&data)?),
-        ArchiveFormat::Tar => parse_signature_bin(&read_tar_signature(&data)?),
+        ArchiveFormat::Tar => tar_signature_parts(&read_tar_signature(&data)?),
         ArchiveFormat::NativePhar => {
             let n = data.len();
             if n < 8 || &data[n - 4..] != b"GBMB" {
@@ -763,7 +697,7 @@ pub(super) fn signature_rejection_message(
             }
         }
         ArchiveFormat::Tar => {
-            match read_tar_signature(data).and_then(|payload| parse_signature_bin(&payload)) {
+            match read_tar_signature(data).and_then(|payload| tar_signature_parts(&payload)) {
                 Some((flags, _)) => (Some(flags), false),
                 None => (None, true),
             }

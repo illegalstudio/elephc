@@ -671,6 +671,82 @@ false
     );
 }
 
+
+/// A tar archive loads as php 8.5.10's tar loader (`phar_parse_tarfile()`) loads it: a header
+/// whose checksum does not match refuses the whole archive, so a direct read fails and a
+/// `phar://` `include_path` entry over it is passed over; a regular record named `a.ini/` is
+/// the file `a.ini`; the last record of a name is the one read; an old (v7) archive without
+/// the `ustar` magic loads; a symbolic link reads its target when it names it from the archive
+/// root, while a link php resolves only against its own directory is found by `url_stat` and
+/// fails to open, ending the search; a reserved `.phar/` file reads; and a GNU `L` record
+/// names the record after it. The archives are written by the program, so php and elephc
+/// read the same bytes. The expected output is the PHP 8.5.10 one except the failed opens,
+/// where php gives the phar wrapper's cause (`phar error: ...`) and elephc says
+/// `operation failed` (#2942).
+#[test]
+fn test_parse_ini_file_loads_tar_archives_as_php_does() {
+    let out = run_fixture(
+        r##"function tar_rec($name, $data, $type = "0", $link = "", $magic = true) {
+    $header = str_pad($name, 100, "\0") . "0000644\0" . "0000000\0" . "0000000\0" . sprintf("%011o\0", strlen($data))
+        . "00000000000\0" . "        " . $type . str_pad($link, 100, "\0") . ($magic ? "ustar\x0000" : str_repeat("\0", 8));
+    $header = str_pad($header, 512, "\0");
+    $sum = 0;
+    for ($i = 0; $i < 512; $i++) {
+        $sum += ord($header[$i]);
+    }
+    $header = substr_replace($header, sprintf("%06o\0 ", $sum), 148, 8);
+    return $header . str_pad($data, intdiv(strlen($data) + 511, 512) * 512, "\0");
+}
+$end = str_repeat("\0", 1024);
+file_put_contents("checksum.tar", substr_replace(tar_rec("a.ini", "x=bad\n"), "0000000\0", 148, 8) . $end);
+file_put_contents("slash.tar", tar_rec("a.ini/", "x=slash\n") . $end);
+file_put_contents("twice.tar", tar_rec("a.ini", "x=first\n") . tar_rec("a.ini", "x=second\n") . $end);
+file_put_contents("v7.tar", tar_rec("a.ini", "x=v7\n", "0", "", false) . $end);
+foreach (["checksum.tar", "slash.tar", "twice.tar", "v7.tar"] as $archive) {
+    show("phar://$archive/a.ini");
+    set_include_path("phar://$archive" . PATH_SEPARATOR . "later");
+    show("a.ini");
+}
+file_put_contents("links.tar", tar_rec("a.ini", "x=target\n") . tar_rec("l.ini", "", "2", "a.ini")
+    . tar_rec("d/t.ini", "x=sub\n") . tar_rec("d/r.ini", "", "2", "t.ini") . tar_rec(".phar/x.ini", "x=control\n") . $end);
+foreach (["l.ini", "d/r.ini", ".phar/x.ini"] as $entry) {
+    show("phar://links.tar/$entry");
+}
+set_include_path("phar://links.tar" . PATH_SEPARATOR . "later");
+show("l.ini");
+show("d/r.ini");
+$long = str_repeat("l", 110) . ".ini";
+file_put_contents("long.tar", tar_rec("././@LongLink", $long, "L") . tar_rec("short.ini", "x=long\n") . $end);
+show("phar://long.tar/$long");
+show("phar://long.tar/short.ini");
+"##,
+        &[("later/a.ini", "x=later_a\n"), ("later/d/r.ini", "x=later_r\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://checksum.tar/a.ini: [2] parse_ini_file(phar://checksum.tar/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://slash.tar/a.ini: {"x":"slash"}
+-- a.ini: {"x":"slash"}
+-- phar://twice.tar/a.ini: {"x":"second"}
+-- a.ini: {"x":"second"}
+-- phar://v7.tar/a.ini: {"x":"v7"}
+-- a.ini: {"x":"v7"}
+-- phar://links.tar/l.ini: {"x":"target"}
+-- phar://links.tar/d/r.ini: [2] parse_ini_file(phar://links.tar/d/r.ini): Failed to open stream: operation failed
+false
+-- phar://links.tar/.phar/x.ini: {"x":"control"}
+-- l.ini: {"x":"target"}
+-- d/r.ini: [2] parse_ini_file(phar://links.tar/d/r.ini): Failed to open stream: operation failed
+false
+-- phar://long.tar/llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll.ini: {"x":"long"}
+-- phar://long.tar/short.ini: [2] parse_ini_file(phar://long.tar/short.ini): Failed to open stream: operation failed
+false
+"##
+    );
+}
+
 /// A ZIP archive (as `hex2bin()` input) whose stored `a.ini` reads `x=sib`, beside a `b.bin`
 /// entry with compression method 99, which php's zip loader refuses.
 const SIB_ZIP: &str = concat!(

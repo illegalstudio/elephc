@@ -14,8 +14,8 @@ use super::*;
 /// Dispatch is by container signature rather than try-each-and-fallback: tar/zip-based
 /// phars embed a `.phar/stub.php` containing `__HALT_COMPILER();`, so a native-first
 /// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04` (or
-/// `PK\x05\x06` when empty); TAR carries the ustar magic at offset 257; everything
-/// else (a `<?php` stub) is a native PHAR.
+/// `PK\x05\x06` when empty); TAR is a first header whose checksum php's `phar_is_tar()`
+/// accepts; everything else (a `<?php` stub) is a native PHAR.
 #[cfg(test)]
 pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
     parse_archive_with_public_key(data, None, false, false)
@@ -53,7 +53,7 @@ pub(super) fn parse_archive_with_public_key(
     }
     if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
         parse_zip_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else if data.get(257..262) == Some(b"ustar") {
+    } else if php_is_tar(data, b"") {
         parse_tar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
     } else {
         parse_native_phar_archive_with_public_key(data, public_key, openssl_expected, require_hash)

@@ -237,7 +237,9 @@ before recomputing.
   archive as php does for both reads and `url_stat`: one manifest walk per format, and a zip
   php's loader refuses (an entry in a method other than stored, deflate or bzip2, an empty
   name, a bad local header or extra field, an end record that does not end the archive) is
-  refused whole. The
+  refused whole; a tar is walked as `phar_parse_tarfile()` walks it (header checksums, old
+  v7 tars, the last record of a name, GNU long names, pax headers, links) and detected as
+  `phar_is_tar()` detects it. The
   wrappers that open themselves
   (`php://`, `phar://`, `compress.*://`, `php://filter/`) are finished by
   `__rt_parse_ini_file`, and the bytes are read as `zend_stream_fixup()` reads them. A

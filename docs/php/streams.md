@@ -116,6 +116,18 @@ directory entry without its trailing `/`, a `.phar/signature.bin/` directory in 
 zip is a signature that cannot be read (the archive is refused), and a
 `.phar/stub.php/` directory makes the archive an executable phar, which
 `phar.require_hash` refuses when it is unsigned.
+Tar archives load as PHP 8.5.10's tar loader loads them. Every header's checksum is
+checked, and a mismatch refuses the archive. An archive whose first header lacks the
+`ustar` magic loads as an old (v7) tar. A name loses one trailing `/`, and a record is a
+directory by its type. The last record of a name is the one read. GNU `L` long names and
+pax headers are honored. Hard and symbolic links read their target; a link that names its
+target relative to its own directory does not resolve, as in PHP. Only regular-file
+records skip their payload. A truncated record, a hard link to a name not yet seen, a
+second metadata record, an invalid `.phar/alias.txt`, or anything but a zero block after
+the signature refuses the archive. A file whose first header passes the checksum is a
+tar, and so is any file whose name holds `.tar` before its end or a `.`, as PHP guesses.
+As in PHP, the reserved `.phar/` files of a tar or zip archive read through `phar://` and
+answer `stat()` (`.phar/signature.bin` excepted); only the `Phar` API hides them.
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted

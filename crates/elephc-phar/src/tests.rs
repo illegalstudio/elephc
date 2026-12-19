@@ -81,6 +81,7 @@ mod mutation;
 mod php_src_compliance;
 mod security;
 mod signatures;
+mod tar_loader;
 mod zip_features;
 
 #[allow(unused_imports)]

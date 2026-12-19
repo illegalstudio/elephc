@@ -1,140 +1,62 @@
 //! Purpose:
-//! Tar-based PHAR parsing, metadata attachment, and ustar field decoding.
+//! Tar-based PHAR reads on top of php's manifest walk: the whole-archive parse behind the
+//! archive API and the read of one entry behind a `phar://` URL.
 //!
 //! Called from:
-//! - Shared archive dispatch and tar extraction operations.
+//! - Shared archive dispatch (`crate::compression`, `crate::archive_api`) and the signing
+//!   operations in `crate::signature`.
 //!
 //! Key details:
-//! - Reserved control entries are consumed as metadata and hidden from public entries.
+//! - Both reads take the manifest `crate::tar_manifest` loads, so they agree with php's loader
+//!   (and with `url_stat`) on which records exist and which record a name means.
+//! - The archive API keeps php's reserved `.phar/` files out of its entry list; a `phar://`
+//!   read reaches them, as php's stream wrapper does.
 
 use super::*;
 
 /// Parses a tar-based phar into regular entries plus its global metadata and stub.
 ///
-/// The reserved `.phar/stub.php` and `.phar/.metadata.bin` files become the stub and
-/// metadata; any other `.phar/*` control file is hidden from the entry listing. OpenSSL
-/// signatures are authenticated with `public_key` before any entry is exposed.
+/// The archive loads as php loads it ([`load_tar_manifest`]), OpenSSL signatures included.
+/// The reserved `.phar/stub.php` and `.phar/.metadata.bin` files become the stub and metadata,
+/// metadata records attach to the entries they name, and any other `.phar/*` file, directory
+/// and link record stays out of the entry list.
 pub(super) fn parse_tar_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Archive> {
-    verify_tar_phar_signature(data, public_key, openssl_expected, require_hash)?;
-    let mut p = 0usize;
+    let manifest = load_tar_manifest(data, public_key, openssl_expected, require_hash)?;
     let mut entries = Vec::new();
-    let mut metadata = Vec::new();
     let mut stub = Vec::new();
-    // Per-file metadata side entries may appear after their target entry; collect
-    // them and attach once the full entry list is known.
-    let mut file_metadata: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut first_header = true;
-    while p.checked_add(512)? <= data.len() {
-        let header = &data[p..p + 512];
-        if header.iter().all(|&b| b == 0) {
-            break;
+    for entry in &manifest.entries {
+        if entry.directory || entry.link.is_some() {
+            continue;
         }
-        // Require the POSIX ustar magic on the first record so non-tar inputs
-        // (e.g. native PHARs whose stub contains `__HALT_COMPILER();`) are rejected
-        // rather than mis-parsed as tar.
-        if first_header && header.get(257..262) != Some(b"ustar") {
-            return None;
-        }
-        first_header = false;
-        let size = parse_tar_octal(&header[124..136])?;
-        if size > MAX_PHAR_ENTRY_DECOMPRESSED_BYTES {
-            return None;
-        }
-        let payload_start = p.checked_add(512)?;
-        let payload_end = payload_start.checked_add(size)?;
-        let payload = data.get(payload_start..payload_end)?;
-        let typeflag = header[156];
-        if typeflag == 0 || typeflag == b'0' {
-            let name = tar_entry_name(header)?;
-            if name == PHAR_STUB_ENTRY {
-                stub = payload.to_vec();
-            } else if name == PHAR_METADATA_ENTRY {
-                metadata = payload.to_vec();
-            } else if let Some(target) = tar_file_metadata_target(&name) {
-                file_metadata.push((target, payload.to_vec()));
-            } else if !is_phar_control_entry(&name) {
-                entries.push(ArchiveEntry {
-                    name,
-                    payload: payload.to_vec(),
-                    compression: PharCompression::None,
-                    metadata: Vec::new(),
-                });
-            }
-        }
-        p = payload_start.checked_add(round_up_to_512(size)?)?;
-    }
-    for (target, meta) in file_metadata {
-        if let Some(entry) = entries.iter_mut().find(|e| e.name == target) {
-            entry.metadata = meta;
+        if entry.name == PHAR_STUB_ENTRY {
+            stub = entry.payload.to_vec();
+        } else if !is_phar_control_entry(&entry.name) {
+            entries.push(ArchiveEntry {
+                name: entry.name.clone(),
+                payload: entry.payload.to_vec(),
+                compression: PharCompression::None,
+                metadata: entry.metadata.clone(),
+            });
         }
     }
     Some(Archive {
         entries,
         format: ArchiveFormat::Tar,
-        metadata,
+        metadata: manifest.metadata.clone(),
         stub,
-        signature_flag: read_tar_signature(data)
-            .and_then(|payload| parse_signature_bin(&payload).map(|(flag, _)| flag)),
+        signature_flag: manifest.signature.as_ref().and_then(|signature| le32(signature.payload, 0)),
     })
 }
 
-/// One regular-file or directory record of a tar PHAR: its full name, whether it is a
-/// directory (type `5`), and its payload, borrowed from the archive.
-pub(super) struct TarRecord<'a> {
-    pub(super) name: Vec<u8>,
-    pub(super) directory: bool,
-    pub(super) payload: &'a [u8],
-}
-
-/// Authenticates a tar PHAR and walks its whole header chain without copying a payload, as
-/// php loads it before an entry opens or its `url_stat` answers: regular files and directory
-/// records are kept, other record types are skipped.
-///
-/// The complete chain is validated, so malformed trailing records reject the archive.
-pub(super) fn tar_records<'a>(
-    data: &'a [u8],
-    public_key: Option<&rsa::RsaPublicKey>,
-    openssl_expected: bool,
-    require_hash: bool,
-) -> Option<Vec<TarRecord<'a>>> {
-    verify_tar_phar_signature(data, public_key, openssl_expected, require_hash)?;
-    let mut p = 0usize;
-    let mut first_header = true;
-    let mut records = Vec::new();
-    while p.checked_add(512)? <= data.len() {
-        let header = &data[p..p + 512];
-        if header.iter().all(|&byte| byte == 0) {
-            break;
-        }
-        if first_header && header.get(257..262) != Some(b"ustar") {
-            return None;
-        }
-        first_header = false;
-        let size = parse_tar_octal(&header[124..136])?;
-        if size > MAX_PHAR_ENTRY_DECOMPRESSED_BYTES {
-            return None;
-        }
-        let payload_start = p.checked_add(512)?;
-        let payload = data.get(payload_start..payload_start.checked_add(size)?)?;
-        let typeflag = header[156];
-        if typeflag == 0 || typeflag == b'0' || typeflag == b'5' {
-            let name = tar_entry_name(header)?;
-            records.push(TarRecord { name, directory: typeflag == b'5', payload });
-        }
-        p = payload_start.checked_add(round_up_to_512(size)?)?;
-    }
-    Some(records)
-}
-
-/// Authenticates and scans a tar PHAR while copying only `entry`, the first regular file of
-/// that name that is no control entry.
-///
-/// Unrelated payload bodies stay borrowed from the archive buffer.
+/// Loads a tar PHAR as php does and copies the bytes `entry` reads: the manifest entry of that
+/// name, followed through its hard or symbolic links ([`TarManifest::link_source`]). A
+/// directory record, a missing name and a link that leads nowhere read nothing; a link to a
+/// directory reads that record's (normally empty) bytes, as in php.
 pub(super) fn parse_tar_entry_with_public_key(
     data: &[u8],
     entry: &[u8],
@@ -142,70 +64,15 @@ pub(super) fn parse_tar_entry_with_public_key(
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Vec<u8>> {
-    let records = tar_records(data, public_key, openssl_expected, require_hash)?;
-    records
-        .iter()
-        .find(|record| !record.directory && record.name == entry && !is_phar_control_entry(&record.name))
-        .map(|record| record.payload.to_vec())
-}
-
-/// If `name` is a `.phar/.metadata/<path>/.metadata.bin` side entry, returns the
-/// target entry path `<path>`; otherwise returns `None`.
-pub(super) fn tar_file_metadata_target(name: &[u8]) -> Option<Vec<u8>> {
-    let rest = name.strip_prefix(PHAR_FILE_METADATA_PREFIX)?;
-    let inner = rest.strip_suffix(PHAR_FILE_METADATA_SUFFIX)?;
-    if inner.is_empty() {
+    let manifest = load_tar_manifest(data, public_key, openssl_expected, require_hash)?;
+    let found = manifest.get(entry)?;
+    if found.directory {
         return None;
     }
-    Some(inner.to_vec())
-}
-
-/// Builds the full tar path from the `prefix` and `name` header fields.
-pub(super) fn tar_entry_name(header: &[u8]) -> Option<Vec<u8>> {
-    let name = trim_nul_and_space(header.get(0..100)?);
-    let prefix = trim_nul_and_space(header.get(345..500)?);
-    if prefix.is_empty() {
-        Some(name.to_vec())
-    } else {
-        let mut out = Vec::with_capacity(prefix.len() + 1 + name.len());
-        out.extend_from_slice(prefix);
-        out.push(b'/');
-        out.extend_from_slice(name);
-        Some(out)
-    }
-}
-
-/// Parses a tar octal integer field.
-pub(super) fn parse_tar_octal(field: &[u8]) -> Option<usize> {
-    let mut value = 0usize;
-    let mut saw_digit = false;
-    for &byte in field {
-        if byte == 0 || byte == b' ' {
-            if saw_digit {
-                break;
-            }
-            continue;
-        }
-        if !(b'0'..=b'7').contains(&byte) {
-            return None;
-        }
-        saw_digit = true;
-        value = value.checked_mul(8)?.checked_add((byte - b'0') as usize)?;
-    }
-    Some(value)
+    Some(manifest.link_source(found)?.payload.to_vec())
 }
 
 /// Rounds a tar payload length up to the next 512-byte block count.
 pub(super) fn round_up_to_512(len: usize) -> Option<usize> {
     len.checked_add(511).map(|n| (n / 512) * 512)
-}
-
-/// Trims a NUL-terminated, space-padded archive field.
-pub(super) fn trim_nul_and_space(bytes: &[u8]) -> &[u8] {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    let mut end = end;
-    while end > 0 && bytes[end - 1] == b' ' {
-        end -= 1;
-    }
-    &bytes[..end]
 }

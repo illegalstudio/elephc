@@ -146,8 +146,11 @@ fn php_zip_extra_loads(data: &[u8], start: usize, len: usize) -> bool {
     true
 }
 
-/// Authenticates a ZIP PHAR and decodes only the requested non-control entry, the first of
-/// that name, after [`zip_records`] accepted the whole central directory.
+/// Authenticates a ZIP PHAR and decodes only the requested entry after [`zip_records`]
+/// accepted the whole central directory. As php's zip loader keys its manifest, the first
+/// record a name means wins, a name ending in `/` is a directory that reads nothing, the
+/// signature record is no entry, and other `.phar/` files read like any entry, as php's
+/// stream wrapper reads them.
 pub(super) fn parse_zip_entry_with_public_key(
     data: &[u8],
     entry: &[u8],
@@ -158,7 +161,11 @@ pub(super) fn parse_zip_entry_with_public_key(
     let records = zip_records(data, public_key, openssl_expected, require_hash)?;
     let record = records
         .iter()
-        .find(|record| record.name == entry && !is_phar_control_entry(record.name))?;
+        .filter(|record| zip_loader_name(record.name) != PHAR_SIGNATURE_ENTRY)
+        .find(|record| zip_loader_name(record.name) == entry)?;
+    if record.name.len() != entry.len() {
+        return None;
+    }
     decode_zip_local_entry(
         data,
         record.local_offset,
