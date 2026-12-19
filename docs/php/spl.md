@@ -74,7 +74,10 @@ PHP, so no payload can leave an object whose storage was never initialized:
 | `SplPriorityQueue` | the same, with `['data' => ..., 'priority' => ...]` elements | `Exception("Invalid serialization data for <Class> object")` |
 | `SplFixedArray` | a list of values (an empty payload is a valid empty array) | — |
 
-`serialize()` writes the same shapes, so a round trip works. Subclass members (the third
+`serialize()` writes the same shapes, so a round trip works. `ArrayObject` writes its iterator
+class as the fourth member (`null` for `ArrayIterator`) and restores it; a missing class or one
+that is not an `Iterator` is refused with PHP's `UnexpectedValueException`, and an `Iterator` that
+is not an `ArrayIterator` subclass keeps `ArrayIterator`. Subclass members (the third
 `ArrayObject` member, user properties) are not restored, and a heap's `heap_elements` are
 re-inserted, so their order in a forged payload does not matter. A doubly linked list is rebuilt
 with `push()`, so its elements may be scalars, arrays or objects, as in PHP. A program that calls
@@ -346,7 +349,7 @@ Supported methods:
 |---|---|
 | `EmptyIterator` | `current()`, `key()`, `next()`, `rewind()`, `valid()` |
 | `ArrayIterator` | `__construct(array $array = [], int $flags = 0)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `seek(int $offset): void`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
-| `ArrayObject` | `__construct(array $array = [], int $flags = 0)`, `getIterator(): ArrayIterator`, `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
+| `ArrayObject` | `__construct(array $array = [], int $flags = 0, string $iteratorClass = "ArrayIterator")` (an `$iteratorClass` that is not `ArrayIterator` or a subclass is a `TypeError`), `getIterator(): ArrayIterator` (an instance of `$iteratorClass`), `count(): int`, `offsetExists()`, `offsetGet()`, `offsetSet()`, `offsetUnset()`, `append()`, `getArrayCopy()` |
 | `IteratorIterator` | `__construct(Traversable $iterator, ?string $class = null)`, `current()`, `key()`, `next()`, `rewind()`, `valid()`, `getInnerIterator(): ?Iterator` |
 | `LimitIterator` | `__construct(Iterator $iterator, int $offset = 0, int $limit = -1)`, `rewind()`, `next()`, `valid()`, `seek(int $offset): void`, `getPosition(): int`, plus inherited forwarding methods |
 | `NoRewindIterator` | `__construct(Iterator $iterator)`, `rewind()` no-op, plus inherited forwarding methods |
