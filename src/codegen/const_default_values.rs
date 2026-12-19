@@ -539,6 +539,9 @@ fn resolve_binary_expression_default(
             };
             Some(with_enum_reads(const_default_bool(value), reads))
         }
+        BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq => {
+            resolve_enum_identity_default(left, op, right, context, depth + 1)
+        }
         BinOp::NullCoalesce => {
             let left = resolve_const_default_at(left, context, depth + 1)?;
             if const_default_is_null(&left) {
@@ -551,6 +554,29 @@ fn resolve_binary_expression_default(
         }
         _ => None,
     }
+}
+
+/// Resolves an equality comparison between two enum singletons, which compare by identity.
+///
+/// Comparisons involving a non-enum operand keep PHP's loose rules out of the resolver.
+fn resolve_enum_identity_default(
+    left: &Expr,
+    op: &BinOp,
+    right: &Expr,
+    context: &ConstDefaultContext<'_>,
+    depth: usize,
+) -> Option<ConstDefaultValue> {
+    let left = resolve_const_default_at(left, context, depth + 1)?;
+    let right = resolve_const_default_at(right, context, depth + 1)?;
+    let mut reads = Vec::new();
+    collect_enum_reads(&left, &mut reads);
+    collect_enum_reads(&right, &mut reads);
+    let (ConstDefaultValue::EnumCase { enum_name: left_enum, case_name: left_case },
+        ConstDefaultValue::EnumCase { enum_name: right_enum, case_name: right_case }) =
+        (without_enum_effects(left), without_enum_effects(right)) else { return None };
+    let same = left_enum.eq_ignore_ascii_case(&right_enum) && left_case == right_case;
+    let value = if matches!(op, BinOp::Eq | BinOp::StrictEq) { same } else { !same };
+    Some(with_enum_reads(const_default_bool(value), reads))
 }
 
 /// Resolves one supported arithmetic expression into a constant value.
