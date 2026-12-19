@@ -25,6 +25,8 @@ use crate::codegen_support::RuntimeFeatures;
 /// are available when branches are assembled.
 pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     diagnostics::emit_diagnostics(emitter, features);
+    super::error_emit::emit_error_emit(emitter);
+    super::error_docref::emit_error_docref(emitter);
     // The filter bridge is linked by any program that injects its prelude, and by the
     // eval bridge's dynamic catalog. Emit the stubs in both cases; `filter_regex` only
     // tail-calls PCRE2 when the regex feature is selected.
@@ -307,6 +309,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter, features.eval_bridge);
     exceptions::emit_throwable_trace(emitter);
+    exceptions::emit_uncaught_finish(emitter);
     exceptions::emit_memory_fatal_report(emitter);
     exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);

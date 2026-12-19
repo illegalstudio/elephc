@@ -1591,7 +1591,8 @@ translates the live `_rt_display_errors` mode into `_rt_fatal_route`, which the 
 first (`1` discards the text for `display_errors=0`, `3` writes it to fd 2 for
 `display_errors=stderr` and drops the report's leading newline once, then becomes `2`, a plain
 fd 2 write, because php's stderr form starts at `Fatal error:`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
-and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
+and the exit status stays 255. This report does not yet go through `__rt_php_error_emit`, so it
+is not recorded for `error_get_last()` and ignores `html_errors` and `log_errors`. Open output buffers are discarded first (php drops them for this fatal,
 unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
 is not called. The location is the last diagnostic site compiled code published
 (`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads), written
@@ -1599,8 +1600,8 @@ with the trace by `__rt_fatal_site_trace`, which `__rt_ob_handler_fatal` shares;
 reuses the uncaught-exception frame walker, so frames only appear in modules that publish frame
 readers. Differences from php: a runtime builtin has no frame of its own (php's `#0` is the
 builtin call, elephc's `#0` is the innermost user frame), the location can be an earlier call
-site when the failing allocation is not itself a call that publishes one, and `log_errors` is
-not honoured.
+site when the failing allocation is not itself a call that publishes one, and `log_errors` /
+`html_errors` are not honoured for this report.
 
 The allocator entry `__rt_heap_exhausted` (alias `__rt_heap_allocation_failed`) is jumped to,
 never called, with the tried size in `x0` (AArch64) or `rax` (x86_64). It sets the re-entry guard

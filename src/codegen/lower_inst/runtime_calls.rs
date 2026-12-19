@@ -68,6 +68,16 @@ pub(super) fn lower(
             abi::emit_call_label(ctx.emitter, "__rt_php_binary");
             store_if_result(ctx, inst)
         }
+        RuntimeCallTarget::HtmlErrorsLabel => {
+            abi::emit_call_label(ctx.emitter, "__rt_html_errors_label");
+            store_if_result(ctx, inst)
+        }
+        RuntimeCallTarget::ErrorDocrefEscape => {
+            let message = expect_operand(inst, 0)?;
+            ctx.load_value_to_result(message)?;
+            abi::emit_call_label(ctx.emitter, "__rt_error_docref_escape");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::ThrowableInitialize => lower_throwable_initialize(ctx, inst),
         RuntimeCallTarget::ThrowableToString => {
             ctx.load_value_to_result(expect_operand(inst, 0)?)?;

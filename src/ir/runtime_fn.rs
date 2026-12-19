@@ -501,6 +501,7 @@ pub enum RuntimeFnId {
     ElephcReflectionClassBuild,
     ElephcEvalReflectionClassBuild,
     ElephcSetDisplayErrors,
+    ElephcSetErrorIni,
     ElephcSetMemoryLimit,
     ElephcIniSetIncludePath,
     ElephcIniTimeLimitGet,
@@ -2213,6 +2214,9 @@ impl RuntimeFnId {
             // The diagnostic writer reads `_rt_display_errors` at every warning, so this
             // store must neither fold nor hoist.
             RuntimeFnId::ElephcSetDisplayErrors => crate::ir::Effects::WRITES_GLOBAL,
+            // The error emitter reads the html_errors/log_errors/error_log copies at every
+            // diagnostic; the error_log copy also frees and allocates C memory.
+            RuntimeFnId::ElephcSetErrorIni => crate::ir::Effects::WRITES_GLOBAL,
             RuntimeFnId::ElephcSetMemoryLimit => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -4483,6 +4487,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcReflectionClassBuild => "__elephc_reflection_class_build",
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
             RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
+            RuntimeFnId::ElephcSetErrorIni => "__elephc_set_error_ini",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
             RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
             RuntimeFnId::ElephcIniTimeLimitGet => "__elephc_ini_time_limit_get",
