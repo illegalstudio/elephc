@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - The parameter or proven local frame owner survives the call, including exceptional exits.
-//! - Only direct stable slot loads used by a method receiver and its root store qualify.
+//! - Only direct stable slot loads used by a method receiver and its root store qualify (and
+//!   the scalar parameter guard that reads the same receiver's class).
 //! - Eval, reference aliases, rebinding and non-object storage retain their original guards.
 
 use std::collections::{HashMap, HashSet};
@@ -46,7 +47,7 @@ impl IrPass for BorrowedReceiverRoots {
     }
 
     /// Replaces only the receiver's extra retain and its matching publication/retirement.
-    fn run(&self, function: &mut Function, _data: &mut DataPool) -> bool {
+    fn run(&self, function: &mut Function, data: &mut DataPool) -> bool {
         if !self.enabled { return false; }
         let mut roots = borrowed_parameter_roots(function);
         roots.extend(super::receiver_local_roots::owned_local_roots(function));
@@ -72,7 +73,7 @@ impl IrPass for BorrowedReceiverRoots {
             if load.op != Op::LoadLocal || local.kind != LocalKind::PhpLocal
                 || local.php_type != source_value.php_type || value.php_type != source_value.php_type
                 || !matches!(local.php_type, PhpType::Object(_))
-                || !receiver_uses_only(function, rooted, slot)
+                || !receiver_uses_only(function, data, rooted, slot)
             { continue; }
             replacements.insert(rooted, source);
             acquires.push(acquire_id);
@@ -94,8 +95,14 @@ impl IrPass for BorrowedReceiverRoots {
     }
 }
 
-/// Rejects every ownership escape except the root store and ordinary method receiver borrows.
-fn receiver_uses_only(function: &Function, value: ValueId, root: crate::ir::LocalSlotId) -> bool {
+/// Rejects every ownership escape except the root store and ordinary method receiver borrows,
+/// including the receiver a scalar parameter guard's override table reads.
+fn receiver_uses_only(
+    function: &Function,
+    data: &DataPool,
+    value: ValueId,
+    root: crate::ir::LocalSlotId,
+) -> bool {
     let mut receiver = false;
     for instruction in &function.instructions {
         for (index, &operand) in instruction.operands.iter().enumerate() {
@@ -103,6 +110,10 @@ fn receiver_uses_only(function: &Function, value: ValueId, root: crate::ir::Loca
             match instruction.op {
                 Op::MethodCall if index == 0 => receiver = true,
                 Op::StoreLocal if index == 0 && instruction.immediate == Some(Immediate::LocalSlot(root)) => {}
+                Op::ScalarParamGuard
+                    if index > 0
+                        && index + 1 == instruction.operands.len()
+                        && guard_reads_receiver_operand(instruction, data) => {}
                 _ => return false,
             }
         }
@@ -110,4 +121,13 @@ fn receiver_uses_only(function: &Function, value: ValueId, root: crate::ir::Loca
     receiver && function.blocks.iter().all(|block| {
         block.terminator.as_ref().is_none_or(|term| !term.used_values().contains(&value))
     })
+}
+
+/// Whether a scalar parameter guard's last operand is the receiver its per-class override table
+/// reads ([`crate::ir::scalar_param_guard_reads_receiver`], the decoder codegen uses too).
+fn guard_reads_receiver_operand(instruction: &crate::ir::Instruction, data: &DataPool) -> bool {
+    let Some(Immediate::Data(id)) = instruction.immediate else { return false; };
+    data.strings
+        .get(id.as_raw() as usize)
+        .is_some_and(|encoded| crate::ir::scalar_param_guard_reads_receiver(encoded))
 }
