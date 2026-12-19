@@ -125,6 +125,7 @@ pub(crate) fn lower_main(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -310,6 +311,7 @@ pub(crate) fn lower_user_function(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -457,6 +459,7 @@ pub(crate) fn lower_class_method(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -594,6 +597,7 @@ pub(crate) fn lower_eval_aot_function(
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -740,6 +744,7 @@ pub(crate) fn lower_eval_aot_scope_function(
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -871,6 +876,7 @@ pub(crate) fn lower_property_init_thunk(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1265,6 +1271,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1399,6 +1406,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.assoc_literal_key_types,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1634,6 +1642,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.local_value_read_types,
             &check_result.boxed_reference_promotion_sites,
             &check_result.first_class_builtin_call_types,
+            &check_result.assoc_literal_key_types,
             &check_result.generic_call_sites,
             &check_result.loop_storage_types,
             &check_result.string_incdec_locals,
@@ -1728,6 +1737,7 @@ pub(crate) fn lower_closure_function(
         signature_captures,
         parent,
         source_is_generator,
+        &loop_storage_scope,
     );
     signature.by_ref_return = by_ref_return;
     lower_closure_function_with_signature(
@@ -1780,6 +1790,7 @@ pub(crate) fn lower_closure_function_with_context(
         signature_captures,
         parent,
         source_is_generator,
+        &loop_storage_scope,
     );
     signature.by_ref_return = by_ref_return;
     if let Some(contextual_return_type) = contextual_return_type {
@@ -1908,6 +1919,7 @@ fn lower_closure_function_with_signature(
 
         parent.boxed_reference_promotion_sites,
         parent.first_class_builtin_call_types,
+        parent.assoc_literal_key_types,
         parent.generic_call_sites,
         parent.loop_storage_types,
         parent.string_incdec_locals,
@@ -1981,6 +1993,7 @@ fn lower_body_into_function(
         std::collections::HashSet<String>,
     >,
     first_class_builtin_call_types: &std::collections::HashMap<Span, PhpType>,
+    assoc_literal_key_types: &crate::types::AssocLiteralKeyTypes,
     generic_call_sites: &std::collections::HashMap<(String, Span), String>,
     loop_storage_types: &crate::types::LoopStorageTypes,
     string_incdec_locals: &std::collections::HashSet<(String, String)>,
@@ -2045,9 +2058,9 @@ fn lower_body_into_function(
             throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
             array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
             local_value_read_types,
-            boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
-            loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
-            ref_detach_sites,
+            boxed_reference_promotion_sites, first_class_builtin_call_types, assoc_literal_key_types,
+            generic_call_sites, loop_storage_types, string_incdec_locals, typed_scalar_store_sites,
+            bind_kill_sites, ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
@@ -2163,6 +2176,7 @@ fn lower_body_into_function(
 
         boxed_reference_promotion_sites,
         first_class_builtin_call_types,
+        assoc_literal_key_types,
         generic_call_sites,
         loop_storage_types,
         string_incdec_locals,
@@ -2821,6 +2835,7 @@ fn closure_signature_from_ast(
     captures: &[(String, PhpType, bool)],
     ctx: &LoweringContext<'_, '_>,
     source_is_generator: bool,
+    scope: &str,
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
@@ -2844,6 +2859,7 @@ fn closure_signature_from_ast(
                 captures,
                 &signature.params,
                 ctx,
+                scope,
             )
         {
             signature.return_type = return_ty;
@@ -2855,11 +2871,15 @@ fn closure_signature_from_ast(
 }
 
 /// Infers a closure return type for the no-fallthrough `return <expr>;` shape.
+///
+/// `scope` is the closure body's loop-storage scope, which keys the checker's per-visit
+/// records (`assoc_literal_key_types`) for literals inside that body.
 fn direct_closure_return_type(
     body: &[Stmt],
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> Option<PhpType> {
     let [stmt] = body else {
         return None;
@@ -2872,6 +2892,7 @@ fn direct_closure_return_type(
         captures,
         params,
         ctx,
+        scope,
     ))
 }
 
@@ -2896,6 +2917,7 @@ fn direct_closure_return_expr_type(
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> PhpType {
     if matches!(expr.kind, ExprKind::Null) {
         return PhpType::Mixed;
@@ -2910,24 +2932,24 @@ fn direct_closure_return_expr_type(
     // `filesize` only as `int`, and lost the `false` of the checked `int|false`.
     match &expr.kind {
         ExprKind::ErrorSuppress(inner) | ExprKind::Clone(inner) => {
-            return direct_closure_return_expr_type(inner, captures, params, ctx);
+            return direct_closure_return_expr_type(inner, captures, params, ctx, scope);
         }
         ExprKind::Ternary { then_expr, else_expr, .. } => {
             return join_closure_return_arms(
-                direct_closure_return_expr_type(then_expr, captures, params, ctx),
-                direct_closure_return_expr_type(else_expr, captures, params, ctx),
+                direct_closure_return_expr_type(then_expr, captures, params, ctx, scope),
+                direct_closure_return_expr_type(else_expr, captures, params, ctx, scope),
             );
         }
         ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
             return join_closure_return_arms(
-                direct_closure_return_expr_type(value, captures, params, ctx),
-                direct_closure_return_expr_type(default, captures, params, ctx),
+                direct_closure_return_expr_type(value, captures, params, ctx, scope),
+                direct_closure_return_expr_type(default, captures, params, ctx, scope),
             );
         }
         ExprKind::Match { arms, default, .. } => {
             let mut joined: Option<PhpType> = None;
             for arm in arms.iter().map(|(_, arm)| arm).chain(default.as_deref()) {
-                let arm_ty = direct_closure_return_expr_type(arm, captures, params, ctx);
+                let arm_ty = direct_closure_return_expr_type(arm, captures, params, ctx, scope);
                 joined = Some(match joined {
                     Some(previous) => join_closure_return_arms(previous, arm_ty),
                     None => arm_ty,
@@ -2978,7 +3000,7 @@ fn direct_closure_return_expr_type(
                     .find(|(capture_name, _, _)| capture_name == "this")
                     .map(|(_, ty, _)| ty.clone())
                     .unwrap_or(PhpType::Mixed),
-                _ => direct_closure_return_expr_type(object, captures, params, ctx),
+                _ => direct_closure_return_expr_type(object, captures, params, ctx, scope),
             };
             return crate::ir_lower::expr::closure_return_method_call_type(
                 ctx,
@@ -3009,16 +3031,19 @@ fn direct_closure_return_expr_type(
                 captures,
                 params,
                 ctx,
+                scope,
             );
         }
     }
     if let ExprKind::ArrayLiteralAssoc(pairs) = &expr.kind {
         if !pairs.is_empty() {
             return direct_closure_return_assoc_literal_type(
+                expr.span,
                 pairs,
                 captures,
                 params,
                 ctx,
+                scope,
             );
         }
     }
@@ -3028,6 +3053,7 @@ fn direct_closure_return_expr_type(
             captures,
             params,
             ctx,
+            scope,
         );
     }
     if let ExprKind::ScopedConstantAccess { receiver, name } = &expr.kind {
@@ -3044,7 +3070,7 @@ fn direct_closure_return_expr_type(
                 return PhpType::Mixed;
             }
             if let Some(value) = ctx.scoped_constant_value(&class_name, name) {
-                return direct_closure_return_expr_type(&value, captures, params, ctx);
+                return direct_closure_return_expr_type(&value, captures, params, ctx, scope);
             }
         }
     }
@@ -3060,8 +3086,8 @@ fn direct_closure_return_expr_type(
         }
     }
     if let ExprKind::BinaryOp { left, op, right } = &expr.kind {
-        let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
-        let right_ty = direct_closure_return_expr_type(right, captures, params, ctx);
+        let left_ty = direct_closure_return_expr_type(left, captures, params, ctx, scope);
+        let right_ty = direct_closure_return_expr_type(right, captures, params, ctx, scope);
         if let Some(plan) = crate::types::object_operators::binary_plan(op, &left_ty, &right_ty) {
             return plan.result_type(op);
         }
@@ -3130,6 +3156,7 @@ fn direct_closure_return_array_type(
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> PhpType {
     let mut has_hash_spread = false;
     let mut item_types = Vec::with_capacity(items.len());
@@ -3141,6 +3168,7 @@ fn direct_closure_return_array_type(
                     captures,
                     params,
                     ctx,
+                    scope,
                 )
                 .codegen_repr(),
                 PhpType::AssocArray { .. } | PhpType::Mixed
@@ -3151,6 +3179,7 @@ fn direct_closure_return_array_type(
             captures,
             params,
             ctx,
+            scope,
         ));
     }
     // Only the indexed form joins related classes to their common ancestor, like
@@ -3179,6 +3208,7 @@ fn direct_closure_return_array_item_type(
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> PhpType {
     if let ExprKind::Spread(inner) = &item.kind {
         let source = direct_closure_return_array_item_type(
@@ -3186,6 +3216,7 @@ fn direct_closure_return_array_item_type(
             captures,
             params,
             ctx,
+            scope,
         );
         return match source.codegen_repr() {
             PhpType::Array(elem) => match elem.codegen_repr() {
@@ -3206,34 +3237,39 @@ fn direct_closure_return_array_item_type(
         captures,
         params,
         ctx,
+        scope,
     ))
 }
 
 /// Returns the EIR storage type for an associative array literal returned directly from a
 /// closure, resolving each value against the closure's captures and parameters.
 ///
-/// Keys keep the syntactic rules (`normalized_array_key_type` / `merge_array_key_types`)
-/// used by `assoc_array_literal_type_for_ir`; only the value slots need the signature,
-/// since a `function (string $s) { return ['k' => $s]; }` value slot typed `int` made the
-/// caller read the string payload back as a raw integer.
+/// The key slot is the checker's recorded key type for this literal
+/// (`checked_assoc_literal_key_type`), the same one the body's own lowering stamps, so the
+/// closure's signature and its body agree. Only a literal the checker never visited falls back
+/// to `assoc_array_literal_key_type_for_ir` over the captures and parameters. A value slot
+/// typed `int` made the caller read a string payload as an integer for
+/// `function (string $s) { return ['k' => $s]; }`, which is why values resolve the same way.
 fn direct_closure_return_assoc_literal_type(
+    literal_span: Span,
     pairs: &[(crate::parser::ast::Expr, crate::parser::ast::Expr)],
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> PhpType {
     let mut key_ty = PhpType::Never;
     let mut value_ty = PhpType::Never;
     for (key, value) in pairs {
-        let next_key = crate::types::normalized_array_key_type(
-            key,
-            crate::types::checker::infer_expr_type_syntactic(key),
-        );
+        let next_key = crate::ir_lower::expr::assoc_array_literal_key_type_for_ir(key, &|leaf| {
+            direct_closure_return_key_leaf_type(leaf, captures, params, ctx, scope)
+        });
         let next_value = direct_closure_return_array_item_type(
             value,
             captures,
             params,
             ctx,
+            scope,
         );
         key_ty = if matches!(key_ty, PhpType::Never) {
             next_key
@@ -3242,9 +3278,70 @@ fn direct_closure_return_assoc_literal_type(
         };
         value_ty = crate::ir_lower::expr::merge_ir_assoc_value_type(value_ty, next_value);
     }
+    let key_ty = crate::ir_lower::expr::checked_assoc_literal_key_type(ctx, scope, literal_span)
+        .unwrap_or(key_ty);
     PhpType::AssocArray {
         key: Box::new(key_ty),
         value: Box::new(value_ty),
+    }
+}
+
+/// Resolves one closure-return literal key leaf against the closure's captures and parameters.
+///
+/// The fallback twin of the body's `proven_local_key_leaf_type`, used only when the checker
+/// recorded no key type for the literal. Calls share `proven_function_call_key_leaf_type`
+/// (user, extern, and span-guarded builtin metadata). Locals resolve from captures and
+/// parameters; methods and static calls resolve through `direct_closure_return_expr_type`,
+/// whose arms for them answer from metadata or `Mixed`; a property resolves only on a
+/// capture or parameter of a known class. An element read is `None` here, stricter than the
+/// body's resolver: `proven_local_key_leaf_type` answers the array's element type, which
+/// misses PHP's `""` key for an element that is not there (the known limitation in
+/// `docs/php/types.md`). Anything unresolved is `None` (a `Mixed` key), never the syntactic
+/// `int` fallback.
+fn direct_closure_return_key_leaf_type(
+    key: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+    scope: &str,
+) -> Option<PhpType> {
+    let local_type = |name: &str| {
+        captures
+            .iter()
+            .find(|(capture_name, _, _)| capture_name == name)
+            .map(|(_, ty, _)| ty.clone())
+            .or_else(|| {
+                params
+                    .iter()
+                    .find(|(param_name, _)| param_name == name)
+                    .map(|(_, ty)| ty.clone())
+            })
+    };
+    match &key.kind {
+        ExprKind::Variable(name) => local_type(name),
+        ExprKind::FunctionCall { .. } => {
+            crate::ir_lower::expr::proven_function_call_key_leaf_type(ctx, key)
+        }
+        ExprKind::MethodCall { .. } | ExprKind::StaticMethodCall { .. } => {
+            Some(direct_closure_return_expr_type(key, captures, params, ctx, scope))
+        }
+        ExprKind::PropertyAccess { object, property } => {
+            let receiver = match &object.kind {
+                ExprKind::Variable(name) => local_type(name),
+                ExprKind::This => local_type("this"),
+                _ => None,
+            }?;
+            let PhpType::Object(class) = receiver else {
+                return None;
+            };
+            let info = ctx.classes.get(class.trim_start_matches('\\'))?;
+            info.properties
+                .iter()
+                .find(|(name, _)| name == property)
+                .map(|(_, ty)| ty.clone())
+        }
+        ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(_, ty)| ty),
+        _ => None,
     }
 }
 
@@ -3258,6 +3355,7 @@ fn direct_closure_return_mixed_literal_type(
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> PhpType {
     let mut value_ty = PhpType::Never;
     for entry in entries {
@@ -3268,6 +3366,7 @@ fn direct_closure_return_mixed_literal_type(
                     captures,
                     params,
                     ctx,
+                    scope,
                 )
                 .1
             }
@@ -3279,6 +3378,7 @@ fn direct_closure_return_mixed_literal_type(
                 captures,
                 params,
                 ctx,
+                scope,
             ),
         };
         value_ty = crate::ir_lower::expr::merge_ir_assoc_value_type(value_ty, next_value);
@@ -3299,12 +3399,14 @@ fn direct_closure_return_assoc_spread_entry_types(
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
+    scope: &str,
 ) -> (PhpType, PhpType) {
     let source = direct_closure_return_array_item_type(
         inner,
         captures,
         params,
         ctx,
+        scope,
     );
     match source.codegen_repr() {
         PhpType::Array(elem) => (PhpType::Int, elem.codegen_repr()),
