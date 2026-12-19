@@ -776,6 +776,11 @@ pub(crate) struct Checker {
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
     pub local_parameter_names: HashSet<String>,
+    /// Plain locals of the current body that may hold `null` although their type has no null
+    /// member: a `null` store keeps the slot's `T` (`merged_assignment_type`), so only this set
+    /// remembers that a later `return $c;` can yield null and must infer `?T`. A non-null store
+    /// that definitely runs (conditional depth 0) removes the name again.
+    pub null_stored_locals: HashSet<String>,
     /// Untyped formal bindings that still load through the callee's boxed incoming storage.
     pub boxed_parameter_locals: HashSet<String>,
     /// Disjoint binding starts for names dead between syntactically closed regions.
@@ -1025,6 +1030,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_ref_invalidations: Vec<HashSet<String>>,
     statics: HashSet<String>,
     parameters: HashSet<String>,
+    null_stored: HashSet<String>,
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
@@ -1253,6 +1259,7 @@ impl Checker {
             ),
             statics: std::mem::take(&mut self.static_local_names),
             parameters: std::mem::take(&mut self.local_parameter_names),
+            null_stored: std::mem::take(&mut self.null_stored_locals),
             boxed_parameters: std::mem::take(&mut self.boxed_parameter_locals),
             typed: std::mem::take(&mut self.typed_local_names),
             // The mixed-storage marking describes ONE frame: a name boxed in the caller says
@@ -1301,6 +1308,7 @@ impl Checker {
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
         self.static_local_names = saved.statics;
         self.local_parameter_names = saved.parameters;
+        self.null_stored_locals = saved.null_stored;
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;

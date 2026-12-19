@@ -1520,6 +1520,15 @@ fn merge_local_assignment_type(
             if regex_output && merged_ty == PhpType::Mixed && *existing != PhpType::Mixed {
                 record_regex_output_rebind(checker, name, span);
             }
+            // A `null` store keeps the slot's `T`, but the local now holds null: remember it
+            // for return inference (`Checker::null_stored_locals`).
+            if *ty == PhpType::Void && merged_ty == *existing {
+                if null_store_needs_nullable_view(checker, name, existing) {
+                    checker.null_stored_locals.insert(name.to_string());
+                }
+            } else if checker.local_conditional_depth == 0 {
+                checker.null_stored_locals.remove(name);
+            }
             if &merged_ty != existing {
                 env.insert(name.to_string(), merged_ty);
             }
@@ -1536,6 +1545,18 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Whether a `null` stored into `name` (currently `existing`) must be recorded as such.
+///
+/// Only plain, unaliased frame locals whose type has no null member: a parameter, a declared
+/// local, a reference, a global or a static keeps its own storage contract.
+fn null_store_needs_nullable_view(checker: &Checker, name: &str, existing: &PhpType) -> bool {
+    !matches!(existing, PhpType::Mixed | PhpType::TaggedScalar | PhpType::Void | PhpType::Never)
+        && !Checker::union_contains_void(existing)
+        && !checker.local_parameter_names.contains(name)
+        && !checker.typed_local_names.contains_key(name)
+        && checker.local_binding_is_unaliased(name)
 }
 
 /// Files `span` as a boxed store site of the regex output `name`.
