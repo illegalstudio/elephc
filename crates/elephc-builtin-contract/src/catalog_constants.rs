@@ -795,6 +795,8 @@ pub(crate) static CONSTANTS: &[ConstantContract] = &[
     constant!("SCANDIR_SORT_ASCENDING", Standard, ConstValue::Int(0)),
     constant!("SCANDIR_SORT_DESCENDING", Standard, ConstValue::Int(1)),
     constant!("SCANDIR_SORT_NONE", Standard, ConstValue::Int(2)),
+    // fseek's whence. php-src fixes these at 0/1/2, which are also the numbers WASI's
+    // `fd_seek` uses, so they need no translation at a stream call.
     constant!("SEEK_CUR", Standard, ConstValue::Int(1)),
     constant!("SEEK_END", Standard, ConstValue::Int(2)),
     constant!("SEEK_SET", Standard, ConstValue::Int(0)),

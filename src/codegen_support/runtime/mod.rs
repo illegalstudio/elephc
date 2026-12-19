@@ -11,6 +11,7 @@
 
 mod arrays;
 pub(crate) use arrays::emit_native_frame_owners;
+pub(crate) use arrays::array_offset_on_null_warning;
 /// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
 pub(crate) use arrays::{
     SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,

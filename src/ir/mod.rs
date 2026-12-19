@@ -10,6 +10,7 @@
 //!   are immutable metadata assigned when instructions are built.
 
 mod block;
+pub(crate) mod class_relations;
 mod runtime_fn;
 mod builder;
 mod effects;
@@ -45,7 +46,8 @@ pub use function::{
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
     InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
-    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL,
+    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, ARRAY_OFFSET_ON_NULL_WARNING,
+    ARRAY_OFFSET_ON_NULL_WARNING_PHP82,
 };
 pub use module::{
     ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl,

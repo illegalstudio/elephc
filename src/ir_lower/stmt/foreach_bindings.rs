@@ -29,7 +29,7 @@ pub(super) fn bind_current(
     ctx: &mut LoweringContext<'_, '_>, iterator: LoweredValue, source: &PhpType,
     key_name: Option<&str>, value_name: &str, by_ref: bool, array_source: bool, span: Span,
 ) {
-    let value_type = foreach_value_type(source);
+    let value_type = foreach_value_type(source, ctx.target.is_wasm());
     let value = (!by_ref).then(|| {
         let value = lower_foreach_current_value(ctx, iterator, source, &value_type, span);
         if key_name.is_some() { root_value_for_later_use(ctx, value, span) }

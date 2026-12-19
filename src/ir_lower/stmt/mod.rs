@@ -324,7 +324,7 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
         StmtKind::GotoLabel(_) => {}
         StmtKind::ExprStmt(expr) => {
             let boundary = super::scoped_writes::begin_expression(ctx, expr);
-            let value = lower_expr(ctx, expr);
+            let value = ctx.lowering_discarded_result(expr.span, |ctx| lower_expr(ctx, expr));
             if !ctx.builder.insertion_block_is_terminated() {
                 release_expr_statement_result(ctx, value, expr.span);
             }

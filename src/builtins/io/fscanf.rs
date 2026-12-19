@@ -6,10 +6,15 @@
 //!
 //! Key details:
 //! - `check` calls `ensure_stream_resource` on the stream argument for validation and
-//!   returns `Array<Str>` reflecting the 2-argument form that returns matched fields.
-//!   `returns: Mixed` is used because `Array<Str>` cannot be expressed through the
-//!   scalar `returns:` field. Arguments are pre-inferred by the registry before the
-//!   hook runs.
+//!   returns the matched-fields array type. `returns: Mixed` is used because a
+//!   parameterized array type cannot be expressed through the scalar `returns:` field.
+//!   Arguments are pre-inferred by the registry before the hook runs.
+//! - **The answered type is per target.** php returns TYPED fields — `%d` an int, `%f` a
+//!   float, a field the line lacks a null — which `array<string>` cannot hold. The wasm
+//!   backend lowered exactly those typed fields (each conversion has its own scanner there),
+//!   so on `wasm32-wasi` the check answers `array<mixed>`; every other target keeps
+//!   `array<string>`, which is what the native backend answers (raw captured substrings).
+//!   The target is read off the checker, the same way the date family's wasm gate does.
 //! - The variadic `vars` parameter is accepted but the by-ref output form is not yet
 //!   supported (mirroring `sscanf()`).
 
@@ -25,7 +30,7 @@ builtin! {
     ),
 }
 
-/// Validates the stream argument and returns `Array<Str>` for the matched-fields result.
+/// Validates the stream argument and returns the matched-fields array type for the target.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::io::common::ensure_stream_resource(
         cx.checker,
@@ -33,5 +38,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         &cx.args[0],
         cx.env,
     )?;
+    if cx.checker.target.is_wasm() {
+        // The wasm backend answers php's typed fields — int, float, string, null — which
+        // only a mixed element type can hold. See this crate's module comment.
+        return Ok(PhpType::Array(Box::new(PhpType::Mixed)));
+    }
     Ok(PhpType::Array(Box::new(PhpType::Str)))
 }

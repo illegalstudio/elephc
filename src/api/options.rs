@@ -672,6 +672,20 @@ impl CompileOptions {
             web_isolation_explicit: self.web_isolation.is_some(),
             web_lifecycle_explicit: self.web_application.is_some(),
             web_application,
+            source_map: self.source_map,
+            debug_info: self.debug_info,
+            gc_stats: self.gc_stats,
+            heap_debug: self.heap_debug,
+            heap_size_explicit: self.heap_size.is_some(),
+            // The library API exposes neither --null-repr nor --regalloc.
+            null_repr_overridden: false,
+            regalloc_overridden: false,
+            native_linking: !self.link_libraries.is_empty()
+                || !self.link_paths.is_empty()
+                || !self.frameworks.is_empty(),
+            bridge_crates: !with_crates.is_empty(),
+            counters: self.counters,
+            keep_symbols: self.keep_symbols,
         })
         .map_err(configuration_failure)?;
 

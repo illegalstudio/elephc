@@ -25,7 +25,7 @@ use super::builtin_class_gate::{
 };
 use super::builtin_types::{
     inject_builtin_date_period, inject_builtin_datetime, inject_builtin_reflection,
-    program_may_reference_datetime, program_may_reference_reflection,
+    program_may_reference_datetime_for_target, program_may_reference_reflection,
     inject_builtin_throwables,
     patch_builtin_exception_signatures,
     patch_builtin_fiber_signatures, patch_builtin_reflection_signatures,
@@ -285,7 +285,7 @@ fn check_types_pass(
     // a trivial program. `program_may_reference_datetime` carries the measurement.
     // Gated at the call site rather than inside, because this injection has no redeclaration
     // check to keep running — it inserts only names the program has not already declared.
-    let register_datetime = program_may_reference_datetime(program);
+    let register_datetime = program_may_reference_datetime_for_target(program, checker.target);
     if register_datetime {
         inject_builtin_datetime(&mut interface_map, &mut class_map, uses_tz_introspection);
     }

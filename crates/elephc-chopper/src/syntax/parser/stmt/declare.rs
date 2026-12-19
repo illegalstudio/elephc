@@ -15,6 +15,8 @@
 //!   statement form for the rest of the file, the block form for its body only.
 //! - `encoding` is compile-time syntax only.
 //! - Bodies lower through `Synthetic` so they execute in the enclosing scope.
+//! - PHP scopes `strict_types` per file, but the recorded flag is per compilation, so a
+//!   program mixing strict and coercive files is checked as if every file were strict.
 
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;

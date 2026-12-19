@@ -216,6 +216,14 @@ impl Instruction {
     }
 }
 
+/// Exact PHP 8.2 diagnostic emitted by a normal offset read through a null receiver.
+pub const ARRAY_OFFSET_ON_NULL_WARNING_PHP82: &str =
+    "Warning: Trying to access array offset on value of type null\n";
+
+/// Exact PHP 8.3+ diagnostic emitted by a normal offset read through a null receiver.
+pub const ARRAY_OFFSET_ON_NULL_WARNING: &str =
+    "Warning: Trying to access array offset on null\n";
+
 /// Literal or metadata operand attached to an opcode.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Immediate {
@@ -254,6 +262,10 @@ pub enum Immediate {
         data: DataId,
         /// Whether strict PHP is effective at this call site.
         strict_php: bool,
+        /// Set on a `FirstClassCallableNew` that materializes a NAMED callable (a string or
+        /// array callable bound to a `callable` slot). php keeps those as a string/array, not a
+        /// `Closure`, so a backend that answers `instanceof Closure` must be able to tell.
+        named_callable: bool,
     },
     LocalSlot(LocalSlotId),
     LocalSlotPair {
@@ -318,6 +330,8 @@ pub enum Immediate {
     CheckedNumericChain(Box<CheckedNumericChainImmediate>),
     CmpPredicate(CmpPredicate),
     CastTarget(IrType),
+    /// Target type for a source-level PHP cast such as `(int) $value`.
+    ExplicitCastTarget(IrType),
     TypeName(DataId),
     Capacity(u32),
     WidthBytes(u8),
@@ -1773,6 +1787,67 @@ pub enum Op {
 }
 
 impl Op {
+    /// Every `Op` variant in enum-declaration order, so the WASM capability
+    /// inventory can enumerate the current revision without re-deriving the list.
+    /// Keep in sync with the enum above; the exhaustive matches force a revisit
+    /// whenever a variant is added.
+    pub fn all() -> &'static [Op] {
+        use Op::*;
+        &[
+            Op::ConstI64, Op::ConstF64, Op::ConstStr, Op::ConstNull, Op::ConstBool, Op::ConstClassName,
+            Op::ConstEnumCase, Op::LoadCalledClassId, Op::DataAddr, Op::LoadLocal, Op::StoreLocal, Op::UnsetLocal,
+            Op::ZeroLocalSlot, Op::LoadRefCell, Op::LoadLocalRefCellPtr, Op::LoadRefCellValue, Op::StoreRefCell, Op::PromoteLocalRefCell,
+            Op::AliasLocalRefCell, Op::RetainLocalRefCell, Op::ReleaseLocalRefCell, Op::ReleaseLocalSlot, Op::ReleaseRawLocalSlot, Op::PushCallOperandOwner,
+            Op::PopCallOperandOwner, Op::LoadGlobal, Op::LoadGlobalRefCell, Op::StoreGlobal, Op::GlobalWritten, Op::MarkGlobalWritten,
+            Op::ClearGlobalWritten, Op::LoadStaticLocal, Op::StoreStaticLocal, Op::InitStaticLocal, Op::StaticLocalUninitialized, Op::LoadStaticProperty,
+            Op::LoadStaticPropertyRefCell, Op::StoreStaticProperty, Op::StaticPropInitialized, Op::LoadReflectionStaticProperty, Op::StoreReflectionStaticProperty, Op::ReflectionStaticPropertyInitialized,
+            Op::IAdd, Op::ISub, Op::IMul, Op::IOverflows, Op::ICheckedAdd, Op::ICheckedSub,
+            Op::ICheckedMul, Op::ICheckedAddToInt, Op::ICheckedSubToInt, Op::ICheckedMulToInt, Op::ICheckedNumericChainToInt, Op::ICheckedPow,
+            Op::IDiv, Op::ISDiv, Op::ISMod, Op::IPow, Op::INeg, Op::IBitAnd,
+            Op::IBitOr, Op::IBitXor, Op::IBitNot, Op::IShl, Op::IShrA, Op::FAdd,
+            Op::FSub, Op::FMul, Op::FDiv, Op::FPow, Op::FNeg, Op::MixedNumericBinop,
+            Op::MixedMinMax, Op::StrIncDec, Op::ICmp, Op::FCmp, Op::StrEq, Op::StrCmp,
+            Op::StrLooseEq, Op::StrictEq, Op::StrictNotEq, Op::LooseEq, Op::LooseNotEq, Op::PhpRelCmp,
+            Op::Spaceship, Op::IsNull, Op::IsTruthy, Op::TypePredicate, Op::IsEmpty, Op::InstanceOf,
+            Op::IToF, Op::FToI, Op::IToStr, Op::FToStr, Op::BoolToStr, Op::StrToI,
+            Op::StrToF, Op::StrToNumber, Op::ResourceToStr, Op::Cast, Op::MixedBox, Op::MixedClone,
+            Op::InvokerRefArg, Op::MixedUnbox, Op::MixedTagOf, Op::ArrayToMixed, Op::ArrayToPointerWords, Op::HashToMixed,
+            Op::MixedCastBool, Op::MixedCastInt, Op::MixedCastFloat, Op::MixedCastString, Op::StrConcat, Op::StrAppend,
+            Op::StrLen, Op::StrPersist, Op::StrNulGuard, Op::StrNulToEmpty, Op::StrCharAt, Op::StrInterpolate,
+            Op::ConcatReset, Op::WriteStrStdout, Op::ArrayNew, Op::HashNew, Op::ArrayLen, Op::HashLen,
+            Op::ArrayGet, Op::ArrayPushReserved, Op::ArraySumInt, Op::ArrayGetUnchecked, Op::ArrayGetSilent, Op::ArrayGetForWrite,
+            Op::HashGet, Op::HashGetSilent, Op::HashGetForWrite, Op::ArrayIsset, Op::HashIsset, Op::ArrayElemAddr,
+            Op::ArraySet, Op::HashSet, Op::HashSetValue, Op::DescriptorArgSet, Op::DescriptorArgKeyExists, Op::ThrowNamedParameterOverwrite,
+            Op::HashUnset, Op::SlotDetach, Op::ArrayPush, Op::MixedArrayAppend, Op::HashAppend, Op::ArrayEnsureUnique,
+            Op::HashEnsureUnique, Op::ArrayCloneShallow, Op::HashCloneShallow, Op::ArrayUnion, Op::HashUnion, Op::ArrayHashUnion,
+            Op::HashArrayUnion, Op::HashSpread, Op::ArrayToHash, Op::ArraySetMixedKey, Op::ArrayGetMixedKey, Op::ArrayGetMixedKeySilent,
+            Op::ArrayKeyExists, Op::OffsetExists, Op::OffsetUnset, Op::ListUnpack, Op::IterStart, Op::IterCurrentKey,
+            Op::IterCurrentValue, Op::IterCurrentValueRef, Op::IterNext, Op::IterEnd, Op::IteratorMethodCall, Op::SplRuntimeCall,
+            Op::ObjectNew, Op::EvalObjectNew, Op::ObjectCloneShallow, Op::DynamicObjectNew, Op::DynamicObjectNewMixed, Op::DynamicObjectNewWithoutConstructorMixed,
+            Op::CallablePtr, Op::NormalizeCallable, Op::PdoAdapterAddr, Op::DynamicClassHasConstructor, Op::DynamicClassIsAbstract, Op::DynamicPdoStatementClassStatus,
+            Op::DynamicPdoCalledClassStatus, Op::DynamicPdoStatementConstructorCall, Op::DynamicPdoStatementInitialize, Op::PropGet, Op::PropGetForWrite, Op::PropInitialized,
+            Op::PropSet, Op::PropUnset, Op::DynamicPropUnset, Op::LoadPropRefCell, Op::LoadPropRefCellChecked, Op::BindPropertyRefCell,
+            Op::LoadArrayElemRefCell, Op::LoadArrayElemRefCellExisting, Op::BindRefCellPtr, Op::AdoptRefCellPtr, Op::AcquireRefCell, Op::DynamicPropGet,
+            Op::DynamicPropSet, Op::ReferenceArgumentTypeError, Op::NullsafePropGet, Op::NullsafeMethodCall, Op::MethodLookup, Op::MethodCall,
+            Op::StaticMethodCall, Op::EvalStaticMethodCall, Op::EnumBackingStringToInt, Op::EnumBackingMixedToInt, Op::PackedFieldMixedToInt, Op::PackedFieldMixedToFloat,
+            Op::PackedFieldMixedToBool, Op::ReturnBoundaryMixedToInt, Op::ScalarParamGuard, Op::PropertyBoundaryCheckedToInt, Op::TypedLocalCheckedToInt, Op::ClassConstant,
+            Op::ScopedConstantGet, Op::ClassAttrNames, Op::ClassAttrArgs, Op::ClassGetAttributes, Op::InstanceOfDynamic, Op::Call,
+            Op::FunctionVariantCall, Op::ClosureBind, Op::LanguageConstructCall, Op::EvalLiteralCall, Op::EvalScopeGet, Op::EvalScopeSet,
+            Op::EvalFunctionCall, Op::EvalFunctionCallArray, Op::EvalFunctionExists, Op::EvalClassExists, Op::EvalConstantExists, Op::EvalConstantFetch,
+            Op::EvalConstantFetchOrGlobal, Op::RuntimeCall, Op::MixedArrayGetForWrite, Op::ExternCall, Op::ClosureNew, Op::ClosureCapture,
+            Op::ClosureCall, Op::ExprCall, Op::FirstClassCallableNew, Op::CallableValueNew, Op::CallableArrayNew, Op::CallableDescriptorInvoke,
+            Op::PipeCall, Op::PtrCast, Op::PtrRead, Op::PtrWrite, Op::PtrReadString, Op::PtrWriteString,
+            Op::PtrOffset, Op::PtrCheckNonnull, Op::BufferNew, Op::BufferLen, Op::BufferGet, Op::BufferSet,
+            Op::BufferResolve, Op::BufferGetResolved, Op::BufferSetResolved, Op::BufferFree, Op::PackedFieldGet, Op::PackedFieldSet,
+            Op::ExternGlobalLoad, Op::ExternGlobalStore, Op::EchoValue, Op::PrintValue, Op::WriteStdout, Op::VarDump,
+            Op::PrintR, Op::ErrorSuppressBegin, Op::ErrorSuppressEnd, Op::Warn, Op::ThrowException, Op::ThrowError,
+            Op::ThrowErrorValue, Op::TryPushHandler, Op::TryPopHandler, Op::CatchCurrent, Op::CatchBind, Op::FinallyEnter,
+            Op::FinallyExit, Op::FiberRuntimeCall, Op::GeneratorNew, Op::GeneratorYield, Op::GeneratorYieldFrom, Op::GeneratorReturn,
+            Op::IncludeOnceMark, Op::IncludeOnceGuard, Op::IncludeOnceTest, Op::FunctionVariantMark, Op::FunctionVariantDispatch, Op::Acquire,
+            Op::Release, Op::ReleaseUnlessAliases, Op::GcCollect, Op::GcControl, Op::CoreBuiltin, Op::Move,
+            Op::Borrow, Op::EnsureOwned, Op::Nop,
+        ]
+    }
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
         use Effects as E;

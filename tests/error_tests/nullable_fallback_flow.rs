@@ -9,6 +9,33 @@
 
 use super::*;
 
+/// An audited builtin contract proves a store non-null even when its registry declaration is
+/// Mixed: `readdir` answers `string|false`, so a loop rebinding its result keeps one type.
+#[test]
+fn test_nullable_fallback_flow_readdir_store_is_non_null() {
+    let source = r#"<?php
+$c = opendir(".");
+$n = 0;
+while ($n < 50) { $e = readdir($c); if ($e === false) { break; } $n = $n + 1; }
+echo $n > 1 ? "a" : "b";
+$count = 0;
+while ($count < 10) { $e = readdir($c); if ($e === false) { break; } $count = $count + 1; }
+"#;
+    check_source(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+}
+
+/// A fresh array store pins no storage proof: an element unset reshapes the list into a hash,
+/// and the join with an untouched or appended path must stay one array type.
+#[test]
+fn test_nullable_fallback_flow_array_reshape_joins_one_array_type() {
+    for branch in ["unset($h[0]);", "unset($h[0]); } else { $h[] = 2;"] {
+        let source = format!(
+            "<?php $h = [5]; if ($argc < 4) {{ {branch} }} $keys = array_keys($h); echo count($keys);"
+        );
+        check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+}
+
 /// Match destinations retain guards and reject stale reads after label or arm writes.
 #[test]
 fn test_nullable_fallback_flow_r62_match_guard_views() {

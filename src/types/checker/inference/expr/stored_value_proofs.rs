@@ -90,7 +90,10 @@ impl Checker {
                                 // Both return an array or do not return: a zero-length
                                 // separator and a non-traversable source raise instead.
                                 | crate::ir::RuntimeFnId::Explode
-                                | crate::ir::RuntimeFnId::IteratorToArray))))
+                                | crate::ir::RuntimeFnId::IteratorToArray
+                                // Declared Mixed only because `string|false` has no scalar
+                                // spelling; its check hook types the call `string|bool`.
+                                | crate::ir::RuntimeFnId::Readdir))))
             }
             _ => false,
         }
