@@ -49,12 +49,24 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("mov x29, sp");                                         // establish a frame pointer for the call
 
     // -- fatal display_errors route: a runtime fatal report sets _rt_fatal_route (1 discard,
-    //    2 raw stderr) so the text follows php's display_errors decision. Zero is every
-    //    ordinary write and costs one load and one branch. --
+    //    2 raw stderr, 3 raw stderr dropping the report's leading newline) so the text
+    //    follows php's display_errors decision. Zero is every ordinary write and costs one
+    //    load and one branch. --
     crate::codegen::abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_fatal_route", 0); // load the fatal-report route
     emitter.instruction("cbz x9, __rt_stdout_write_route_normal");              // no fatal report is routing: take the ordinary output path
-    emitter.instruction("cmp x9, #2");                                          // does display_errors=stderr send the report to fd 2?
-    emitter.instruction("b.ne __rt_stdout_write_done");                         // display_errors=0: the report prints nothing
+    emitter.instruction("cmp x9, #1");                                          // does display_errors=0 discard the report?
+    emitter.instruction("b.eq __rt_stdout_write_done");                         // display_errors=0: the report prints nothing
+    emitter.instruction("cmp x9, #3");                                          // is this the report's first stderr write?
+    emitter.instruction("b.ne __rt_stdout_write_route_stderr");                 // later writes go to stderr unchanged
+    emitter.instruction("mov x9, #2");                                          // route 2 = raw stderr for the rest of the report
+    crate::codegen::abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_fatal_route", 0); // the leading newline is handled once
+    emitter.instruction("cbz x1, __rt_stdout_write_route_stderr");              // an empty write has no newline to drop
+    emitter.instruction("ldrb w9, [x0]");                                       // inspect the report's first byte
+    emitter.instruction("cmp w9, #10");                                         // is it the stdout-form leading newline?
+    emitter.instruction("b.ne __rt_stdout_write_route_stderr");                 // keep any other first byte
+    emitter.instruction("add x0, x0, #1");                                      // php's stderr form starts at `Fatal error:`, without the blank line
+    emitter.instruction("sub x1, x1, #1");                                      // one byte fewer to write
+    emitter.label("__rt_stdout_write_route_stderr");
     emitter.instruction("mov x2, x1");                                          // syscall len = incoming length
     emitter.instruction("mov x1, x0");                                          // syscall buf = incoming byte pointer
     emitter.instruction("mov x0, #2");                                          // syscall fd = stderr
@@ -171,8 +183,19 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     crate::codegen::abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_fatal_route", 0); // load the fatal-report route
     emitter.instruction("test r11, r11");                                       // is a fatal report routing its text?
     emitter.instruction("jz __rt_stdout_write_route_normal");                   // no fatal report is routing: take the ordinary output path
-    emitter.instruction("cmp r11, 2");                                          // does display_errors=stderr send the report to fd 2?
-    emitter.instruction("jne __rt_stdout_write_done");                          // display_errors=0: the report prints nothing
+    emitter.instruction("cmp r11, 1");                                          // does display_errors=0 discard the report?
+    emitter.instruction("je __rt_stdout_write_done");                           // display_errors=0: the report prints nothing
+    emitter.instruction("cmp r11, 3");                                          // is this the report's first stderr write?
+    emitter.instruction("jne __rt_stdout_write_route_stderr");                  // later writes go to stderr unchanged
+    emitter.instruction("mov r11d, 2");                                         // route 2 = raw stderr for the rest of the report
+    crate::codegen::abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_fatal_route", 0); // the leading newline is handled once
+    emitter.instruction("test rsi, rsi");                                       // an empty write has no newline to drop
+    emitter.instruction("jz __rt_stdout_write_route_stderr");                   // write nothing extra for an empty report chunk
+    emitter.instruction("cmp BYTE PTR [rdi], 10");                              // is the first byte the stdout-form leading newline?
+    emitter.instruction("jne __rt_stdout_write_route_stderr");                  // keep any other first byte
+    emitter.instruction("add rdi, 1");                                          // php's stderr form starts at `Fatal error:`, without the blank line
+    emitter.instruction("sub rsi, 1");                                          // one byte fewer to write
+    emitter.label("__rt_stdout_write_route_stderr");
     emitter.instruction("mov rdx, rsi");                                        // syscall len = incoming length
     emitter.instruction("mov rsi, rdi");                                        // syscall buf = incoming byte pointer
     emitter.instruction("mov edi, 2");                                          // syscall fd = stderr

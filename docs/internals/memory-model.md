@@ -1588,8 +1588,9 @@ Stack trace:
 The report goes through the echo funnel (`__rt_stdout_write`): standard output, or the response
 body under `--web`, and follows `display_errors` like a warning: `__rt_fatal_route_enable`
 translates the live `_rt_display_errors` mode into `_rt_fatal_route`, which the funnel checks
-first (`1` discards the text for `display_errors=0`, `2` writes it to fd 2 for
-`display_errors=stderr`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
+first (`1` discards the text for `display_errors=0`, `3` writes it to fd 2 for
+`display_errors=stderr` and drops the report's leading newline once, then becomes `2`, a plain
+fd 2 write, because php's stderr form starts at `Fatal error:`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
 and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
 unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
 is not called. The location is the last diagnostic site compiled code published
