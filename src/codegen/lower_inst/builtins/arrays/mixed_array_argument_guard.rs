@@ -6,6 +6,7 @@
 //! - `crate::codegen::lower_inst::builtins::arrays::misc_dispatch` (`array_first`, `array_last`,
 //!   `array_key_first`, `array_key_last`, argument #1).
 //! - `crate::codegen::lower_inst::builtins::arrays::map_dispatch` (`array_map` argument #2).
+//! - `crate::codegen::lower_inst::builtins::arrays::boxed_merge` (`array_merge` arguments #1, #2).
 //!
 //! Key details:
 //! - The checker admits a `mixed` argument to an `array` parameter, so the check is PHP's

@@ -8,6 +8,8 @@
 //! - Borrowed payload/tag pairs describe both packed and associative inputs.
 //! - The caller's original operands root the inputs throughout the runtime traversal.
 //! - The helper returns an owned hash, which is transferred into the boxed result.
+//! - A rejected `mixed` operand raises PHP's TypeError naming its runtime type through
+//!   `mixed_array_argument_guard`.
 
 use super::*;
 
@@ -59,18 +61,35 @@ pub(super) fn lower_boxed_array_merge(
             ctx.emitter.instruction(&format!("je {bad_second}"));               // select the second argument diagnostic
         }
     }
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_merge(): Argument #1 must be of type array",
-    );
+    emit_rejected_operand_type_error(ctx, first, "#1")?;
     ctx.emitter.label(&bad_second);
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_merge(): Argument #2 must be of type array",
-    );
+    emit_rejected_operand_type_error(ctx, second, "#2")?;
     ctx.emitter.label(&valid);
     if boxed_result {
         box_hash_result_for_mixed_builtin(ctx, inst, &PhpType::Mixed);
     }
     store_if_result(ctx, inst)
+}
+
+/// Raises PHP's `array_merge(): Argument #N must be of type array, <type> given` TypeError
+/// for an operand the merge helper rejected. Only a boxed operand can be rejected, so the
+/// shared Mixed guard names its runtime type; the generic message stays as a fallback.
+fn emit_rejected_operand_type_error(
+    ctx: &mut FunctionContext<'_>,
+    operand: ValueId,
+    argument: &str,
+) -> Result<()> {
+    if ctx.value_php_type(operand)?.codegen_repr() == PhpType::Mixed {
+        ctx.load_value_to_result(operand)?;
+        let holder = abi::int_result_reg(ctx.emitter);
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(
+            ctx, "array_merge", argument, holder,
+        )?;
+    }
+    crate::codegen::lower_inst::exceptions::emit_type_error(
+        ctx, &format!("array_merge(): Argument {argument} must be of type array"),
+    );
+    Ok(())
 }
 
 /// Loads the mixed-unbox ABI pair without allocating a wrapper for a concrete array operand.

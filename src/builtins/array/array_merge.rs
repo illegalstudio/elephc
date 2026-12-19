@@ -11,11 +11,14 @@
 //!   variadic shape from the golden.
 //! - Both operands must be arrays. A PHP array declaration keeps a boxed result that
 //!   accepts packed and associative source layouts without specializing to one caller.
+//! - A `mixed` operand, or a union with an array member, is accepted as PHP checks it at run
+//!   time: the boxed merge lowering raises PHP's TypeError when it holds no array.
 //! - Concrete operands retain their existing result inference and indexed fast path.
 //! - Arity is pre-validated by `check_arity`; the hook can assume exactly 2 args.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
+use crate::types::checker::builtins::arrays::boxed_value_may_hold_array;
 use crate::types::PhpType;
 
 builtin! {
@@ -35,19 +38,26 @@ builtin! {
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let ty2 = cx.checker.infer_type(&cx.args[1], cx.env)?;
-    if !ty1.is_php_array() && !matches!(ty1, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    let boxed = boxed_value_may_hold_array(&ty1) || boxed_value_may_hold_array(&ty2);
+    if !ty1.is_php_array()
+        && !boxed_value_may_hold_array(&ty1)
+        && !matches!(ty1, PhpType::Array(_) | PhpType::AssocArray { .. })
+    {
         return Err(CompileError::new(
             cx.span,
             "array_merge() first argument must be array",
         ));
     }
-    if !ty2.is_php_array() && !matches!(ty2, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    if !ty2.is_php_array()
+        && !boxed_value_may_hold_array(&ty2)
+        && !matches!(ty2, PhpType::Array(_) | PhpType::AssocArray { .. })
+    {
         return Err(CompileError::new(
             cx.span,
             "array_merge() second argument must be array",
         ));
     }
-    if ty1.is_php_array() || ty2.is_php_array() {
+    if boxed || ty1.is_php_array() || ty2.is_php_array() {
         return Ok(PhpType::php_array());
     }
     Ok(array_merge_return_type(ty1, ty2))
