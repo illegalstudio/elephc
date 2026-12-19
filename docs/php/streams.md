@@ -162,7 +162,11 @@ mixed metadata/string stub accessors, path helpers, and ArrayAccess read/write/i
 over the same `phar://` paths. ArrayAccess reads return `PharFileInfo` objects
 with `getContent()` for payload reads and
 `setMetadata()`/`getMetadata()`/`hasMetadata()`/`delMetadata()` for per-file
-metadata. `foreach` over a `Phar` / `PharData`
+metadata. `isset($phar["name"])` (`offsetExists()`) looks the name up as PHP does,
+without the `phar://` folding: a name the archive keys an entry or a directory
+record under (a tar link included) exists unless it starts with `.phar`, and a
+path some entry lies under (`sub` for `sub/d.ini`, `.phar` too) exists as a
+directory, while `a.ini/`, `./a.ini` and `/a.ini` do not. `foreach` over a `Phar` / `PharData`
 object visits entries scanned from the archive at construction time plus entries
 written through that object, yielding `entryName => PharFileInfo`.
 `unlink("phar://archive/entry")` and `unset($phar["entry"])` remove entries

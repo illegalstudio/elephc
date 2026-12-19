@@ -44,6 +44,7 @@ pub mod __elephc_phar_get_signature_hash;
 pub mod __elephc_phar_get_signature_type;
 pub mod __elephc_phar_get_stub;
 pub mod __elephc_phar_gzip_archive;
+pub mod __elephc_phar_has_entry;
 pub mod __elephc_phar_list_entries;
 pub mod __elephc_phar_set_compression;
 pub mod __elephc_phar_set_file_metadata;

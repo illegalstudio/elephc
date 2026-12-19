@@ -1,7 +1,8 @@
 //! Purpose:
 //! Regression tests for how a `phar://` URL names an entry, as php 8.5.10 names it: the path
 //! is folded by `phar_fix_filepath()`, `url_stat` looks the folded name up as it is, and an
-//! open, a write or an unlink checks it with `phar_path_check()` first.
+//! open, a write or an unlink checks it with `phar_path_check()` first. `Phar::offsetExists()`
+//! looks its name up unfolded, in the manifest or among the virtual directories.
 //!
 //! Called from:
 //! - `cargo test -p elephc-phar` through Rust's test harness.
@@ -9,10 +10,11 @@
 //! Key details:
 //! - Every expectation was checked against php 8.5.10 on the same archive bytes: reads and
 //!   stats through `file_get_contents()` and `stat()`, writes and unlinks on a native phar with
-//!   `phar.readonly=0` (elephc writes as php does under that setting, #2975).
+//!   `phar.readonly=0` (elephc writes as php does under that setting, #2975), and lookups
+//!   through `isset()` on a `PharData`.
 //! - The archives are written under the system temp directory with a per-process name.
 
-use super::tar_loader::{record, seal, tar, ustar_header};
+use super::tar_loader::{link, record, seal, tar, ustar_header};
 use super::*;
 
 /// A tar holding `a.ini`, `sub/d.ini`, an `empty/` directory record and entries whose names
@@ -122,4 +124,52 @@ pub(super) fn phar_url_writes_fold_and_check_entry_names_as_php_does() {
     assert_eq!(read("sub/d.ini").as_deref(), Some(&b"d=1\n"[..]));
     std::fs::remove_file(&path).ok();
     std::fs::remove_dir(&dir).ok();
+}
+
+/// `Phar::offsetExists()` finds a name as php's method finds it: exactly as the manifest keys
+/// it (a directory record and a link included), never under `.phar`, or as a virtual
+/// directory (`sub`, and `.phar` itself); a trailing `/`, a `./` or a leading `/` is not
+/// folded, the empty name is missing, and so is a name the archive does not hold.
+#[test]
+pub(super) fn phar_offset_exists_finds_names_as_php_does() {
+    let _policy = RequireHashGuard::relaxed();
+    let dir = std::env::temp_dir().join(format!("elephc_phar_has_entry_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("i.tar");
+    let file = |name: &[u8], payload: &[u8]| record(seal(ustar_header(name, b'0', payload.len())), payload);
+    let records = [
+        file(b"a.ini", b"a=1\n"),
+        file(b"sub/d.ini", b"d=1\n"),
+        record(seal(ustar_header(b"empty/", b'5', 0)), b""),
+        file(b".phar/x.ini", b"x=1\n"),
+        link("l.ini", b'2', "a.ini"),
+    ];
+    std::fs::write(&path, tar(&records)).unwrap();
+    let archive = path.to_str().unwrap().as_bytes();
+    let cases: [(&[u8], bool); 15] = [
+        (b"a.ini", true),
+        (b"a.ini/", false),
+        (b"./a.ini", false),
+        (b"sub", true),
+        (b"sub/", false),
+        (b"empty", true),
+        (b"empty/", false),
+        (b".phar/x.ini", false),
+        (b".phar", true),
+        (b".pharx", false),
+        (b"l.ini", true),
+        (b"missing", false),
+        (b"", false),
+        (b"/a.ini", false),
+        (b"sub/d.ini", true),
+    ];
+    let failed: Vec<_> = cases
+        .iter()
+        .filter(|(name, expected)| has_entry(archive, name) != *expected)
+        .map(|(name, expected)| (String::from_utf8_lossy(name).into_owned(), *expected))
+        .collect();
+    assert!(!has_entry(dir.join("absent.tar").to_str().unwrap().as_bytes(), b"a.ini"));
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_dir(&dir).ok();
+    assert!(failed.is_empty(), "names not found as php's offsetExists finds them (name, php): {failed:?}");
 }

@@ -703,12 +703,15 @@ fn phar_count_body() -> Vec<crate::parser::ast::Stmt> {
     return_body(count_expr(phar_entries_expr()))
 }
 
-/// Builds `offsetExists()` as a `file_get_contents()` false check.
+/// Builds `offsetExists()` as the bridge lookup php's method makes: the name as written, in
+/// the manifest (outside `.phar`) or among the virtual directories, never read or folded.
 fn phar_offset_exists_body() -> Vec<crate::parser::ast::Stmt> {
-    return_body(binary_expr(
-        function_call("file_get_contents", vec![phar_entry_url_expr(var_expr("offset"))]),
-        BinOp::StrictNotEq,
-        bool_expr(false),
+    return_body(function_call(
+        "__elephc_phar_has_entry",
+        vec![
+            property_access(this_expr(), "path"),
+            cast_expr(CastType::String, var_expr("offset")),
+        ],
     ))
 }
 

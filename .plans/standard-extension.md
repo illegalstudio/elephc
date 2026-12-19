@@ -235,7 +235,9 @@ before recomputing.
   candidate it finds but that does not open (a directory) ends the search with a failed open,
   as in php (`elephc_phar_url_stat`, from the archive's manifest alone). Every `phar://` path
   is folded as `phar_fix_filepath()` folds it and checked as `phar_path_check()` checks it
-  before an open, a write or an unlink (#2965). The phar bridge loads an
+  before an open, a write or an unlink (#2965), while `Phar::offsetExists()` looks its name
+  up unfolded, in the manifest (outside `.phar`) or among the virtual directories
+  (`elephc_phar_has_entry`), as php does. The phar bridge loads an
   archive as php does for both reads and `url_stat`: one manifest walk per format, and a zip
   php's loader refuses (an entry in a method other than stored, deflate or bzip2, an empty
   name, a bad local header or extra field, an end record that does not end the archive) is

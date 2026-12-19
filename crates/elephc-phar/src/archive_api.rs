@@ -60,38 +60,66 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
     let Some((archive_path, entry)) = strip_phar_scheme(url).and_then(split_archive_entry) else {
         return URL_STAT_MISSING;
     };
-    let Ok(archive_path) = std::str::from_utf8(archive_path) else {
-        return URL_STAT_MISSING;
-    };
-    let path = std::path::Path::new(archive_path);
-    let Ok(data) = std::fs::read(path) else {
-        return URL_STAT_MISSING;
-    };
-    let openssl_expected = archive_public_key_path(path).exists();
-    let public_key = read_archive_public_key(path);
-    let Some(names) = archive_manifest_names(
-        &data,
-        archive_path.as_bytes(),
-        public_key.as_ref(),
-        openssl_expected,
-        require_hash(),
-    ) else {
+    let Some(names) = load_manifest_names(archive_path) else {
         return URL_STAT_MISSING;
     };
     let entry = entry.as_slice();
     if entry.is_empty() {
         return URL_STAT_DIRECTORY;
     }
-    let mut found = URL_STAT_MISSING;
-    for (name, directory) in &names {
-        if name == entry {
-            return if *directory { URL_STAT_DIRECTORY } else { URL_STAT_FILE };
-        }
-        if name.len() > entry.len() && name.starts_with(entry) && name[entry.len()] == b'/' {
-            found = URL_STAT_DIRECTORY;
-        }
+    if let Some((_, directory)) = names.iter().find(|(name, _)| name == entry) {
+        return if *directory { URL_STAT_DIRECTORY } else { URL_STAT_FILE };
     }
-    found
+    if is_virtual_dir(&names, entry) {
+        URL_STAT_DIRECTORY
+    } else {
+        URL_STAT_MISSING
+    }
+}
+
+/// Answers php's `Phar::offsetExists()` for `name` in the archive at `archive_path`: a name
+/// the manifest keys an entry under (a directory record included) exists unless it starts with
+/// `.phar`, whose files php hides from the array interface, and any other name exists when it
+/// is one of php's virtual directories (a path some entry lies under, `.phar` ones included).
+/// The name is looked up as written, never folded, so `a.ini/`, `./a.ini` and `/a.ini` miss.
+/// The archive loads as [`url_stat_kind`] loads it; one that does not load holds nothing.
+pub fn has_entry(archive_path: &[u8], name: &[u8]) -> bool {
+    let Some(names) = load_manifest_names(archive_path) else {
+        return false;
+    };
+    if names.iter().any(|(entry, _)| entry == name) {
+        return !name.starts_with(b".phar");
+    }
+    is_virtual_dir(&names, name)
+}
+
+/// Loads the manifest names of the archive at `archive_path` as the `phar://` reader loads the
+/// archive (the same container detection, walk and authentication under the current
+/// `phar.require_hash` policy), or `None` when the path is not UTF-8 or the archive does not
+/// read or load.
+fn load_manifest_names(archive_path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
+    let archive_path = std::str::from_utf8(archive_path).ok()?;
+    let path = std::path::Path::new(archive_path);
+    let data = std::fs::read(path).ok()?;
+    let openssl_expected = archive_public_key_path(path).exists();
+    let public_key = read_archive_public_key(path);
+    archive_manifest_names(
+        &data,
+        archive_path.as_bytes(),
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash(),
+    )
+}
+
+/// Reports whether `dir` is one of php's virtual directories for these manifest names, which
+/// `phar_add_virtual_dirs()` builds from every name's prefixes that end before a `/`: a
+/// non-empty `dir` that some name continues with `/`.
+fn is_virtual_dir(names: &[(Vec<u8>, bool)], dir: &[u8]) -> bool {
+    !dir.is_empty()
+        && names.iter().any(|(name, _)| {
+            name.len() > dir.len() && name.starts_with(dir) && name[dir.len()] == b'/'
+        })
 }
 
 /// The container php's `phar_open_from_fp()` takes an archive for.

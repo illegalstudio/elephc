@@ -65,7 +65,7 @@ fn entry(name: &str, typeflag: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// A sealed ustar link record (`1` hard, `2` symbolic) named `name` pointing at `target`.
-fn link(name: &str, typeflag: u8, target: &str) -> Vec<u8> {
+pub(super) fn link(name: &str, typeflag: u8, target: &str) -> Vec<u8> {
     let mut header = ustar_header(name.as_bytes(), typeflag, 0);
     header[157..157 + target.len()].copy_from_slice(target.as_bytes());
     record(seal(header), b"")

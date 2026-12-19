@@ -2057,38 +2057,40 @@ fn build_tar_phar_container(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// Emits one ustar record: a 512-byte header of type `typeflag` (linking to `link` when it
+/// is not empty) plus its payload padded to a whole block.
+fn tar_record(name: &str, payload: &[u8], typeflag: u8, link: &str) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    let size = format!("{:011o}\0", payload.len());
+    header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+    header[156] = typeflag;
+    header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    for byte in &mut header[148..156] {
+        *byte = b' ';
+    }
+    let checksum: u32 = header.iter().map(|&b| b as u32).sum();
+    let checksum = format!("{:06o}\0 ", checksum);
+    header[148..156].copy_from_slice(checksum.as_bytes());
+    let mut out = Vec::from(header);
+    out.extend_from_slice(payload);
+    let padded_len = ((payload.len() + 511) / 512) * 512;
+    out.resize(out.len() + padded_len - payload.len(), 0);
+    out
+}
+
 /// Builds a POSIX tar archive with both a regular file and typeflag-2 symlink entries.
 ///
 /// Mirrors the PHP-PrettyHorriblePatches E31 fixture: a full-path and a relative
 /// symlink point at the regular entry, so a reader that follows links must not
 /// rewrite or truncate the link entry name while resolving them.
 fn build_tar_phar_symlink_fixture() -> Vec<u8> {
-    /// Emits one 512-byte tar header plus its padded payload.
-    fn record(name: &str, payload: &[u8], typeflag: u8, link: &str) -> Vec<u8> {
-        let mut header = [0u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        let size = format!("{:011o}\0", payload.len());
-        header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-        header[156] = typeflag;
-        header[157..157 + link.len()].copy_from_slice(link.as_bytes());
-        header[257..263].copy_from_slice(b"ustar\0");
-        header[263..265].copy_from_slice(b"00");
-        for byte in &mut header[148..156] {
-            *byte = b' ';
-        }
-        let checksum: u32 = header.iter().map(|&b| b as u32).sum();
-        let checksum = format!("{:06o}\0 ", checksum);
-        header[148..156].copy_from_slice(checksum.as_bytes());
-        let mut out = Vec::from(header);
-        out.extend_from_slice(payload);
-        let padded_len = ((payload.len() + 511) / 512) * 512;
-        out.resize(out.len() + padded_len - payload.len(), 0);
-        out
-    }
     let mut out = Vec::new();
-    out.extend(record("a/b/c/target", b"PAYLOAD", b'0', ""));
-    out.extend(record("a/b/c/link", b"", b'2', "a/b/c/target"));
-    out.extend(record("a/b/c/relative", b"", b'2', "target"));
+    out.extend(tar_record("a/b/c/target", b"PAYLOAD", b'0', ""));
+    out.extend(tar_record("a/b/c/link", b"", b'2', "a/b/c/target"));
+    out.extend(tar_record("a/b/c/relative", b"", b'2', "target"));
     out.extend_from_slice(&[0u8; 1024]);
     out
 }
@@ -2515,7 +2517,9 @@ echo Phar::GZ . "|" . PharData::TAR;
     );
 }
 
-/// Tar symlink entries are ignored without rewriting the link name or crashing a later read.
+/// Tar symlink entries are entries, as php 8.5.10 and 8.6 keep them: `isset()` finds both the
+/// absolute and the relative link and a read of the link reads its target, without rewriting
+/// the link name or crashing a later read.
 #[test]
 fn test_phar_tar_symlink_entries_do_not_mutate_names_or_crash() {
     let tar = build_tar_phar_symlink_fixture();
@@ -2537,7 +2541,41 @@ echo @file_get_contents("phar://{path}/a/b/c/target") === "PAYLOAD" ? "read-targ
 "#
     ));
     std::fs::remove_file(&path_buf).ok();
-    assert_eq!(out, "target|absent|absent|missing|stable|read-target");
+    assert_eq!(out, "target|link|relative|read|stable|read-target");
+}
+
+/// `isset()` on a `PharData` asks `offsetExists()`, which finds a name as php 8.5.10 does: as
+/// the manifest keys it (a directory record and a link included) but never under `.phar`, or
+/// as a virtual directory (`sub`, `.phar`), with none of the `phar://` folding of a trailing
+/// `/`, a `./` or a leading `/`.
+#[test]
+fn test_phar_offset_exists_finds_names_as_php_does() {
+    let mut tar = Vec::new();
+    tar.extend(tar_record("a.ini", b"a=1\n", b'0', ""));
+    tar.extend(tar_record("sub/d.ini", b"d=1\n", b'0', ""));
+    tar.extend(tar_record("empty/", b"", b'5', ""));
+    tar.extend(tar_record(".phar/x.ini", b"x=1\n", b'0', ""));
+    tar.extend(tar_record("l.ini", b"", b'2', "a.ini"));
+    tar.extend_from_slice(&[0u8; 1024]);
+    let path_buf = std::env::temp_dir().join(format!(
+        "elephc_phar_offset_exists_{}.tar",
+        std::process::id()
+    ));
+    std::fs::write(&path_buf, &tar).unwrap();
+    let path = path_buf.to_string_lossy();
+    let out = compile_and_run(&format!(
+        r#"<?php
+$p = new PharData("{path}");
+foreach (["a.ini", "a.ini/", "./a.ini", "sub", "sub/", "empty", "empty/", ".phar/x.ini", ".phar", ".pharx", "l.ini", "missing", "", "/a.ini", "sub/d.ini"] as $n) {{
+    echo $n, ":", isset($p[$n]) ? "yes" : "no", "|";
+}}
+"#
+    ));
+    std::fs::remove_file(&path_buf).ok();
+    assert_eq!(
+        out,
+        "a.ini:yes|a.ini/:no|./a.ini:no|sub:yes|sub/:no|empty:yes|empty/:no|.phar/x.ini:no|.phar:yes|.pharx:no|l.ini:yes|missing:no|:no|/a.ini:no|sub/d.ini:yes|"
+    );
 }
 
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime

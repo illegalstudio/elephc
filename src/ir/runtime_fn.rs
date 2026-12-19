@@ -230,6 +230,7 @@ pub enum RuntimeFnId {
     ElephcPharGetSignatureType,
     ElephcPharGetStub,
     ElephcPharGzipArchive,
+    ElephcPharHasEntry,
     ElephcPharListEntries,
     ElephcPharSetCompression,
     ElephcPharSetFileMetadata,
@@ -2629,6 +2630,7 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharGetSignatureType
             | RuntimeFnId::ElephcPharGetStub
             | RuntimeFnId::ElephcPharGzipArchive
+            | RuntimeFnId::ElephcPharHasEntry
             | RuntimeFnId::ElephcPharListEntries
             | RuntimeFnId::ElephcPharSetCompression
             | RuntimeFnId::ElephcPharSetFileMetadata
@@ -2807,6 +2809,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetSignatureType => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGzipArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharHasEntry => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharListEntries => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetCompression => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3243,6 +3246,7 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::ElephcPharArchiveError
                 | RuntimeFnId::ElephcPharListEntries
+                | RuntimeFnId::ElephcPharHasEntry
                 | RuntimeFnId::ElephcPharGetMetadata
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
@@ -4095,6 +4099,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetSignatureType => "__elephc_phar_get_signature_type",
             RuntimeFnId::ElephcPharGetStub => "__elephc_phar_get_stub",
             RuntimeFnId::ElephcPharGzipArchive => "__elephc_phar_gzip_archive",
+            RuntimeFnId::ElephcPharHasEntry => "__elephc_phar_has_entry",
             RuntimeFnId::ElephcPharListEntries => "__elephc_phar_list_entries",
             RuntimeFnId::ElephcPharSetCompression => "__elephc_phar_set_compression",
             RuntimeFnId::ElephcPharSetFileMetadata => "__elephc_phar_set_file_metadata",
