@@ -14,7 +14,7 @@ use super::{
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
     HASH_UNKNOWN_ALGO_MSG, HASH_UPDATE_FINALIZED_CTX_MSG, ICONV_STRPOS_OFFSET_MSG,
     MIXED_SORT_NON_SCALAR_MSG,
-    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER, OB_FATAL_PREFIX,
+    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER,
     OB_NTC_CREATE_FAIL, OB_START_NAME,
     OB_NTC_G_CLEAN, OB_NTC_G_END_CLEAN, OB_NTC_G_END_FLUSH, OB_NTC_G_FLUSH, OB_NTC_G_GET_CLEAN,
     OB_NTC_G_GET_FLUSH, OB_NTC_NO_CLEAN, OB_NTC_NO_END_CLEAN, OB_NTC_NO_END_FLUSH,
@@ -454,7 +454,6 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_ob_warn_bad_callback_generic", OB_WARN_BAD_CALLBACK_GENERIC),
         ("_ob_ntc_create_fail", OB_NTC_CREATE_FAIL),
         ("_ob_fatal_in_handler", OB_FATAL_IN_HANDLER),
-        ("_ob_fatal_prefix", OB_FATAL_PREFIX),
         ("_ob_start_name", OB_START_NAME),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
@@ -616,6 +615,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // end of the common block from `__text` (a 2G heap already crosses the 4G window).
     out.push_str(".p2align 3\n.globl _stack_limit\n_stack_limit:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _stack_limit_main\n_stack_limit_main:\n    .quad 0\n");
+    // Set once __rt_stack_overflow has moved onto its fresh shutdown stack.
+    out.push_str(&comm_directive("_stack_overflow_switched", 8, target));
     out.push_str(&comm_directive("_elephc_eval_dynamic_object_destruct_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_closure_bind_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_wrap_callback_fn", 8, target));

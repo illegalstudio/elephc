@@ -15,7 +15,7 @@ use crate::codegen_support::platform::{Arch, Platform};
 /// stack. Set to 16 KB so the guard fully covers a single page on every
 /// supported target — macOS aarch64 uses 16 KB pages, Linux aarch64 typically
 /// uses 4 KB but accepts oversized protection ranges silently.
-pub(super) const FIBER_GUARD_PAGE_SIZE: i32 = 16384;
+pub(crate) const FIBER_GUARD_PAGE_SIZE: i32 = 16384;
 
 /// Returns the platform-specific flag word for `MAP_PRIVATE | MAP_ANONYMOUS`.
 /// - macOS: `0x1002` (MAP_PRIVATE | MAP_ANON)

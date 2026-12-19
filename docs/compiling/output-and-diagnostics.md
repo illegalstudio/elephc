@@ -204,12 +204,13 @@ written through the response output layer, just as PHP's web SAPI does, so set
 reports below always use stderr.
 
 The runtime fatals that reproduce a php message follow the same decision: the
-uncaught-exception report and the `Allowed memory size ... exhausted` report go to
-stdout (or the `--web` response body) for `display_errors=1`, to stderr for
-`display_errors=stderr`, and are not printed for `display_errors=0`; the exit
-status is 255 in every case, and a runtime `ini_set('display_errors', ...)` made
-before the fatal is honoured. The uncaught
-report (and the `__debugInfo()` follow-up fatal) is also recorded for
+uncaught-exception report, the `Allowed memory size ... exhausted` report, call-stack
+exhaustion, `ob_start()` inside an output handler and the `printf` family's
+controlled fatals go to stdout (or the `--web` response body) for
+`display_errors=1`, to stderr for `display_errors=stderr`, and are not printed for
+`display_errors=0`; the exit status is 255 in every case, and a runtime
+`ini_set('display_errors', ...)` made before the fatal is honoured. Except for the
+memory report, these fatals also run the shutdown functions and are recorded for
 `error_get_last()` (type `E_ERROR`, or `E_WARNING` for the `Warning: Uncaught`
 flavours), with php's leading blank line and ` in <file> on line <n>` location.
 elephc-specific internal fatals (heap debug, buffer bounds, null pointer, unhandled

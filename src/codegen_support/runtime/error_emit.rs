@@ -24,6 +24,9 @@
 //!   (`php_error_cb`), substituting U+FFFD for invalid UTF-8. An internal function's message
 //!   is escaped once by its producer (`php_verror`, see `error_docref`), so it arrives here
 //!   already escaped for the log and display copies alike.
+//!   `_rt_error_emit_trace_ptr` / `_rt_error_emit_trace_len` name an optional block
+//!   (`\nStack trace:\n#0 {main}`), also cleared on entry: php prints it after the location in the
+//!   log and plain display copies, and leaves it out under html_errors.
 //! - Like `php_error_cb`, nothing is logged or displayed when `error_reporting` excludes the
 //!   type, and `@` hides every type except the fatal ones (`E_ERROR`, `E_PARSE`,
 //!   `E_CORE_ERROR`, `E_COMPILE_ERROR`, `E_USER_ERROR`, `E_RECOVERABLE_ERROR`). Recording for
@@ -54,8 +57,9 @@ pub(crate) const EMIT_ESCAPE_HTML: i64 = 1;
 pub(crate) const EMIT_RAW_MESSAGE: i64 = 2;
 
 /// The live words the emitter reads: html_errors, log_errors, the error_log path (pointer,
-/// length, owned flag), the per-call flags, and the fatal-report capture buffer.
-pub(crate) const ERROR_EMIT_WORDS: [&str; 9] = [
+/// length, owned flag), the per-call flags, the fatal-report capture buffer, and the per-call
+/// `Stack trace:` block.
+pub(crate) const ERROR_EMIT_WORDS: [&str; 11] = [
     "_rt_html_errors",
     "_rt_log_errors",
     "_rt_error_log_ptr",
@@ -65,6 +69,8 @@ pub(crate) const ERROR_EMIT_WORDS: [&str; 9] = [
     "_rt_error_capture_ptr",
     "_rt_error_capture_len",
     "_rt_error_capture_cap",
+    "_rt_error_emit_trace_ptr",
+    "_rt_error_emit_trace_len",
 ];
 
 /// The fatal types `@` does not hide: E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR |
@@ -118,7 +124,9 @@ const S_LABEL_LEN: usize = 88;
 const S_FD: usize = 96;
 const S_TIME: usize = 104;
 const S_TM: usize = 176;
-const FRAME: usize = 192;
+const S_TRACE: usize = 184;
+const S_TRACE_LEN: usize = 192;
+const FRAME: usize = 208;
 
 /// Appends the runtime data `__rt_php_error_emit` reads to the fixed data section.
 pub(crate) fn emit_error_emit_data(out: &mut String) {
@@ -350,6 +358,11 @@ fn emit_emit(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_error_emit_flags", 0);
     a.store(t0, S_FLAGS);
     abi::emit_store_zero_to_symbol(a.e, "_rt_error_emit_flags", 0);
+    for (symbol, slot) in [("_rt_error_emit_trace_ptr", S_TRACE), ("_rt_error_emit_trace_len", S_TRACE_LEN)] {
+        abi::emit_load_symbol_to_reg(a.e, t0, symbol, 0);
+        a.store(t0, slot);
+        abi::emit_store_zero_to_symbol(a.e, symbol, 0);
+    }
     entry_file_site(&mut a);
 
     a.note("-- php_error_cb: error_reporting gates both copies, @ hides the non-fatal types --");
@@ -391,6 +404,8 @@ fn emit_emit(emitter: &mut Emitter) {
         a.e.instruction("mul x0, x0, x9");                                      // room for every message byte escaped as &quot;
     }
     a.load(t0, S_FLEN);
+    a.add(arg0, t0);
+    a.load(t0, S_TRACE_LEN);
     a.add(arg0, t0);
     a.addi(arg0, 256);
     a.call(&malloc);
@@ -506,6 +521,7 @@ fn emit_emit(emitter: &mut Emitter) {
     a.label("log_message");
     slot_bytes(&mut a, S_MSG, S_MLEN);
     location(&mut a, false);
+    slot_bytes(&mut a, S_TRACE, S_TRACE_LEN);
     text(&mut a, "_rt_emit_nl");
     write_fd(&mut a);
     a.load(t0, S_FD);
@@ -551,6 +567,7 @@ fn emit_emit(emitter: &mut Emitter) {
     a.label("plain_message");
     slot_bytes(&mut a, S_MSG, S_MLEN);
     location(&mut a, false);
+    slot_bytes(&mut a, S_TRACE, S_TRACE_LEN);
     text(&mut a, "_rt_emit_nl");
     a.jmp("write_display");
 

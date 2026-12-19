@@ -914,25 +914,21 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
 }
 
 /// Emits the x86_64 controlled-fatal exits for invalid widths/specifiers/argument counts,
-/// concat overflow, and non-stringable boxed values. Each writes a PHP-shaped diagnostic
-/// to stderr and exits with PHP's fatal-error status (255).
+/// concat overflow, and non-stringable boxed values. Each reports a PHP-shaped `E_ERROR`
+/// through the shared runtime-fatal path and exits with PHP's fatal-error status (255).
 fn emit_fatal_paths(emitter: &mut Emitter) {
-    emit_fatal(emitter, "__rt_sprintf_wfatal_x64", "_sprintf_width_msg", SPRINTF_WIDTH_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_ofatal_x64", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_afatal_x64", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_sfatal_x64", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
+    emit_fatal(emitter, "__rt_sprintf_wfatal_x64", "_sprintf_width_msg", SPRINTF_WIDTH_MSG);
+    emit_fatal(emitter, "__rt_sprintf_ofatal_x64", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG);
+    emit_fatal(emitter, "__rt_sprintf_afatal_x64", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG);
+    emit_fatal(emitter, "__rt_sprintf_sfatal_x64", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG);
 }
 
-/// Emits one x86_64 fatal exit block: write `len` bytes of `symbol` to stderr with the
-/// Linux `write` syscall, then exit with status 255 (PHP's fatal-error status).
-fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
+/// Emits one fatal exit block: reports the message inside the legacy `Fatal error: ...\n`
+/// `text` stored at `symbol` through the shared runtime-fatal path (display_errors,
+/// html_errors, log_errors, error_get_last at the call site) and ends the program with
+/// php's fatal status 255 after the shutdown functions.
+fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, text: &str) {
     emitter.label(label);
-    emitter.instruction("mov edi, 2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "rsi", symbol);
-    emitter.instruction(&format!("mov edx, {}", len));                          // exact diagnostic byte length
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // emit the diagnostic before terminating
-    emitter.instruction("mov edi, 255");                                        // PHP exits with 255 on a fatal error
-    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
-    emitter.instruction("syscall");                                             // terminate the process
+    emitter.instruction("and rsp, -16");                                        // align for the report calls; this path never returns
+    crate::codegen_support::runtime::exceptions::emit_runtime_fatal_exit(emitter, symbol, text);
 }
