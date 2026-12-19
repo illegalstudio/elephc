@@ -64,6 +64,50 @@ pub(super) fn phar_scheme_matches_without_regard_to_case() {
     assert_eq!(extracted.as_deref(), Some(&b"a=1\n"[..]));
 }
 
+/// Verifies `url_stat_kind` answers as php's phar `url_stat` does: an entry is a file, an
+/// explicit directory record (a tar type `5` record, a zip `dir/` entry) or a path some entry
+/// lies under is a directory, and a name that only shares a prefix, a missing archive or
+/// another scheme finds nothing.
+#[test]
+pub(super) fn url_stat_finds_entries_and_directories_as_php_does() {
+    let _policy = RequireHashGuard::relaxed();
+    let base = std::env::temp_dir().join(format!("elephc_phar_url_stat_{}", std::process::id()));
+    let tar_path = base.with_extension("tar");
+    let zip_path = base.with_extension("zip");
+    std::fs::write(
+        &tar_path,
+        build_tar_typed(&[("a.ini", b"a=1\n", b'0'), ("sub/d.ini", b"d=1\n", b'0'), ("empty/", b"", b'5')]),
+    )
+    .unwrap();
+    std::fs::write(&zip_path, build_zip(&[("sub/d.ini", b"d=1\n", false), ("empty/", b"", false)])).unwrap();
+    let stat = |archive: &std::path::Path, entry: &str| {
+        url_stat_kind(format!("phar://{}/{entry}", archive.display()).as_bytes())
+    };
+    let tar = [
+        ("a.ini", URL_STAT_FILE),
+        ("sub/d.ini", URL_STAT_FILE),
+        ("sub", URL_STAT_DIRECTORY),
+        ("empty", URL_STAT_DIRECTORY),
+        ("su", URL_STAT_MISSING),
+        ("missing.ini", URL_STAT_MISSING),
+    ];
+    let zip = [
+        ("sub/d.ini", URL_STAT_FILE),
+        ("sub", URL_STAT_DIRECTORY),
+        ("empty", URL_STAT_DIRECTORY),
+        ("a.ini", URL_STAT_MISSING),
+    ];
+    let tar_found: Vec<_> = tar.iter().map(|&(entry, _)| (entry, stat(&tar_path, entry))).collect();
+    let zip_found: Vec<_> = zip.iter().map(|&(entry, _)| (entry, stat(&zip_path, entry))).collect();
+    let missing_archive = stat(&base.with_extension("gone.tar"), "a.ini");
+    let other_scheme = url_stat_kind(format!("file://{}/a.ini", tar_path.display()).as_bytes());
+    std::fs::remove_file(&tar_path).ok();
+    std::fs::remove_file(&zip_path).ok();
+    assert_eq!(tar_found, tar.to_vec());
+    assert_eq!(zip_found, zip.to_vec());
+    assert_eq!((missing_archive, other_scheme), (URL_STAT_MISSING, URL_STAT_MISSING));
+}
+
 /// Verifies entry-name listing across supported archive families.
 #[test]
 pub(super) fn lists_entry_names_for_supported_archive_families() {

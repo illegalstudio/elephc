@@ -284,7 +284,9 @@ $profile = parse_ini_file("staging.ini", true);
 
 - A plain name is looked up under each `include_path` entry, then beside the running script
   (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
-  names inside that archive, as in PHP. `./`, `../` and absolute names, and any
+  names inside that archive, as in PHP; a name that is a directory there (or an entry that
+  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
+  candidate. `./`, `../` and absolute names, and any
   name while `include_path` is empty, resolve against the working directory only. A name that
   resolves nowhere is tried against the working directory and warns `Failed to open stream:
   No such file or directory`, naming the path as PHP does.
@@ -307,9 +309,11 @@ $profile = parse_ini_file("staging.ini", true);
 
 **Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
 `Failed to open stream: operation failed` without calling the wrapper
-([#2943](https://github.com/illegalstudio/elephc/issues/2943)), and a `phar://` entry that
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
 does not open warns `operation failed` instead of PHP's `phar error: ...` text
-([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and a path inside an archive
+with `.` or `..` segments or repeated slashes is not folded as PHP folds it
+([#2965](https://github.com/illegalstudio/elephc/issues/2965)).
 
 ## PHP version surface
 

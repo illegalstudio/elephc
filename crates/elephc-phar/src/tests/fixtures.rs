@@ -81,13 +81,20 @@ pub(super) fn serialized_names(names: &[&str]) -> Vec<u8> {
 
 /// Builds a small tar archive with regular-file entries.
 pub(super) fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let typed: Vec<(&str, &[u8], u8)> = entries.iter().map(|&(name, content)| (name, content, b'0')).collect();
+    build_tar_typed(&typed)
+}
+
+/// Builds a small tar archive whose records carry the given type flags (`b'0'` for a regular
+/// file, `b'5'` for a directory).
+pub(super) fn build_tar_typed(entries: &[(&str, &[u8], u8)]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (name, content) in entries {
+    for &(name, content, typeflag) in entries {
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());
         let size = format!("{:011o}\0", content.len());
         header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-        header[156] = b'0';
+        header[156] = typeflag;
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         for byte in &mut header[148..156] {

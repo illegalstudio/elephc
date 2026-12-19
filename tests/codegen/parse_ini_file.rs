@@ -44,7 +44,8 @@ fn run_fixture(body: &str, files: &[(&str, &str)]) -> String {
 }
 
 /// Builds a ustar archive holding `entries`, which php's phar wrapper reads as a tar-based
-/// archive. Text entries keep the whole archive valid UTF-8, as the fixture writer needs.
+/// archive; a name ending in `/` is a directory record. Text entries keep the whole archive
+/// valid UTF-8, as the fixture writer needs.
 fn tar_archive(entries: &[(&str, &str)]) -> String {
     let mut archive = Vec::new();
     for (name, data) in entries {
@@ -56,7 +57,7 @@ fn tar_archive(entries: &[(&str, &str)]) -> String {
         header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
         header[136..148].copy_from_slice(b"00000000000\0");
         header[148..156].copy_from_slice(b"        ");
-        header[156] = b'0';
+        header[156] = if name.ends_with('/') { b'5' } else { b'0' };
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
@@ -469,7 +470,11 @@ parse_ini_file(): http:// wrapper is disabled in the server configuration by all
 /// `include_path` entry serves the names under it before the later entries, as php's
 /// `php_resolve_path()` keeps the first candidate the phar wrapper's `url_stat` finds; a
 /// literal relative name links the phar bridge for that. A compress wrapper's inner resource
-/// found that way is a phar stream, which php refuses to cast to a descriptor.
+/// found that way is a phar stream, which php refuses to cast to a descriptor. A candidate
+/// whose `url_stat` succeeds but that does not open (a directory, implied by its entries or
+/// recorded) ends the search with a failed open; there php's warning gives the phar wrapper's
+/// cause, `phar error: ...`, where elephc says `operation failed` (#2942), the only lines that
+/// differ from the PHP 8.5.10 output.
 #[test]
 fn test_parse_ini_file_reads_phar_entries_and_phar_include_path_entries() {
     let archive = tar_archive(&[
@@ -478,6 +483,7 @@ fn test_parse_ini_file_reads_phar_entries_and_phar_include_path_entries() {
         ("c.ini", "c=phar\n"),
         ("sub/d.ini", "d=4\n"),
         ("g.ini.gz", "not gzip\n"),
+        ("empty/", ""),
     ]);
     let out = run_fixture(
         r##"show("phar://conf.tar/a.ini");
@@ -494,8 +500,19 @@ show("b.ini");
 set_include_path("phar://nosuch.tar" . PATH_SEPARATOR . ".");
 show("e.ini");
 show("zz.ini");
+set_include_path("phar://conf.tar" . PATH_SEPARATOR . "dirs");
+foreach (["sub", "empty", "compress.zlib://sub", "php://filter/resource=empty", "su"] as $name) {
+    show($name);
+}
 "##,
-        &[("conf.tar", archive.as_str()), ("c.ini", "c=cwd\n"), ("app/e.ini", "e=script\n")],
+        &[
+            ("conf.tar", archive.as_str()),
+            ("c.ini", "c=cwd\n"),
+            ("app/e.ini", "e=script\n"),
+            ("dirs/sub", "x=dirs\n"),
+            ("dirs/empty", "x=dirs\n"),
+            ("dirs/su", "x=dirs\n"),
+        ],
     );
     assert_eq!(
         out,
@@ -522,6 +539,15 @@ false
 -- e.ini: {"e":"script"}
 -- zz.ini: [2] parse_ini_file(zz.ini): Failed to open stream: No such file or directory
 false
+-- sub: [2] parse_ini_file(phar://conf.tar/sub): Failed to open stream: operation failed
+false
+-- empty: [2] parse_ini_file(phar://conf.tar/empty): Failed to open stream: operation failed
+false
+-- compress.zlib://sub: [2] parse_ini_file(compress.zlib://sub): Failed to open stream: operation failed
+false
+-- php://filter/resource=empty: [2] parse_ini_file(php://filter/resource=empty): Failed to open stream: operation failed
+false
+-- su: {"x":"dirs"}
 "##
     );
 }

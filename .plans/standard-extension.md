@@ -231,7 +231,9 @@ before recomputing.
   (`php_stream_open_wrapper()` with `USE_PATH | REPORT_ERRORS | STREAM_OPEN_FOR_INCLUDE`),
   `__rt_stream_include_open` in `src/codegen_support/runtime/io/include_open.rs`:
   `php_resolve_path()` over `include_path`, then the executing file's directory, with a
-  `phar://` entry serving the names inside its archive. The wrappers that open themselves
+  `phar://` entry serving the names inside its archive; a candidate its `url_stat` finds but
+  that does not read (a directory) ends the search with a failed open, as in php
+  (`elephc_phar_url_stat`). The wrappers that open themselves
   (`php://`, `phar://`, `compress.*://`, `php://filter/`) are finished by
   `__rt_parse_ini_file`, and the bytes are read as `zend_stream_fixup()` reads them. A
   cleanup record is linked before the first allocation. User wrappers are not called (#2943)

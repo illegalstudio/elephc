@@ -32,6 +32,18 @@ pub unsafe extern "C" fn elephc_phar_extract_url(
     }
 }
 
+/// C ABI wrapper around [`url_stat_kind`].
+///
+/// Returns `0` when php's phar `url_stat` finds nothing at the URL, `1` for an entry and `2`
+/// for a directory. A panic answers `0`, as a missing entry does.
+///
+/// # Safety
+/// `url_ptr` must be valid for `url_len` bytes unless `url_len` is zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_url_stat(url_ptr: *const u8, url_len: usize) -> usize {
+    std::panic::catch_unwind(|| url_stat_kind(slice(url_ptr, url_len))).unwrap_or(URL_STAT_MISSING)
+}
+
 /// C ABI wrapper around [`entry_names_bytes`].
 ///
 /// Returns a pointer to the serialized entry-name buffer and writes its byte

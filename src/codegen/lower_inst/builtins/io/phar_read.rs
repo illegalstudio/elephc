@@ -369,6 +369,13 @@ impl FileReadRange {
     }
 }
 
+/// elephc-phar entry points a run-time `phar://` read goes through, with their runtime slots:
+/// the reader, and the `url_stat` an include-style open asks about a candidate that did not read.
+const PHAR_READ_ENTRIES: &[(&str, &str)] = &[
+    ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
+    ("elephc_phar_url_stat", "_elephc_phar_url_stat_fn"),
+];
+
 /// libz entry points the run-time stream layer decodes `compress.zlib://` and `zlib.inflate`
 /// through, with their runtime slots.
 const ZLIB_DECODER_ENTRIES: &[(&str, &str)] = &[
@@ -388,7 +395,7 @@ const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
 /// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
 /// path reads through (`phar://`, `compress.*://`, `php://filter`).
 pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
-    let mut entries = vec![("elephc_phar_extract_url", "_elephc_phar_extract_url_fn")];
+    let mut entries = PHAR_READ_ENTRIES.to_vec();
     entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
     entries.extend_from_slice(BZ2_DECODER_ENTRIES);
     publish_phar_bridge_entries(ctx, &entries);
@@ -414,7 +421,7 @@ pub(in crate::codegen::lower_inst::builtins) fn publish_stream_url_needs(
         entries.extend_from_slice(BZ2_DECODER_ENTRIES);
     }
     if needs.phar {
-        entries.push(("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"));
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
     }
     publish_phar_bridge_entries(ctx, &entries);
 }

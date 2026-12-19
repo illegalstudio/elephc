@@ -125,6 +125,33 @@ pub(super) fn parse_tar_entry_with_public_key(
     selected.map(<[u8]>::to_vec)
 }
 
+/// Reports whether the uncompressed tar `data` holds a directory record (type `5`) named
+/// `entry`, with or without the trailing slash some tar writers keep, as php's tar reader
+/// adds one to the manifest. The archive was authenticated by the caller.
+pub(super) fn tar_directory_named(data: &[u8], entry: &[u8]) -> bool {
+    let mut p = 0usize;
+    while let Some(header) = p.checked_add(512).and_then(|end| data.get(p..end)) {
+        if header.iter().all(|&byte| byte == 0) {
+            return false;
+        }
+        let Some(size) = parse_tar_octal(&header[124..136]) else {
+            return false;
+        };
+        if header[156] == b'5' {
+            if let Some(name) = tar_entry_name(header) {
+                if name.strip_suffix(b"/").unwrap_or(&name) == entry {
+                    return true;
+                }
+            }
+        }
+        let Some(next) = round_up_to_512(size).and_then(|body| p.checked_add(512)?.checked_add(body)) else {
+            return false;
+        };
+        p = next;
+    }
+    false
+}
+
 /// If `name` is a `.phar/.metadata/<path>/.metadata.bin` side entry, returns the
 /// target entry path `<path>`; otherwise returns `None`.
 pub(super) fn tar_file_metadata_target(name: &[u8]) -> Option<Vec<u8>> {

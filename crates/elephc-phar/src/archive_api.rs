@@ -33,6 +33,43 @@ pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
     extract_archive_entry(&data, entry, public_key.as_ref(), openssl_expected, require_hash())
 }
 
+/// What [`url_stat_kind`] finds: nothing, an entry of the manifest, or a directory.
+pub const URL_STAT_MISSING: usize = 0;
+pub const URL_STAT_FILE: usize = 1;
+pub const URL_STAT_DIRECTORY: usize = 2;
+
+/// Reports what php's phar `url_stat` (`phar_wrapper_stat()`) finds at a `phar://` URL, which
+/// `php_resolve_path()` asks before it settles on a candidate: [`URL_STAT_FILE`] for an entry,
+/// [`URL_STAT_DIRECTORY`] for an explicit directory entry or a path some entry lies under (php's
+/// virtual directories), and [`URL_STAT_MISSING`] when the archive does not open under the
+/// policy [`extract_url_bytes`] reads it with, or holds neither. The entry name is split off as
+/// [`extract_url_bytes`] splits it, so the two agree on which archive a URL names.
+pub fn url_stat_kind(url: &[u8]) -> usize {
+    let Some((archive_path, entry)) = strip_phar_scheme(url).and_then(split_archive_entry) else {
+        return URL_STAT_MISSING;
+    };
+    let Ok(archive_path) = std::str::from_utf8(archive_path) else {
+        return URL_STAT_MISSING;
+    };
+    let Some((raw, archive)) = read_verified_archive(std::path::Path::new(archive_path)) else {
+        return URL_STAT_MISSING;
+    };
+    if archive.entries.iter().any(|candidate| candidate.name == entry) {
+        return URL_STAT_FILE;
+    }
+    let under = |name: &[u8]| name.len() > entry.len() && name.starts_with(entry) && name[entry.len()] == b'/';
+    if archive.entries.iter().any(|candidate| under(&candidate.name)) {
+        return URL_STAT_DIRECTORY;
+    }
+    // The tar reader keeps regular files only; php's manifest also holds its directory records.
+    if matches!(archive.format, ArchiveFormat::Tar)
+        && uncompressed_archive_bytes(&raw).is_some_and(|data| tar_directory_named(&data, entry))
+    {
+        return URL_STAT_DIRECTORY;
+    }
+    URL_STAT_MISSING
+}
+
 /// Reports whether a path is readable under the current `phar.require_hash` policy.
 ///
 /// A missing path is valid because `Phar`/`PharData` create new archives. An existing
