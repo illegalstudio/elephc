@@ -27,13 +27,15 @@
 //! - Removal deletes the first entry whose callable `__rt_callable_same_target` calls equal,
 //!   php-src's `zend_fcc_equals()`. A matching entry that is running is skipped and reported, so
 //!   the caller raises php-src's `Error` while a later duplicate is still removed.
+//! - `__rt_closure_loose_eq` shares that comparison for `==` on two Closure objects, where
+//!   php-src's `zend_closure_compare()` lets two closures made from the same callable match.
 //! - Removal and release unlink an entry and free its block before releasing its owners,
 //!   because their destructors may run PHP code, and release both owners inside a cleanup
 //!   boundary, so a throwing destructor leaks neither; the exception propagates afterwards.
 
 use crate::codegen_support::callable_descriptor::{
     CallableDescriptorShape, CALLABLE_DESC_ENTRY_OFFSET, CALLABLE_DESC_INVOCATION_OFFSET,
-    CALLABLE_DESC_KIND_CLOSURE, CALLABLE_DESC_KIND_FIRST_CLASS,
+    CALLABLE_DESC_KIND_CALLBACK_ADAPTER, CALLABLE_DESC_KIND_CLOSURE, CALLABLE_DESC_KIND_FIRST_CLASS,
     CALLABLE_DESC_KIND_INSTANCE_METHOD, CALLABLE_DESC_KIND_OBJECT_INVOKE,
     CALLABLE_DESC_NAME_LENGTH_OFFSET, CALLABLE_DESC_NAME_OFFSET,
     CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET,
@@ -82,8 +84,11 @@ const S_LEFT: usize = 8;
 const S_RIGHT: usize = 16;
 const SAME_FRAME: usize = 32;
 
-/// Words of a descriptor's invocation record: the shape, then the method name and its length.
+/// Words of a descriptor's invocation record: the shape, the receiver class name and its length,
+/// then the method name and its length.
 const INVOCATION_SHAPE: usize = 0;
+const INVOCATION_RECEIVER: usize = 8;
+const INVOCATION_RECEIVER_LENGTH: usize = 16;
 const INVOCATION_METHOD: usize = 24;
 const INVOCATION_METHOD_LENGTH: usize = 32;
 /// The method an invokable object normalizes to, eight bytes compared as one word.
@@ -103,7 +108,8 @@ pub fn emit_tick_functions(emitter: &mut Emitter) {
     emit_run(emitter);
     emit_call(emitter);
     emit_unregister(emitter);
-    emit_same_target(emitter);
+    emit_same_target(emitter, false);
+    emit_same_target(emitter, true);
     emit_release(emitter);
 }
 
@@ -327,20 +333,27 @@ fn emit_release_owners(a: &mut Asm<'_>, scope: CleanupScope, arguments: usize, d
 }
 
 /// Emits `__rt_callable_same_target(left, right) -> equal`, php-src's `zend_fcc_equals()` over
-/// two callable descriptors.
+/// two callable descriptors, and `__rt_closure_loose_eq(left, right) -> equal`, php-src's
+/// `zend_closure_compare()` behind `==` on two Closure objects.
 ///
-/// The same descriptor is always equal. A PHP Closure object equals only itself: an actual
-/// Closure carries an object handle, and a closure or first-class callable descriptor that
-/// records no string or array origin stands for one too, except the receiver-bound
-/// `__invoke` an invokable object normalizes to. Any other pair is equal when it has the same
-/// kind, the same entry, which already selects the called class of a static method, the same
-/// name up to ASCII case, and, for an object method, the same receiver.
-fn emit_same_target(emitter: &mut Emitter) {
+/// The same descriptor is always equal. For `__rt_callable_same_target` a PHP Closure object
+/// equals only itself: an actual Closure carries an object handle, and a closure or first-class
+/// callable descriptor that records no string or array origin stands for one too, except the
+/// receiver-bound `__invoke` an invokable object normalizes to. Any other pair is equal when it
+/// has the same kind, the same entry, which already selects the called class of a static method,
+/// the same name up to ASCII case, and, for an object method, the same receiver.
+///
+/// `__rt_closure_loose_eq` takes the opposite side: only Closure objects made from a callable
+/// (`Closure::fromCallable()`, `f(...)`), php-src's fake closures, compare by that target, while
+/// a closure literal and an eval callback adapter equal only themselves, and an implicit string
+/// or array callable keeps its identity comparison.
+fn emit_same_target(emitter: &mut Emitter, loose: bool) {
+    let symbol = if loose { "__rt_closure_loose_eq" } else { "__rt_callable_same_target" };
     emitter.blank();
-    emitter.comment("--- runtime: callable_same_target ---");
-    emitter.label_global("__rt_callable_same_target");
+    emitter.comment(&format!("--- runtime: {} ---", &symbol[5..]));
+    emitter.label_global(symbol);
     abi::emit_frame_prologue(emitter, SAME_FRAME);
-    let mut a = Asm::new(emitter, "__rt_callable_same_target");
+    let mut a = Asm::new(emitter, symbol);
     let [kind, other, word, other_word, left_copy, right_copy] = a.t;
     let ret = a.ret;
     let (left, right) = (a.arg(0), a.arg(1));
@@ -350,12 +363,29 @@ fn emit_same_target(emitter: &mut Emitter) {
     a.store(left, S_LEFT);
     a.store(right, S_RIGHT);
     for (side, slot) in [S_LEFT, S_RIGHT].into_iter().enumerate() {
-        a.note("-- a PHP Closure object equals only itself --");
+        let (bare, fake) = (format!("bare_{side}"), format!("fake_{side}"));
         a.load(ret, slot);
         a.call("__rt_object_handle_of");
-        a.bri(Cond::Ne, ret, 0, "different");
+        if !loose {
+            a.note("-- a PHP Closure object equals only itself --");
+            a.bri(Cond::Ne, ret, 0, "different");
+            a.load(ret, slot);
+            emit_closure_check(&mut a, ret, kind, word, "different", &fake);
+            a.label(&fake);
+            continue;
+        }
+        a.bri(Cond::Eq, ret, 0, &bare);
+        a.note("-- a closure literal or an eval callback adapter equals only itself --");
         a.load(ret, slot);
-        emit_closure_check(&mut a, ret, kind, word, side);
+        a.load_word(kind, ret, 0);
+        a.keep_low(kind, 8);
+        a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_CLOSURE as i64, "different");
+        a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_CALLBACK_ADAPTER as i64, "different");
+        a.jmp(&fake);
+        a.label(&bare);
+        a.load(ret, slot);
+        emit_closure_check(&mut a, ret, kind, word, &fake, "different");
+        a.label(&fake);
     }
     a.load(left_copy, S_LEFT);
     a.load(right_copy, S_RIGHT);
@@ -366,7 +396,11 @@ fn emit_same_target(emitter: &mut Emitter) {
     a.br(Cond::Ne, kind, other, "different");
     a.load_word(word, left_copy, CALLABLE_DESC_ENTRY_OFFSET);
     a.load_word(other_word, right_copy, CALLABLE_DESC_ENTRY_OFFSET);
-    a.br(Cond::Ne, word, other_word, "different");
+    if loose {
+        emit_loose_scope_check(&mut a);
+    } else {
+        a.br(Cond::Ne, word, other_word, "different");
+    }
     a.note("-- the same method entry on two objects is two targets --");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64, "receiver");
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_OBJECT_INVOKE as i64, "receiver");
@@ -380,30 +414,8 @@ fn emit_same_target(emitter: &mut Emitter) {
     a.br(Cond::Ne, word, other_word, "different");
 
     a.label("names");
-    let length = word;
-    a.load_word(length, left_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_NAME_LENGTH_OFFSET);
-    a.br(Cond::Ne, length, other_word, "different");
-    let (name, other_name) = (kind, other);
-    a.load_word(name, left_copy, CALLABLE_DESC_NAME_OFFSET);
-    a.load_word(other_name, right_copy, CALLABLE_DESC_NAME_OFFSET);
-    a.note("-- both names are read now, so the descriptor copies become the loop's scratch --");
-    let (index, byte, other_byte) = (left_copy, other_word, right_copy);
-    a.li(index, 0);
-    a.label("byte");
-    a.br(Cond::Hs, index, length, "equal");
-    a.ldrb(byte, name, index);
-    a.ldrb(other_byte, other_name, index);
-    for (register, skip) in [(byte, "folded"), (other_byte, "other_folded")] {
-        a.note("-- fold ASCII upper case, as PHP compares function and class names --");
-        a.subi(register, 65);
-        a.bri(Cond::Hi, register, 25, skip);
-        a.addi(register, 32);
-        a.label(skip);
-    }
-    a.br(Cond::Ne, byte, other_byte, "different");
-    a.addi(index, 1);
-    a.jmp("byte");
+    emit_folded_names_equal(&mut a, CALLABLE_DESC_NAME_OFFSET, CALLABLE_DESC_NAME_LENGTH_OFFSET, "name");
+    a.jmp("equal");
 
     a.label("equal");
     a.li(ret, 1);
@@ -415,32 +427,97 @@ fn emit_same_target(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
-/// Branches to `different` when the descriptor in `descriptor` stands for a PHP Closure object:
-/// a closure, or a first-class callable that records no string or array origin and is not the
-/// receiver-bound `__invoke` of an invokable object. Clobbers `kind` and `word`.
-fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, word: &'static str, side: usize) {
-    let callable = format!("implicit_{side}");
+/// Continues `__rt_closure_loose_eq` past the entry words in `word` and `other_word`.
+///
+/// Each `f(...)` or `C::m(...)` site wraps the target in its own entry, so different entries
+/// still name one target, and the names compared next tell them apart. Only the called class
+/// of a static method is not in its `Impl::method` name: it is compared from the invocation
+/// records. Reloads the descriptor copies.
+fn emit_loose_scope_check(a: &mut Asm<'_>) {
+    let [_, _, word, other_word, left_copy, right_copy] = a.t;
+    a.br(Cond::Eq, word, other_word, "scope_done");
+    a.load_word(left_copy, left_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    a.load_word(right_copy, right_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    a.bri(Cond::Eq, left_copy, 0, "scope_done");
+    a.bri(Cond::Eq, right_copy, 0, "scope_done");
+    a.load_word(word, left_copy, INVOCATION_SHAPE);
+    a.load_word(other_word, right_copy, INVOCATION_SHAPE);
+    a.br(Cond::Ne, word, other_word, "different");
+    a.bri(Cond::Ne, word, CallableDescriptorShape::StaticMethod as i64, "scope_done");
+    a.note("-- the same static method called on two classes is two targets --");
+    emit_folded_names_equal(a, INVOCATION_RECEIVER, INVOCATION_RECEIVER_LENGTH, "scope");
+    a.label("scope_done");
+    a.load(left_copy, S_LEFT);
+    a.load(right_copy, S_RIGHT);
+}
+
+/// Falls through when the strings at `name`/`length` of the records in the left and right copy
+/// registers are equal up to ASCII case, as PHP compares function and class names, and branches
+/// to `different` otherwise. Clobbers every scratch register.
+fn emit_folded_names_equal(a: &mut Asm<'_>, name: usize, length: usize, tag: &str) {
+    let [kind, other, word, other_word, left_copy, right_copy] = a.t;
+    let (byte_label, equal_label) = (format!("{tag}_byte"), format!("{tag}_equal"));
+    let length_reg = word;
+    a.load_word(length_reg, left_copy, length);
+    a.load_word(other_word, right_copy, length);
+    a.br(Cond::Ne, length_reg, other_word, "different");
+    let (name_reg, other_name) = (kind, other);
+    a.load_word(name_reg, left_copy, name);
+    a.load_word(other_name, right_copy, name);
+    a.note("-- both names are read now, so the record registers become the loop's scratch --");
+    let (index, byte, other_byte) = (left_copy, other_word, right_copy);
+    a.li(index, 0);
+    a.label(&byte_label);
+    a.br(Cond::Hs, index, length_reg, &equal_label);
+    a.ldrb(byte, name_reg, index);
+    a.ldrb(other_byte, other_name, index);
+    for (register, skip) in [(byte, "folded"), (other_byte, "other_folded")] {
+        let skip = format!("{tag}_{skip}");
+        a.subi(register, 65);
+        a.bri(Cond::Hi, register, 25, &skip);
+        a.addi(register, 32);
+        a.label(&skip);
+    }
+    a.br(Cond::Ne, byte, other_byte, "different");
+    a.addi(index, 1);
+    a.jmp(&byte_label);
+    a.label(&equal_label);
+}
+
+/// Branches to `closure` when the handle-less descriptor in `descriptor` stands for a PHP Closure
+/// object made from a callable: a first-class callable that records no string or array origin
+/// and is not the receiver-bound `__invoke` of an invokable object. A closure literal goes to
+/// `different` and any other descriptor, an implicit callable, to `implicit`. Clobbers `kind`
+/// and `word`.
+fn emit_closure_check(
+    a: &mut Asm<'_>,
+    descriptor: &str,
+    kind: &'static str,
+    word: &'static str,
+    closure: &str,
+    implicit: &str,
+) {
     a.load_word(word, descriptor, 0);
     a.mov(kind, word);
     a.keep_low(kind, 8);
     a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_CLOSURE as i64, "different");
-    a.bri(Cond::Ne, kind, CALLABLE_DESC_KIND_FIRST_CLASS as i64, &callable);
+    a.bri(Cond::Ne, kind, CALLABLE_DESC_KIND_FIRST_CLASS as i64, implicit);
     a.note("-- a first-class callable that stands for a string or an array is not a Closure --");
     a.shr(word, 8);
     a.keep_low(word, 2);
-    a.bri(Cond::Ne, word, 0, &callable);
+    a.bri(Cond::Ne, word, 0, implicit);
     a.note("-- an invokable object normalizes to its receiver-bound __invoke --");
     a.load_word(word, descriptor, CALLABLE_DESC_INVOCATION_OFFSET);
-    a.bri(Cond::Eq, word, 0, "different");
+    a.bri(Cond::Eq, word, 0, closure);
     a.load_word(kind, word, INVOCATION_SHAPE);
-    a.bri(Cond::Ne, kind, CallableDescriptorShape::InstanceMethod as i64, "different");
+    a.bri(Cond::Ne, kind, CallableDescriptorShape::InstanceMethod as i64, closure);
     a.load_word(kind, word, INVOCATION_METHOD_LENGTH);
-    a.bri(Cond::Ne, kind, INVOKE_NAME.len() as i64, "different");
+    a.bri(Cond::Ne, kind, INVOKE_NAME.len() as i64, closure);
     a.load_word(kind, word, INVOCATION_METHOD);
     a.load_word(kind, kind, 0);
     a.li(word, i64::from_le_bytes(*INVOKE_NAME));
-    a.br(Cond::Ne, kind, word, "different");
-    a.label(&callable);
+    a.br(Cond::Ne, kind, word, closure);
+    a.jmp(implicit);
 }
 
 /// Emits `__rt_tick_release`, which drops every tick function without calling it and resets
@@ -517,6 +594,7 @@ mod tests {
                 "__rt_tick_call:",
                 "__rt_tick_unregister:",
                 "__rt_callable_same_target:",
+                "__rt_closure_loose_eq:",
                 "__rt_tick_release:",
             ] {
                 assert!(assembly.contains(label), "{name}: {label}");
