@@ -200,6 +200,7 @@ mod destructor_cleanup;
 mod destructor_catch_cleanup;
 mod callback_argument_cleanup;
 mod argument_evaluation_owners;
+mod throw_cleanup_owners;
 mod codegen_guard_operand_owners;
 mod property_hook_set_owners;
 mod offset_unset_key_guards;
