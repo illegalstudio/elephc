@@ -58,6 +58,7 @@ mod ob_process;
 mod ob_eval_handler;
 mod ob_handler;
 mod ob_status;
+mod path_read;
 mod phar_read;
 mod phar_write;
 mod fs;
@@ -202,6 +203,7 @@ pub(crate) use http_response::{emit_flush, emit_header, emit_http_response_code}
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;
 pub(crate) use stream_write_notice::emit_stream_write_notice;
+pub(crate) use path_read::{emit_path_read, emit_path_read_data};
 pub(crate) use phar_read::emit_phar_read;
 pub(crate) use fopen_php_url::emit_fopen_php_url;
 pub(crate) use phar_write::emit_phar_write;

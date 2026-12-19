@@ -220,7 +220,7 @@ pub(super) fn lower_hash_file_aarch64(
     super::super::strings::materialize_truthy_flag(ctx, inst, 2, "hash_file")?;
     ctx.emitter.instruction("str x0, [sp, #-16]!");                             // preserve the raw-output flag after all PHP arguments are materialized
     ctx.emitter.instruction("ldp x1, x2, [sp, #16]");                           // reload the filename string for the file reader helper
-    abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_maybe_url");
+    emit_path_read_contents_call(ctx, "_stream_fn_hash_file", "hash_file");
     ctx.emitter.instruction(&format!("cbz x1, {}", fail));                      // null file bytes mean the file could not be read
     ctx.emitter.instruction("mov x3, x1");                                      // pass file bytes as the hash data pointer
     ctx.emitter.instruction("mov x4, x2");                                      // pass file byte count as the hash data length
@@ -256,7 +256,7 @@ pub(super) fn lower_hash_file_x86_64(
     abi::emit_push_reg(ctx.emitter, "rax");
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");                   // reload the filename pointer for the file reader helper
     ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 24]");                   // reload the filename length for the file reader helper
-    abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_maybe_url");
+    emit_path_read_contents_call(ctx, "_stream_fn_hash_file", "hash_file");
     ctx.emitter.instruction("test rax, rax");                                   // null file bytes mean the file could not be read
     ctx.emitter.instruction(&format!("jz {}", fail));                           // return PHP false for unreadable files
     ctx.emitter.instruction("mov rdi, rax");                                    // pass file bytes as the hash data pointer

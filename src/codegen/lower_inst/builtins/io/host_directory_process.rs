@@ -361,6 +361,7 @@ pub(crate) fn lower_fsockopen(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 pub(crate) fn lower_file(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "file", 1, 2)?;
     let path = expect_operand(inst, 0)?;
+    let stream = prepare_path_reader(ctx, path)?;
     match inst.operands.get(1).copied() {
         None => {
             load_string_to_result(ctx, path, "file")?;
@@ -387,6 +388,12 @@ pub(crate) fn lower_file(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
             }
         }
     }
+    // Select the read: a path that may be a stream URL goes through the shared path dispatch.
+    let selector = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x5",
+        Arch::X86_64 => "rcx",
+    };
+    abi::emit_load_int_immediate(ctx.emitter, selector, i64::from(stream));
     abi::emit_call_label(ctx.emitter, "__rt_file");
     box_indexed_array_or_false_result(ctx);                                     // a failed read is a null result, which PHP reports as false
     store_if_result(ctx, inst)

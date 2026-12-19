@@ -4,8 +4,9 @@
 //! `file_get_contents()` and `fopen()`, the quiet inner-stream reader, and the `fopen()` hook.
 //!
 //! Called from:
-//! - `__rt_file_get_contents_maybe_url` and `__rt_fopen_maybe_phar`, which probe every path
-//!   with `__rt_stream_url_kind` before their own scheme dispatch.
+//! - `__rt_stream_path_hook` (the head of `__rt_file_get_contents_maybe_url`, which every path
+//!   reader reaches through `__rt_path_read_contents`) and `__rt_fopen_maybe_phar`, which probe
+//!   every path with `__rt_stream_url_kind` before their own scheme dispatch.
 //! - `crate::codegen_support::runtime::emitters` via `crate::codegen_support::runtime::io`.
 //!
 //! Key details:
@@ -75,6 +76,9 @@ pub(super) const STREAM_TEXTS: &[(&str, &str)] = &[
     ("_stream_msg_no_resource", "No URL resource specified"),
     ("_stream_fn_file_get_contents", "file_get_contents"),
     ("_stream_fn_fopen", "fopen"),
+    ("_stream_fn_file", "file"),
+    ("_stream_fn_readfile", "readfile"),
+    ("_stream_fn_hash_file", "hash_file"),
     ("_stream_mode_rb", "rb"),
     ("_stream_opened", "opened"),
 ];
@@ -1678,38 +1682,28 @@ fn emit_quiet_plain_read(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the file bytes
 }
 
-/// Emits the hook at the top of `__rt_file_get_contents_maybe_url`: a URL this layer reads goes
-/// through `__rt_stream_url_contents` as `file_get_contents()`; any other path falls through to
-/// the code after the hook with its AArch64 `x1`/`x2` (x86_64 `rax`/`rdx`) intact.
+/// Emits the hook at the top of `__rt_file_get_contents_maybe_url`: `__rt_stream_path_hook`
+/// reads a URL of this layer (or any other built-in `php://` stream) and the dispatcher returns
+/// its result; any other path falls through to the code after the hook in AArch64 `x1`/`x2`
+/// (x86_64 `rax`/`rdx`), a local `file://` URL without its scheme.
 pub(crate) fn emit_fgc_url_hook(emitter: &mut Emitter) {
-    let name_len = text_len("_stream_fn_file_get_contents") as i64;
     if emitter.target.arch == Arch::AArch64 {
-        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // keep the return address across the probe
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // keep the return address across the hook
         emitter.instruction("mov x29, sp");                                     // establish the frame pointer
-        emitter.instruction("bl __rt_stream_url_kind");                         // x0 = wrapper kind of the path
-        emitter.instruction("cbz x0, __rt_fgc_url_hook_skip");                  // not a wrapped URL
-        abi::emit_symbol_address(emitter, "x3", "_stream_fn_file_get_contents");
-        abi::emit_load_int_immediate(emitter, "x4", name_len);
-        emitter.instruction("mov x5, #0");                                      // an outer open warns on failure
-        emitter.instruction("bl __rt_stream_url_contents");                     // x1/x2 = decoded bytes or null
+        emitter.instruction("bl __rt_stream_path_hook");                        // x0 = 1 when the stream layer read the path
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
-        emitter.instruction("ret");                                             // return the wrapper's bytes
+        emitter.instruction("cbz x0, __rt_fgc_url_hook_skip");                  // not read here: the scheme dispatch below
+        emitter.instruction("ret");                                             // return the stream layer's bytes
         emitter.label("__rt_fgc_url_hook_skip");
-        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
     } else {
-        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align the calls
+        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align the call
         emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
-        emitter.instruction("call __rt_stream_url_kind");                       // r8 = wrapper kind of the path
-        emitter.instruction("test r8, r8");                                     // a wrapped URL?
-        emitter.instruction("jz __rt_fgc_url_hook_skip_x86");                   // no: the scheme dispatch below
-        abi::emit_symbol_address(emitter, "rdi", "_stream_fn_file_get_contents");
-        abi::emit_load_int_immediate(emitter, "rsi", name_len);
-        emitter.instruction("xor ecx, ecx");                                    // an outer open warns on failure
-        emitter.instruction("call __rt_stream_url_contents");                   // rax/rdx = decoded bytes or null
+        emitter.instruction("call __rt_stream_path_hook");                      // r8 = 1 when the stream layer read the path
         emitter.instruction("pop rbp");                                         // restore the caller frame pointer
-        emitter.instruction("ret");                                             // return the wrapper's bytes
+        emitter.instruction("test r8, r8");                                     // did the stream layer read it?
+        emitter.instruction("jz __rt_fgc_url_hook_skip_x86");                   // no: the scheme dispatch below
+        emitter.instruction("ret");                                             // return the stream layer's bytes
         emitter.label("__rt_fgc_url_hook_skip_x86");
-        emitter.instruction("pop rbp");                                         // restore the caller frame pointer for the dispatch below
     }
 }
 

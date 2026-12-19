@@ -49,6 +49,11 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
         // `__rt_fopen_maybe_phar`, which applies each wrapper's mode rules.
     }
     match filename_literal.as_deref() {
+        Some(literal) if crate::builtins::stream_urls::runtime_spelled_scheme(literal, "phar://") => {
+            // `PHAR://` opens through the run-time dispatch, which writes too when the mode does.
+            publish_literal_stream_decoders(ctx, literal);
+            publish_dynamic_phar_write_function_pointer(ctx);
+        }
         Some(literal) => publish_literal_stream_decoders(ctx, literal),
         None => {
             publish_dynamic_phar_function_pointers(ctx);

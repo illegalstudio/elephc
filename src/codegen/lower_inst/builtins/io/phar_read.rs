@@ -106,15 +106,61 @@ fn emit_file_get_contents_bytes(
         None => publish_dynamic_phar_function_pointers(ctx),
     }
     load_string_to_result(ctx, path, "file_get_contents filename")?;
-    abi::emit_call_label(
-        ctx.emitter,
-        if literal_cannot_be_a_wrapper {
-            "__rt_file_get_contents_maybe_phar"
-        } else {
-            "__rt_file_get_contents_maybe_url"
-        },
-    );
+    if literal_cannot_be_a_wrapper {
+        abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_maybe_phar");
+    } else {
+        emit_path_read_contents_call(ctx, "_stream_fn_file_get_contents", "file_get_contents");
+    }
     Ok(())
+}
+
+/// Publishes what a path reader's run-time dispatch may read through, and reports whether the
+/// path may be a stream URL.
+///
+/// A literal without `://` cannot name a wrapper (the same proof `file_get_contents()` uses), so
+/// it keeps the reader's direct filesystem path and links nothing. A literal URL publishes the
+/// decoders and bridges it reaches (`path_reader_url_needs`, which the shared path-reader link
+/// requirements mirror: a `phar://` literal in any case reads through the run-time dispatch);
+/// a path known only at run time publishes all of them.
+pub(super) fn prepare_path_reader(ctx: &mut FunctionContext<'_>, path: ValueId) -> Result<bool> {
+    match optional_const_string_operand(ctx, path)?.as_deref() {
+        // Compiler-injected code reads only the plain files it names itself, and its link
+        // requirements leave the stream readers out (`compiler_path_reader_requirements`).
+        None if compiler_injected_code(ctx) => Ok(false),
+        Some(literal) if !literal.contains("://") => Ok(false),
+        Some(literal) => {
+            publish_stream_url_needs(ctx, crate::builtins::stream_urls::path_reader_url_needs(literal));
+            Ok(true)
+        }
+        None => {
+            publish_dynamic_phar_function_pointers(ctx);
+            Ok(true)
+        }
+    }
+}
+
+/// Reports whether the instruction being lowered belongs to compiler-injected code: an internal
+/// function, or a method or closure whose lexical class elephc itself declares (a prelude class
+/// such as the `elephc test` runner). The checker sees the same code as `SourceMode::Internal`.
+fn compiler_injected_code(ctx: &FunctionContext<'_>) -> bool {
+    ctx.function.flags.is_internal
+        || ctx
+            .lexical_class()
+            .and_then(|class| ctx.module.class_infos.get(class))
+            .is_some_and(|class| class.is_internal)
+}
+
+/// Calls `__rt_path_read_contents` on the path already in the string result registers, naming
+/// `name` (the PHP function, stored at `name_symbol`) in the stream layer's diagnostics. The
+/// owned bytes, or a null pointer for PHP `false`, are left in the string result registers.
+pub(super) fn emit_path_read_contents_call(ctx: &mut FunctionContext<'_>, name_symbol: &str, name: &str) {
+    let (name_ptr, name_len) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, name_ptr, name_symbol);
+    abi::emit_load_int_immediate(ctx.emitter, name_len, name.len() as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_path_read_contents");
 }
 
 /// Returns whether a literal path provably uses the injected `zip://` user-space wrapper.
@@ -660,6 +706,7 @@ pub(super) fn publish_phar_get_signature_type_function_pointer(ctx: &mut Functio
 /// Lowers `hash_file(algo, filename, binary?)` by reading bytes then hashing them.
 pub(crate) fn lower_hash_file(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "hash_file", 2, 3)?;
+    prepare_path_reader(ctx, expect_operand(inst, 1)?)?;
     let fail = ctx.next_label("hash_file_fail");
     let done = ctx.next_label("hash_file_box");
     match ctx.emitter.target.arch {
@@ -674,8 +721,15 @@ pub(crate) fn lower_hash_file(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "readfile", 1)?;
     let path = expect_operand(inst, 0)?;
+    let stream = prepare_path_reader(ctx, path)?;
     load_string_to_result(ctx, path, "readfile")?;
-    emit_readfile_wrapper_dispatch(ctx);
+    if stream {
+        // A stream URL reads whole through the shared path dispatch; user wrappers and plain
+        // paths keep their streaming readers inside `__rt_readfile_any`.
+        abi::emit_call_label(ctx.emitter, "__rt_readfile_any");
+    } else {
+        emit_readfile_wrapper_dispatch(ctx);
+    }
     box_readfile_result(ctx);
     store_if_result(ctx, inst)
 }

@@ -398,9 +398,9 @@ its TLS 1.2/1.3 policy internally.
 
 ## Run-time stream wrappers
 
-`file_get_contents()` and the reading `fopen()` modes open `compress.zlib://`,
-`compress.bzip2://` and `php://filter/.../resource=...` URLs at run time, so the URL can
-come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
+`file_get_contents()`, `file()`, `readfile()`, `hash_file()` and the reading `fopen()` modes
+open `compress.zlib://`, `compress.bzip2://` and `php://filter/.../resource=...` URLs at run
+time, so the URL can come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
 that a filtered stream cannot be cast) and a `php://filter` resource can be any path or
 URL these readers open, `https://`, `phar://` and `data:` included, as can the `php://`
 streams (`stdin`, `fd/N`, `input`, `output`, `memory`, `temp`). Like PHP, the compress
@@ -454,10 +454,26 @@ Differences from PHP:
   runs.
 - `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
   is not supported.
-- Only `file_get_contents()`, `fopen()` and the include-style open of `parse_ini_file()`,
-  `highlight_file()`, `show_source()` and `php_strip_whitespace()` read through this layer so
-  far: `file()`, `readfile()`, `hash_file()` and the other path readers do not decode these
-  URLs.
+- The include-style open of `parse_ini_file()`, `highlight_file()`, `show_source()` and
+  `php_strip_whitespace()` reads these URLs too. `copy()` and the other path readers named
+  neither here nor in the next section read plain files only.
+
+### One read path for every path reader
+
+`file_get_contents()`, `file()`, `readfile()` and `hash_file()` (and `md5_file()`,
+`sha1_file()`, which read through `file_get_contents()`) open a path known only at run time
+through one shared dispatch, `__rt_path_read_contents`: the URL wrappers (`http://`,
+`https://`, `ftp://`, `ftps://`), `phar://`, a registered user wrapper, the run-time stream
+wrappers above, every `php://` stream (a fresh `php://memory` or `php://temp` URL reads
+empty, as in PHP) and a local `file://` URL. Their warnings name the calling function
+(`readfile(compress.zlib://...): Failed to open stream: operation failed`). `readfile()`
+still streams a plain file or a user wrapper's stream in chunks; a stream URL is read whole,
+then written. A literal path without `://` keeps each function's direct filesystem read.
+
+Built-in wrapper schemes match without regard to ASCII case, as PHP's wrapper lookup does:
+`PHAR://`, `Phar://`, `HTTPS://`, `FILE://` and `PHP://` open like their lowercase spelling,
+in `fopen()` and in every reader above, and a literal spelled that way links the bridge it
+reads through.
 
 ## Stream contexts
 
