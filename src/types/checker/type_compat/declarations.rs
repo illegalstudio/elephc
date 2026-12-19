@@ -933,6 +933,7 @@ impl Checker {
         let saved_external_ref_bindings = self.active_external_ref_bindings.clone();
         let saved_globals = self.active_globals.clone();
         let saved_statics = self.active_statics.clone();
+        let saved_static_reentry_body = self.static_reentry_body.take();
         let saved_foreach_keys = self.foreach_key_locals.clone();
         let saved_proven_local_views = std::mem::take(&mut self.proven_local_views);
         let saved_proof_scopes = std::mem::take(&mut self.proof_scope_invalidations);
@@ -954,6 +955,8 @@ impl Checker {
         );
         self.active_globals.clear();
         self.active_statics.clear();
+        self.static_reentry_body = super::super::static_reentry::body_declares_static(body)
+            .then(|| std::rc::Rc::new(body.to_vec()));
         self.foreach_key_locals.clear();
         self.eval_barrier_active = false;
         self.break_continue_depth = 0;
@@ -1003,6 +1006,7 @@ impl Checker {
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.active_globals = saved_globals;
         self.active_statics = saved_statics;
+        self.static_reentry_body = saved_static_reentry_body;
         self.foreach_key_locals = saved_foreach_keys;
         self.proven_local_views = saved_proven_local_views;
         self.proof_scope_invalidations = saved_proof_scopes;

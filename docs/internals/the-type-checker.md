@@ -342,6 +342,40 @@ The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
 
+#### Static locals: the call re-entry edge
+
+**File:** `src/types/checker/static_reentry.rs`
+
+Calling a function again re-enters each `static` local holding whatever the
+previous call stored: a back edge from the end of the body to the declaration.
+`check_static_var()` closes it with the same fixed point, run over the whole
+function body with the initializer's type as the entry fact. The declaration's
+type, and the static's slot in EIR (`lower_static_var()`, through
+`loop_storage_types` keyed by the declaration span), become that re-entry
+storage instead of the initializer's own type. A later call has no flow fact
+that tells two shapes apart, so any value the storage cannot hold widens it to
+boxed `Mixed`: a scalar of another type, `null` into a scalar, array or object
+static, and an array whose layout or element payload the body changes at all.
+A static the body `unset()`s keeps its initializer's storage: `unset` still lowers
+as a store through the static's slot rather than detaching the name, so a rebinding
+afterwards is rejected (`cannot reassign`) instead of leaking into the next call.
+An object static updated by `++`/`--` also keeps its object slot, so the object's
+own operator still applies. A static only ever written with its initializer's
+representation (`static $n = 0; $n++;`) keeps its native slot, and so does an
+`int` static updated by `+`, `-` or `*` of two integers (`$n = $n + 1`), so
+counters do not pay for boxing. Such a counter's overflow to `float` is not carried
+into the next call (a known gap). A static array passed by reference to a function
+or builtin (`array_push($a, …)`, `ksort($a)`) also keeps its own layout, because the
+by-reference write-back only reaches a plain slot.
+
+```php
+function cached($k) {
+    static $memo = [];                       // re-entry storage: boxed mixed
+    if (!isset($memo[$k])) { $memo[$k] = strlen($k); }
+    return $memo[$k];                        // the second call reads the hash
+}
+```
+
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
 are known, so it can only type a guarded value `mixed`:
