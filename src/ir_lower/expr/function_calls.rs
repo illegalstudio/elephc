@@ -137,6 +137,11 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         return lower_call_user_func_descriptor_invoke(ctx, &callback, args, sig.as_ref(), expr)
             .expect("mb_convert_variables descriptor invocation");
     }
+    if let Some(value) =
+        variadic_builtin_spreads::lower_variadic_builtin_spread(ctx, canonical, args, expr)
+    {
+        return value;
+    }
     if let Some(value) = lower_static_array_map(ctx, canonical, args, expr) {
         return value;
     }

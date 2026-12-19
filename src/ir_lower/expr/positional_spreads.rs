@@ -129,7 +129,7 @@ pub(super) fn lower_positional_spread_args_with_signature(
     }
     if let Some(name) = builtin_name {
         emit_builtin_spread_arity_guard(
-            ctx, spread_value.value, required_len,
+            ctx, spread_value.value, spread_idx, required_len,
             sig.variadic.is_none().then_some(regular_param_count - spread_idx),
             name, args[spread_idx].span,
         );
@@ -279,23 +279,35 @@ pub(super) fn lower_spread_length(
 }
 
 /// Rejects runtime builtin arity violations without discarding surplus unpacked values.
+///
+/// `prefix` arguments precede the unpack, so PHP's count of passed arguments and the bounds it
+/// names include them: `str_pad("a", ...$rest)` with an empty `$rest` reports
+/// `str_pad() expects at least 2 arguments, 1 given`.
 pub(super) fn emit_builtin_spread_arity_guard(
     ctx: &mut LoweringContext<'_, '_>,
     spread: ValueId,
+    prefix: usize,
     min: usize,
     max: Option<usize>,
     name: &str,
     span: Span,
 ) {
     let len = lower_spread_length(ctx, spread, span);
-    for (bound, predicate, direction) in [
-        (Some(min), CmpPredicate::Sge, "few"),
-        (max, CmpPredicate::Sle, "many"),
+    let offset = emit_i64_at_span(ctx, prefix as i64, span);
+    let given = ctx.emit_value(Op::IAdd, vec![len.value, offset.value], None, PhpType::Int,
+        Op::IAdd.default_effects(), Some(span));
+    let given_slot = ctx.declare_hidden_temp(PhpType::Int);
+    ctx.store_local(&given_slot, given, PhpType::Int, Some(span));
+    let name = php_symbol_key(name.trim_start_matches('\\'));
+    let exact = max.is_some_and(|max| max == min);
+    for (bound, predicate, relation) in [
+        (Some(min), CmpPredicate::Sge, if exact { "exactly" } else { "at least" }),
+        (max, CmpPredicate::Sle, if exact { "exactly" } else { "at most" }),
     ] {
         let Some(bound) = bound else { continue };
-        let bound = emit_i64_at_span(ctx, bound as i64, span);
+        let limit = emit_i64_at_span(ctx, bound as i64, span);
         let valid = ctx.emit_value(
-            Op::ICmp, vec![len.value, bound.value],
+            Op::ICmp, vec![len.value, limit.value],
             Some(Immediate::CmpPredicate(predicate)), PhpType::Bool,
             Op::ICmp.default_effects(), Some(span),
         );
@@ -306,11 +318,22 @@ pub(super) fn emit_builtin_spread_arity_guard(
             else_target: invalid, else_args: Vec::new(),
         });
         ctx.builder.position_at_end(invalid);
+        let total = prefix + bound;
+        let noun = if total == 1 { "argument" } else { "arguments" };
+        let text = |text: String| Expr::new(ExprKind::StringLiteral(text), span);
+        let concat = |left: Expr, right: Expr| Expr::new(ExprKind::BinaryOp {
+            left: Box::new(left), op: BinOp::Concat, right: Box::new(right),
+        }, span);
+        let message = concat(
+            concat(
+                text(format!("{name}() expects {relation} {total} {noun}, ")),
+                Expr::new(ExprKind::Variable(given_slot.clone()), span),
+            ),
+            text(" given".to_string()),
+        );
         let exception = Expr::new(ExprKind::NewObject {
             class_name: Name::unqualified("ArgumentCountError"),
-            args: vec![Expr::new(ExprKind::StringLiteral(
-                format!("{name}(): Too {direction} arguments for unpacked call")
-            ), span)],
+            args: vec![message],
         }, span);
         let exception = lower_expr(ctx, &exception);
         ctx.builder.terminate(Terminator::Throw { value: exception.value });

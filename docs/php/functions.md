@@ -1069,6 +1069,41 @@ echo $p->$method(...$named);      // 0,7
 echo $class::origin(...$named);   // 0,7
 ```
 
+An array known only at run time (a declared `array` parameter, a `mixed` value) binds the same
+way. A typed variadic checks each value it collects with the rules of a direct argument (weak
+coercion, `strict_types`, a `TypeError` naming the value's argument number), and a builtin
+reports PHP's arity message (`str_pad() expects at least 2 arguments, 0 given`):
+
+```php
+<?php
+function total(int ...$values): int { return array_sum($values); }
+function forward(array $values): int { return total(...$values); }
+echo forward([2, "4"]);           // 6
+
+$args = $argc > 0 ? [1, "x"] : [];
+var_dump(...$args);               // int(1) string(1) "x"
+printf("%s-%s\n", ...$args);      // 1-x
+```
+
+A `Traversable` (a generator, an `Iterator`, an `IteratorAggregate`) unpacks into a call to a
+user function, method or closure, in argument order; any other object throws PHP's
+`TypeError` (`Only arrays and Traversables can be unpacked, Foo given`). Unpacking a
+`Traversable` into a builtin is not supported yet and is reported at compile time.
+
+```php
+<?php
+function numbers() { yield 1; yield 2; }
+function add($a, $b) { return $a + $b; }
+echo add(...numbers());           // 3
+```
+
+Some limits remain. The per-value check covers a declared scalar variadic of a plain function
+or of a method whose class has no subclass; any other method, an untyped variadic, or a
+first-class callable keeps its earlier lowering. A string key unpacked at run time into a
+checked variadic throws `Unknown named parameter` instead of collecting the key, and a
+string-keyed hash unpacked into a typed variadic keeps its keys but skips the per-value check.
+A `Traversable` unpacked into an untyped variadic is reported at compile time.
+
 ## echo
 
 `echo` is a PHP language construct statement. It writes each operand to stdout

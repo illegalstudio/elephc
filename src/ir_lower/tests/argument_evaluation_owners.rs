@@ -837,7 +837,16 @@ function exerciseOwnedSpread(string $text): void {
         };
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
-        let release = owner_op(Op::ReleaseLocalSlot);
+        // The binder publishes each argument root before any parameter slot (so an unwind
+        // frees the parameters first, as PHP frees a call's arguments), then stores the
+        // evaluated source into it: no release of the source may run before the later
+        // argument is evaluated.
+        let released_early = function.instructions.iter().enumerate().any(|(index, inst)| {
+            index > store
+                && index < later_call
+                && inst.op == Op::ReleaseLocalSlot
+                && inst.immediate == Some(Immediate::LocalSlot(slot))
+        });
         // A source holding a converted `Stringable` is released early, before its owner record
         // is popped, so a throwing destructor still finds the converted string owned; every
         // release still comes after the later arguments are evaluated.
@@ -851,9 +860,9 @@ function exerciseOwnedSpread(string $text): void {
         assert!(
             source_call < acquire
                 && acquire < store
-                && store < push
-                && push < later_call
-                && later_call < release
+                && push < store
+                && store < later_call
+                && !released_early
                 && later_call < pop
                 && pop < last_release,
             "{target}: the spread source stays unwind-visible through later argument evaluation",

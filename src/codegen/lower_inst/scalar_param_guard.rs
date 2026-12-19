@@ -129,9 +129,23 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     let flags: String = mode.chars().skip(1).collect();
     let release = flags.contains('r');
     let complete = flags.contains('c');
+    // `d`: operand 1 is a string replacing `prefix` (a variadic value unpacked at run time,
+    // whose argument number is only known then); the released operands follow it.
+    let dynamic_prefix = if flags.contains('d') {
+        Some(*inst.operands.get(1).ok_or_else(|| {
+            CodegenIrError::unsupported("scalar_param_guard without its message prefix".to_string())
+        })?)
+    } else {
+        None
+    };
 
     // Constant folding can retype the operand under the guard; a raw value is decided now.
     let loaded = ctx.load_value_to_result(value)?.codegen_repr();
+    if dynamic_prefix.is_some() && !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
+        return Err(CodegenIrError::unsupported(
+            "scalar_param_guard with a run-time prefix on an unboxed operand".to_string(),
+        ));
+    }
     if !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
         if rule.accepts_static(&loaded) {
             if let Some((target, _)) = numeric {
@@ -161,7 +175,9 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
         ctx.emitter.label(&done);
         ctx.emit_cold_path(|ctx| {
             ctx.emitter.label(&cold);
-            emit_numeric_cold_check(ctx, inst, value, target, strict, &done, &prefix, &suffix, release, complete)
+            emit_numeric_cold_check(
+                ctx, inst, value, target, strict, &done, (&prefix, dynamic_prefix), &suffix, release, complete,
+            )
         })?;
         return store_if_result(ctx, inst);
     }
@@ -169,7 +185,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     ctx.emitter.label(&done);
     ctx.emit_cold_path(|ctx| {
         ctx.emitter.label(&cold);
-        emit_cold_check(ctx, inst, value, rule, &done, &prefix, &suffix, release, complete)
+        emit_cold_check(ctx, inst, value, rule, &done, (&prefix, dynamic_prefix), &suffix, release, complete)
     })
 }
 
@@ -856,7 +872,7 @@ fn emit_numeric_cold_check(
     target: Numeric,
     strict: bool,
     done: &str,
-    prefix: &str,
+    (prefix, dynamic_prefix): (&str, Option<crate::ir::ValueId>),
     suffix: &str,
     release: bool,
     complete: bool,
@@ -872,7 +888,7 @@ fn emit_numeric_cold_check(
     // operands only the refusal would release stay linked as cleanup owners meanwhile, so
     // that exception releases them too; every exit below unlinks them first.
     let protected: &[crate::ir::ValueId] =
-        if target == Numeric::Int && !strict && release { &inst.operands[1..] } else { &[] };
+        if target == Numeric::Int && !strict && release { released_operands(inst, dynamic_prefix) } else { &[] };
     let accepted = ctx.next_label("scalar_param_guard_accepted");
     if target == Numeric::Int && !strict {
         // The precision deprecation names the parameter's line (the instruction's span).
@@ -944,7 +960,8 @@ fn emit_numeric_cold_check(
     ctx.emitter.label(&refuse);
     emit_unlink_operand_owners(ctx, protected.len());
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] }, complete)?;
+    let releases = if release { released_operands(inst, dynamic_prefix) } else { &[] };
+    emit_throw_with_name_prefixed(ctx, (prefix, dynamic_prefix), suffix, releases, complete)?;
     Ok(())
 }
 
@@ -1073,7 +1090,7 @@ fn emit_cold_check(
     value: crate::ir::ValueId,
     rule: Rule,
     done: &str,
-    prefix: &str,
+    (prefix, dynamic_prefix): (&str, Option<crate::ir::ValueId>),
     suffix: &str,
     release: bool,
     complete: bool,
@@ -1112,7 +1129,8 @@ fn emit_cold_check(
     }
     ctx.emitter.label(&name_label);
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] }, complete)?;
+    let releases = if release { released_operands(inst, dynamic_prefix) } else { &[] };
+    emit_throw_with_name_prefixed(ctx, (prefix, dynamic_prefix), suffix, releases, complete)?;
     Ok(())
 }
 
@@ -1251,6 +1269,28 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     releases: &[crate::ir::ValueId],
     complete: bool,
 ) -> Result<()> {
+    emit_throw_with_name_prefixed(ctx, (prefix, None), suffix, releases, complete)
+}
+
+/// Returns the operands a refusal releases: every operand after the checked value and, with
+/// the `d` flag, after its run-time message prefix.
+fn released_operands(
+    inst: &Instruction,
+    dynamic_prefix: Option<crate::ir::ValueId>,
+) -> &[crate::ir::ValueId] {
+    let first = if dynamic_prefix.is_some() { 2 } else { 1 };
+    inst.operands.get(first..).unwrap_or(&[])
+}
+
+/// [`emit_throw_with_name`], whose prefix is either static or a string SSA value read when
+/// the message is built (`dynamic_prefix`, from a `d` guard).
+fn emit_throw_with_name_prefixed(
+    ctx: &mut FunctionContext<'_>,
+    (prefix, dynamic_prefix): (&str, Option<crate::ir::ValueId>),
+    suffix: &str,
+    releases: &[crate::ir::ValueId],
+    complete: bool,
+) -> Result<()> {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let (second_ptr, second_len) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x3", "x4"),
@@ -1277,9 +1317,14 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
         return Ok(());
     }
     // -- message: prefix . type name . suffix, persisted, then thrown as TypeError --
-    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    if let Some(dynamic_prefix) = dynamic_prefix {
+        // The prefix string loads into the same string result registers the static one uses.
+        ctx.load_value_to_result(dynamic_prefix)?;
+    } else {
+        let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+        abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    }
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_ptr, 0);
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_len, 8);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
