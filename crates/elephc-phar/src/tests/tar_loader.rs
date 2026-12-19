@@ -24,7 +24,7 @@ struct LoaderCase {
 }
 
 /// A ustar header for `name`, type `typeflag` and a `size`-byte payload, without its checksum.
-fn ustar_header(name: &[u8], typeflag: u8, size: usize) -> [u8; 512] {
+pub(super) fn ustar_header(name: &[u8], typeflag: u8, size: usize) -> [u8; 512] {
     let mut header = [0u8; 512];
     header[..name.len()].copy_from_slice(name);
     header[100..108].copy_from_slice(b"0000644\0");
@@ -38,7 +38,7 @@ fn ustar_header(name: &[u8], typeflag: u8, size: usize) -> [u8; 512] {
 
 /// Writes `header`'s checksum the way tar writers do: the sum of all 512 bytes with the
 /// checksum field counted as spaces.
-fn seal(header: [u8; 512]) -> [u8; 512] {
+pub(super) fn seal(header: [u8; 512]) -> [u8; 512] {
     seal_over(header, 512)
 }
 
@@ -52,7 +52,7 @@ fn seal_over(mut header: [u8; 512], len: usize) -> [u8; 512] {
 }
 
 /// A tar record: `header`, then `payload` padded to whole 512-byte blocks.
-fn record(header: [u8; 512], payload: &[u8]) -> Vec<u8> {
+pub(super) fn record(header: [u8; 512], payload: &[u8]) -> Vec<u8> {
     let mut out = header.to_vec();
     out.extend_from_slice(payload);
     out.resize(out.len() + round_up_to_512(payload.len()).unwrap() - payload.len(), 0);
@@ -72,7 +72,7 @@ fn link(name: &str, typeflag: u8, target: &str) -> Vec<u8> {
 }
 
 /// Joins records and closes the archive with two zero blocks.
-fn tar(records: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn tar(records: &[Vec<u8>]) -> Vec<u8> {
     let mut out = records.concat();
     out.extend_from_slice(&[0u8; 1024]);
     out

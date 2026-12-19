@@ -306,16 +306,16 @@ pub(super) fn set_file_metadata_bytes(
 /// into archive path and entry name before delegating to [`get_file_metadata_bytes`].
 pub(super) fn get_file_metadata_url(url: &[u8]) -> Option<Vec<u8>> {
     let rest = strip_phar_scheme(url)?;
-    let (archive_path, entry) = split_archive_entry(rest)?;
-    get_file_metadata_bytes(archive_path, entry)
+    let (archive_path, internal) = split_archive_entry(rest)?;
+    get_file_metadata_bytes(archive_path, php_open_entry_name(&internal)?)
 }
 
 /// Writes per-file metadata addressed by a `phar://archive/entry` URL, splitting it
 /// into archive path and entry name before delegating to [`set_file_metadata_bytes`].
 pub(super) fn set_file_metadata_url(url: &[u8], metadata: &[u8]) -> Option<()> {
     let rest = strip_phar_scheme(url)?;
-    let (archive_path, entry) = split_archive_entry(rest)?;
-    set_file_metadata_bytes(archive_path, entry, metadata)
+    let (archive_path, internal) = split_archive_entry(rest)?;
+    set_file_metadata_bytes(archive_path, php_open_entry_name(&internal)?, metadata)
 }
 
 /// Removes an archive entry and reports failure when no matching entry exists.

@@ -24,7 +24,9 @@ pub(crate) fn strip_phar_scheme(url: &[u8]) -> Option<&[u8]> {
 /// extension list.
 pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
     let rest = strip_phar_scheme(url)?;
-    let (archive_path, entry) = split_archive_entry(rest)?;
+    let (archive_path, internal) = split_archive_entry(rest)?;
+    // php's open checks the name first (`phar_get_entry_info_dir()`); the root names no file.
+    let entry = php_open_entry_name(&internal)?;
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
     let data = std::fs::read(path).ok()?;
@@ -51,7 +53,9 @@ pub const URL_STAT_DIRECTORY: usize = 2;
 /// ending in `/`) or a path some entry lies under (php's virtual directories), and
 /// [`URL_STAT_MISSING`] when the archive does not load or holds neither. The URL is split, read and authenticated
 /// as [`extract_url_bytes`] does, and the archive is loaded as its extraction loads it, from
-/// the manifest alone: an entry whose payload does not decode is still found, as in php.
+/// the manifest alone: an entry whose payload does not decode is still found, as in php. The
+/// folded entry name is looked up as it is, without the open's checks, so the archive root
+/// (an empty name) is a directory and `//a.ini` (the name `/a.ini`) finds nothing.
 pub fn url_stat_kind(url: &[u8]) -> usize {
     let Some((archive_path, entry)) = strip_phar_scheme(url).and_then(split_archive_entry) else {
         return URL_STAT_MISSING;
@@ -74,6 +78,10 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
     ) else {
         return URL_STAT_MISSING;
     };
+    let entry = entry.as_slice();
+    if entry.is_empty() {
+        return URL_STAT_DIRECTORY;
+    }
     let mut found = URL_STAT_MISSING;
     for (name, directory) in &names {
         if name == entry {
@@ -335,7 +343,7 @@ pub fn put_entry_bytes(
 pub fn put_url_bytes(url: &[u8], payload: &[u8]) -> Option<usize> {
     let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
-    put_entry_bytes(archive_path, entry_name, payload)
+    put_entry_bytes(archive_path, &entry_name, payload)
 }
 
 /// Removes one entry from an archive on disk.
@@ -363,7 +371,7 @@ pub fn delete_entry_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<()> 
 pub fn delete_url_bytes(url: &[u8]) -> Option<()> {
     let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
-    delete_entry_bytes(archive_path, entry_name)
+    delete_entry_bytes(archive_path, &entry_name)
 }
 
 /// Updates all supported entry compression flags in an archive on disk.

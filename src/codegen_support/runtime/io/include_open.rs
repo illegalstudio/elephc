@@ -20,11 +20,12 @@
 //!   wrapper; `./`, `../` and absolute names, or an empty `include_path`, resolve by
 //!   `realpath()` alone; any other name is tried under each `include_path` entry, then beside
 //!   the executing file (`_php_diagnostic_file`). Of the wrappers an entry can name, `file://`
-//!   resolves by `realpath()` and `phar://` by reading the candidate's entry
-//!   (`__rt_phar_read_entry`: php's `url_stat` and open at once), which answers as an opened
-//!   file; an entry that does not read is still php's candidate when its `url_stat` finds it
-//!   (`__rt_phar_url_stat`: a directory, or an entry that cannot be read), and its open fails
-//!   with `operation failed` where php's phar wrapper names the cause (#2942). URL wrappers
+//!   resolves by `realpath()` and `phar://` by php's phar `url_stat` (`__rt_phar_url_stat`):
+//!   a candidate it does not find moves on to the next entry, and one it finds (a file or a
+//!   directory) is opened through `__rt_phar_read_entry`, which answers as an opened file or
+//!   fails with `operation failed` where php's phar wrapper names the cause (#2942). The open
+//!   checks the name where `url_stat` does not, so `phar://a.tar//a.ini` (an entry `phar://a.tar/`)
+//!   moves on although it would read, as in php. URL wrappers
 //!   are skipped quietly, and the others have no `url_stat`. A resolved name
 //!   opens as is and the warnings name it; otherwise the wrapper the name selects opens it, and the plain-files opener first
 //!   folds it onto the working directory with `expand_filepath()`'s lexical `.`/`..` rules.
@@ -708,9 +709,9 @@ fn resolve(a: &mut Asm<'_>) {
 }
 
 /// Tries the name under each `include_path` entry, split on `:` (an empty entry is the root),
-/// as `php_resolve_path()` does; a `scheme://` entry goes through the wrapper lookup, a
-/// `phar://` candidate whose entry reads opens as the answer, and one whose entry does not read
-/// but that php's `url_stat` finds fails the open.
+/// as `php_resolve_path()` does; a `scheme://` entry goes through the wrapper lookup, and a
+/// `phar://` candidate php's `url_stat` finds is opened, its failed open ending the search,
+/// while one it does not find moves on to the next entry.
 fn include_path_entries(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     a.label("entries");
@@ -801,19 +802,18 @@ fn include_path_entries(a: &mut Asm<'_>) {
     try_realpath(a, "resolved");
     a.jmp("entry");
     a.label("entry_phar");
-    a.note("-- php keeps the first phar candidate its url_stat finds and opens it: the entry --");
-    a.note("-- is read here, and when it does not read, url_stat decides between the next --");
-    a.note("-- include_path entry and a failed open of this candidate (a directory, say) --");
-    let (url, url_len) = (a.arg(0), a.arg(1));
-    a.load(url, URL);
-    a.load(url_len, TRY_LEN);
-    a.call("__rt_phar_read_entry");
-    a.bri(Cond::Ge, a.ret, 0, "entry_phar_read");
+    a.note("-- php keeps the first phar candidate its url_stat finds and opens it: one it --");
+    a.note("-- does not find moves on, and a failed open (a directory, say) ends the search --");
     let (url, url_len) = (a.arg(0), a.arg(1));
     a.load(url, URL);
     a.load(url_len, TRY_LEN);
     a.call("__rt_phar_url_stat");
     a.bri(Cond::Eq, a.ret, 0, "entry");
+    let (url, url_len) = (a.arg(0), a.arg(1));
+    a.load(url, URL);
+    a.load(url_len, TRY_LEN);
+    a.call("__rt_phar_read_entry");
+    a.bri(Cond::Ge, a.ret, 0, "entry_phar_read");
     a.note("-- php settled on the candidate and its open failed: the warning names it --");
     a.load(t0, URL);
     a.store(t0, SHOWN);

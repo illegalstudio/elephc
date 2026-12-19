@@ -760,6 +760,64 @@ false
     );
 }
 
+/// A `phar://` path names the entry php's wrapper names: the path is folded as
+/// `phar_fix_filepath()` folds it (trailing and repeated slashes, `.` and `..` segments, a
+/// segment of three dots, never above the root), the root (`sub/..`, or no path at all) does
+/// not open, a path with no `/` after its first segment is kept (`//a.ini` reads `a.ini`) and a
+/// `?` ends the name an open looks up. Through `include_path` the phar `url_stat` is asked
+/// first, as `php_resolve_path()` asks it: `a.ini?x` and the `phar://p.tar/` entry's
+/// `phar://p.tar//a.ini` are not found there, so the search moves on although the open would
+/// read them, while `sub/` and the root are directories that end the search. The expected
+/// output is the PHP 8.5.10 one except the failed opens, where php gives the phar wrapper's
+/// cause (`phar error: ...`) and elephc says `operation failed` (#2942).
+#[test]
+fn test_parse_ini_file_folds_phar_paths_as_php_does() {
+    let archive = tar_archive(&[("a.ini", "x=phar_a\n"), ("sub/d.ini", "x=phar_d\n"), ("empty/", "")]);
+    let out = run_fixture(
+        r##"foreach (["phar://p.tar/a.ini/", "phar://p.tar/sub/../a.ini", "phar://p.tar/./sub//d.ini", "phar://p.tar/../sub/d.ini", "phar://p.tar/.../a.ini",
+    "phar://p.tar//a.ini", "phar://p.tar/a.ini?x=1", "phar://p.tar/empty/", "phar://p.tar/sub/..", "phar://p.tar"] as $name) {
+    show($name);
+}
+set_include_path("phar://p.tar" . PATH_SEPARATOR . "later");
+foreach (["a.ini/", "sub/../a.ini", "x/../a.ini", "sub//d.ini", "sub/", "sub/..", "a.ini?x"] as $name) {
+    show($name);
+}
+set_include_path("phar://p.tar/" . PATH_SEPARATOR . "later");
+show("a.ini");
+"##,
+        &[("p.tar", archive.as_str()), ("later/a.ini", "x=later_a\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://p.tar/a.ini/: {"x":"phar_a"}
+-- phar://p.tar/sub/../a.ini: {"x":"phar_a"}
+-- phar://p.tar/./sub//d.ini: {"x":"phar_d"}
+-- phar://p.tar/../sub/d.ini: {"x":"phar_d"}
+-- phar://p.tar/.../a.ini: {"x":"phar_a"}
+-- phar://p.tar//a.ini: {"x":"phar_a"}
+-- phar://p.tar/a.ini?x=1: {"x":"phar_a"}
+-- phar://p.tar/empty/: [2] parse_ini_file(phar://p.tar/empty/): Failed to open stream: operation failed
+false
+-- phar://p.tar/sub/..: [2] parse_ini_file(phar://p.tar/sub/..): Failed to open stream: operation failed
+false
+-- phar://p.tar: [2] parse_ini_file(phar://p.tar): Failed to open stream: operation failed
+false
+-- a.ini/: {"x":"phar_a"}
+-- sub/../a.ini: {"x":"phar_a"}
+-- x/../a.ini: {"x":"phar_a"}
+-- sub//d.ini: {"x":"phar_d"}
+-- sub/: [2] parse_ini_file(phar://p.tar/sub/): Failed to open stream: operation failed
+false
+-- sub/..: [2] parse_ini_file(phar://p.tar/sub/..): Failed to open stream: operation failed
+false
+-- a.ini?x: [2] parse_ini_file(a.ini?x): Failed to open stream: No such file or directory
+false
+-- a.ini: {"x":"later_a"}
+"##
+    );
+}
+
+
 /// A ZIP archive (as `hex2bin()` input) whose stored `a.ini` reads `x=sib`, beside a `b.bin`
 /// entry with compression method 99, which php's zip loader refuses.
 const SIB_ZIP: &str = concat!(

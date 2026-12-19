@@ -132,6 +132,17 @@ the signature refuses the archive. A file whose first header passes the checksum
 tar, and so is any file whose name holds `.tar` before its end or a `.`, as PHP guesses.
 As in PHP, the reserved `.phar/` files of a tar or zip archive read through `phar://` and
 answer `stat()` (`.phar/signature.bin` excepted); only the `Phar` API hides them.
+The path after the archive in a `phar://` URL is folded as PHP's `phar_fix_filepath()` folds
+it: `.` segments and repeated or trailing slashes drop, and a `..` segment (or any segment of
+two or more dots) climbs one level, never above the archive root, which `stat()` reports as a
+directory and which does not read (an include-style open, such as `parse_ini_file()`, reads
+it in PHP as the archive's stub:
+[#2978](https://github.com/illegalstudio/elephc/issues/2978)). A path with no `/` after its first segment is kept as
+written, so `phar://a.tar//a.ini` reads `a.ini` while its `stat()` finds nothing. Reads,
+writes and unlinks then check the name as PHP's `phar_path_check()` does: a name holding `*`,
+`\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. `stat()` looks
+the folded path up as written, without those checks, and an `include_path` search asks
+`stat()` first, as PHP does.
 Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
 zip entry's local header must agree with its central record (the CRC-32 and both sizes,
 taken from the data descriptor when the header defers them), and the entry's bytes must

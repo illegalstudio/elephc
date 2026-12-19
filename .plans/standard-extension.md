@@ -231,15 +231,18 @@ before recomputing.
   (`php_stream_open_wrapper()` with `USE_PATH | REPORT_ERRORS | STREAM_OPEN_FOR_INCLUDE`),
   `__rt_stream_include_open` in `src/codegen_support/runtime/io/include_open.rs`:
   `php_resolve_path()` over `include_path`, then the executing file's directory, with a
-  `phar://` entry serving the names inside its archive; a candidate its `url_stat` finds but
-  that does not read (a directory) ends the search with a failed open, as in php
-  (`elephc_phar_url_stat`, from the archive's manifest alone). The phar bridge loads an
+  `phar://` entry serving the names inside its archive; its `url_stat` is asked first, and a
+  candidate it finds but that does not open (a directory) ends the search with a failed open,
+  as in php (`elephc_phar_url_stat`, from the archive's manifest alone). Every `phar://` path
+  is folded as `phar_fix_filepath()` folds it and checked as `phar_path_check()` checks it
+  before an open, a write or an unlink (#2965). The phar bridge loads an
   archive as php does for both reads and `url_stat`: one manifest walk per format, and a zip
   php's loader refuses (an entry in a method other than stored, deflate or bzip2, an empty
   name, a bad local header or extra field, an end record that does not end the archive) is
   refused whole; a tar is walked as `phar_parse_tarfile()` walks it (header checksums, old
   v7 tars, the last record of a name, GNU long names, pax headers, links) and detected as
-  `phar_is_tar()` detects it. The
+  `phar_is_tar()` detects it; an entry's first read checks its CRC-32 (zip, unsigned native)
+  and a zip entry's local header, as `phar_postprocess_file()` does. The
   wrappers that open themselves
   (`php://`, `phar://`, `compress.*://`, `php://filter/`) are finished by
   `__rt_parse_ini_file`, and the bytes are read as `zend_stream_fixup()` reads them. A

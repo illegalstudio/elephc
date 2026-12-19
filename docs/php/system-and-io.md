@@ -311,9 +311,9 @@ $profile = parse_ini_file("staging.ini", true);
 `Failed to open stream: operation failed` without calling the wrapper
 ([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
 does not open warns `operation failed` instead of PHP's `phar error: ...` text
-([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and a path inside an archive
-with `.` or `..` segments or repeated slashes is not folded as PHP folds it
-([#2965](https://github.com/illegalstudio/elephc/issues/2965)).
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
+(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
+stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)).
 
 ## PHP version surface
 
