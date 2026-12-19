@@ -219,8 +219,17 @@ impl Checker {
                     env,
                 )
             }
+            // PHP unpacks any `Traversable` into call arguments; the run-time binder iterates
+            // the source and refuses a non-Traversable object. A class that neither it nor any
+            // subclass makes Traversable can never be unpacked, so it is refused here.
             ExprKind::Spread(inner) => {
-                self.infer_spread_element_type(inner, expr.span, env, false)
+                let ty = self.infer_type(inner, env)?;
+                if let PhpType::Object(class) = &ty {
+                    if self.class_is_never_traversable(class) {
+                        return Err(CompileError::new(expr.span, "Spread operator requires an array"));
+                    }
+                }
+                self.spread_source_element_type(ty, expr.span, true)
             }
             ExprKind::NamedArg { value, .. } => self.infer_type(value, env),
             ExprKind::ClosureCall { var, args } => {
@@ -550,23 +559,11 @@ impl Checker {
         }
     }
 
-    /// Returns the element type supplied by a spread source under the selected lowering policy.
-    fn infer_spread_element_type(
-        &mut self,
-        inner: &Expr,
-        span: crate::span::Span,
-        env: &TypeEnv,
-        allow_traversable: bool,
-    ) -> Result<PhpType, CompileError> {
-        let ty = self.infer_type(inner, env)?;
-        self.spread_source_element_type(ty, span, allow_traversable)
-    }
-
     /// Returns the element type a spread source of the already inferred type `ty` supplies, or
     /// the "requires an array" diagnostic at `span`, the span of the `...` node itself.
     ///
-    /// Split from [`Checker::infer_spread_element_type`] so the indexed-literal typing, which
-    /// types its spread sources once in its hash-spread scan, does not type them a second time.
+    /// Takes the type rather than the expression so the indexed-literal typing, which types its
+    /// spread sources once in its hash-spread scan, does not type them a second time.
     pub(super) fn spread_source_element_type(
         &self,
         ty: PhpType,
@@ -583,6 +580,17 @@ impl Checker {
             }
             _ => Err(CompileError::new(span, "Spread operator requires an array")),
         }
+    }
+
+    /// Returns true for a declared class that is not `Traversable` and has no subclass that is,
+    /// so no value of its type can be unpacked.
+    fn class_is_never_traversable(&self, class: &str) -> bool {
+        let class = class.trim_start_matches('\\');
+        self.classes.contains_key(class)
+            && !self.object_type_implements_iterable(class)
+            && !self.classes.keys().any(|other| {
+                self.is_subclass_of(other, class) && self.object_type_implements_iterable(other)
+            })
     }
 
     /// Returns whether descriptor runtime iteration can validate this non-array source type.

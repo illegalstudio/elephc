@@ -504,6 +504,9 @@ fn lower_planned_builtin_call_args(
             }
         }
     }
+    if dynamic_spreads::has_traversable_spread(ctx, args) {
+        dynamic_spreads::refuse_traversable_spread(args);
+    }
     if !crate::types::call_args::has_named_args(args)
         && !capture_regex_output
         && !matches!(argument_lowering,

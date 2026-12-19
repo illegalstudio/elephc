@@ -5,7 +5,7 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Submodules group focused fixtures for closures, closure array-literal returns, expr calls, language features, constants and system, state and variadics, argument introspection, callable strings, compiler-generated local visibility, callable dispatch branch reach, shared boxed-callable selectors, methods callable only from their class scope, where descriptor thunks land relative to their caller, and untyped parameters that receive a closure beside another kind of value.
+//! - Submodules group focused fixtures for closures, closure array-literal returns, expr calls, language features, constants and system, state and variadics, argument introspection, callable strings, compiler-generated local visibility, callable dispatch branch reach, shared boxed-callable selectors, methods callable only from their class scope, where descriptor thunks land relative to their caller, untyped parameters that receive a closure beside another kind of value, and unpacking of sources known only at run time.
 
 mod boxed_calls;
 mod callable_param_merge;
@@ -29,6 +29,7 @@ mod constants_and_system;
 mod core_reflection;
 mod core_hook_introspection;
 mod core_spread_regressions;
+mod runtime_spread_binding;
 mod core_error_regressions;
 mod core_last_error;
 mod core_ini_config;

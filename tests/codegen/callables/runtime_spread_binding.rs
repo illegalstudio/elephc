@@ -1,0 +1,364 @@
+//! Purpose:
+//! End-to-end tests for argument unpacking of a source known only at run time: builtin
+//! variadics, builtin defaults and arity messages, typed user variadics and `Traversable`s.
+//!
+//! Called from:
+//! - `cargo test --test codegen_tests_core test_runtime_spread_binding_`.
+//!
+//! Key details:
+//! - Every source is built from `$argc` or a declared `array` parameter, so no unpack is
+//!   expanded at compile time; the cases only compare stdout, so they run as one bundle.
+//! - Expected output is PHP 8.5's; `TypeError` messages are cut before their `called in` path.
+
+use crate::support::*;
+
+/// Run-time unpacks bind as PHP does: each value reaches a builtin variadic on its own (#2806),
+/// a boxed `array` fills a typed variadic with checked values (#2571), a builtin binds its
+/// defaults and reports php-src's arity wording (#2892), a `Traversable` unpacks in argument
+/// order (#2827), and a user function ignores surplus positional values.
+#[test]
+fn test_runtime_spread_binding_bundle() {
+    assert_bundle(&[
+        BundleCase {
+            name: "builtin_variadic_unpack",
+            source: r#"<?php
+$rsb_mixed = $argc > 0 ? [1, "x"] : [];
+$rsb_fmt = $argc > 0 ? ["%s-%s|", "a", 2] : [];
+var_dump(...$rsb_mixed);
+var_dump(0, ...$rsb_mixed);
+printf("%s %s\n", ...$rsb_mixed);
+printf(...$rsb_fmt);
+echo sprintf(...$rsb_fmt), "\n";
+echo sprintf("[%s]", ...$rsb_mixed), "\n";
+function rsb_dump_boxed(array $values) { var_dump(...$values); printf("%d/%d\n", ...$values); }
+rsb_dump_boxed([3, 4]);
+"#,
+            expected: "int(1)\nstring(1) \"x\"\nint(0)\nint(1)\nstring(1) \"x\"\n1 x\na-2|a-2|\n[1]\nint(3)\nint(4)\n3/4\n",
+        },
+        BundleCase {
+            name: "boxed_array_into_typed_variadic",
+            source: r#"<?php
+function rsb_listed(int ...$values) { echo count($values), ":", implode(",", $values), "\n"; }
+function rsb_floats(float ...$values) { var_dump($values); }
+function rsb_strings(string $head, string ...$tail) { echo $head, "|", implode("+", $tail), "\n"; }
+function rsb_forward(array $a) { rsb_listed(...$a); rsb_floats(...$a); rsb_strings(...$a); }
+rsb_forward([2, 4]);
+rsb_forward(["7", 8, "9"]);
+function rsb_typed_refusal(array $a) {
+    try { rsb_listed(...$a); } catch (\TypeError $e) { echo explode(", called", $e->getMessage())[0], "\n"; }
+}
+rsb_typed_refusal([1, 2, "abc"]);
+rsb_typed_refusal([null]);
+"#,
+            expected: "2:2,4\narray(2) {\n  [0]=>\n  float(2)\n  [1]=>\n  float(4)\n}\n2|4\n3:7,8,9\narray(3) {\n  [0]=>\n  float(7)\n  [1]=>\n  float(8)\n  [2]=>\n  float(9)\n}\n7|8+9\nrsb_listed(): Argument #3 must be of type int, string given\nrsb_listed(): Argument #1 must be of type int, null given\n",
+        },
+        BundleCase {
+            name: "builtin_defaults_and_arity",
+            source: r#"<?php
+function rsb_pad(mixed $args) { var_dump(str_pad(...$args)); }
+rsb_pad(["a", 3]);
+rsb_pad(["b", 4, "-", STR_PAD_LEFT]);
+$rsb_none = $argc > 5 ? ["x"] : [];
+$rsb_four = $argc > 0 ? ["a", "b", "c", "d"] : [];
+$rsb_five = $argc > 0 ? ["a", 3, " ", 0, 9] : [];
+$rsb_keyed_args = $argc > 0 ? ["k" => 1] : [];
+$rsb_named = $argc > 0 ? ["length" => 3] : [];
+foreach ([
+    fn () => str_pad(...$rsb_none),
+    fn () => strlen(...$rsb_four),
+    fn () => str_pad(...$rsb_five),
+    fn () => str_pad(...$rsb_named),
+    fn () => var_dump(...$rsb_none),
+    fn () => sprintf("%s", ...$rsb_keyed_args),
+] as $rsb_call) {
+    try { $rsb_call(); } catch (\ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+            expected: "string(3) \"a  \"\nstring(4) \"---b\"\nstr_pad() expects at least 2 arguments, 0 given\nstrlen() expects exactly 1 argument, 4 given\nstr_pad() expects at most 4 arguments, 5 given\nstr_pad(): Argument #1 ($string) not passed\nvar_dump() expects at least 1 argument, 0 given\nInternal function sprintf() does not accept named variadic arguments\n",
+        },
+        BundleCase {
+            name: "traversable_unpack",
+            source: r#"<?php
+function rsb_gen() { echo "gen body\n"; yield 1; yield 2; }
+function rsb_side() { echo "side\n"; return [9]; }
+function rsb_all(int ...$a) { echo "all ", implode(",", $a), "\n"; }
+function rsb_pair($x, $y = 5) { echo "pair $x $y\n"; }
+function rsb_ints(int ...$n) { echo "ints ", array_sum($n), "\n"; }
+function rsb_keyed() { yield 'y' => 2; yield 'x' => 1; }
+rsb_all(...rsb_gen());
+rsb_all(...new ArrayIterator([3, 4]));
+rsb_all(...rsb_gen(), ...rsb_side());
+rsb_pair(...rsb_gen());
+rsb_ints(...new ArrayIterator(["7", 8]));
+rsb_pair(...rsb_keyed());
+class RsbBase {}
+class RsbIter extends RsbBase implements IteratorAggregate {
+    public function getIterator(): Iterator { return new ArrayIterator([5, 6]); }
+}
+function rsb_pick(int $n): RsbBase { return $n > 5 ? new RsbBase() : new RsbIter(); }
+function rsb_none() { return; yield; }
+try { rsb_pair(...rsb_none()); } catch (\ArgumentCountError $e) {
+    $m = $e->getMessage(); echo explode(" passed", $m)[0], "|", substr($m, -20), "\n";
+}
+rsb_all(...rsb_pick($argc));
+try { rsb_all(...rsb_pick($argc + 9)); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+            expected: "gen body\nall 1,2\nall 3,4\ngen body\nside\nall 1,2,9\ngen body\npair 1 2\nints 15\npair 1 2\nToo few arguments to function rsb_pair(), 0| at least 1 expected\nall 5,6\nOnly arrays and Traversables can be unpacked, RsbBase given\n",
+        },
+        BundleCase {
+            name: "user_function_ignores_surplus",
+            source: r#"<?php
+function rsb_one($a) { echo "one $a\n"; }
+function rsb_surplus(array $a) { rsb_one(...$a); }
+rsb_surplus([1, 2, 3]);
+"#,
+            expected: "one 1\n",
+        },
+        BundleCase {
+            name: "scalar_variadic_conversions",
+            source: r#"<?php
+class RsbName { public function __toString(): string { return "named"; } }
+function rsb_bools(bool ...$v) { var_dump($v); }
+function rsb_texts(string ...$v) { echo implode("/", $v), "\n"; }
+function rsb_scalar_fw(array $a) { rsb_bools(...$a); rsb_texts(...$a); }
+rsb_scalar_fw([1, 0, "x"]);
+function rsb_text_fw(array $a) { rsb_texts(...$a); }
+rsb_text_fw([new RsbName(), 2.5]);
+"#,
+            expected: "array(3) {\n  [0]=>\n  bool(true)\n  [1]=>\n  bool(false)\n  [2]=>\n  bool(true)\n}\n1/0/x\nnamed/2.5\n",
+        },
+        BundleCase {
+            name: "skipped_parameters_take_defaults",
+            source: r#"<?php
+$rr_pad = $argc > 0 ? ['string' => 'a', 'length' => 5, 'pad_type' => STR_PAD_LEFT] : [];
+var_dump(str_pad(...$rr_pad));
+function rr_defaults($a = 1, $b = 2) { echo "defaults $a $b\n"; }
+function rr_keyed_b() { yield 'b' => 5; }
+rr_defaults(...rr_keyed_b());
+"#,
+            expected: "string(5) \"    a\"\ndefaults 1 5\n",
+        },
+        BundleCase {
+            name: "builtin_variadic_named_keys",
+            source: r#"<?php
+$rr_v = $argc > 0 ? ['value' => 1] : [];
+var_dump(...$rr_v);
+$rr_vf = $argc > 0 ? ['value' => 1] : [];
+$rr_two = $argc > 0 ? [2] : [];
+var_dump(...$rr_vf, ...$rr_two);
+$rr_f = $argc > 0 ? ['format' => "<%s>\n"] : [];
+$rr_seven = $argc > 0 ? [7] : [];
+printf(...$rr_f, ...$rr_seven);
+echo sprintf(...$rr_f, ...$rr_seven);
+$rr_cases = [
+    fn () => var_dump(...($argc > 0 ? ['x' => 1, 0 => 2] : [])),
+    fn () => var_dump(1, ...($argc > 0 ? ['value' => 2] : [])),
+    fn () => var_dump(...($argc > 0 ? ['value' => 1] : []), ...($argc > 0 ? ['value' => 2] : [])),
+    fn () => var_dump(...($argc > 0 ? ['x' => 1] : []), ...($argc > 0 ? ['x' => 2] : [])),
+    fn () => var_dump(...($argc > 0 ? ['x' => 1] : []), ...($argc > 0 ? [2] : [])),
+    fn () => var_dump(...($argc > 0 ? ['x' => 1] : [])),
+    fn () => sprintf("%s", ...($argc > 0 ? ['format' => 1] : [])),
+    fn () => sprintf(...($argc > 0 ? [[1]] : [])),
+];
+foreach ($rr_cases as $rr_case) {
+    try { $rr_case(); } catch (\Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#,
+            expected: "int(1)\nint(1)\nint(2)\n<7>\n<7>\nError: Cannot use positional argument after named argument during unpacking\nError: Named parameter $value overwrites previous argument\nError: Named parameter $value overwrites previous argument\nError: Named parameter $x overwrites previous argument\nArgumentCountError: Internal function var_dump() does not accept named variadic arguments\nArgumentCountError: var_dump() expects at least 1 argument, 0 given\nError: Named parameter $format overwrites previous argument\nTypeError: sprintf(): Argument #1 ($format) must be of type string, array given\n",
+        },
+        BundleCase {
+            name: "untyped_variadic_keeps_runtime_keys",
+            source: r#"<?php
+function rr_untyped(...$xs) { var_dump($xs); }
+function rr_fw(array $a) { rr_untyped(...$a); }
+rr_fw(['k' => 1, 'j' => 2]);
+rr_fw([3, 4]);
+"#,
+            expected: "array(2) {\n  [\"k\"]=>\n  int(1)\n  [\"j\"]=>\n  int(2)\n}\narray(2) {\n  [0]=>\n  int(3)\n  [1]=>\n  int(4)\n}\n",
+        },
+        BundleCase {
+            name: "overridden_and_bound_variadics_keep_their_path",
+            source: r#"<?php
+class RrA { public function m(int ...$x) { echo "A ", implode(",", $x), "\n"; } }
+class RrB extends RrA { public function m(mixed ...$x) { echo "B ", implode(",", $x), "\n"; } }
+function rr_call(RrA $o, array $a) { $o->m(...$a); }
+rr_call($argc > 0 ? new RrB() : new RrA(), ["z", 1]);
+class RrC { public function n(int ...$x) { echo "C ", implode(",", $x), "\n"; } }
+$rr_bound = (new RrC())->n(...);
+function rr_bound_fw(callable $f, array $a) { $f(...$a); }
+rr_bound_fw($rr_bound, [1, "2"]);
+"#,
+            expected: "B z,1\nC 1,2\n",
+        },
+        BundleCase {
+            name: "traversable_on_other_call_surfaces",
+            source: r#"<?php
+class RrPoint { public function __construct(public $x = 0, public $y = 0) {} }
+function rr_pts() { yield 3; yield 4; }
+$rr_class = "RrPoint";
+$rr_p = new $rr_class(...rr_pts());
+echo $rr_p->x, $rr_p->y, "\n";
+$rr_sum = fn($x, $y) => $x + $y;
+echo $rr_sum(...rr_pts()), "\n";
+function rr_apply(callable $f) { echo $f(...rr_pts()), "\n"; }
+rr_apply(fn($x, $y) => $x * $y);
+$rr_list = [0];
+array_push($rr_list, ...rr_pts());
+echo implode(",", $rr_list), "\n";
+"#,
+            expected: "34\n7\n12\n0,3,4\n",
+        },
+        BundleCase {
+            name: "non_array_sources_are_refused",
+            source: r#"<?php
+class RsPlain {}
+function rs_take($a, $b) { echo $a + $b, "\n"; }
+function rs_union(array|RsPlain $s) { rs_take(...$s); }
+function rs_pair($x, $y) { echo "$x $y\n"; }
+function rs_mixed(mixed $s) { rs_pair(...$s); }
+rs_union([1, 2]);
+function rs_untyped(array|RsPlain $s) { rs_any(...$s); }
+function rs_any(...$a) { echo count($a), "\n"; }
+try { rs_union(new RsPlain()); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+rs_mixed([3, 4]);
+foreach ([new RsPlain(), 5, null, true, "s", 1.5] as $rs_bad) {
+    try { rs_mixed($rs_bad); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(...$rs_bad); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+            expected: "3\nOnly arrays and Traversables can be unpacked, RsPlain given\n3 4\nOnly arrays and Traversables can be unpacked, RsPlain given\nOnly arrays and Traversables can be unpacked, RsPlain given\nOnly arrays and Traversables can be unpacked, int given\nOnly arrays and Traversables can be unpacked, int given\nOnly arrays and Traversables can be unpacked, null given\nOnly arrays and Traversables can be unpacked, null given\nOnly arrays and Traversables can be unpacked, true given\nOnly arrays and Traversables can be unpacked, true given\nOnly arrays and Traversables can be unpacked, string given\nOnly arrays and Traversables can be unpacked, string given\nOnly arrays and Traversables can be unpacked, float given\nOnly arrays and Traversables can be unpacked, float given\n",
+        },
+        BundleCase {
+            name: "throw_releases_arguments_in_order",
+            source: r#"<?php
+class RoDrop { public function __construct(public string $n) {} public function __destruct() { echo "drop ", $this->n, "\n"; } }
+function ro_take($a, $b) { echo "never\n"; }
+function ro_fail(): mixed { throw new Exception("stop"); }
+try { ro_take(...[new RoDrop("a"), new RoDrop("b"), new RoDrop("c")], ...ro_fail()); } catch (Exception $e) { echo "caught ", $e->getMessage(), "\n"; }
+function ro_mixed(mixed $m) { try { ro_take(...$m, ...ro_fail()); } catch (Exception $e) { echo "caught\n"; } }
+ro_mixed([new RoDrop("x"), new RoDrop("y")]);
+echo "end\n";
+"#,
+            expected: "drop a\ndrop b\ndrop c\ncaught stop\ncaught\ndrop x\ndrop y\nend\n",
+        },
+    ]);
+}
+
+/// A `Traversable` unpacked into a builtin variadic, whose operands are separate values the
+/// packed rewrite cannot read from an iterator, is refused at compile time instead of reaching
+/// the backend as an array operand. A fixed builtin signature binds it at run time.
+#[test]
+fn test_runtime_spread_binding_builtin_traversable_is_refused() {
+    let error = compile_cli_file_with_flags_expect_failure(
+        r#"<?php function rsb_values() { yield "abc"; } var_dump(...rsb_values());"#,
+        &[],
+    );
+    assert!(
+        error.contains("Unpacking a Traversable into this call is not supported yet"),
+        "unexpected diagnostic: {error}",
+    );
+}
+
+/// Under `strict_types=1` a run-time unpack into a typed variadic accepts only the declared
+/// type, and the refusal names the value's argument number (#2571's binder path).
+#[test]
+fn test_runtime_spread_binding_strict_typed_variadic() {
+    let out = compile_and_run(r#"<?php
+declare(strict_types=1);
+function rsb_strict(int ...$v) { echo implode(",", $v), "\n"; }
+function rsb_strict_fw(array $a) {
+    try { rsb_strict(...$a); } catch (\TypeError $e) { echo explode(", called", $e->getMessage())[0], "\n"; }
+}
+rsb_strict_fw([1, 2]);
+rsb_strict_fw([1, "2"]);
+rsb_strict_fw([3, 4.0]);
+"#);
+    assert_eq!(out, "1,2\nrsb_strict(): Argument #2 must be of type int, string given\nrsb_strict(): Argument #2 must be of type int, float given\n");
+}
+
+/// An untyped variadic stays on the path that keeps a source's string keys, so a `Traversable`
+/// unpacked into it, which only the run-time binder walks, is refused at compile time.
+#[test]
+fn test_runtime_spread_binding_untyped_variadic_traversable_is_refused() {
+    let error = compile_cli_file_with_flags_expect_failure(
+        r#"<?php function rsb_values() { yield 1; } function rsb_any(...$a) {} rsb_any(...rsb_values());"#,
+        &[],
+    );
+    assert!(error.contains("Unpacking a Traversable into this call is not supported yet"), "{error}");
+}
+
+/// A binding error thrown by the builtin-variadic rewrite (an unknown name, a positional value
+/// after a named one) releases every argument it already holds, including a positional one.
+#[test]
+fn test_runtime_spread_binding_builtin_errors_release_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class RsbHeld { public $v = [1, 2]; }
+$rsb_keyed = $argc > 0 ? ['x' => new RsbHeld()] : [];
+$rsb_list = $argc > 0 ? [new RsbHeld(), 'k' => new RsbHeld(), 3] : [];
+for ($i = 0; $i < 50; $i++) {
+    try { var_dump(...$rsb_keyed); } catch (\Throwable $e) {}
+    try { var_dump(new RsbHeld(), ...$rsb_keyed); } catch (\Throwable $e) {}
+    try { printf(...$rsb_list); } catch (\Throwable $e) {}
+    try { echo sprintf("%s", ...$rsb_keyed); } catch (\Throwable $e) {}
+}
+echo "done\n";
+"#,
+    );
+    assert!(out.stdout.contains("done"), "stdout: {}", out.stdout);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Under `strict_types=1` an unpacked `$format` must be a string: the `TypeError` names
+/// `printf`/`sprintf`, not the `vprintf`/`vsprintf` the call becomes.
+#[test]
+fn test_runtime_spread_binding_strict_format_is_checked() {
+    let out = compile_and_run(r#"<?php
+declare(strict_types=1);
+$rs_args = $argc > 0 ? [5, 1] : [];
+try { printf(...$rs_args); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+$rs_null = $argc > 0 ? [null] : [];
+try { echo sprintf(...$rs_null); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+$rs_ok = $argc > 0 ? ["<%s>\n", 1] : [];
+printf(...$rs_ok);
+"#);
+    assert_eq!(out, "printf(): Argument #1 ($format) must be of type string, int given\nsprintf(): Argument #1 ($format) must be of type string, null given\n<1>\n");
+}
+
+/// In coercive mode an unpacked `$format` binds as an internal `string` parameter: `null` is
+/// deprecated under the called function's name, a `Stringable` and an int convert, and a
+/// non-`Stringable` object is refused.
+#[test]
+fn test_runtime_spread_binding_coercive_format_is_checked() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function (int $no, string $str) { echo "Caught ($no): $str
+"; return true; });
+class RsName { public function __toString(): string { return "<%s>"; } }
+$rs_null = $argc > 0 ? [null, 1] : [];
+printf(...$rs_null);
+echo "|\n";
+$rs_obj = $argc > 0 ? [new RsName(), 2] : [];
+echo sprintf(...$rs_obj), "\n";
+$rs_int = $argc > 0 ? [42] : [];
+echo sprintf(...$rs_int), "\n";
+$rs_bad = $argc > 0 ? [new ArrayObject([])] : [];
+try { printf(...$rs_bad); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+"#);
+    assert_eq!(out, "Caught (8192): printf(): Passing null to parameter #1 ($format) of type string is deprecated\n|\n<2>\n42\nprintf(): Argument #1 ($format) must be of type string, ArrayObject given\n");
+}
+
+/// A refused value of a checked int variadic does not publish the converted int as a call
+/// operand owner, so unwinding never releases a raw int that falls in the heap window.
+#[test]
+fn test_runtime_spread_binding_checked_scalar_tail_unwinds_cleanly() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function rs_ints(int ...$v) { echo array_sum($v), "\n"; }
+function rs_fw(array $a) { rs_ints(...$a); }
+for ($i = 0; $i < 20; $i++) {
+    try { rs_fw([5000000, "abc"]); } catch (\TypeError $e) { if ($i === 0) echo explode(", called", $e->getMessage())[0], "\n"; }
+}
+rs_fw([5000000, "7"]);
+"#);
+    assert_eq!(out.stdout, "rs_ints(): Argument #2 must be of type int, string given\n5000007\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
