@@ -310,7 +310,7 @@ environment, and EIR lowering consumes the recorded contract instead of
 re-inferring, which keeps non-literal right-hand sides aligned across the two
 layers.
 
-Only locals that need an up-front representation are reported. Four entry shapes
+Only locals that need an up-front representation are reported. Five entry shapes
 qualify:
 
 - **Array locals** whose stable form needs boxed payloads (`array<int>` that
@@ -323,11 +323,23 @@ qualify:
 - **Raw scalars set to null** — an `int`, `float`, `bool` or `string` local that the
   body may store a value typed to admit `null` (a ternary with a `null` arm, a `?int`
   call, a `??` with a `null` fallback) becomes boxed `Mixed`; otherwise the `null` a
-  later iteration reads back is `int(0)`. A store typed `mixed` does not count: an
-  untyped closure result is `mixed`, and boxing every local it reaches measured 3x
-  slower on loops whose values are never `null`. A reference-bound local keeps its
+  later iteration reads back is `int(0)`. A store typed `mixed` counts only when the
+  value is read from storage (an array element, a property, a call result, a variable,
+  or a `?:`/`??`/`match` over them), which may also be a string or a float. Arithmetic
+  typed `mixed` only yields numbers, and boxing every local it reaches measured 12x
+  slower on the bounded closure counter loop. A reference-bound local keeps its
   cell (`stabilize_loop_storage()`), and tagged `?int` storage already holds `null`. A literal `null` store is boxed in EIR lowering as
   well (`apply_null_store_boxing()`).
+- **Raw numbers widened by a store** — an `int` local the body may store a `float`
+  (`$t = 0; … $t += 1.5;`) gets the boxed `int|float` contract, so the next
+  iteration does not read the float back through the `int` slot, and a loop that
+  never runs still leaves `int(0)`. A `bool` or `string` on either side gives
+  `Mixed`. Into an `int`, stores typed `int|float` or plain `mixed` (checked
+  integer arithmetic) do not count; into a `bool` or `string` any number does. A
+  local the loop copies a widened local into (`$a = $b;`) gets at least its
+  source's contract, to a fixed point, since the copy is checked against the
+  source's entry kind. A declared local (`int $x = 1;`) takes none of these: it
+  binds like a parameter and converts each store to its declared kind.
 
 The null contract is boxed `Mixed` rather than the fixed point's own join. The
 join of `null` and `int` is already `Mixed`, but the join of `null` and `array`

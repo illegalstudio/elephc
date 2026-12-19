@@ -1462,6 +1462,24 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
+            // The arithmetic union is already one boxed cell, so another scalar kind stored
+            // where no fresh binding can be made widens it to `Mixed`, as the heterogeneous
+            // scalar pairs of `merged_assignment_type` do. A loop that stores a float into an
+            // `int` local leaves it `int|float` (`loop_storage::scalar_widening_store_contract`),
+            // and a later `$x = true;` inside a loop must not become a hard `cannot reassign`.
+            // A site that could take a fresh binding is only here under `--strict-locals`,
+            // whose contract is that such a retype stays an error.
+            // Only the union side widens: a raw `bool`/`string` local handed a number is left to
+            // the loop contract that boxes its slot, or to the reassignment error. A declared
+            // `int|float $x` binds like a parameter and keeps refusing a non-numeric kind.
+            if !(stmt_form && checker.local_binding_is_killable(name))
+                && !checker.typed_local_names.contains_key(name)
+                && existing.is_int_float_union()
+                && matches!(ty, PhpType::Bool | PhpType::False | PhpType::Str)
+            {
+                env.insert(name.to_string(), PhpType::Mixed);
+                return Ok(());
+            }
             // Adding `null` is the common cursor/optional-wrapper pattern and keeps every value
             // the variable could already hold. Broader widenings remain reassignment errors.
             if is_nullable_widening_of(existing, ty) {

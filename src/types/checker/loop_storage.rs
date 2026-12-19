@@ -14,12 +14,15 @@
 //! - EIR lowering consumes the checker-recorded contract instead of repeating expression
 //!   inference, keeping non-literal RHSs and cascading promotions aligned across both layers.
 //! - Tagged nullable integers gain boxed contracts when loop writes can produce a float or Mixed.
+//! - A raw `int`/`float`/`bool`/`string` local gets boxed storage when a loop store may hand it
+//!   `null` or a `mixed` value read from storage, and a raw `int`/`bool` one when a store hands it
+//!   another raw scalar kind (`int` → `float` gives `int|float`, issue #950).
 //! - An indexed object element keeps its class when a write stores a subclass or interface
 //!   implementation of it, the same nominal upcast EIR's indexed local write keeps.
 //! - An `(array)` cast inside a literal uses the same `ArrayCast` classification as the checker,
 //!   so a loop-carried array of those casts does not collapse to `array<int>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{
@@ -78,7 +81,7 @@ fn loop_carried_storage_types(
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
 ) -> Vec<(String, PhpType)> {
     analyze_loop_storage(body, update, None, entry, packed_counter,
-        tagged_integer_locals, &Default::default(), &Default::default(), infer_value,
+        tagged_integer_locals, &HashSet::new(), &Default::default(), &Default::default(), infer_value,
         ObjectRelations { is_a: &|_, _| false, common: &|_, _| None }).contracts
 }
 
@@ -131,6 +134,12 @@ pub(super) struct ElementStorageFacts {
 pub(super) struct LoopStorageAnalysis {
     pub contracts: Vec<(String, PhpType)>,
     pub fixed: TypeEnv,
+    /// Locals whose contract only comes from a store of another raw kind or of a `mixed` value
+    /// read from storage (`scalar_widening_store_contract`, `mixed_store_may_change_kind`).
+    ///
+    /// Such a store only matters when the next iteration reads it, so the caller keeps these
+    /// contracts only for locals some write on a continuing path reaches.
+    pub widened: HashSet<String>,
 }
 
 /// Nominal class relations of the checked program, as the loop-storage lattice consults them.
@@ -150,10 +159,15 @@ pub(super) struct ObjectRelations<'a> {
 }
 
 /// Computes loop storage while exposing the same write evidence to read-flow analysis.
+///
+/// `declared_locals` names the locals with a declared type (`int $x = 1;`): they bind like a
+/// parameter, converting each stored value to the declared kind, so no store-driven widening
+/// contract applies to them or flows out of them through a copy.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_loop_storage<'a>(
     body: &'a [Stmt], update: Option<&'a Stmt>, condition: Option<&'a Expr>,
     entry: &TypeEnv, packed_counter: Option<&str>, tagged_integer_locals: &HashSet<String>,
+    declared_locals: &HashSet<String>,
     promotable_candidates: &super::promotable_arrays::PromotableCandidates,
     element_storage: &ElementStorageFacts,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
@@ -202,20 +216,43 @@ pub(super) fn analyze_loop_storage<'a>(
     }
 
     // Locals some stored value may set to `null` (the join above can widen `int|null` to a
-    // plain `mixed`, which no longer shows the null). A literal `null` store is left to EIR
+    // plain `mixed`, which no longer shows the null), or to any kind through a `mixed` value
+    // read from storage (`mixed_store_may_change_kind`). A literal `null` store is left to EIR
     // lowering (`apply_null_store_boxing`), which boxes after the loop's closure calls are
-    // judged against the raw entry scalar, so those calls keep their direct form.
-    let null_stored: HashSet<&str> = assignments
-        .values
-        .iter()
-        .filter(|(_, value)| match value {
-            AssignedValue::Expr(expr) if matches!(expr.kind, ExprKind::Null) => false,
-            AssignedValue::Expr(expr) => infer_value(expr, &fixed).is_some_and(|ty| type_admits_null(&ty)),
-            AssignedValue::Known(ty) => ty.codegen_repr() != PhpType::Void && type_admits_null(ty),
-            AssignedValue::Opaque | AssignedValue::Increment(_) => false,
-        })
-        .map(|(name, _)| *name)
-        .collect();
+    // judged against the raw entry scalar, so those calls keep their direct form. The stored
+    // kinds also feed the numeric widening contract (`scalar_widening_store_contract`).
+    let mut null_stored: HashSet<&str> = HashSet::new();
+    let mut mixed_kind_stored: HashSet<&str> = HashSet::new();
+    let mut scalar_stores: HashMap<&str, Vec<PhpType>> = HashMap::new();
+    for (name, value) in &assignments.values {
+        let stored = match value {
+            // Boxed by EIR lowering instead; see above.
+            AssignedValue::Expr(expr) if matches!(expr.kind, ExprKind::Null) => continue,
+            AssignedValue::Expr(expr) => infer_value(expr, &fixed)
+                .or_else(|| precise_scalar_expr_type(expr)),
+            AssignedValue::Known(ty) if ty.codegen_repr() == PhpType::Void => continue,
+            AssignedValue::Known(ty) => Some(ty.clone()),
+            AssignedValue::Opaque | AssignedValue::Increment(_) => continue,
+        };
+        let Some(stored) = stored else { continue; };
+        if type_admits_null(&stored) {
+            null_stored.insert(*name);
+        }
+        let stores = scalar_stores.entry(*name).or_default();
+        // Under the fixed point a self-read store (`$t = $t + 1.5`) reads the joined `mixed`
+        // and so infers `mixed` too; the first iteration, read against the entry, still shows
+        // the kind it stores.
+        if let AssignedValue::Expr(expr) = value {
+            if let Some(first) = infer_value(expr, entry) {
+                if first == PhpType::Mixed && mixed_store_may_change_kind(expr) {
+                    mixed_kind_stored.insert(*name);
+                }
+                stores.push(first);
+            }
+        }
+        stores.push(stored);
+    }
+    let mut widened = HashSet::new();
     let mut contracts = entry
         .iter()
         .filter_map(|(name, entry_ty)| {
@@ -241,11 +278,116 @@ pub(super) fn analyze_loop_storage<'a>(
                         && !tagged_integer_locals.contains(name);
                     scalar_null_store_contract(entry_ty, stores_null)
                 })
+                .or_else(|| {
+                    if tagged_integer_locals.contains(name) || declared_locals.contains(name) {
+                        return None;
+                    }
+                    let contract = scalar_null_store_contract(
+                        entry_ty,
+                        mixed_kind_stored.contains(name.as_str()),
+                    )
+                    .or_else(|| {
+                        let stores = scalar_stores.get(name.as_str())?;
+                        scalar_widening_store_contract(entry_ty, stores)
+                    })?;
+                    widened.insert(name.clone());
+                    Some(contract)
+                })
                 .map(|contract| (name.clone(), contract))
         })
         .collect::<Vec<_>>();
+    propagate_copy_contracts(&assignments.values, entry, tagged_integer_locals, declared_locals,
+        &mut contracts, &mut widened);
     contracts.sort_by(|left, right| left.0.cmp(&right.0));
-    LoopStorageAnalysis { contracts, fixed }
+    LoopStorageAnalysis { contracts, fixed, widened }
+}
+
+/// Hands the widening of a loop-carried local on to every raw scalar local the loop copies it
+/// into, to a fixed point.
+///
+/// The stores above are read against the entry, where the source still has its entry kind:
+/// `$a = $b; $b = 1.5;` shows `$a` an `int` store, yet the third iteration copies the float.
+/// A local assigned a plain variable whose own contract widens it gets at least that contract
+/// (`copy_widening_contract`); the copy then carries it on in turn. A declared local neither
+/// receives one (its stores convert to the declared kind) nor hands one on (it only ever holds
+/// that kind).
+fn propagate_copy_contracts(
+    assignments: &[(&str, AssignedValue<'_>)], entry: &TypeEnv,
+    tagged_integer_locals: &HashSet<String>, declared_locals: &HashSet<String>,
+    contracts: &mut Vec<(String, PhpType)>,
+    widened: &mut HashSet<String>,
+) {
+    let copies: Vec<(&str, &str)> = assignments
+        .iter()
+        .filter_map(|(name, value)| match value {
+            AssignedValue::Expr(Expr { kind: ExprKind::Variable(source), .. })
+                if source.as_str() != *name => Some((*name, source.as_str())),
+            _ => None,
+        })
+        .collect();
+    if copies.is_empty() {
+        return;
+    }
+    loop {
+        let mut changed = false;
+        for (target, source) in &copies {
+            if tagged_integer_locals.contains(*target)
+                || declared_locals.contains(*target)
+                || declared_locals.contains(*source)
+            {
+                continue;
+            }
+            let Some(source_contract) = contracts.iter().find(|(name, _)| name == source)
+                .map(|(_, contract)| contract.clone()) else { continue; };
+            let Some(entry_ty) = entry.get(*target) else { continue; };
+            let Some(candidate) = copy_widening_contract(entry_ty, &source_contract) else {
+                continue;
+            };
+            match contracts.iter_mut().find(|(name, _)| name == target) {
+                Some((_, existing)) => {
+                    // Only a raw scalar this pass widened is joined; any other contract (null,
+                    // array storage) already boxes or owns the slot.
+                    if widened.contains(*target)
+                        && existing.is_int_float_union()
+                        && candidate == PhpType::Mixed
+                    {
+                        *existing = PhpType::Mixed;
+                        changed = true;
+                    }
+                }
+                None => {
+                    contracts.push(((*target).to_string(), candidate));
+                    widened.insert((*target).to_string());
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Returns the contract a raw scalar local of `entry_ty` needs to hold a copy of a local whose
+/// loop contract is `source_contract`, or `None` when its entry storage already holds it.
+///
+/// An `int` copy of an `int|float` local becomes `int|float`; any other raw scalar copy of a
+/// number, or a copy of a `mixed` cell, becomes `mixed`.
+fn copy_widening_contract(entry_ty: &PhpType, source_contract: &PhpType) -> Option<PhpType> {
+    let entry = entry_ty.codegen_repr();
+    if !matches!(entry, PhpType::Int | PhpType::Bool | PhpType::Str)
+        || matches!(entry_ty, PhpType::Union(_))
+    {
+        return None;
+    }
+    if source_contract.is_int_float_union() {
+        return Some(if entry == PhpType::Int {
+            PhpType::Union(vec![PhpType::Int, PhpType::Float])
+        } else {
+            PhpType::Mixed
+        });
+    }
+    (source_contract.codegen_repr() == PhpType::Mixed).then_some(PhpType::Mixed)
 }
 
 /// Applies every collected local assignment monotonically to one fixed-point iteration.
@@ -855,9 +997,89 @@ fn scalar_null_store_contract(entry_ty: &PhpType, stores_null: bool) -> Option<P
     (raw_scalar && stores_null).then_some(PhpType::Mixed)
 }
 
+/// Returns the contract of a local that enters a loop holding a raw `int`, `bool` or `string`
+/// while the body may store a raw scalar of another of the kinds `int`, `float` and `bool`
+/// (`$t = 0; … $t += 1.5;`, `$s = "a"; … $s = $i + 1;`).
+///
+/// The body is checked once against the entry slot, so without a contract the next iteration
+/// reloaded the stored float through the `int` slot and each pass lost its fraction (issue
+/// #950). The slot must keep the entry kind too: a loop that never runs leaves `int(0)`, not
+/// `float(0)`. An `int` that may become a `float` gets the `int|float` union; a `bool` or
+/// `string` on either side gets `Mixed`. Both are one boxed cell.
+///
+/// For an `int` entry only exact kinds count. An `int|float` store is what checked integer
+/// arithmetic already produces (`$t += 1` may overflow), and its storage has its own handling;
+/// boxing every integer accumulator for it would cost every counting loop. A `bool` or `string`
+/// entry has no such case, so any number widens it, `int|float` or the plain `mixed` checked
+/// arithmetic can also be typed. A `float` entry already holds an `int` store correctly, and a
+/// `string` store, or a plain `mixed` one into an `int`, is left to the paths that handle it.
+fn scalar_widening_store_contract(entry_ty: &PhpType, stores: &[PhpType]) -> Option<PhpType> {
+    let entry = entry_ty.codegen_repr();
+    if !matches!(entry, PhpType::Int | PhpType::Bool | PhpType::Str)
+        || matches!(entry_ty, PhpType::Union(_))
+    {
+        return None;
+    }
+    // For a `bool` or `string` entry a number is a kind change whatever its static shape:
+    // checked arithmetic is typed `int|float`, or plain `mixed` (`$s = $i + 1`).
+    if entry != PhpType::Int
+        && stores.iter().any(|store| store.is_int_float_union() || *store == PhpType::Mixed)
+    {
+        return Some(PhpType::Mixed);
+    }
+    let widening: Vec<PhpType> = stores
+        .iter()
+        .filter(|store| !matches!(store, PhpType::Union(_)))
+        .map(PhpType::codegen_repr)
+        .filter(|kind| matches!(kind, PhpType::Int | PhpType::Float | PhpType::Bool) && *kind != entry)
+        .collect();
+    if widening.is_empty() {
+        return None;
+    }
+    if entry == PhpType::Int && widening.iter().all(|kind| *kind == PhpType::Float) {
+        Some(PhpType::Union(vec![PhpType::Int, PhpType::Float]))
+    } else {
+        Some(PhpType::Mixed)
+    }
+}
+
+/// Returns whether a store typed plain `mixed` hands the local a value read from storage rather
+/// than computed: an array element, a property, a call result, a variable, or a `?:`/`??`/`match`
+/// choosing between them.
+///
+/// Such a value may be `null`, a string or a float, which a raw `int` slot read back as `int(0)`
+/// or truncated (#2572: `$u = $arr[$i]` over `[1, null, 3]`, or `[1, "s"]`). Arithmetic typed
+/// `mixed` is left out: it only yields numbers, and boxing every `$total += $f($i)` made the
+/// bounded closure counter loop 12x slower.
+fn mixed_store_may_change_kind(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::ArrayAccess { .. }
+        | ExprKind::Variable(_)
+        | ExprKind::FunctionCall { .. }
+        | ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::NullsafeMethodCall { .. }
+        | ExprKind::NullsafeDynamicMethodCall { .. }
+        | ExprKind::StaticMethodCall { .. }
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NullsafePropertyAccess { .. }
+        | ExprKind::NullsafeDynamicPropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. }
+        | ExprKind::Ternary { .. }
+        | ExprKind::ShortTernary { .. }
+        | ExprKind::NullCoalesce { .. }
+        | ExprKind::Match { .. } => true,
+        ExprKind::ErrorSuppress(inner) => mixed_store_may_change_kind(inner),
+        _ => false,
+    }
+}
+
 /// Returns whether a value of `ty` is typed to admit PHP `null`: `null` itself or a union
-/// with it. `mixed` is not counted: an untyped closure or array element is `mixed`, and boxing
-/// every local stored one measured 3x slower on loops whose values are never `null`.
+/// with it. `mixed` is not counted here: boxing every local stored a `mixed` value measured 3x
+/// slower on loops whose values are never `null`; [`mixed_store_may_change_kind`] keeps only
+/// the `mixed` values read from storage.
 fn type_admits_null(ty: &PhpType) -> bool {
     match ty {
         PhpType::Void => true,
@@ -1947,7 +2169,7 @@ mod tests {
         };
         let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None };
         super::analyze_loop_storage(&body, None, None, &entry, None,
-            &std::collections::HashSet::new(), &Default::default(), &Default::default(),
+            &std::collections::HashSet::new(), &std::collections::HashSet::new(), &Default::default(), &Default::default(),
             &mut infer, objects)
             .contracts
     }

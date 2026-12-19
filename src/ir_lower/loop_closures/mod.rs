@@ -294,10 +294,13 @@ fn stable_stmt(
 /// Rejects reference, global, and destructor-bearing locals as possible implicit callbacks.
 ///
 /// Locals forced to Mixed by a sealed numeric proof are still `int|float` values.
-/// The storage label alone is not what makes them harmless.
+/// The storage label alone is not what makes them harmless. Nor is it for a raw scalar the
+/// loop's storage contract boxed at entry: it enters holding that scalar, and the proof walks
+/// every write the loop makes to it.
 fn harmless_local(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
     !ctx.is_ref_bound_local(name) && ctx.can_track_static_callable_local(name)
         && (ctx.is_final_mixed_local(name)
+            || ctx.loop_entry_boxed_scalars.contains_key(name)
             || scalar_type(&ctx.local_type(name))
             || ctx.local_type(name) == PhpType::Str)
 }

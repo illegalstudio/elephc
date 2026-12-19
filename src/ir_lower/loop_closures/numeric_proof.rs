@@ -6,7 +6,8 @@
 //! - `loop_closures::begin_loop_closure_facts` before a loop body is emitted.
 //!
 //! Key details:
-//! - Entry seeds come from a proven `I64` or `F64` slot. A `Mixed` label is `Unknown`.
+//! - Entry seeds come from a proven `I64` or `F64` slot, or from a raw `int` the loop's storage
+//!   contract boxed as `int|float`. Any other `Mixed` label is `Unknown`.
 //! - Checked integer arithmetic widens to `int|float`, which is not an `I64` proof.
 //! - An incomplete walk or an unproven value yields no admitted call. The descriptor path stays.
 
@@ -108,6 +109,11 @@ fn seed(ctx: &LoweringContext<'_, '_>, name: &str) -> Domain {
         return Domain::Unknown;
     };
     let logical = ctx.local_type(name);
+    // A raw `int` the loop's storage contract boxed as `int|float` at entry
+    // (`apply_loop_storage_contracts`) holds a number on every iteration.
+    if ctx.loop_entry_boxed_scalars.get(name) == Some(&true) {
+        return Domain::Numeric;
+    }
     let storage = ctx.builder.local_php_type(slot);
     let ir = ctx.builder.function().locals.get(slot.as_raw() as usize).map(|local| local.ir_type);
     if logical == PhpType::Int && storage.codegen_repr() == PhpType::Int && ir == Some(IrType::I64) {

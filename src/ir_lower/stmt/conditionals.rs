@@ -1185,6 +1185,7 @@ pub(super) fn apply_loop_storage_contracts(
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
         .cloned()
         .unwrap_or_default();
+    ctx.loop_entry_boxed_scalars.clear();
     for (name, target_ty) in contracts {
         if !ctx.local_slots.contains_key(&name) {
             continue;
@@ -1202,7 +1203,11 @@ pub(super) fn apply_loop_storage_contracts(
             && target_repr == PhpType::Mixed
             && ctx.local_is_plain_frame_slot(&name)
         {
-            ctx.set_local_type(&name, target_ty);
+            // An `int|float` contract (`scalar_widening_store_contract`) is lowered as the
+            // `Mixed` cell it is; the numeric closure proof reads the mark instead.
+            let numeric = target_ty.is_int_float_union();
+            ctx.set_local_type(&name, if numeric { PhpType::Mixed } else { target_ty });
+            ctx.loop_entry_boxed_scalars.insert(name, numeric);
             continue;
         }
         match (&source_ty, &target_repr) {

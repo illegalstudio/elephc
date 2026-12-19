@@ -374,6 +374,7 @@ pub(crate) struct LoweringSnapshot {
     eval_scope_flush_names: BTreeSet<String>,
     numeric_closure_sites: std::collections::HashSet<Span>,
     numeric_tracked_locals: std::collections::HashSet<String>,
+    loop_entry_boxed_scalars: HashMap<String, bool>,
     final_mixed_locals: std::collections::HashMap<String, std::collections::HashSet<usize>>,
     integer_local_declarations: HashSet<String>,
     conditional_local_declarations: HashSet<String>,
@@ -742,6 +743,15 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) numeric_closure_sites: HashSet<Span>,
     /// Locals read or written by an admitted numeric proof.
     pub(crate) numeric_tracked_locals: HashSet<String>,
+    /// Raw scalar locals the current loop's storage contract retyped to a boxed `Mixed` cell at
+    /// entry (`apply_loop_storage_contracts`), replaced at every loop entry; `true` marks one
+    /// whose contract is `int|float`.
+    ///
+    /// The loop closure proof (`loop_closures::begin_loop_closure_facts`) still treats them as
+    /// scalars: each enters holding its raw scalar, and the proof walks every write the loop
+    /// makes to it, so the cell cannot hold an object whose destructor would run. An
+    /// `int|float` one seeds the numeric proof as a number.
+    pub(crate) loop_entry_boxed_scalars: HashMap<String, bool>,
     /// Named storage epochs whose frame slot must be Mixed from the first store.
     ///
     /// Set on replay when a closure proof or numeric backedge requires stable runtime tags.
@@ -964,6 +974,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             eval_scope_flush_names: BTreeSet::new(),
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
+            loop_entry_boxed_scalars: HashMap::new(),
             final_mixed_locals: HashMap::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
@@ -1049,6 +1060,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             eval_scope_flush_names: self.eval_scope_flush_names.clone(),
             numeric_closure_sites: self.numeric_closure_sites.clone(),
             numeric_tracked_locals: self.numeric_tracked_locals.clone(),
+            loop_entry_boxed_scalars: self.loop_entry_boxed_scalars.clone(),
             final_mixed_locals: self.final_mixed_locals.clone(),
             integer_local_declarations: self.integer_local_declarations.clone(),
             conditional_local_declarations: self.conditional_local_declarations.clone(),
@@ -1171,6 +1183,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.eval_scope_flush_names = snapshot.eval_scope_flush_names;
         self.numeric_closure_sites = snapshot.numeric_closure_sites;
         self.numeric_tracked_locals = snapshot.numeric_tracked_locals;
+        self.loop_entry_boxed_scalars = snapshot.loop_entry_boxed_scalars;
         self.final_mixed_locals = snapshot.final_mixed_locals;
         self.integer_local_declarations = snapshot.integer_local_declarations;
         self.conditional_local_declarations = snapshot.conditional_local_declarations;
