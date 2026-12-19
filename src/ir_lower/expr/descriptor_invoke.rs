@@ -725,11 +725,17 @@ pub(super) fn emit_callable_descriptor_invoke(
     // The descriptor may target a first-class `__construct` callable; php-src binds the
     // invocation site's `strict_types`, so publish it once the arguments are evaluated.
     super::object_construction::publish_call_strictness(ctx, span);
-    let strict_types = ctx.builder.emit_const_bool(crate::source::current_strict_types());
+    let mut operands = vec![callback.value, arg_container.value];
+    // The source-strict flag is optional: the WASM backend binds weak-mode only, so a weak
+    // call there keeps the two-operand form it lowers, and a strict one still carries the flag.
+    let strict = crate::source::current_strict_types();
+    if strict || !ctx.target.is_wasm() {
+        operands.push(ctx.builder.emit_const_bool(strict));
+    }
     let result = emit_descriptor_invoker_value(
         ctx,
         Op::CallableDescriptorInvoke,
-        vec![callback.value, arg_container.value, strict_types],
+        operands,
         callable_invoke_immediate(warn_by_ref),
         result_type,
         span,

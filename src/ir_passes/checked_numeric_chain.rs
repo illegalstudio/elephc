@@ -78,7 +78,10 @@ fn integer_sink(inst: &crate::ir::Instruction) -> bool {
     match inst.op {
         Op::Cast => {
             inst.result_php_type == PhpType::Int
-                && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::I64)))
+                && matches!(
+                    inst.immediate,
+                    Some(Immediate::CastTarget(IrType::I64) | Immediate::ExplicitCastTarget(IrType::I64))
+                )
         }
         Op::TypedLocalCheckedToInt => matches!(inst.immediate, Some(Immediate::IntBoundary(_))),
         _ => false,

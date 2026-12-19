@@ -28,9 +28,9 @@ use crate::source::SourceMode;
 use crate::timings::CompileTimings;
 use crate::{
     autoload, codegen, debug_info, errors, exports, func_args, ir, ir_lower, ir_passes, lexer,
-    linker, list_id_prelude, mysqli_prelude, name_resolver, opcache_prelude, optimize, parser,
-    pdo_prelude, resolver, runtime_cache, source_map, tz_prelude, types, var_export_prelude,
-    web_prelude,
+    codegen_wasm, linker, list_id_prelude, mysqli_prelude, name_resolver, opcache_prelude,
+    optimize, parser, pdo_prelude, resolver, runtime_cache, source_map, tz_prelude, types,
+    var_export_prelude, web_prelude,
 };
 
 mod artifact_io;
@@ -449,13 +449,25 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     crate::progress::phase("filter-prelude");
     let phase_started = Instant::now();
     let filter_force = with_crates.contains("filter");
-    let ast = crate::filter_prelude::inject_if_used_with_ini_for_sapi_forced(
-        ast,
-        &ini_overrides,
-        web,
-        filter_force,
-        &mut prelude_inventory,
-    );
+    // WASM serves no filter bridge (its surface is native `extern` code): only a program
+    // that names the surface gets the prelude, so the backend refuses it there instead of
+    // refusing every introspecting program — `get_declared_classes()` widens the usage
+    // scan, and the injected bridge (plus the Uri classes it dispatches to) would then be
+    // pulled into a module the backend must refuse.
+    let ast = if target.is_wasm()
+        && !filter_force
+        && !crate::filter_prelude::program_uses_explicit_surface(&ast)
+    {
+        ast
+    } else {
+        crate::filter_prelude::inject_if_used_with_ini_for_sapi_forced(
+            ast,
+            &ini_overrides,
+            web,
+            filter_force,
+            &mut prelude_inventory,
+        )
+    };
     timings.record_since("filter-prelude", phase_started);
     // `curl` belongs here for the same reason `pdo` does, and NOT listing it is a silent
     // no-op rather than a smaller binary: `--with-curl` force-injects the whole surface for
@@ -701,13 +713,19 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     crate::progress::phase("hash-prelude");
     let phase_started = Instant::now();
     let ast = crate::hash_prelude::inject_if_used(ast, autoloaded("hash"), &mut prelude_inventory);
-    let ast = crate::tokenizer_prelude::inject_if_used_with_web(
-        ast,
-        with_crates.contains("tokenizer") || autoloaded("tokenizer"),
-        heap_size,
-        web,
-        &mut prelude_inventory,
-    );
+    // WASM serves no tokenizer extension: only a program that names their surface gets the
+    // prelude, so the backend refuses it there instead of refusing every closure call.
+    let ast = if target.is_wasm() && !crate::tokenizer_prelude::program_names_surface(&ast) {
+        ast
+    } else {
+        crate::tokenizer_prelude::inject_if_used_with_web(
+            ast,
+            with_crates.contains("tokenizer") || autoloaded("tokenizer"),
+            heap_size,
+            web,
+            &mut prelude_inventory,
+        )
+    };
     let uri_supported = php_version >= crate::php_version::PhpVersion::Php85;
     let uri_used = uri_supported
         && (with_crates.contains("uri")
@@ -724,18 +742,23 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     }
     // Declare the URI surface before the core prelude so every later injected prelude sees a
     // complete class set; the URI prelude itself depends only on checker-injected core classes.
-    let ast = crate::core_prelude::inject_if_used(
+    let ast = crate::core_prelude::inject_if_used_for_target(
         ast,
         autoloaded("weak_map"),
         autoloaded("weak_reference"),
         &mut prelude_inventory,
+        target.is_wasm(),
     );
     let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
-    let ast = crate::bcmath_prelude::inject_if_used(
-        ast,
-        with_crates.contains("bcmath") || autoloaded("bcmath"),
-        &mut prelude_inventory,
-    );
+    let ast = if target.is_wasm() && !crate::bcmath_prelude::program_names_surface(&ast) {
+        ast
+    } else {
+        crate::bcmath_prelude::inject_if_used(
+            ast,
+            with_crates.contains("bcmath") || autoloaded("bcmath"),
+            &mut prelude_inventory,
+        )
+    };
     let ast = crate::gmp_prelude::inject_if_used(
         ast,
         with_crates.contains("gmp") || autoloaded("gmp"),
@@ -881,11 +904,21 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     // injection for opaque dynamic use.
     crate::progress::phase("readline-prelude");
     let phase_started = Instant::now();
-    let ast = crate::readline_prelude::inject_if_used(
-        ast,
-        with_crates.contains("readline") || autoloaded("readline"),
-        &mut prelude_inventory,
-    );
+    // WASM serves `readline()` itself (`RuntimeFnId::Readline` -> the module-internal
+    // `__rt_readline`): the prelude's PHP wrappers over the `elephc_readline` externs can
+    // never link in a module with no native code, so on wasm32-wasi the extern prelude is
+    // replaced by a one-function stub that only types the call — EIR lowering intercepts
+    // `readline(...)` and emits the runtime call. Any other `readline_*` name the program
+    // spells stays undefined there and is refused by name at the call site.
+    let ast = if target.is_wasm() {
+        crate::readline_prelude::inject_wasm_stub_if_used(ast, &mut prelude_inventory)
+    } else {
+        crate::readline_prelude::inject_if_used(
+            ast,
+            with_crates.contains("readline") || autoloaded("readline"),
+            &mut prelude_inventory,
+        )
+    };
     timings.record_since("readline-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
@@ -1477,7 +1510,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
 
     crate::progress::phase("ir-opt");
     let phase_started = Instant::now();
-    if ir_opt {
+    // WASM audits the original EIR and then a separately optimized copy (see `codegen_wasm`).
+    if ir_opt && !target.is_wasm() {
         ir_passes::optimize_module(&mut ir_module);
     }
     // A throw for an array operand must be correct with and without the optimizer.
@@ -1507,6 +1541,20 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         let build = crate::project_monitoring::build_identity(std::path::Path::new(filename));
         rules.push_str(&format!("@{build}\n"));
         ir_module.apm_rules = Some(rules);
+    }
+    // WebAssembly target: lower EIR to a `.wat` module and emit `.wat`/`.wasm`.
+    // This bypasses the native runtime object, assembler, and linker entirely.
+    if target.is_wasm() {
+        return emit_wasm_artifacts(
+            &ir_module,
+            ir_opt,
+            emit,
+            emit_asm,
+            filename,
+            &output_paths,
+            !entry.is_test_suite(),
+            &mut timings,
+        );
     }
     backend::emit_and_link(backend::BackendInputs {
         repl_build: entry.is_repl_host(),
@@ -1546,6 +1594,115 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     })
 }
 
+/// Lowers an EIR module to WebAssembly, validates the assembled bytes, and only
+/// then publishes the target artifacts.
+///
+/// The WAT is generated in memory, assembled to a `.wasm` binary with the
+/// pure-Rust `wat` crate, and type-validated with `wasmparser` before any file
+/// is written. `--emit-asm` performs the same assembly and validation even when
+/// only `.wat` is requested. The `.wat`, `.wasm`, and npm package are written
+/// through staged writes and renames, so backend, assembly, and validation
+/// failures publish nothing and write failures never expose partial destinations.
+/// The native runtime object, assembler, and linker are never involved.
+fn emit_wasm_artifacts(
+    module: &ir::Module,
+    ir_opt: bool,
+    emit: Emit,
+    emit_asm: bool,
+    filename: &str,
+    output_paths: &OutputPaths,
+    announce_success: bool,
+    timings: &mut CompileTimings,
+) -> PipelineResult {
+    let phase_started = Instant::now();
+    let wat = match codegen_wasm::generate_with_options(module, emit, ir_opt) {
+        Ok(wat) => wat,
+        Err(err) => {
+            return Err(PipelineFailure::message(
+                FailureKind::Backend,
+                format!("WebAssembly backend error: {}", err.user_message()),
+            ));
+        }
+    };
+    timings.record_since("codegen-wasm", phase_started);
+
+    let source_stem = Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("output");
+
+    // Assemble, type-validate, and publish in one step: nothing is written until
+    // the bytes validate (`--emit-asm` included), and every artifact is written
+    // through staged writes so a failure never exposes a partial destination.
+    let phase_started = Instant::now();
+    let published = match codegen_wasm::publish_wasm_artifacts(
+        &wat,
+        emit,
+        emit_asm,
+        source_stem,
+        &output_paths.asm,
+        &output_paths.bin,
+        output_paths.package_dir.as_deref(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let kind = match &err {
+                codegen_wasm::WasmPublishError::Write { .. }
+                | codegen_wasm::WasmPublishError::Npm { .. } => FailureKind::Io,
+                _ => FailureKind::Backend,
+            };
+            return Err(PipelineFailure::message(kind, err.to_string()));
+        }
+    };
+    timings.record_since("publish-wasm", phase_started);
+
+    // The `.wat` is published in every mode; the `.wasm` (or npm package) only
+    // when the run does not stop at the assembly, mirroring the native plan.
+    let mut files = ProducedFiles::default();
+    files.assembly = Some(output_paths.asm.clone());
+    if !emit_asm {
+        files.artifact = Some(output_paths.bin.clone());
+    }
+
+    crate::progress::clear();
+    timings.report();
+    // Cleanup failures after publication are non-fatal: every requested
+    // destination has already committed.
+    for warning in published.cleanup_warnings() {
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Warning,
+            format!("warning: {warning}"),
+        );
+    }
+    if announce_success {
+        if emit_asm {
+            crate::progress::finish_ok(
+                &format!(
+                    "Emitted WebAssembly text '{}' -> '{}'",
+                    filename,
+                    output_paths.asm.display()
+                ),
+                timings.elapsed(),
+            );
+        } else if matches!(emit, Emit::NpmPackage) {
+            let package_dir = output_paths
+                .package_dir
+                .as_deref()
+                .expect("NPM output has a package directory");
+            crate::progress::finish_ok(
+                &format!("Compiled '{}' -> NPM package '{}'", filename, package_dir.display()),
+                timings.elapsed(),
+            );
+        } else {
+            crate::progress::finish_ok(
+                &format!("Compiled '{}' -> '{}'", filename, output_paths.bin.display()),
+                timings.elapsed(),
+            );
+        }
+    }
+    let mode = if emit_asm { OutcomeMode::Assembly } else { OutcomeMode::Artifact };
+    Ok(PipelineOutcome::new(mode, files, timings))
+}
 
 /// Returns the last INI override for `name`, or an empty string when absent.
 fn ini_override<'a>(overrides: &'a [(String, String)], name: &str) -> &'a str {

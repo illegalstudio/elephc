@@ -12,7 +12,7 @@ mod linux_transform;
 mod target;
 mod toolchain;
 
-pub use target::{AppleVariant, Arch, Platform, Target, APPLE_IOS_MIN_OS};
+pub use target::{current_target, set_current_target, AppleVariant, Arch, Platform, Target, TargetKind, APPLE_IOS_MIN_OS};
 
 #[cfg(test)]
 mod tests {

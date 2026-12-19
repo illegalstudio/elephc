@@ -15,10 +15,13 @@ use crate::codegen::{Emit, RuntimeFeatures};
 /// Holds the paths for all compilation output files (assembly, object, binary, source map).
 pub(super) struct OutputPaths {
     pub(super) asm: PathBuf,
-    pub(super) obj: PathBuf,
+    /// The native object file; `None` for WASM, which assembles in-process and never writes one.
+    pub(super) obj: Option<PathBuf>,
     pub(super) bin: PathBuf,
     pub(super) source_map: PathBuf,
     pub(super) header: Option<PathBuf>,
+    /// The generated package directory for `--emit npm` (WASM only).
+    pub(super) package_dir: Option<PathBuf>,
 }
 
 /// Returns the post-link reminder for dynamic eval without optional regex support.
@@ -54,8 +57,34 @@ pub(super) fn output_paths(
     let path = Path::new(filename);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
     let parent = path.parent().unwrap_or(Path::new("."));
+
+    // The WebAssembly target emits a `.wat` text module (the readable form, the
+    // analogue of `.s`) and a `.wasm` binary (the artifact). It never produces a
+    // `.o` object or runs the native linker. NPM packaging writes into a
+    // `<stem>-npm/` directory to avoid colliding with the ordinary binary path.
+    if target.is_wasm() {
+        let package_dir =
+            matches!(emit, Emit::NpmPackage).then(|| parent.join(format!("{}-npm", stem)));
+        let bin = output.map(Path::to_path_buf).unwrap_or_else(|| {
+            package_dir
+                .as_ref()
+                .map(|dir| dir.join("module.wasm"))
+                .unwrap_or_else(|| parent.join(format!("{}.wasm", stem)))
+        });
+        return OutputPaths {
+            asm: parent.join(format!("{}.wat", stem)),
+            obj: None,
+            bin,
+            source_map: parent.join(format!("{}.map", stem)),
+            header: None,
+            package_dir,
+        };
+    }
+
     let bin_name = match emit {
-        Emit::Executable => stem.to_string(),
+        // NpmPackage is wasm-only; for any native build it never occurs, but keep
+        // the match exhaustive by treating it like an executable.
+        Emit::Executable | Emit::NpmPackage => stem.to_string(),
         Emit::Cdylib => match target.platform {
             Platform::MacOS => format!("lib{}.dylib", stem),
             Platform::Linux => format!("lib{}.so", stem),
@@ -72,7 +101,7 @@ pub(super) fn output_paths(
         .unwrap_or("output");
     OutputPaths {
         asm: parent.join(format!("{}.s", stem)),
-        obj: parent.join(format!("{}.o", stem)),
+        obj: Some(parent.join(format!("{}.o", stem))),
         bin: output
             .map(Path::to_path_buf)
             .unwrap_or_else(|| parent.join(bin_name)),
@@ -85,6 +114,7 @@ pub(super) fn output_paths(
             };
             header_parent.join(name)
         }),
+        package_dir: None,
     }
 }
 

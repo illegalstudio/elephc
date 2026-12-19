@@ -398,6 +398,7 @@ fn call_through_forwarding_descriptor(
         Some(Immediate::ProfiledData {
             data,
             strict_php: crate::strict_php::is_enabled(),
+            named_callable: false,
         }),
         PhpType::Callable,
         Op::CallableValueNew.default_effects(),
