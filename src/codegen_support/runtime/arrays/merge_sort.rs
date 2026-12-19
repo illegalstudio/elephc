@@ -21,12 +21,12 @@
 //!   comparator that throws therefore leaves the array holding every element exactly once, in
 //!   its original order, as in PHP, and a comparator that answers inconsistently can only
 //!   produce some permutation of the slots, never a duplicated, lost or out-of-bounds one.
-//!   The scratch allocation is `malloc`ed outside the PHP heap and is lost when a comparator
-//!   throws through this frame.
+//!   Memoir guards both scratch runs until copy-back completes or a comparator throws.
 //! - Slots are copied as plain words, so string payload ownership stays with the array and no
 //!   refcount traffic happens. Every piece of loop state lives in the frame because the thunk
 //!   is free to clobber all caller-saved registers.
 
+use elephc_memoir::buffers::native_words;
 use super::float_sort::asm::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -62,13 +62,7 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.save(ENV, 5);
     a.cmp(1, 2, Cond::Le, "__rt_merge_sort_done");
     // -- two scratch buffers of the payload size, so the array itself stays untouched --
-    a.load(0, NBYTES);
-    a.shift(0, 1, true);
-    a.emitter.bl_c("malloc");                                                   // allocate both ping-pong scratch buffers outside the PHP heap
-    abi::store_at_offset(a.emitter, abi::int_result_reg(a.emitter), ALLOC);
-    a.cmp_result(Cond::Ne, "__rt_merge_sort_allocated");
-    a.jump("__rt_heap_allocation_failed");
-    a.label("__rt_merge_sort_allocated");
+    native_words::emit_guard_sort_runs(a.emitter, NBYTES, ALLOC);
     a.load(0, ALLOC);
     a.save(TMP1, 0);
     a.load(1, NBYTES);
@@ -82,10 +76,10 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.save(WIDTH, 0);
     emit_passes(&mut a);
     emit_copy_back(&mut a);
-    a.load(0, ALLOC);
-    a.emitter.bl_c("free");                                                     // release the scratch buffers once the result is back in the array
+    native_words::emit_release_sort_runs(a.emitter, ALLOC);
     a.label("__rt_merge_sort_done");
     a.ret();
+    native_words::emit_sort_run_cleanup(a.emitter);
 }
 
 /// Emits the pass loop: every pass merges adjacent runs of `width` bytes from `src` into `dst`.

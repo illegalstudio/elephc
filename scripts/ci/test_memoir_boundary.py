@@ -113,6 +113,17 @@ class ThrowableStorageTests(unittest.TestCase):
 class RawHeapCallTests(unittest.TestCase):
     """Keep both assembly syntaxes and the portable call adapter on Memoir's buffer API."""
 
+    def test_native_scratch_requires_memoir(self):
+        location = "src/codegen_support/runtime/arrays/merge_sort.rs"
+        for source in ('a.emitter.bl_c("malloc");', 'e.bl_c("free");',
+                       'e.instruction("bl _calloc");', 'e.target.extern_symbol("realloc");'):
+            with self.subTest(source=source):
+                findings = audit_centralized_memory_access(location, source)
+                self.assertEqual([f.code for f in findings], ["native-allocator"])
+        self.assertEqual(audit_centralized_memory_access(location, 'e.bl_c("freeaddrinfo");'), [])
+        findings = audit_memory_assembly_template("sort.s", "    jmp free\n")
+        self.assertEqual([f.code for f in findings], ["native-allocator"])
+
     def test_direct_allocator_and_retirement_calls_are_rejected(self):
         body = """
             e.instruction("bl __rt_heap_alloc");
