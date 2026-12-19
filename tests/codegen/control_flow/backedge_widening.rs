@@ -225,3 +225,103 @@ k(3);
         out.stderr
     );
 }
+
+/// An untyped static property with a `null` default that later holds an array answers
+/// `=== null` and `isset()` from the value it holds, so the lazy-init idiom runs its
+/// initializer instead of returning the null slot as an array and crashing (#1933).
+#[test]
+fn test_untyped_null_static_property_lazy_array() {
+    let out = compile_and_run(
+        r#"<?php
+class L {
+    public static $n = null;
+    public static function names() {
+        if (self::$n === null) { self::$n = ['a', 'b']; }
+        return self::$n;
+    }
+}
+var_dump(L::$n === null, isset(L::$n));
+echo json_encode(L::names()), json_encode(L::names()), "\n";
+var_dump(L::$n === null, isset(L::$n));
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(false)\n[\"a\",\"b\"][\"a\",\"b\"]\nbool(false)\nbool(true)\n"
+    );
+}
+
+/// The instance and object forms of #1933, and every null probe on a container slot that
+/// still holds its `null` default: `===`/`!==` either way round, `==`, `isset`, `empty`,
+/// `is_null`, `is_array`, `gettype` and `??`. A concrete array or object is never null.
+#[test]
+fn test_untyped_null_property_container_null_probes() {
+    let out = compile_and_run(
+        r#"<?php
+class X { public $v = 1; }
+class L {
+    public static $n = null; public $p = null; public $o = null;
+    static function init() { self::$n = ['k' => 1]; }
+    static function lazy() { if (self::$n === null) { self::$n = new X; } return self::$n; }
+    function set() { $this->p = [1, 2]; $this->o = new X; }
+}
+$l = new L;
+var_dump(null === L::$n, L::$n !== null, L::$n == null, is_array(L::$n), empty(L::$n), gettype(L::$n));
+var_dump(L::$n ?? 'dflt', $l->p ?? 'p-dflt', $l->o === null, $l->o !== null, isset($l->o), isset($l->p[0]), is_null($l->o));
+L::init(); $l->set();
+var_dump(null === L::$n, L::$n !== null, isset(L::$n), is_array(L::$n), empty(L::$n), gettype($l->o));
+var_dump($l->p === null, isset($l->p), isset($l->p[1]), $l->o === null, isset($l->o), $l->o->v);
+$a = []; $b = [1]; $o = new X;
+var_dump($a === null, $b !== null, isset($a), isset($o), $o === null, null !== $o, is_array($a));
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(false)\nbool(true)\nbool(false)\nbool(true)\nstring(4) \"NULL\"\n\
+string(4) \"dflt\"\nstring(6) \"p-dflt\"\nbool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\n\
+bool(false)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nstring(6) \"object\"\n\
+bool(false)\nbool(true)\nbool(true)\nbool(false)\nbool(true)\nint(1)\n\
+bool(false)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\n"
+    );
+}
+
+/// A lazily created object in a `null`-defaulted untyped static or instance property is
+/// created once and reused, with a clean heap (#1933).
+#[test]
+fn test_untyped_null_property_lazy_object_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class X { public $v = 1; }
+class L {
+    public static $n = null; public $p = null;
+    static function f() { if (self::$n === null) { self::$n = new X; self::$n->v++; } return self::$n; }
+    function g() { if ($this->p === null) { $this->p = [str_repeat("x", 3)]; } return $this->p; }
+}
+echo L::f()->v, L::f()->v, "\n";
+$l = new L; echo $l->g()[0], count($l->g()), "\n";
+"#,
+    );
+    assert_eq!(out.stdout, "22\nxxx1\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap summary, got: {}",
+        out.stderr
+    );
+}
+
+/// String keys written into an untyped static property initialised with `[]` are kept as an
+/// associative array (#1934; already fixed, kept as a regression test).
+#[test]
+fn test_untyped_empty_static_array_property_string_keys() {
+    let out = compile_and_run(
+        r#"<?php
+class L1934 {
+    public static $c = [];
+    public static function run(string $k) { self::$c[$k] = 1; }
+}
+L1934::run('a'); L1934::run('bb');
+echo json_encode(L1934::$c), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"a\":1,\"bb\":1}\n");
+}
