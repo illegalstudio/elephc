@@ -489,6 +489,24 @@ pub(super) fn lower_static_callable_call(
                     }
                 }
             }
+            // `$f = "call_user_func"; $f(...)` and `call_user_func("call_user_func_array", ...)`
+            // name a callback host, whose only lowering is the host call itself (issue #2793):
+            // its registry semantics are a backend escape, never a callable body. It runs after
+            // the arity guard above, so a count that cannot bind still throws PHP's
+            // ArgumentCountError, and only for positional arguments, whose count that guard saw.
+            if statically_positional && matches!(
+                crate::builtins::call_user_func_equivalent(&php_symbol_key(function_name.trim_start_matches('\\'))),
+                "call_user_func" | "call_user_func_array"
+            ) {
+                let host_call = Expr::new(
+                    ExprKind::FunctionCall {
+                        name: crate::names::Name::unqualified(function_name.trim_start_matches('\\')),
+                        args: callback_args.to_vec(),
+                    },
+                    expr.span,
+                );
+                return Some(lower_expr(ctx, &host_call));
+            }
             // A builtin that binds its arguments at run time refuses them there, left to right
             // and after the conversions before them ran, as PHP does.
             let runtime_binding =

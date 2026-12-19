@@ -390,8 +390,8 @@ echo pass([""]), " ", app($box->items[0] = "lcfirst"), "\n";
 
 /// Verifies a GMP builtin named as a literal argument or `callable` return value (also as an arm
 /// of a ternary or a literal concatenation), or passed to a fresh invokable object or a
-/// first-class callable of a named function, invokes as the call `gmp_abs(...)` would, and that
-/// a closure variable, whose target is unknown before types, needs `gmp_abs(...)`.
+/// first-class callable of a named function, invokes as the call `gmp_abs(...)` would, also
+/// through a closure variable, whose target is unknown before types.
 ///
 /// The literal used to be recorded without injecting the GMP prelude, so its wrapper had no
 /// helper to forward to and the call stopped with the runtime-only builtin error.
@@ -419,15 +419,15 @@ echo apply("gmp_abs"), " ", pick()(5), " ", choose(1)(16), " ", (new Box())("gmp
         ));
         assert_eq!(out, "3\n", "{call}");
     }
-    // A call through a closure variable names no target before types, so its string may be
-    // ordinary text and injects nothing; the documented recovery is `gmp_abs(...)`.
+    // A call through a closure variable names no target before types, but it is a dynamic
+    // call, so every GMP name the program writes as a string counts (issue #2389).
     let out = compile_and_run(
         r#"<?php
 $apply = function (callable $f) { return $f(-3); };
 try { echo $apply("gmp_abs"), "\n"; } catch (Error $e) { echo get_class($e), "\n"; }
 "#,
     );
-    assert_eq!(out, "Error\n");
+    assert_eq!(out, "3\n");
     let out = compile_and_run(
         r#"<?php
 $apply = function (callable $f) { return $f(-3); };

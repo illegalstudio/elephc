@@ -1165,6 +1165,43 @@ impl CoreBuiltinOp {
 /// does. A pass that fuses the narrowing into its producer drops the marker: no box is left.
 pub const RETURN_INT_RELEASE_ON_REFUSAL: &str = "r\u{1f}";
 
+/// Bit position of the calling surface inside a `CallableDescriptorInvoke` immediate.
+///
+/// A runtime callable name that names nothing is reported in the wording of the surface that
+/// called it: `$f()` throws `Error`, `call_user_func*()` a `TypeError` naming itself.
+pub const CALLABLE_INVOKE_HOST_SHIFT: u32 = 2;
+
+/// The PHP surface that invoked a runtime callable descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallableInvokeHost {
+    /// A direct dynamic call (`$f()`, `$obj->$m()`, a descriptor closure call).
+    Direct = 0,
+    /// `call_user_func()` (and `forward_static_call()`, whose callbacks never miss).
+    CallUserFunc = 1,
+    /// `call_user_func_array()` (and `forward_static_call_array()`).
+    CallUserFuncArray = 2,
+}
+
+impl CallableInvokeHost {
+    /// Decodes the calling surface packed into a `CallableDescriptorInvoke` immediate.
+    pub fn from_profile(profile: i64) -> Self {
+        match (profile >> CALLABLE_INVOKE_HOST_SHIFT) & 3 {
+            1 => Self::CallUserFunc,
+            2 => Self::CallUserFuncArray,
+            _ => Self::Direct,
+        }
+    }
+
+    /// Returns the PHP function name a `TypeError` names, or `None` for a direct call.
+    pub fn function_name(self) -> Option<&'static str> {
+        match self {
+            Self::Direct => None,
+            Self::CallUserFunc => Some("call_user_func"),
+            Self::CallUserFuncArray => Some("call_user_func_array"),
+        }
+    }
+}
+
 /// EIR opcode family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -1702,6 +1739,8 @@ pub enum Op {
     CallableValueNew,
     CallableArrayNew,
     /// Invokes a descriptor with callback, argument container, and optional source-strict Bool.
+    /// Its `I64` immediate packs bit 0 = strict PHP, bit 1 = the `call_user_func*` by-reference
+    /// warning, and bits 2-3 = the calling surface ([`CALLABLE_INVOKE_HOST_SHIFT`]).
     CallableDescriptorInvoke,
     PipeCall,
     PtrCast,
