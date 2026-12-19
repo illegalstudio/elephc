@@ -636,6 +636,43 @@ fn test_gzuncompress_invalid_is_false() {
     assert_eq!(out, "false");
 }
 
+/// Decodes gzip headers, trailers, and binary payloads through compiled code.
+#[test]
+fn test_gzdecode_gzip_payload_and_limits() {
+    let out = compile_and_run(
+        r#"<?php
+$gzip = hex2bin("1f8b0800000000000003cb48cdc9c96728cf2fca490100b314e60a0b000000");
+echo gzdecode($gzip) === "hello\0world" ? "decoded" : "bad";
+echo "|", gzdecode($gzip, 11) === "hello\0world" ? "bounded" : "bad";
+echo "|", gzdecode($gzip, 10) === false ? "limit" : "bad";
+echo "|", gzdecode("not gzip") === false ? "invalid" : "bad";
+echo "|", call_user_func("gzdecode", $gzip) === "hello\0world" ? "callable" : "bad";
+echo "|", GZDECODE($gzip) === "hello\0world" ? "case" : "bad";
+echo "|", gzdecode(substr($gzip, 0, -1) . "x") === false ? "checksum" : "bad";
+try { gzdecode($gzip, -1); echo "|bad"; }
+catch (ValueError $e) { echo "|negative"; }
+"#,
+    );
+    assert_eq!(out, "decoded|bounded|limit|invalid|callable|case|checksum|negative");
+}
+
+/// Repeated direct and callable decoding must release each owned result.
+#[test]
+fn test_gzdecode_repeated_calls_release_output() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$gzip = hex2bin("1f8b0800000000000003cb48cdc9c96728cf2fca490100b314e60a0b000000");
+$sum = 0;
+for ($i = 0; $i < 1000; $i++) {
+    $sum += strlen(gzdecode(data: $gzip, max_length: 11));
+    $sum += strlen(call_user_func("gzdecode", $gzip));
+}
+echo $sum, "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "22000\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies compiled PHP output for gzdeflate gzinflate roundtrip.
 #[test]
 fn test_gzdeflate_gzinflate_roundtrip() {

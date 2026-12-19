@@ -47,22 +47,90 @@ pub(crate) fn lower_gzdeflate(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 
 /// Lowers `gzinflate(data, max_length?)` and boxes zlib failures as PHP false.
 pub(crate) fn lower_gzinflate(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_inflate(ctx, inst, "gzinflate", -15)
+}
+
+/// Lowers `gzdecode(data, max_length?)` using zlib's gzip wrapper.
+pub(crate) fn lower_gzdecode(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_inflate(ctx, inst, "gzdecode", 31)
+}
+
+fn lower_inflate(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    window_bits: i32,
+) -> Result<()> {
     if inst.operands.is_empty() || inst.operands.len() > 2 {
         return Err(CodegenIrError::invalid_module(format!(
-            "gzinflate expected 1 or 2 args, got {}",
+            "{} expected 1 or 2 args, got {}",
+            name,
             inst.operands.len()
         )));
     }
-    load_single_gz_string_arg(ctx, inst, "gzinflate")?;
-    let zero = ctx.next_label("gzinflate_zero");
-    let zeroed = ctx.next_label("gzinflate_zeroed");
-    let fail = ctx.next_label("gzinflate_fail");
-    let done = ctx.next_label("gzinflate_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => inflate::lower_gzinflate_aarch64(ctx, &zero, &zeroed, &fail, &done),
-        Arch::X86_64 => inflate::lower_gzinflate_x86_64(ctx, &zero, &zeroed, &fail, &done),
+    if name == "gzdecode" && inst.operands.len() == 2 {
+        load_as_int(ctx, expect_operand(inst, 1)?, name)?;
+        super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::exceptions::ValueGuard::SignedAtLeast(
+                abi::int_result_reg(ctx.emitter),
+                0,
+            ),
+            "gzdecode(): Argument #2 ($max_length) must be greater than or equal to 0",
+        );
     }
-    box_owned_string_or_false_result(ctx, "gzinflate");
+    load_single_gz_string_arg(ctx, inst, name)?;
+    let zero = ctx.next_label(&format!("{}_zero", name));
+    let zeroed = ctx.next_label(&format!("{}_zeroed", name));
+    let fail = ctx.next_label(&format!("{}_fail", name));
+    let done = ctx.next_label(&format!("{}_done", name));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => inflate::lower_gzinflate_aarch64(ctx, window_bits, &zero, &zeroed, &fail, &done),
+        Arch::X86_64 => inflate::lower_gzinflate_x86_64(ctx, window_bits, &zero, &zeroed, &fail, &done),
+    }
+    if name == "gzdecode" && inst.operands.len() == 2 {
+        let limit = expect_operand(inst, 1)?;
+        let within_limit = ctx.next_label("gzdecode_within_limit");
+        let limit_done = ctx.next_label("gzdecode_limit_done");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                // -- Preserve the decoded result, then enforce the optional output limit. --
+                ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");             // preserve the decoded string while reading the limit
+                load_as_int(ctx, limit, name)?;
+                ctx.emitter.instruction("mov x10, x0");                         // keep the requested limit across register restoration
+                ctx.emitter.instruction("ldp x1, x2, [sp], #16");               // restore the decoded string pointer and length
+                ctx.emitter.instruction(&format!("cbz x1, {}", limit_done));    // skip limiting a failed decode
+                ctx.emitter.instruction(&format!("cbz x10, {}", limit_done));   // a zero limit means no maximum
+                ctx.emitter.instruction("cmp x2, x10");                         // compare decoded length with the requested maximum
+                ctx.emitter.instruction(&format!("b.ls {}", within_limit));     // retain a result within the maximum
+                ctx.emitter.instruction("mov x0, x1");                          // pass an oversized result to the heap releaser
+                abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+                ctx.emitter.instruction("mov x1, #0");                          // mark an oversized result as failure
+                ctx.emitter.instruction("mov x2, #0");                          // clear the length of the failed result
+                ctx.emitter.label(&within_limit);
+                ctx.emitter.label(&limit_done);
+            }
+            Arch::X86_64 => {
+                // -- Preserve the decoded result, then enforce the optional output limit. --
+                abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+                load_as_int(ctx, limit, name)?;
+                ctx.emitter.instruction("mov r10, rax");                        // keep the requested limit across register restoration
+                abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
+                ctx.emitter.instruction("test rax, rax");                       // skip limiting a failed decode
+                ctx.emitter.instruction(&format!("jz {}", limit_done));         // skip limiting a failed decode
+                ctx.emitter.instruction("test r10, r10");                       // a zero limit means no maximum
+                ctx.emitter.instruction(&format!("jz {}", limit_done));         // a zero limit means no maximum
+                ctx.emitter.instruction("cmp rdx, r10");                        // compare decoded length with the requested maximum
+                ctx.emitter.instruction(&format!("jbe {}", within_limit));      // retain a result within the maximum
+                abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+                ctx.emitter.instruction("xor eax, eax");                        // mark an oversized result as failure
+                ctx.emitter.instruction("xor edx, edx");                        // clear the length of the failed result
+                ctx.emitter.label(&within_limit);
+                ctx.emitter.label(&limit_done);
+            }
+        }
+    }
+    box_owned_string_or_false_result(ctx, name);
     store_if_result(ctx, inst)
 }
 
