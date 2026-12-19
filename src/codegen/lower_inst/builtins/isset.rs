@@ -106,6 +106,11 @@ fn emit_loaded_isset_missing_result(ctx: &mut FunctionContext<'_>, value: ValueI
             Ok(())
         }
         PhpType::Int | PhpType::Bool => emit_scalar_value_is_null_sentinel(ctx, value),
+        // A container slot holds PHP null as a zero pointer or the in-band sentinel (an untyped
+        // property whose default is `null` keeps the container slot it is later given).
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_) => {
+            predicates::emit_is_null_result(ctx, value)
+        }
         _ => {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
             Ok(())

@@ -454,7 +454,13 @@ pub(crate) fn lower_is_array(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     ensure_arg_count(inst, "is_array", 1)?;
     let value = expect_operand(inst, 0)?;
     match ctx.value_php_type(value)? {
-        PhpType::Array(_) | PhpType::AssocArray { .. } => emit_static_bool(ctx, true),
+        // An array-typed word is null when it is a zero pointer or the in-band null-container
+        // sentinel: an untyped property whose default is `null` keeps the array slot it is
+        // later given (issue #1933), as `is_object()` already answers for objects.
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            predicates::emit_is_null_result(ctx, value)?;
+            super::emit_int_result_zero_bool(ctx);
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             predicates::emit_mixed_tag_membership(ctx, value, &[4, 5])?;
         }
