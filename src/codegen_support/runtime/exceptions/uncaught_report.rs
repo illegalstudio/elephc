@@ -205,9 +205,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
-    // `__rt_ob_handler_fatal` branches here from its own helper, so the label stays a real
-    // symbol under `-dead_strip` (an `.alt_entry`) instead of an atom-local one.
-    emitter.label_shared("__rt_uncaught_exit_with_status");
+    emitter.label("__rt_uncaught_exit_with_status");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     // The report is complete: what a shutdown function prints is ordinary output again,
@@ -614,9 +612,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
-    // `__rt_ob_handler_fatal` branches here from its own helper, so the label stays a real
-    // symbol under `-dead_strip` (an `.alt_entry`) instead of an atom-local one.
-    emitter.label_shared("__rt_uncaught_exit_with_status");
+    emitter.label("__rt_uncaught_exit_with_status");
     // php-src still calls the shutdown functions after an uncaught exception; one that throws
     // while they run lands here again, and the run in progress then skips the rest.
     emitter.instruction("and rsp, -16");                                        // align the stack for the runtime calls (this path never returns)

@@ -158,6 +158,58 @@ fn test_log_errors_precedes_stderr_display_copy() {
     );
 }
 
+/// A fatal the runtime raises itself (here printf's unknown conversion) is reported through the
+/// same path: php's leading blank line and location, error_get_last() type 1, shutdown functions,
+/// exit 255 (#2748).
+#[test]
+fn test_runtime_fatal_is_recorded_and_runs_shutdown_functions() {
+    let source = r#"<?php
+register_shutdown_function(function () {
+    $e = error_get_last();
+    echo "[", $e['type'], "|", $e['message'], "|", $e['line'], "]\n";
+});
+echo "before\n";
+printf("%y", 1);
+"#;
+    let (_dir, stdout, stderr, code) = run_routed("elephc_error_routing_runtime_fatal", source, &[]);
+    assert_eq!(code, Some(255), "{stdout:?} {stderr:?}");
+    assert_eq!(
+        stdout,
+        "before\n\nFatal error: Uncaught ValueError: Unknown format specifier in {FILE} on line 7\n[1|Uncaught ValueError: Unknown format specifier|7]\n"
+    );
+    assert_eq!(stderr, "");
+}
+
+/// After a stack overflow the report, the output buffer and the shutdown functions run on a
+/// fresh guarded stack: a moderately recursive shutdown function completes, one that recurses
+/// forever gets the clean fatal again (not a SIGSEGV), and later callbacks are skipped as php
+/// skips them after a fatal in a shutdown function. php reports both overflows as fatals and
+/// exits 255 the same way (its message names the byte limit instead).
+#[test]
+fn test_stack_overflow_runs_shutdown_functions_on_a_guarded_stack() {
+    let source = r#"<?php
+function depth($n) { return $n === 0 ? 0 : 1 + depth($n - 1); }
+function forever($n) { return forever($n + 1) + 1; }
+register_shutdown_function(function () { echo "shutdown ", depth(5000), "\n"; });
+register_shutdown_function(function () { echo "again\n"; forever(0); });
+register_shutdown_function(function () { echo "not reached\n"; });
+ob_start();
+echo "buffered\n";
+forever(0);
+"#;
+    let (_dir, stdout, stderr, code) = run_routed("elephc_error_routing_overflow_shutdown", source, &[]);
+    assert_eq!(code, Some(255), "{stdout:?} {stderr:?}");
+    assert_eq!(
+        stdout,
+        concat!(
+            "buffered\n\nFatal error: Maximum call stack size reached. Infinite recursion? in {FILE} on line 3\n",
+            "shutdown 5000\nagain\n",
+            "\nFatal error: Maximum call stack size reached. Infinite recursion? in {FILE} on line 3\n",
+        )
+    );
+    assert_eq!(stderr, "");
+}
+
 /// Under html_errors an internal function's warning is HTML-escaped like php_verror does, while
 /// an engine warning and trigger_error()'s message are printed as given (php 8.5 output).
 #[test]
@@ -524,7 +576,8 @@ fn test_compiled_log_errors_parses_like_php() {
 }
 
 /// A quoted compiled `error_log` loses its INI quotes like php: `error_log=''` logs to stderr
-/// without creating a file named `''`, and `error_log='<dir>/a.log'` appends to `a.log`.
+/// without creating a file named `''`, and `error_log='<dir>/a.log'` appends to `a.log`. (The
+/// CLI already strips double quotes; single ones reach the compiled value.)
 #[test]
 fn test_compiled_error_log_is_unquoted() {
     let source = "<?php\nvar_dump(ini_get('error_log'));\ntrigger_error('x');\n";
@@ -544,4 +597,87 @@ fn test_compiled_error_log_is_unquoted() {
     assert_eq!(stderr, "");
     let written = fs::read_to_string(&log).expect("the unquoted error_log path was written");
     assert!(written.contains(" UTC] PHP Notice:  x in ") && written.ends_with(" on line 3\n"), "{written:?}");
+}
+
+/// A runtime fatal raised inside an ob_start() handler fails that handler: as in php, the
+/// buffered bytes pass through raw and the report follows on stdout, exit 255. php's text for
+/// this sprintf() error is `3 arguments are required, 2 given` with a stack trace; elephc's
+/// runtime fatal keeps its own wording.
+#[test]
+fn test_runtime_fatal_inside_output_handler_is_reported() {
+    let source = r#"<?php
+ob_start(function ($b) { return sprintf('%d %d', 1); });
+echo 'x';
+ob_end_flush();
+"#;
+    let (_dir, stdout, stderr, code) = run_routed("elephc_error_routing_handler_fatal", source, &[]);
+    assert_eq!(code, Some(255), "{stdout:?} {stderr:?}");
+    assert_eq!(
+        stdout,
+        "x\nFatal error: Uncaught ArgumentCountError: sprintf(): too few arguments in {FILE} on line 2\n"
+    );
+    assert_eq!(stderr, "");
+}
+
+/// A runtime fatal bails out past every try block, as php's zend_bailout does: an output
+/// handler that throws while the fatal flushes the buffers must not resume the catch that was
+/// active at the fatal (it used to print `resumed` and carry on). php 8.5 exits 255 here.
+#[test]
+fn test_runtime_fatal_does_not_resume_an_active_catch() {
+    let source = r#"<?php
+try {
+    ob_start(function ($b) { throw new Exception('h'); });
+    printf('%d %d', 1);
+} catch (Exception $e) { echo "resumed\n"; }
+echo "after\n";
+"#;
+    let (_dir, stdout, stderr, code) = run_routed("elephc_error_routing_fatal_no_resume", source, &[]);
+    assert_eq!(code, Some(255), "{stdout:?} {stderr:?}");
+    assert!(!stdout.contains("resumed") && !stdout.contains("after"), "{stdout:?}");
+}
+
+/// A chunked output handler (`ob_start($cb, 1)`) runs while the fatal report itself is written:
+/// its exception must not resume the `try` that was active at the fatal (bailout clears the
+/// handler chain first). php 8.6 exits 255 without resuming here.
+#[test]
+fn test_runtime_fatal_report_through_chunked_handler_does_not_resume() {
+    let source = r#"<?php
+ob_start(function ($b) { throw new Exception('h'); }, 1);
+try { printf('%d %d', 1); } catch (Exception $e) { echo 'resumed'; }
+echo "after\n";
+"#;
+    let (_dir, stdout, stderr, code) = run_routed("elephc_error_routing_fatal_chunked_no_resume", source, &[]);
+    assert_eq!(code, Some(255), "{stdout:?} {stderr:?}");
+    assert!(stdout.starts_with("\nFatal error: "), "{stdout:?}");
+    assert!(!stdout.contains("resumed") && !stdout.contains("after"), "{stdout:?}");
+}
+
+/// php's fatal for a buffer started inside an output handler carries its `Stack trace:` block
+/// after the location in the log copy, leaves it out under html_errors, and records only the
+/// message for error_get_last(). elephc's trace lists no frame here (see `output_buffering.rs`).
+#[test]
+fn test_buffer_in_handler_fatal_trace_follows_each_channel() {
+    for (call, name) in [("ob_start()", "ob_start"), ("highlight_string('<?php 1;', true)", "highlight_string")] {
+        let source = format!(
+            r#"<?php
+register_shutdown_function(function () {{ $e = error_get_last(); echo "[", $e['type'], "|", $e['message'], "|", $e['line'], "]\n"; }});
+ob_start(function ($b) {{ {call}; return $b; }});
+echo "lost";
+ob_end_flush();
+"#
+        );
+        let message = format!("{name}(): Cannot use output buffering in output buffering display handlers");
+        let recorded = format!("[1|{message}|3]\n");
+        let logged = run_routed("elephc_error_routing_ob_fatal_log", &source, &["display_errors=0", "log_errors=1"]);
+        assert_eq!(logged.3, Some(255), "{:?} {:?}", logged.1, logged.2);
+        assert_eq!(logged.1, recorded);
+        assert_eq!(logged.2, format!("PHP Fatal error:  {message} in {{FILE}} on line 3\nStack trace:\n#0 {{main}}\n"));
+        let html = run_routed("elephc_error_routing_ob_fatal_html", &source, &["html_errors=1"]);
+        assert_eq!(html.3, Some(255), "{:?} {:?}", html.1, html.2);
+        assert_eq!(
+            html.1,
+            format!("<br />\n<b>Fatal error</b>:  {message} in <b>{{FILE}}</b> on line <b>3</b><br />\n{recorded}")
+        );
+        assert_eq!(html.2, "");
+    }
 }

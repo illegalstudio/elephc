@@ -114,8 +114,6 @@ pub(crate) const OB_NTC_CREATE_FAIL: &str = "Notice: ob_start(): Failed to creat
 /// running output handler (`ob_start()`, `highlight_string(..., true)` and the like).
 pub(crate) const OB_FATAL_IN_HANDLER: &str =
     "(): Cannot use output buffering in output buffering display handlers";
-/// The start of that fatal's first line, after the report's leading newline.
-pub(crate) const OB_FATAL_PREFIX: &str = "Fatal error: ";
 /// `ob_start()`'s name in that fatal.
 pub(crate) const OB_START_NAME: &str = "ob_start";
 /// PHP's default output-handler display name.
@@ -129,8 +127,8 @@ pub(crate) const DIRNAME_LEVELS_MSG: &str =
 /// stack pointer below `_stack_limit`. PHP 8.3+ reports the same condition as
 /// `Fatal error: Uncaught Error: Maximum call stack size of N bytes
 /// (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?`;
-/// elephc has no per-call-site context in the fatal path (it is entered with almost no
-/// stack left), so it reports the same condition without the byte count and location.
+/// elephc reports the same condition without the byte count, as an `E_ERROR` at the last
+/// published call site through `__rt_runtime_fatal_report` (only the bare message is used).
 pub(crate) const STACK_OVERFLOW_MSG: &str =
     "Fatal error: Maximum call stack size reached. Infinite recursion?\n";
 /// Fatal error message when an array allocation request cannot be sized safely,

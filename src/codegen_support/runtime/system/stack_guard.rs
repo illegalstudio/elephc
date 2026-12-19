@@ -16,8 +16,12 @@
 //!   from the fiber's mmap base.
 //! - `__rt_stack_overflow` never returns normally and never needs a valid frame: prologues
 //!   reach it with a plain branch, and cdylibs escape through the active host boundary.
+//! - A standalone program reports and runs its shutdown phase on a fresh guarded stack, so a
+//!   shutdown function that recurses meets the guard again instead of the reserve's end.
 
 use crate::codegen_support::runtime::data::STACK_OVERFLOW_MSG;
+use crate::codegen_support::runtime::exceptions::emit_runtime_fatal_call;
+use crate::codegen_support::runtime::fibers::FIBER_GUARD_PAGE_SIZE;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Symbol holding the low-water stack address for the currently running context.
@@ -178,14 +182,28 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the process entry prologue
 }
 
+/// Usable bytes of the fresh stack the shutdown phase runs on after an overflow: the default
+/// OS stack size, mapped lazily, so shutdown functions get the depth they would have had in php
+/// (which unwinds the overflowing frames before running them).
+const SHUTDOWN_STACK_BYTES: i64 = 8 * 1024 * 1024;
+
+/// Symbol set once `__rt_stack_overflow` has moved onto its fresh shutdown stack, so an
+/// overflow during the shutdown phase reports without mapping (and looping) again.
+pub(crate) const STACK_OVERFLOW_SWITCHED_SYMBOL: &str = "_stack_overflow_switched";
+
 /// Emits `__rt_stack_overflow`, the controlled fatal for call-stack exhaustion.
 ///
 /// Reached by a plain branch (never a call) from a function prologue that found the stack
 /// pointer below `_stack_limit`, so it must not assume a usable frame and never returns.
-/// Writes PHP's stack-overflow wording to stderr, then escapes an active cdylib boundary or
-/// exits a standalone process with status 255, the status PHP uses for an uncaught fatal.
+/// A standalone program first moves onto a fresh guarded stack (`__rt_fiber_alloc_stack`) and
+/// publishes its floor as both the current and the main floor: the report, the output
+/// handlers and the shutdown functions then run with a working guard, so a shutdown function
+/// that recurses gets the clean fatal again instead of running off the 32 KiB reserve. A
+/// second overflow, or a failed mapping, disables the guard and reports on the reserve; the
+/// shutdown functions already running are not restarted. A cdylib keeps the host's stack (the
+/// boundary escape restores it). Then it reports PHP's stack-overflow wording through the shared
+/// runtime-fatal path and ends through `__rt_runtime_fatal_exit` (shutdown functions, 255).
 pub fn emit_stack_overflow(emitter: &mut Emitter) {
-    let msg_len = STACK_OVERFLOW_MSG.len();
     emitter.blank();
     emitter.comment("--- runtime: stack_overflow (controlled call-depth fatal) ---");
     emitter.label_global("__rt_stack_overflow");
@@ -193,28 +211,109 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
         // A PHP host receives the recoverable error after native cleanup, without a raw fatal line.
         abi::emit_cdylib_exit_escape(emitter);
     }
+    align_stack(emitter);
+    if emitter.cdylib_boundary {
+        emit_cdylib_boundary_overflow(emitter);
+    } else {
+        emit_switch_to_shutdown_stack(emitter);
+    }
+    // -- no fresh stack: disable the guard, the report runs in the reserve below it --
+    abi::emit_store_zero_to_symbol(emitter, STACK_LIMIT_SYMBOL, 0);
+    emitter.label("__rt_stack_overflow_report");
+    emit_runtime_fatal_call(emitter, "_stack_err_msg", STACK_OVERFLOW_MSG);
+    abi::emit_cdylib_exit_escape(emitter);
+    abi::emit_jump(emitter, "__rt_runtime_fatal_exit");
+}
+
+/// Inside an active cdylib host boundary the overflow is a recoverable runtime failure for the
+/// host, not a PHP fatal: the wording goes to stderr only (the host owns stdout) and the
+/// boundary escape unwinds to the host. With no active boundary it falls through to the
+/// standalone report.
+fn emit_cdylib_boundary_overflow(emitter: &mut Emitter) {
+    let msg_len = STACK_OVERFLOW_MSG.len();
+    let scratch = match emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r11",
+    };
+    abi::emit_load_symbol_to_reg(emitter, scratch, crate::codegen_support::cdylib::BOUNDARY_ACTIVE, 0);
     match emitter.target.arch {
         Arch::AArch64 => {
+            emitter.instruction("cbz x9, __rt_stack_overflow_standalone");      // no active host boundary: report as a standalone fatal
             abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
             emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
             emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr
             emitter.syscall(4);
-            abi::emit_cdylib_exit_escape(emitter);
-            emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
-            emitter.syscall(1);
         }
         Arch::X86_64 => {
+            emitter.instruction("test r11, r11");                               // is a host boundary active?
+            emitter.instruction("jz __rt_stack_overflow_standalone");           // no active host boundary: report as a standalone fatal
             abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
             emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
             emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr
             emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
             emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
-            abi::emit_cdylib_exit_escape(emitter);
-            emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
-            emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
-            emitter.instruction("syscall");                                     // terminate the process after reporting the overflow
         }
     }
+    abi::emit_cdylib_exit_escape(emitter);
+    emitter.label("__rt_stack_overflow_standalone");
+}
+
+/// Rounds the stack pointer down to the 16-byte call alignment; the faulting prologue may not
+/// have finished its frame, and this path never returns, so the old value is not kept.
+fn align_stack(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x9, sp");                                  // the faulting prologue may not have finished aligning sp
+            emitter.instruction("and x9, x9, #-16");                            // round down to the 16-byte call alignment
+            emitter.instruction("mov sp, x9");                                  // this path never returns, so the caller's sp is not restored
+        }
+        Arch::X86_64 => {
+            emitter.instruction("and rsp, -16");                                // align the stack for the report calls; this path never returns
+        }
+    }
+}
+
+/// Moves a first overflow onto a fresh mmap'd stack with its own floor and jumps to the
+/// report; falls through (guard to be disabled) on a second overflow or a failed mapping.
+fn emit_switch_to_shutdown_stack(emitter: &mut Emitter) {
+    let floor_offset = i64::from(FIBER_GUARD_PAGE_SIZE) + STACK_GUARD_RESERVE_BYTES;
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.comment("-- a first overflow moves onto a fresh guarded stack --");
+            abi::emit_load_symbol_to_reg(emitter, "x10", STACK_OVERFLOW_SWITCHED_SYMBOL, 0);
+            emitter.instruction("cbnz x10, __rt_stack_overflow_reserve");       // an overflow during shutdown reports on the reserve
+            emitter.instruction("mov x10, #1");                                 // mark the shutdown stack as taken
+            abi::emit_store_reg_to_symbol(emitter, "x10", STACK_OVERFLOW_SWITCHED_SYMBOL, 0);
+            abi::emit_load_int_immediate(emitter, "x0", SHUTDOWN_STACK_BYTES);
+            emitter.instruction("bl __rt_fiber_alloc_stack");                   // x0 = mapping base, x1 = aligned stack top (0 on failure)
+            emitter.instruction("cbz x0, __rt_stack_overflow_reserve");         // no mapping: report on the reserve without a guard
+            abi::emit_load_int_immediate(emitter, "x9", floor_offset);
+            emitter.instruction("add x0, x0, x9");                              // floor = base + guard page + the usual reserve
+            emitter.instruction("mov x11, x0");                                 // keep the floor across the symbol stores
+            abi::emit_store_reg_to_symbol(emitter, "x11", STACK_LIMIT_SYMBOL, 0);
+            abi::emit_store_reg_to_symbol(emitter, "x11", STACK_LIMIT_MAIN_SYMBOL, 0);
+            emitter.instruction("mov sp, x1");                                  // continue on the fresh stack; the overflowing frames are abandoned
+            emitter.instruction("b __rt_stack_overflow_report");                // report and shut down with the guard live
+        }
+        Arch::X86_64 => {
+            emitter.comment("-- a first overflow moves onto a fresh guarded stack --");
+            abi::emit_load_symbol_to_reg(emitter, "r10", STACK_OVERFLOW_SWITCHED_SYMBOL, 0);
+            emitter.instruction("test r10, r10");                               // has the shutdown stack already been taken?
+            emitter.instruction("jnz __rt_stack_overflow_reserve");             // an overflow during shutdown reports on the reserve
+            emitter.instruction("mov r10, 1");                                  // mark the shutdown stack as taken
+            abi::emit_store_reg_to_symbol(emitter, "r10", STACK_OVERFLOW_SWITCHED_SYMBOL, 0);
+            emitter.instruction(&format!("mov rdi, {SHUTDOWN_STACK_BYTES}"));   // requested usable size of the shutdown stack
+            emitter.instruction("call __rt_fiber_alloc_stack");                 // rax = mapping base, rdx = aligned stack top (0 on failure)
+            emitter.instruction("test rax, rax");                               // did the mapping fail?
+            emitter.instruction("jz __rt_stack_overflow_reserve");              // no mapping: report on the reserve without a guard
+            emitter.instruction(&format!("add rax, {floor_offset}"));           // floor = base + guard page + the usual reserve
+            abi::emit_store_reg_to_symbol(emitter, "rax", STACK_LIMIT_SYMBOL, 0);
+            abi::emit_store_reg_to_symbol(emitter, "rax", STACK_LIMIT_MAIN_SYMBOL, 0);
+            emitter.instruction("mov rsp, rdx");                                // continue on the fresh stack; the overflowing frames are abandoned
+            emitter.instruction("jmp __rt_stack_overflow_report");              // report and shut down with the guard live
+        }
+    }
+    emitter.label("__rt_stack_overflow_reserve");
 }
 
 #[cfg(test)]
@@ -265,33 +364,30 @@ mod tests {
                 "{target:?}: {asm}"
             );
             assert!(asm.contains("__rt_throw_current"), "{target:?}: {asm}");
-            assert!(
-                asm.contains(if target.arch == Arch::X86_64 {
-                    "mov edi, 255"
-                } else {
-                    "mov x0, #255"
-                }),
-                "{target:?}: {asm}"
-            );
+            let escape = asm.find(crate::codegen_support::cdylib::BOUNDARY_ACTIVE).unwrap();
+            let exit = asm.rfind("__rt_runtime_fatal_exit").expect("standalone fallback exit");
+            assert!(escape < exit, "the boundary escape must precede the standalone exit: {asm}");
+            let report = asm.find("__rt_runtime_fatal_report").expect("standalone report");
+            assert!(escape < report, "an active host boundary escapes before the stdout report: {asm}");
         }
     }
 
-    /// The fatal must exit with 255, the status PHP reports for an uncaught fatal error,
-    /// and must write exactly as many bytes as the message actually has.
+    /// The fatal reports the bare message (no legacy label, no newline) through the shared
+    /// runtime-fatal path and ends through `__rt_runtime_fatal_exit`, which exits with php's 255.
     #[test]
-    fn test_stack_overflow_reports_php_exit_status_and_exact_length() {
-        let len = STACK_OVERFLOW_MSG.len();
-        let mut arm = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_stack_overflow(&mut arm);
-        let arm = arm.output();
-        assert!(arm.contains(&format!("mov x2, #{len}")), "{arm}");
-        assert!(arm.contains("mov x0, #255"), "{arm}");
-
-        let mut x86 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_stack_overflow(&mut x86);
-        let x86 = x86.output();
-        assert!(x86.contains(&format!("mov edx, {len}")), "{x86}");
-        assert!(x86.contains("mov edi, 255"), "{x86}");
+    fn test_stack_overflow_reports_through_the_shared_fatal_path() {
+        let len = STACK_OVERFLOW_MSG.len() - "Fatal error: ".len() - 1;
+        for (target, length, exit) in [
+            (Target::new(Platform::MacOS, Arch::AArch64), format!("mov x1, #{len}"), "b __rt_runtime_fatal_exit"),
+            (Target::new(Platform::Linux, Arch::X86_64), format!("mov rsi, {len}"), "jmp __rt_runtime_fatal_exit"),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_stack_overflow(&mut emitter);
+            let asm = emitter.output();
+            assert!(asm.contains(&length), "{target:?}: {asm}");
+            assert!(asm.contains("__rt_runtime_fatal_report"), "{target:?}: {asm}");
+            assert!(asm.contains(exit), "{target:?}: {asm}");
+        }
     }
 
     /// The reserve has to stay well below the default fiber stack, or the floor published
