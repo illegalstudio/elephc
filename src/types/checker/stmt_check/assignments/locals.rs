@@ -1299,7 +1299,18 @@ fn merge_local_assignment_type(
         return Ok(());
     }
     if let Some(existing) = env.get(name) {
-        let merged_ty = checker.merged_assignment_type(existing, ty).or_else(|| {
+        // A null store into an object-typed local widens it to the nullable union instead of
+        // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
+        // hid the null from every downstream flow join: a property read after the branch was
+        // typed against plain `C`, no nullable-read site was recorded, and DCE tail-sank the
+        // read into the null arm (EIR abort `prop_get for receiver PHP type Void`, the #2699
+        // mirror `$c = new C(); if ($b) { $c = null; } var_dump($c->n);`). The widened union is
+        // exactly the `is_nullable_widening_of` pattern (`T` -> `T|null`), and the original
+        // #2699 shape (`$c = null;` then an object store) never reaches this arm.
+        let merged_ty = if *ty == PhpType::Void && matches!(existing, PhpType::Object(_)) {
+            Some(checker.normalize_union_type(vec![existing.clone(), PhpType::Void]))
+        } else {
+            checker.merged_assignment_type(existing, ty).or_else(|| {
             // An inferred boolean flag can widen into a scalar union that already contains
             // every bool value. Its ordinary local slot can become boxed; declared or
             // externally shared boolean storage must retain its existing contract.
@@ -1316,7 +1327,8 @@ fn merge_local_assignment_type(
                     .is_none_or(|origin| origin.origin == storage.ty))
                 .filter(|original| checker.merged_assignment_type(&original.ty, existing).as_ref() == Some(&original.ty))
                 .and_then(|original| checker.merged_assignment_type(&original.ty, ty))
-        });
+            })
+        };
         if merged_ty.is_none() {
             // A typed regex capture took the place of an `array<mixed>` output, which accepted
             // any array and any `mixed` read of its own cells. Rebinding such a local falls back

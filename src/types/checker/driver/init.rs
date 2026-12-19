@@ -192,6 +192,7 @@ impl Checker {
             statement_block_serial: 0,
             regex_output_rebind_sites: HashSet::new(),
             finite_constants: Default::default(),
+            nullable_property_read_sites: HashSet::new(),
             next_guard_binding_revision: 0,
             ref_aliased_locals: HashSet::new(),
             property_ref_aliased_locals: HashSet::new(),
