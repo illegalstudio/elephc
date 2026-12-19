@@ -213,6 +213,23 @@ impl CallArgPlan {
         }
     }
 
+    /// Returns the regular parameter the call site's argument `source_index` fills.
+    ///
+    /// `None` for an argument a variadic parameter collects, and for a passthrough plan's
+    /// argument at or after its first spread, whose parameter is only known at run time.
+    pub(crate) fn param_for_source(&self, source_index: usize) -> Option<usize> {
+        if let Some(args) = &self.passthrough_args {
+            let spread_before = args.get(..=source_index)?
+                .iter()
+                .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }));
+            return (!spread_before && source_index < self.regular_param_count).then_some(source_index);
+        }
+        self.source_values
+            .iter()
+            .find(|value| value.source_index() == source_index)
+            .and_then(PlannedSourceValue::param_idx)
+    }
+
     /// Returns `true` if any source argument used the spread (`...`) operator.
     pub(crate) fn has_spread_args(&self) -> bool {
         self.source_args

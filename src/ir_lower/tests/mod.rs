@@ -64,6 +64,7 @@ mod ordinary_prefix_storage;
 mod scalar_parameter_owners;
 mod mixed_scalar_param_guards;
 mod str_nul_guard;
+mod dynamic_new_scalar_binding;
 mod global_return_owners;
 mod web_superglobal_assignments;
 mod conditional_assignment_owners;

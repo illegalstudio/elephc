@@ -744,6 +744,7 @@ fn validate_instruction_immediate(
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
         | StrNulGuard
+        | ScalarParamBind
         | PropertyBoundaryCheckedToInt
         | PropInitialized
         | StaticPropInitialized
