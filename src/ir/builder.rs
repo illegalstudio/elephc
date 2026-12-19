@@ -42,6 +42,11 @@ impl<'f> Builder<'f> {
         self.func
     }
 
+    /// Records that the owner record pushed by `push` is released after `anchor`'s record.
+    pub fn set_call_operand_release_anchor(&mut self, push: InstId, anchor: LocalSlotId) {
+        self.func.call_operand_release_anchors.insert(push, anchor);
+    }
+
     /// Sets the function entry block.
     pub fn set_entry(&mut self, block: BlockId) {
         self.assert_block_exists(block);

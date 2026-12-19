@@ -26,6 +26,8 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
             rooted_reference_value_views: std::collections::HashSet::new(),
             live_property_reference_arguments: false,
             pending_property_type_guards: Vec::new(),
+            current_position: None,
+            release_order: Vec::new(),
         },
     );
 }
@@ -33,7 +35,7 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
 /// Keeps an ordinary synthetic local alive without transferring its borrowed loads to a call.
 pub(super) fn publish_scoped_value_local(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) {
     let slot = ctx.local_slots[name];
-    register_owned_call_operand(ctx, slot, span);
+    register_call_argument_owner(ctx, slot, span);
     ctx.call_argument_evaluation_scopes.last_mut().expect("operand evaluation scope")
         .owners.push(crate::ir_lower::context::CallArgumentEvaluationOwner {
             value: None, borrow: None, temp_name: name.to_string(), slot, span,
@@ -195,7 +197,7 @@ fn root_call_argument(
     let source_owned = ctx.value_is_owning_temporary(value);
     ctx.store_local(&temp_name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&temp_name];
-    register_owned_call_operand(ctx, slot, span);
+    register_call_argument_owner(ctx, slot, span);
     if !borrowed_ref_cell_value {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
@@ -261,7 +263,7 @@ pub(super) fn move_evaluated_call_argument_into_root(
     // An owned temporary's store moves its reference into the slot (see `pin_in_flight_owners`).
     ctx.store_local(&temp_name, value, ty, None);
     let slot = ctx.local_slots[&temp_name];
-    register_owned_call_operand(ctx, slot, span);
+    register_call_argument_owner(ctx, slot, span);
     let borrowed_ty = ctx.builder.value_php_type(value.value);
     let borrowed = ctx
         .builder
@@ -878,6 +880,41 @@ pub(super) fn publish_constructed_container(
     owner.expect("a fresh container must have a managed owner")
 }
 
+/// Publishes a fresh container by moving its only reference into an unwind-visible slot.
+/// Any owned temporary can be published this way, such as an arithmetic left operand.
+///
+/// Unlike `publish_constructed_container`, the slot adopts the reference the allocation
+/// returned, so publishing and `take_fresh_container` cost no refcount traffic. The caller must
+/// not use `container` again: it reads the container through `load_published_container`.
+pub(super) fn publish_fresh_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    container: LoweredValue,
+    span: Span,
+) -> (String, crate::ir::LocalSlotId) {
+    let ty = ctx.builder.value_php_type(container.value);
+    let temp_name = ctx.declare_owned_hidden_temp(ty.clone());
+    // An owned temporary's store moves its reference into the slot (see `pin_in_flight_owners`).
+    ctx.store_local(&temp_name, container, ty, None);
+    let slot = ctx.local_slots[&temp_name];
+    // Inside an argument list the value belongs to the argument being evaluated, so it is
+    // released in that argument's parameter order, after the arguments evaluated before it.
+    register_call_argument_owner(ctx, slot, span);
+    (temp_name, slot)
+}
+
+/// Detaches a container published by `publish_fresh_container` and moves its reference back
+/// into an owned SSA value, clearing the slot without releasing it.
+pub(super) fn take_fresh_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    temp_name: &str,
+    slot: crate::ir::LocalSlotId,
+    span: Span,
+) -> LoweredValue {
+    unregister_owned_call_operand(ctx, slot, span);
+    forget_call_argument_owner(ctx, slot);
+    super::merge_temps::take_owned_temp(ctx, temp_name, span)
+}
+
 /// Borrows the published container through its slot so growth writes the new pointer back.
 pub(super) fn load_published_container(
     ctx: &mut LoweringContext<'_, '_>,
@@ -1042,6 +1079,62 @@ pub(super) fn root_unpublished_argument_conversions(
         roots.extend(slot);
     }
     roots
+}
+
+/// Publishes an owner of the innermost argument-evaluation scope in parameter order, so a throw
+/// out of a later argument releases the arguments already evaluated in the order php-src frees
+/// them: by parameter slot, first to last, whatever order named arguments were written in.
+///
+/// The record is linked directly below the owner with the highest position not above its own
+/// (the latest such owner on a tie, so several owners of one argument keep their own order); with
+/// none, it stays at the head, released before every later parameter. The record keeps its
+/// temporary-stack position (only its link moves), so the scope still retires its owners with
+/// ordinary LIFO pops. Outside any argument scope this is a plain publication.
+pub(super) fn register_call_argument_owner(
+    ctx: &mut LoweringContext<'_, '_>,
+    slot: crate::ir::LocalSlotId,
+    span: Span,
+) {
+    register_owned_call_operand(ctx, slot, span);
+    let Some(scope) = ctx.call_argument_evaluation_scopes.last_mut() else { return; };
+    let position = scope.current_position.unwrap_or(usize::MAX);
+    // `max_by_key` keeps the LAST maximum, the latest owner on a tie.
+    let anchor = scope.release_order.iter()
+        .filter(|(_, owner)| *owner <= position)
+        .max_by_key(|(_, owner)| *owner)
+        .map(|(anchor, _)| *anchor);
+    scope.release_order.push((slot, position));
+    if let Some(anchor) = anchor {
+        sink_owned_call_operand_below(ctx, slot, anchor);
+    }
+}
+
+/// Forgets an owner `register_call_argument_owner` published once its record is popped early,
+/// so a later argument is not anchored below a record that is no longer linked.
+fn forget_call_argument_owner(ctx: &mut LoweringContext<'_, '_>, slot: crate::ir::LocalSlotId) {
+    if let Some(scope) = ctx.call_argument_evaluation_scopes.last_mut() {
+        scope.release_order.retain(|(owner, _)| *owner != slot);
+    }
+}
+
+/// Links the record just published for `slot` directly below the record of `anchor`.
+///
+/// The unwinder walks the chain from its head, so it then releases `anchor` before `slot`.
+/// The anchor is recorded against `slot`'s most recent push (see
+/// `Function::call_operand_release_anchors`); codegen moves the record right after linking it.
+pub(crate) fn sink_owned_call_operand_below(
+    ctx: &mut LoweringContext<'_, '_>,
+    slot: crate::ir::LocalSlotId,
+    anchor: crate::ir::LocalSlotId,
+) {
+    let function = ctx.builder.function();
+    let push = function.instructions.iter().enumerate().rev()
+        .find(|(_, inst)| inst.op == Op::PushCallOperandOwner
+            && inst.immediate == Some(Immediate::LocalSlot(slot)))
+        .map(|(index, _)| crate::ir::InstId::from_raw(index as u32));
+    if let Some(push) = push {
+        ctx.builder.set_call_operand_release_anchor(push, anchor);
+    }
 }
 
 /// Makes a rooted operand visible even to a catch that preserves the current PHP activation.

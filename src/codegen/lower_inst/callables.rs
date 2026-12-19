@@ -2629,6 +2629,7 @@ fn emit_push_string_callable_array_slot(
 
 /// Recognizes array literal selectors through identity-preserving ownership retains.
 fn value_is_array_literal(ctx: &FunctionContext<'_>, mut value: ValueId) -> bool {
+    let mut hops = 0;
     loop {
         let Some(value_ref) = ctx.function.value(value) else {
             return false;
@@ -2639,6 +2640,23 @@ fn value_is_array_literal(ctx: &FunctionContext<'_>, mut value: ValueId) -> bool
         let Some(inst) = ctx.function.instruction(inst) else {
             return false;
         };
+        if inst.op == Op::LoadLocal {
+            // A literal published while an item could throw comes back out of its hidden owner
+            // slot; follow the slot to the store that published it. PHP variables stay opaque.
+            hops += 1;
+            let Some(crate::ir::Immediate::LocalSlot(slot)) = inst.immediate else { return false; };
+            if ctx.function.locals.get(slot.as_raw() as usize)
+                .is_none_or(|local| local.kind != crate::ir::LocalKind::OwnedTemp)
+            {
+                return false;
+            }
+            let Some(store) = ctx.function.instructions.iter().find(|store| store.op == Op::StoreLocal
+                && store.immediate == Some(crate::ir::Immediate::LocalSlot(slot))) else { return false; };
+            let Some(source) = store.operands.first() else { return false; };
+            if hops > 4 { return false; }
+            value = *source;
+            continue;
+        }
         if inst.op != Op::Acquire {
             return inst.op == Op::ArrayNew;
         }

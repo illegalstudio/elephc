@@ -71,6 +71,9 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
 }
 
 /// Roots owned literal items across later evaluation and lends their stable slot value to insertion.
+///
+/// Each root is linked below the earlier ones, so an item that throws releases the items rooted
+/// before it first to last, the order in which php-src frees a partially built array.
 pub(super) fn root_array_literal_item(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
@@ -79,6 +82,9 @@ pub(super) fn root_array_literal_item(
 ) -> LoweredValue {
     let (rooted, owner) = root_owned_call_operand(ctx, value, span);
     let Some(slot) = owner else { return rooted; };
+    if let Some(anchor) = roots.last() {
+        sink_owned_call_operand_below(ctx, slot, *anchor);
+    }
     roots.push(slot);
     let php_type = ctx.builder.value_php_type(rooted.value);
     let value = ctx.builder.emit_load_local(slot, rooted.ir_type, php_type);
@@ -257,12 +263,24 @@ pub(super) fn lower_array_literal_without_spread(
         Op::ArrayNew.default_effects(),
         Some(expr.span),
     );
-    let owner = crate::ir_lower::function::contains_deferred_error(expr)
-        .then(|| publish_constructed_container(ctx, array, expr.span));
+    // The array is the only owner of the items already inserted, so it is published before the
+    // first item whose EIR can unwind, and reloaded from its slot after that (#2836).
+    let mut owner = None;
     for item in items {
-        let value = lower_expr(ctx, item);
+        let value = if owner.is_none() {
+            let (value, published) = super::pending_owners::lower_with_guard_if_unwinding(
+                ctx,
+                |ctx| lower_expr(ctx, item),
+                |ctx| publish_fresh_container(ctx, array, expr.span),
+            );
+            owner = published;
+            value
+        } else {
+            lower_expr(ctx, item)
+        };
         let value = coerce_array_literal_element_to_storage_type(ctx, value, elem_ty.as_ref(), item);
-        let array = owner.map(|slot| load_published_container(ctx, slot, result_ty.clone(), item.span))
+        let array = owner.as_ref()
+            .map(|(_, slot)| load_published_container(ctx, *slot, result_ty.clone(), item.span))
             .unwrap_or(array);
         ctx.emit_void(
             Op::ArrayPush,
@@ -273,7 +291,7 @@ pub(super) fn lower_array_literal_without_spread(
         );
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, item.span);
     }
-    owner.map(|slot| take_published_container(ctx, slot, result_ty, expr.span)).unwrap_or(array)
+    owner.map(|(temp_name, slot)| take_fresh_container(ctx, &temp_name, slot, expr.span)).unwrap_or(array)
 }
 
 /// Coerces an array literal element to the contextual storage type when needed.

@@ -927,6 +927,12 @@ fn transplant_callee_body(
                     host.inlined_scopes.insert(new_iid, scope);
                 }
             }
+            // An owner push keeps its release-order anchor, renamed into the host's slots.
+            if let Some(anchor) = callee.call_operand_release_anchors.get(&old_iid) {
+                if let Some(&anchor) = local_map.get(anchor) {
+                    host.call_operand_release_anchors.insert(new_iid, anchor);
+                }
+            }
 
             // Compute the instruction index inside block while we can.
             let inst_idx_in_block = host

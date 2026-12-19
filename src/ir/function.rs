@@ -107,6 +107,18 @@ pub struct Function {
     /// (passes neutralize or relocate instructions rather than renumbering them), and passes
     /// that copy a body into another function carry the entries along.
     pub inlined_scopes: std::collections::HashMap<InstId, String>,
+    /// Release-order anchors of call-operand owner records, keyed by `PushCallOperandOwner`.
+    ///
+    /// The unwinder releases the cleanup chain from its head. When a push has an anchor, codegen
+    /// links its record directly below the anchor slot's record instead, so the anchor is
+    /// released first: a call's evaluated arguments and a literal's rooted items are freed first
+    /// to last, as php-src frees them. The record keeps its temporary-stack position, so the
+    /// matching pop still retires it. Kept beside the instruction rather than as an op, so every
+    /// pass that matches push/pop pairs keeps working. Passes that copy instructions under new
+    /// ids (inlining, tail-call splicing, loop versioning, prefix cloning) carry the anchors
+    /// along with `inlined_scopes`; a dropped push loses its anchor, and an anchor no longer
+    /// linked at run time is a no-op.
+    pub call_operand_release_anchors: std::collections::HashMap<InstId, LocalSlotId>,
 }
 
 impl Function {
@@ -163,6 +175,7 @@ impl Function {
             display_name: None,
             no_epilogue_cleanup_slots: std::collections::HashSet::new(),
             inlined_scopes: std::collections::HashMap::new(),
+            call_operand_release_anchors: std::collections::HashMap::new(),
         }
     }
 
