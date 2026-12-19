@@ -93,8 +93,19 @@ pub(super) fn lower_new_object(
             Some(expr.span),
         );
     }
-    let sig = constructor_signature(ctx, class_name).cloned();
+    let owner = crate::types::constructor_owner(
+        ctx.classes,
+        class_name.as_str().trim_start_matches('\\'),
+    );
     let php_type = PhpType::Object(class_name.as_str().to_string());
+    if let Some(value) =
+        super::spl_file_info_args::lower_spl_file_info_new_object(ctx, class_name, owner, args, expr)
+    {
+        return value;
+    }
+    let sig = owner
+        .and_then(|(_, info)| info.methods.get("__construct"))
+        .cloned();
     let result_staging = prepublish_user_call_result(
         ctx,
         sig.as_ref(),
