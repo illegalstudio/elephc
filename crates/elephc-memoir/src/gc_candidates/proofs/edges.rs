@@ -112,6 +112,13 @@ pub fn emit(e: &mut impl Emitter) {
     address(e, "x12", "r11", "_class_gc_desc_ptrs");
     op(e, "ldr x12, [x12, x13, lsl #3]", "mov r11, QWORD PTR [r11 + rdx * 8]", "read the descriptor belonging to the current class");
     op(e, "ldrb w10, [x12, x11]", "movzx r9d, BYTE PTR [r11 + r10]", "check the property's actual declared ownership representation");
+    let (tag, object, offset) = match e.arch() {
+        Arch::AArch64 => ("x10", "x0", "x1"),
+        Arch::X86_64 => ("r9", "rax", "rdi"),
+    };
+    crate::reference_cells::property::emit_conditional_edge(
+        e, tag, object, offset, false, "__rt_gc_proof_edge_payload", "__rt_gc_proof_edge_invalid",
+    );
     graph_tag(e, true, "object");
 
     // -- an owning slot proves this exact child only while its current value still matches --

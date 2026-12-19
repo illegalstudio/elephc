@@ -908,8 +908,15 @@ its high word or string length. Class GC descriptor tag `11` identifies these
 owned cells. Exact `mixed` constructor-promoted references acquire an object owner
 for the actual caller cell. Borrowed eval argument slots first share a persistent
 PHP reference wrapper with a new owned native cell. The constructor publishes the
-retained binding before releasing its allocation-time placeholder. Other typed
-constructor reference payloads retain their separate borrowed representation.
+retained binding before releasing its allocation-time placeholder. For other
+constructor-promoted references, class GC descriptor tag `12` indicates a
+conditional owner. The low word always holds the original argument address.
+The high word equals `1` only when Memoir verified and retained a managed
+reference cell. Borrowed frame and array addresses keep a zero marker.
+Cloning, cycle collection and destruction check that marker before treating
+the address as a cell. An omitted argument uses a managed cell whose caller
+lease ends on return or unwind. The property's lease ends when it is rebound
+or the object is destroyed.
 When eval stages an existing PHP reference for a native boxed reference parameter,
 an unconstrained binding uses a managed descriptor-`7` cell retaining that same
 wrapper. Duplicate arguments share one cell lease. Native reference returns and

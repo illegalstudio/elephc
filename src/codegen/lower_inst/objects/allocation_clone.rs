@@ -134,17 +134,22 @@ pub(super) fn emit_clone_declared_property_slots(
     ctx: &mut FunctionContext<'_>,
     source_reg: &str,
     dest_reg: &str,
-    property_count: usize,
+    class_name: &str,
     retained_offsets: &[usize],
     owned_references: &[(usize, PhpType, bool)],
 ) {
-    for index in 0..property_count {
+    let class = &ctx.module.class_infos[class_name];
+    for (index, (property, _)) in class.properties.iter().enumerate() {
         let offset = object_declared_slot_offset(index);
+        let done;
         let owner = if owned_references
             .iter()
             .any(|(owned_offset, _, _)| *owned_offset == offset)
         {
             SlotOwner::Reference
+        } else if class.property_slot_is_reference(index, property) {
+            done = ctx.next_label("clone_borrowed_reference");
+            SlotOwner::ConditionalReference(&done)
         } else if retained_offsets.contains(&offset) {
             SlotOwner::Retain
         } else {

@@ -1283,7 +1283,6 @@ fn emit_runtime_magic_set_method_call(
         &operands,
         &param_types,
         &ref_params,
-        RefArgCellLifetime::CallOnly,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);

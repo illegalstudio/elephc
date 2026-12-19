@@ -10,9 +10,8 @@
 //!   processing reference writebacks, whose addresses include the intervening cleanup bytes.
 //! - Reference arguments borrow caller locals or indexed element addresses. Managed hash-entry
 //!   cells and omitted defaults use scoped owner records; scalar-to-Mixed uses writeback cells.
-//! - Closures can retain default cells beyond the call. Normal return and exception unwinding
-//!   retire only the caller's lease, leaving any captured lease intact.
-//! - Constructor-promoted borrowed properties still use the separate persistent-cell fallback.
+//! - Closures and constructor-promoted properties can retain managed cells beyond the call.
+//!   Normal return and exception unwinding retire only the caller's lease.
 
 use elephc_memoir::{hash_layout::{self, EntryField, HeaderField}, values::packed_slots};
 use elephc_memoir::cleanup::NativeOwnerRelease;
@@ -29,7 +28,6 @@ pub(super) fn materialize_method_call_args_with_receiver_local_and_refs(
     operands: &[ValueId],
     param_types: &[PhpType],
     ref_params: &[bool],
-    lifetime: RefArgCellLifetime,
 ) -> Result<CallArgMaterialization> {
     if operands.len() + 1 != param_types.len() {
         return Err(CodegenIrError::invalid_module(format!(
@@ -57,7 +55,6 @@ pub(super) fn materialize_method_call_args_with_receiver_local_and_refs(
         visible_param_types,
         visible_ref_params,
         &ref_writebacks,
-        lifetime,
     )?;
     emit_ref_arg_cell_block(
         ctx,
@@ -81,7 +78,6 @@ pub(super) fn materialize_method_call_args_with_receiver_local_and_refs(
                 ctx,
                 *value,
                 index,
-                param_ty,
                 arg_temp_bytes,
                 &ref_writebacks,
                 &ref_temp_cells,
@@ -115,31 +111,6 @@ pub(super) fn materialize_method_call_args_with_receiver_reg_and_refs(
     operands: &[ValueId],
     param_types: &[PhpType],
     ref_params: &[bool],
-    lifetime: RefArgCellLifetime,
-) -> Result<CallArgMaterialization> {
-    materialize_method_call_args_with_receiver_reg_and_refs_options(
-        ctx,
-        receiver_reg,
-        receiver_ty,
-        operands,
-        param_types,
-        ref_params,
-        lifetime,
-        false,
-    )
-}
-
-
-/// Loads receiver-register method arguments with optional guarded conversion cleanup.
-fn materialize_method_call_args_with_receiver_reg_and_refs_options(
-    ctx: &mut FunctionContext<'_>,
-    receiver_reg: &str,
-    receiver_ty: &PhpType,
-    operands: &[ValueId],
-    param_types: &[PhpType],
-    ref_params: &[bool],
-    lifetime: RefArgCellLifetime,
-    _guard_conversion_temporaries: bool,
 ) -> Result<CallArgMaterialization> {
     if operands.len() != param_types.len() {
         return Err(CodegenIrError::invalid_module(format!(
@@ -157,10 +128,8 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
     }
     let mut ref_writebacks = plan_ref_arg_writebacks(ctx, operands, param_types, ref_params)?;
     let preleased_ref_cells = plan_preleased_ref_arg_cells(ctx, operands, ref_params)?;
-    // Dynamic constructors use the same reference lifetime selection as fixed construction.
-    // Only classes with borrowed reference properties keep the persistent fallback.
     let mut ref_temp_cells =
-        plan_ref_arg_temp_cells(ctx, operands, param_types, ref_params, &ref_writebacks, lifetime)?;
+        plan_ref_arg_temp_cells(ctx, operands, param_types, ref_params, &ref_writebacks)?;
     // THE RECEIVER IS ALREADY IN A REGISTER, AND THE CELL BLOCK IS ALLOWED TO DESTROY
     // CALLER-SAVED ONES: materializing a cell's value runs `load_value_to_result` and may
     // call runtime helpers, so anything the caller left in a caller-saved register, or in
@@ -207,7 +176,6 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
                 ctx,
                 *value,
                 param_index,
-                &param_types[param_index],
                 arg_temp_bytes,
                 &ref_writebacks,
                 &ref_temp_cells,
@@ -357,14 +325,8 @@ pub(super) fn plan_ref_arg_temp_cells(
     param_types: &[PhpType],
     ref_params: &[bool],
     writebacks: &[RefArgWriteback],
-    lifetime: RefArgCellLifetime,
 ) -> Result<Vec<RefArgTempCell>> {
     let mut cells = Vec::new();
-    // Constructor-promoted properties borrow without retaining. Until their ownership
-    // model adopts managed cells, they must keep the separate persistent fallback.
-    if lifetime == RefArgCellLifetime::MayOutliveCall {
-        return Ok(cells);
-    }
     for (param_index, value) in args.iter().enumerate() {
         if !ref_params[param_index] {
             continue;
@@ -500,30 +462,6 @@ fn preleased_ref_cell_owner(
     Ok(Some((owner_slot, inst.as_raw())))
 }
 
-/// Keeps the persistent fallback only when the constructed hierarchy can borrow a property cell.
-/// Ordinary constructors use managed call leases, which escaping closures can retain themselves.
-pub(super) fn constructor_ref_cell_lifetime(
-    ctx: &FunctionContext<'_>,
-    class_name: &str,
-) -> RefArgCellLifetime {
-    let mut current = Some(class_name);
-    let mut seen = std::collections::HashSet::new();
-    while let Some(name) = current {
-        if !seen.insert(name) { return RefArgCellLifetime::MayOutliveCall; }
-        let Some(info) = ctx.module.class_infos.get(name) else {
-            return RefArgCellLifetime::MayOutliveCall;
-        };
-        if info.properties.iter().enumerate().any(|(index, (property, _))| {
-            info.property_slot_is_reference(index, property) && !info.property_slot_owns_reference(index)
-        }) {
-            return RefArgCellLifetime::MayOutliveCall;
-        }
-        // Inspect ancestors as well, since private reference properties may be shadowed.
-        current = info.parent.as_deref();
-    }
-    RefArgCellLifetime::CallOnly
-}
-
 /// Reserves writeback slots and publishes a scoped managed owner for each default cell.
 /// Each managed owner has an adjacent unwind record, linked in argument order.
 pub(super) fn emit_ref_arg_cell_block(
@@ -601,7 +539,6 @@ pub(super) fn materialize_ref_arg_address(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     param_index: usize,
-    param_ty: &PhpType,
     arg_temp_bytes: usize,
     writebacks: &[RefArgWriteback],
     temp_cells: &[RefArgTempCell],
@@ -638,27 +575,9 @@ pub(super) fn materialize_ref_arg_address(
         ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
         return Ok(());
     }
-    materialize_temporary_ref_arg_cell(ctx, value, param_ty)
-}
-
-/// Allocates the persistent fallback cell required by borrowed constructor properties.
-/// Ordinary calls and non-promoting constructors use managed temporary cells instead.
-/// This legacy allocation must remain live until promoted properties retain their own cell
-/// owners; replacing it with stack storage or releasing it on return would dangle properties.
-pub(super) fn materialize_temporary_ref_arg_cell(
-    ctx: &mut FunctionContext<'_>,
-    value: ValueId,
-    param_ty: &PhpType,
-) -> Result<()> {
-    let source_ty = ctx.load_value_to_result(value)?;
-    let target_ty = param_ty.codegen_repr();
-    coerce_ref_cell_store_value(ctx, &source_ty, &target_ty)?;
-    abi::emit_push_result_value(ctx.emitter, &target_ty);
-    let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-    elephc_memoir::reference_cells::emit_allocate_argument_pair(ctx.emitter, cell_reg);
-    pushed_reference_payload(&target_ty).emit_store(ctx.emitter, cell_reg);
-    move_reg_to_int_result(ctx, cell_reg);
-    Ok(())
+    Err(CodegenIrError::invalid_module(format!(
+        "missing managed reference cell for argument {param_index}"
+    )))
 }
 
 /// Selects the native stack representation of a pushed PHP reference argument.

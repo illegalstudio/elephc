@@ -286,6 +286,10 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // objects always release through the uniform helper
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::MIXED);    // is this a compile-time mixed property?
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // mixed payloads may or may not be heap-backed, but decref_any handles both safely
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "x15", "x9", "x10", false,
+        "__rt_object_free_deep_release_runtime", "__rt_object_free_deep_next",
+    );
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::REFERENCE_CELL); // owned property references hold managed cell pointers
     emitter.instruction("b.eq __rt_object_free_deep_release_runtime");          // retire the object's cell owner through uniform dispatch
     crate::emit_compare_value_tag(emitter, "x15", crate::ValueTag::CALLABLE); // is this a compile-time callable descriptor property?
@@ -572,6 +576,11 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // objects release through the uniform x86_64 decref_any helper
     crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::MIXED);     // does the property hold a boxed mixed pointer?
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // mixed cells release through the uniform x86_64 decref_any helper
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // recover the object base for the optional cell marker
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "r8", "r11", "rcx", false,
+        "__rt_object_free_deep_release_runtime", "__rt_object_free_deep_next",
+    );
     crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::REFERENCE_CELL); // owned property references hold managed cell pointers
     emitter.instruction("je __rt_object_free_deep_release_runtime");            // retire the object's cell owner through uniform dispatch
     crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::CALLABLE);  // does the property hold a callable descriptor pointer?

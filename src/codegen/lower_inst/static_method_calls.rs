@@ -313,12 +313,6 @@ pub(super) fn lower_lexical_instance_static_method_call(
     let mut ref_params = Vec::with_capacity(target.ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend(target.ref_params.iter().copied());
-    // Parent constructors share the same managed default-cell policy as fixed construction.
-    let ref_cell_lifetime = if method_name.eq_ignore_ascii_case("__construct") {
-        constructor_ref_cell_lifetime(ctx, receiver)
-    } else {
-        RefArgCellLifetime::CallOnly
-    };
     let call_args = materialize_method_call_args_with_receiver_local_and_refs(
         ctx,
         this_slot,
@@ -326,7 +320,6 @@ pub(super) fn lower_lexical_instance_static_method_call(
         &inst.operands,
         &param_types,
         &ref_params,
-        ref_cell_lifetime,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);

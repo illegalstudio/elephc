@@ -39,7 +39,6 @@ use crate::types::PhpType;
 use super::super::super::{
     direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups, emit_ref_arg_writebacks,
     expect_operand, materialize_method_call_args_with_receiver_reg_and_refs, store_if_result,
-    RefArgCellLifetime,
 };
 
 const REFERENCE_OVERRIDE_MESSAGE: &str =
@@ -374,7 +373,6 @@ fn emit_applicator_call(
         &operands,
         &params,
         &refs,
-        RefArgCellLifetime::CallOnly,
     )?;
     let pad = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, pad);
