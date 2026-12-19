@@ -227,6 +227,16 @@ before recomputing.
   `Module::global_constants`, so run-time-only `define()`s read as their name (documented);
   `${name}` reads the `get_cfg_var()` table, then the environment. Eval home: the runtime
   bridge.
+- 4a.6b `parse_ini_file`: the same engine behind a native port of php's include-style open
+  (`php_stream_open_wrapper()` with `USE_PATH | REPORT_ERRORS | STREAM_OPEN_FOR_INCLUDE`),
+  `__rt_stream_include_open` in `src/codegen_support/runtime/io/include_open.rs`:
+  `php_resolve_path()` over `include_path`, then the executing file's directory, with a
+  `phar://` entry serving the names inside its archive. The wrappers that open themselves
+  (`php://`, `phar://`, `compress.*://`, `php://filter/`) are finished by
+  `__rt_parse_ini_file`, and the bytes are read as `zend_stream_fixup()` reads them. A
+  cleanup record is linked before the first allocation. User wrappers are not called (#2943)
+  and a `phar://` entry that does not open lacks php's `phar error` text (#2942). Eval home:
+  the runtime bridge.
 
 ## Decisions for steps 4a to 5
 
