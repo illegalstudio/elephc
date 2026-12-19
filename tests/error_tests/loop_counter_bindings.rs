@@ -142,3 +142,30 @@ fn test_packed_field_counter_reinitializes_after_a_conditional() {
         check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
 }
+
+/// A finished `int|float` counter given a string at a site that could take a fresh binding is a
+/// retype: the default warns and re-binds, and `--strict-locals` keeps the hard error rather
+/// than widening the local to `mixed` silently.
+#[test]
+fn test_counter_retyped_to_string_stays_an_error_under_strict_locals() {
+    let source = "<?php for ($i = 0; $i < $argc; $i++) {} $i = \"done\"; echo $i;";
+    expect_warning(source, "changes type from int|float to string");
+    expect_error_strict(source, "cannot reassign $i from int|float to string");
+}
+
+/// A declared local binds like a parameter, so a loop store of another kind is still refused
+/// rather than widening its storage: `int $x` given a float, and `int|float $x` given a
+/// string. The loop widening contract and the `int|float` to `mixed` retype both skip it.
+#[test]
+fn test_declared_local_loop_store_of_another_kind_stays_an_error() {
+    expect_error(
+        "<?php function f(int $n) { int $x = 1; for ($i = 0; $i < $n; $i++) { $x += 1.5; } \
+         return $x; } echo f($argc);",
+        "cannot reassign $x from int to float; a typed local binds like a parameter",
+    );
+    expect_error(
+        "<?php function f(int $n) { int|float $x = 1; for ($i = 0; $i < $n; $i++) { $x = \"s\"; } \
+         return $x; } echo f($argc);",
+        "cannot reassign $x from int|float to string",
+    );
+}
