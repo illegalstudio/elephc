@@ -454,7 +454,7 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
         let mut local_offset = le32(data, p + 42)? as usize;
         let name_start = p + 46;
         let name = data.get(name_start..name_start.checked_add(name_len)?)?;
-        if name == PHAR_SIGNATURE_ENTRY {
+        if zip_loader_name(name) == PHAR_SIGNATURE_ENTRY {
             apply_zip64_central_extra(
                 data,
                 name_start.checked_add(name_len)?,
@@ -507,11 +507,16 @@ pub(super) fn verify_tar_phar_signature(
         }
         let size = parse_tar_octal(&header[124..136])?;
         let payload_start = p.checked_add(512)?;
-        if header[156] == 0 || header[156] == b'0' {
+        if matches!(header[156], 0 | b'0' | b'5') {
+            // php's tar loader keys an entry without the trailing `/` a directory may carry,
+            // so a `.phar/stub.php` directory makes the archive executable to it too.
             let name = tar_entry_name(header)?;
-            if name == PHAR_STUB_ENTRY {
+            if name.strip_suffix(b"/").unwrap_or(&name) == PHAR_STUB_ENTRY {
                 has_stub = true;
             }
+        }
+        if header[156] == 0 || header[156] == b'0' {
+            let name = tar_entry_name(header)?;
             if name == PHAR_SIGNATURE_ENTRY {
                 let payload = data.get(payload_start..payload_start.checked_add(size)?)?;
                 let (flag, expected) = parse_signature_bin(payload)?;
@@ -594,6 +599,8 @@ pub(super) fn verify_zip_phar_signature(
             .checked_add(name_len)?
             .checked_add(extra_len)?
             .checked_add(entry_comment_len)?;
+        // php's zip loader keys a directory entry without its trailing `/`.
+        let name = zip_loader_name(name);
         if name == PHAR_STUB_ENTRY {
             has_stub = true;
         }

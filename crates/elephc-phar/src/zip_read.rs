@@ -70,7 +70,7 @@ pub(super) fn zip_records<'a>(
                 return None;
             }
         }
-        if name != b".phar/signature.bin" {
+        if zip_loader_name(name) != PHAR_SIGNATURE_ENTRY {
             let comment_start = extra_start.checked_add(extra_len)?;
             if !matches!(method, ZIP_METHOD_STORE | ZIP_METHOD_DEFLATE | ZIP_METHOD_BZIP2)
                 || !php_zip_extra_loads(data, extra_start, extra_len)
@@ -95,6 +95,16 @@ pub(super) fn zip_records<'a>(
             .checked_add(entry_comment_len)?;
     }
     Some(records)
+}
+
+/// A ZIP entry name as php's zip loader keys it: without the one trailing `/` of a directory
+/// entry longer than one byte, so a `.phar/signature.bin/` or `.phar/stub.php/` directory is
+/// the signature or stub entry to that loader.
+pub(super) fn zip_loader_name(name: &[u8]) -> &[u8] {
+    match name.split_last() {
+        Some((b'/', rest)) if !rest.is_empty() => rest,
+        _ => name,
+    }
 }
 
 /// Walks a central-directory extra field as php's `phar_zip_process_extra()` does (php 8.5.10,
@@ -226,7 +236,7 @@ pub(super) fn parse_zip_archive_with_public_key(
             check_byte,
         )?;
         let comment_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
-        if name == PHAR_STUB_ENTRY {
+        if zip_loader_name(name) == PHAR_STUB_ENTRY {
             stub = payload;
         } else if !is_phar_control_entry(name) {
             let compression = zip_compression_from_method(method)?;

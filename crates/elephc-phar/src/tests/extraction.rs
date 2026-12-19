@@ -218,6 +218,39 @@ pub(super) fn zip_archives_php_refuses_at_load_are_refused() {
     assert!(failed.is_empty(), "zip cases not loaded as php loads them: {failed:?}");
 }
 
+/// Verifies php's loaders key a directory entry without its trailing `/`, each case checked
+/// against php 8.5.10: a zip `.phar/signature.bin/` directory is the signature entry, whose
+/// payload cannot be read, so the archive is refused under either `phar.require_hash`; a zip
+/// or tar `.phar/stub.php/` directory makes the archive an executable phar, refused unsigned
+/// when `phar.require_hash` is on and read when it is off.
+#[test]
+pub(super) fn control_entry_directories_load_as_php_loads_them() {
+    let _policy = RequireHashGuard::relaxed();
+    let archives = [
+        ("signature.zip", build_zip(&[("a.ini", b"x=1\n", false), (".phar/signature.bin/", b"", false)]), false),
+        ("stub.zip", build_zip(&[("a.ini", b"x=1\n", false), (".phar/stub.php/", b"", false)]), true),
+        ("stub.tar", build_tar_typed(&[("a.ini", b"x=1\n", b'0'), (".phar/stub.php/", b"", b'5')]), true),
+    ];
+    let base = std::env::temp_dir().join(format!("elephc_phar_control_dirs_{}", std::process::id()));
+    let mut outcomes = Vec::new();
+    for require in [true, false] {
+        set_require_hash(require);
+        for (name, archive, loads_unhashed) in &archives {
+            let path = base.with_extension(name);
+            std::fs::write(&path, archive).unwrap();
+            let url = format!("phar://{}/a.ini", path.display());
+            let read = extract_url_bytes(url.as_bytes());
+            let stat = url_stat_kind(url.as_bytes());
+            std::fs::remove_file(&path).ok();
+            let loads = !require && *loads_unhashed;
+            let expected = if loads { (Some(b"x=1\n".to_vec()), URL_STAT_FILE) } else { (None, URL_STAT_MISSING) };
+            outcomes.push((*name, require, (read, stat) == expected));
+        }
+    }
+    let failed: Vec<(&str, bool)> = outcomes.iter().filter(|(.., ok)| !ok).map(|(name, require, _)| (*name, *require)).collect();
+    assert!(failed.is_empty(), "control-entry directories not loaded as php loads them (archive, require_hash): {failed:?}");
+}
+
 /// Verifies entry-name listing across supported archive families.
 #[test]
 pub(super) fn lists_entry_names_for_supported_archive_families() {

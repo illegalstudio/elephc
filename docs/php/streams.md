@@ -111,7 +111,11 @@ an extra field that does not fit its declared length, or (for a file entry) a
 local header past the end of the archive or naming another name length, and when
 the end-of-central-directory record does not end the archive, names another disk
 or gives two different entry counts. Encrypted entries are the exception: PHP
-refuses them, elephc reads them (below).
+refuses them, elephc reads them (below). As PHP's zip and tar loaders key a
+directory entry without its trailing `/`, a `.phar/signature.bin/` directory in a
+zip is a signature that cannot be read (the archive is refused), and a
+`.phar/stub.php/` directory makes the archive an executable phar, which
+`phar.require_hash` refuses when it is unsigned.
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted

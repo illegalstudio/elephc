@@ -570,12 +570,16 @@ false
 /// still found by the phar `url_stat`, so its read fails and the search ends there, while its
 /// siblings read. The loader's other refusals (a local header naming another name length or
 /// past the end, a central extra field over its length, bytes after the end record, another
-/// disk) are refused whole the same way. The archives are written by the program (`hex2bin()`), as the fixture files
+/// disk) are refused whole the same way. php's loaders key a directory entry without its
+/// trailing `/`: a zip `.phar/signature.bin/` directory is a signature that cannot be read, and
+/// a zip or tar `.phar/stub.php/` directory makes an unsigned archive an executable phar, which
+/// the default `phar.require_hash` refuses. The archives are written by the program (`hex2bin()`), as the fixture files
 /// are text. The expected output is the PHP 8.5.10 one except the failed opens, where php gives
 /// the phar wrapper's cause (`phar error: ...`, and zlib's `data error` notice) and elephc
 /// says `operation failed` (#2942).
 #[test]
 fn test_parse_ini_file_loads_zip_archives_as_php_does() {
+    let stub_tar = tar_archive(&[("a.ini", "x=1\n"), (".phar/stub.php/", "")]);
     let out = run_fixture(
         &format!(
             r##"file_put_contents("sib.zip", hex2bin("{sib}"));
@@ -607,11 +611,24 @@ foreach ($variants as $name => $bytes) {{
     set_include_path("phar://$name.zip" . PATH_SEPARATOR . "later");
     show("a.ini");
 }}
+file_put_contents("signature.zip", hex2bin("{signature}"));
+file_put_contents("stub.zip", hex2bin("{stub}"));
+foreach (["signature.zip", "stub.zip", "stub.tar"] as $archive) {{
+    show("phar://$archive/a.ini");
+    set_include_path("phar://$archive" . PATH_SEPARATOR . "later");
+    show("a.ini");
+}}
 "##,
             sib = SIB_ZIP,
             bad = BAD_ZIP,
+            signature = SIGNATURE_DIR_ZIP,
+            stub = STUB_DIR_ZIP,
         ),
-        &[("later/a.ini", "x=later_a\n"), ("later/c.ini", "x=later_c\n")],
+        &[
+            ("later/a.ini", "x=later_a\n"),
+            ("later/c.ini", "x=later_c\n"),
+            ("stub.tar", stub_tar.as_str()),
+        ],
     );
     assert_eq!(
         out,
@@ -641,6 +658,15 @@ false
 -- phar://disk.zip/a.ini: [2] parse_ini_file(phar://disk.zip/a.ini): Failed to open stream: operation failed
 false
 -- a.ini: {"x":"later_a"}
+-- phar://signature.zip/a.ini: [2] parse_ini_file(phar://signature.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://stub.zip/a.ini: [2] parse_ini_file(phar://stub.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://stub.tar/a.ini: [2] parse_ini_file(phar://stub.tar/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
 "##
     );
 }
@@ -654,6 +680,28 @@ const SIB_ZIP: &str = concat!(
     "800100000000612e696e69504b010214031400000063000000215c3c7ba019040000000400000005",
     "0000000000000000000000800129000000622e62696e504b05060000000002000200660000005000",
     "00000000",
+);
+
+/// A ZIP archive (as `hex2bin()` input) with a stored `a.ini` (`x=1`) and an empty
+/// `.phar/signature.bin/` directory entry.
+const SIGNATURE_DIR_ZIP: &str = concat!(
+    "504b03041400000000000000215000cff485040000000400000005000000612e696e69783d310a50",
+    "4b030414000000000000002150000000000000000000000000140000002e706861722f7369676e61",
+    "747572652e62696e2f504b010214031400000000000000215000cff4850400000004000000050000",
+    "000000000000000000800100000000612e696e69504b010214031400000000000000215000000000",
+    "00000000000000001400000000000000000000008001270000002e706861722f7369676e61747572",
+    "652e62696e2f504b0506000000000200020075000000590000000000",
+);
+
+/// A ZIP archive (as `hex2bin()` input) with a stored `a.ini` (`x=1`) and an empty
+/// `.phar/stub.php/` directory entry, and no signature.
+const STUB_DIR_ZIP: &str = concat!(
+    "504b03041400000000000000215000cff485040000000400000005000000612e696e69783d310a50",
+    "4b0304140000000000000021500000000000000000000000000f0000002e706861722f737475622e",
+    "7068702f504b010214031400000000000000215000cff48504000000040000000500000000000000",
+    "00000000800100000000612e696e69504b0102140314000000000000002150000000000000000000",
+    "0000000f00000000000000000000008001270000002e706861722f737475622e7068702f504b0506",
+    "000000000200020070000000540000000000",
 );
 
 /// A ZIP archive (as `hex2bin()` input) with a stored `a.ini` (`x=bad_a`) and a deflated
