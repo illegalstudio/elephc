@@ -317,3 +317,35 @@ echo "end\n";
         "close 11\ndoc doc\nclose 21\ndoc\nclose 1\nclose 12\ndoc doc\nclose 22\ndoc\nclose 2\nend\n"
     );
 }
+
+/// An explicit `__destruct()` call returns the method's result, including a string moved out
+/// of a local the destructor's cleanup walker would otherwise free, and the runtime's own
+/// destructor call releases that result. Expected output is PHP 8.5's.
+#[test]
+fn test_explicit_destruct_call_returns_its_result() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class X { function __destruct() { echo "X|"; } }
+class I { function __destruct() { echo "I|"; return 42; } }
+class F { function __destruct() { return 2.5; } }
+class S { function __destruct() { $s = str_repeat("ab", 3); return $s; } }
+class A { function __destruct() { $x = new X(); $a = [1, 2]; return $a; } }
+class B { function __destruct() { $s = str_repeat("cd", 2); if (count([1]) > 0) { return $s; } return "no"; } }
+for ($i = 0; $i < 2; $i++) {
+    $i1 = new I(); var_dump($i1->__destruct()); unset($i1);
+    $f1 = new F(); var_dump($f1->__destruct()); unset($f1);
+    $s1 = new S(); var_dump($s1->__destruct()); unset($s1);
+    $a1 = new A(); var_dump($a1->__destruct()); unset($a1);
+    $b1 = new B(); var_dump($b1->__destruct()); unset($b1);
+}
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    let round = concat!(
+        "I|int(42)\nI|float(2.5)\nstring(6) \"ababab\"\n",
+        "X|array(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n}\n",
+        "X|string(4) \"cdcd\"\n",
+    );
+    assert_eq!(out.stdout, round.repeat(2), "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
