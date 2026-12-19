@@ -79,8 +79,21 @@ pub(super) fn php_internal_file(path_with_slash: &[u8]) -> Vec<u8> {
 /// `..`, `//`, a `/.` or `/..` segment, `\`, `*`, an embedded NUL, or a byte outside its UTF-8
 /// scanner's accepted sequences, which start at 0x1A).
 pub(super) fn php_path_check(name: &[u8]) -> Option<&[u8]> {
-    if name == b"." || name == b".." {
-        return None;
+    php_path_check_reason(name).ok()
+}
+
+/// [`php_path_check`] with the reason php's check gives for a refused name, as its error
+/// texts spell it: `current directory reference`, `upper directory reference`, `double slash`,
+/// `back-slash`, `star` or `illegal character`.
+pub(super) fn php_path_check_reason(name: &[u8]) -> Result<&[u8], &'static str> {
+    const CURRENT: &str = "current directory reference";
+    const UPPER: &str = "upper directory reference";
+    const ILLEGAL: &str = "illegal character";
+    if name == b"." {
+        return Err(CURRENT);
+    }
+    if name == b".." {
+        return Err(UPPER);
     }
     let start = usize::from(name.first() == Some(&b'/'));
     let at = |index: usize| name.get(index).copied().unwrap_or(0);
@@ -88,22 +101,24 @@ pub(super) fn php_path_check(name: &[u8]) -> Option<&[u8]> {
     loop {
         let byte = at(p);
         if p >= name.len() {
-            return Some(&name[start..]);
+            return Ok(&name[start..]);
         }
         if byte == b'/' {
             if at(p + 1) == b'/' {
-                return None;
+                return Err("double slash");
             }
             let dots = if at(p + 1) == b'.' && at(p + 2) == b'.' { 2 } else { usize::from(at(p + 1) == b'.') };
             if dots > 0 && (at(p + 1 + dots) == b'/' || p + 1 + dots >= name.len() || at(p + 1 + dots) == 0) {
-                return None;
+                return Err(if dots == 2 { UPPER } else { CURRENT });
             }
         }
         match byte {
-            b'\\' | b'*' | 0 => return None,
-            b'?' => return Some(&name[start..p]),
+            b'\\' => return Err("back-slash"),
+            b'*' => return Err("star"),
+            0 => return Err(ILLEGAL),
+            b'?' => return Ok(&name[start..p]),
             0x1A..=0x7F => p += 1,
-            _ => p += php_utf8_sequence_len(&name[p..])?,
+            _ => p += php_utf8_sequence_len(&name[p..]).ok_or(ILLEGAL)?,
         }
     }
 }

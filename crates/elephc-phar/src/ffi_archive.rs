@@ -64,6 +64,25 @@ pub unsafe extern "C" fn elephc_phar_has_entry(
     usize::from(result.unwrap_or(false))
 }
 
+/// C ABI wrapper around [`entry_op`], the bridge behind the `Phar`/`PharData` ArrayAccess
+/// methods and `delete()`.
+///
+/// Returns a pointer to the answer in the thread's result buffer and writes its length into
+/// `out_len`; a panic answers an empty buffer, as a write failure does.
+///
+/// # Safety
+/// `request_ptr` must be valid for `request_len` bytes unless `request_len` is zero.
+/// `out_len` may be null; when non-null it must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_entry_op(
+    request_ptr: *const u8,
+    request_len: usize,
+    out_len: *mut usize,
+) -> *const u8 {
+    let answer = std::panic::catch_unwind(|| entry_op(slice(request_ptr, request_len)));
+    publish_result(answer.unwrap_or_default(), out_len)
+}
+
 /// C ABI wrapper around [`entry_names_bytes`].
 ///
 /// Returns a pointer to the serialized entry-name buffer and writes its byte

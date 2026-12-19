@@ -164,9 +164,23 @@ with `getContent()` for payload reads and
 `setMetadata()`/`getMetadata()`/`hasMetadata()`/`delMetadata()` for per-file
 metadata. `isset($phar["name"])` (`offsetExists()`) looks the name up as PHP does,
 without the `phar://` folding: a name the archive keys an entry or a directory
-record under (a tar link included) exists unless it starts with `.phar`, and a
-path some entry lies under (`sub` for `sub/d.ini`, `.phar` too) exists as a
-directory, while `a.ini/`, `./a.ini` and `/a.ini` do not. `foreach` over a `Phar` / `PharData`
+record under (a tar link included) exists unless it is `.phar` or lies under
+`.phar/` (`.pharx` is an ordinary entry), and a path some entry lies under (`sub`
+for `sub/d.ini`, `.phar` too) exists as a directory, while `a.ini/`, `./a.ini` and
+`/a.ini` do not. The other ArrayAccess methods, `addFromString()` and `delete()`
+take the name as PHP does too. `$phar["a.ini/"]` finds `a.ini`, `$phar["./a.ini"]`
+throws `BadMethodCallException` ("Entry ./a.ini does not exist"), a name PHP's
+path check refuses (`sub/../a.ini`, `s*t`) throws with PHP's reason, and the
+stub, the alias and names under `.phar/` throw PHP's refusals. A write stores the
+name as PHP stores it (`./w.ini` as written, `/b.ini` as `b.ini`, `q.ini/` as
+`q.ini`), `unset($phar["name"])` and `delete()` remove only the entry keyed
+exactly by the name (`delete()` throws for any other), and a NUL byte in a name
+throws PHP's `ValueError`. A write that fails where PHP throws `PharException`
+leaves the archive unchanged without an exception, as elephc has no
+`PharException`. A rewrite keeps the regular entries only, dropping a tar's
+directory and link records
+([#2982](https://github.com/illegalstudio/elephc/issues/2982)).
+`foreach` over a `Phar` / `PharData`
 object visits entries scanned from the archive at construction time plus entries
 written through that object, yielding `entryName => PharFileInfo`.
 `unlink("phar://archive/entry")` and `unset($phar["entry"])` remove entries

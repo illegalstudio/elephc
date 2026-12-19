@@ -78,9 +78,10 @@ pub fn url_stat_kind(url: &[u8]) -> usize {
 }
 
 /// Answers php's `Phar::offsetExists()` for `name` in the archive at `archive_path`: a name
-/// the manifest keys an entry under (a directory record included) exists unless it starts with
-/// `.phar`, whose files php hides from the array interface, and any other name exists when it
-/// is one of php's virtual directories (a path some entry lies under, `.phar` ones included).
+/// the manifest keys an entry under (a directory record included) exists unless it is one of
+/// the magic `.phar` names ([`php_is_magic_phar`]), which php hides from the array interface,
+/// and any other name exists when it is one of php's virtual directories (a path some entry
+/// lies under, `.phar` ones included).
 /// The name is looked up as written, never folded, so `a.ini/`, `./a.ini` and `/a.ini` miss.
 /// The archive loads as [`url_stat_kind`] loads it; one that does not load holds nothing.
 pub fn has_entry(archive_path: &[u8], name: &[u8]) -> bool {
@@ -88,16 +89,27 @@ pub fn has_entry(archive_path: &[u8], name: &[u8]) -> bool {
         return false;
     };
     if names.iter().any(|(entry, _)| entry == name) {
-        return !name.starts_with(b".phar");
+        return !php_is_magic_phar(name);
     }
     is_virtual_dir(&names, name)
+}
+
+/// Reports whether `name` is a magic `.phar` name, as php's `phar_path_is_magic_phar_ex()`
+/// decides: after one leading `/`, `.phar` itself or a name under `.phar/` or `.phar\`, so
+/// `.pharx` is an ordinary entry.
+pub(super) fn php_is_magic_phar(name: &[u8]) -> bool {
+    let name = name.strip_prefix(b"/").unwrap_or(name);
+    match name.strip_prefix(b".phar") {
+        Some(rest) => rest.is_empty() || rest[0] == b'/' || rest[0] == b'\\',
+        None => false,
+    }
 }
 
 /// Loads the manifest names of the archive at `archive_path` as the `phar://` reader loads the
 /// archive (the same container detection, walk and authentication under the current
 /// `phar.require_hash` policy), or `None` when the path is not UTF-8 or the archive does not
 /// read or load.
-fn load_manifest_names(archive_path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
+pub(super) fn load_manifest_names(archive_path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
     let data = std::fs::read(path).ok()?;
@@ -115,7 +127,7 @@ fn load_manifest_names(archive_path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
 /// Reports whether `dir` is one of php's virtual directories for these manifest names, which
 /// `phar_add_virtual_dirs()` builds from every name's prefixes that end before a `/`: a
 /// non-empty `dir` that some name continues with `/`.
-fn is_virtual_dir(names: &[(Vec<u8>, bool)], dir: &[u8]) -> bool {
+pub(super) fn is_virtual_dir(names: &[(Vec<u8>, bool)], dir: &[u8]) -> bool {
     !dir.is_empty()
         && names.iter().any(|(name, _)| {
             name.len() > dir.len() && name.starts_with(dir) && name[dir.len()] == b'/'

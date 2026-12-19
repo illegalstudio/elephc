@@ -20,6 +20,7 @@ mod archive_api;
 mod archive_core;
 mod binary;
 mod compression;
+mod entry_ops;
 mod entry_path;
 mod ffi_archive;
 mod ffi_stream;
@@ -42,6 +43,8 @@ use archive_core::*;
 use binary::*;
 #[allow(unused_imports)]
 use compression::*;
+#[allow(unused_imports)]
+use entry_ops::*;
 #[allow(unused_imports)]
 use entry_path::*;
 #[allow(unused_imports)]

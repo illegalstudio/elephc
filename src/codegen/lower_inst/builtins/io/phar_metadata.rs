@@ -54,6 +54,18 @@ pub(crate) fn lower_elephc_phar_has_entry(
     emit_phar_set_string_bridge(ctx, inst, "__elephc_phar_has_entry", "_elephc_phar_has_entry_fn")
 }
 
+/// Lowers `__elephc_phar_entry_op(request)` into the ArrayAccess/`delete()` bridge.
+///
+/// The bridge takes the packed request as one `(ptr, len)` string and answers bytes through
+/// an out-length slot, the `(string) -> string` shape of the stub reader.
+pub(crate) fn lower_elephc_phar_entry_op(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_entry_op_function_pointer(ctx);
+    emit_phar_get_string_bridge(ctx, inst, "__elephc_phar_entry_op", "_elephc_phar_entry_op_fn")
+}
+
 /// Lowers `__elephc_phar_set_file_metadata()` into the per-file metadata-write bridge.
 /// The single `phar://archive/entry` URL argument is split by the bridge, so this
 /// reuses the same `(url, data) -> bool` shape as the archive-level metadata writer.

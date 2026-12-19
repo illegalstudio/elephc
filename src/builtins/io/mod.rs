@@ -38,6 +38,7 @@ mod __elephc_pg_runtime_fetch;
 pub mod __elephc_phar_archive_error;
 pub mod __elephc_phar_bzip2_archive;
 pub mod __elephc_phar_decompress_archive;
+pub mod __elephc_phar_entry_op;
 pub mod __elephc_phar_get_file_metadata;
 pub mod __elephc_phar_get_metadata;
 pub mod __elephc_phar_get_signature_hash;

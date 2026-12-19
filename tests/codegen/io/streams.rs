@@ -2483,8 +2483,9 @@ echo (unlink("phar://delete.zip/missing.txt") ? "bad" : "missing");
     );
 }
 
-/// `Phar` and `PharData` expose a minimal OOP ArrayAccess surface that maps
-/// bracket reads/writes/isset to the existing runtime `phar://` reader/writer.
+/// `Phar` and `PharData` expose a minimal OOP ArrayAccess surface that maps bracket
+/// reads/writes/isset to the archive. As in php 8.5.10, a `PharFileInfo` names the archive by
+/// its absolute path and reading a missing entry throws `BadMethodCallException`.
 #[test]
 fn test_phar_oop_array_access_read_write() {
     let out = compile_and_run(
@@ -2500,9 +2501,14 @@ echo ($info instanceof SplFileInfo) ? "spl-info|" : "bad-info|";
 echo get_class($info) . "|";
 echo $info->getContent() . "|";
 echo $info->getFilename() . "|";
-echo $info->getPathname() . "|";
+echo $info->getPathname() === "phar://" . __DIR__ . "/oop.phar/one.txt" ? "abs-path|" : "bad-path|";
 echo $p["dir/two.txt"]->getContent() . "|";
-echo ($p["missing.txt"]->getContent() === false ? "missing|" : "bad|");
+try {
+    $p["missing.txt"];
+    echo "bad|";
+} catch (BadMethodCallException $e) {
+    echo $e->getMessage() . "|";
+}
 echo (isset($p["one.txt"]) ? "yes|" : "no|");
 echo (isset($p["missing.txt"]) ? "bad|" : "no|");
 $pd = new PharData("oop.tar");
@@ -2513,7 +2519,7 @@ echo Phar::GZ . "|" . PharData::TAR;
     );
     assert_eq!(
         out,
-        "class|info-class|aa|spl-info|PharFileInfo|alpha|one.txt|phar://oop.phar/one.txt|bravo|missing|yes|no|tar|4096|2"
+        "class|info-class|aa|spl-info|PharFileInfo|alpha|one.txt|abs-path|bravo|Entry missing.txt does not exist|yes|no|tar|4096|2"
     );
 }
 
@@ -2545,9 +2551,9 @@ echo @file_get_contents("phar://{path}/a/b/c/target") === "PAYLOAD" ? "read-targ
 }
 
 /// `isset()` on a `PharData` asks `offsetExists()`, which finds a name as php 8.5.10 does: as
-/// the manifest keys it (a directory record and a link included) but never under `.phar`, or
-/// as a virtual directory (`sub`, `.phar`), with none of the `phar://` folding of a trailing
-/// `/`, a `./` or a leading `/`.
+/// the manifest keys it (a directory record, a link and `.pharx` included) but never a magic
+/// name under `.phar/` or `.phar\`, or as a virtual directory (`sub`, `.phar`), with none of
+/// the `phar://` folding of a trailing `/`, a `./` or a leading `/`.
 #[test]
 fn test_phar_offset_exists_finds_names_as_php_does() {
     let mut tar = Vec::new();
@@ -2555,6 +2561,8 @@ fn test_phar_offset_exists_finds_names_as_php_does() {
     tar.extend(tar_record("sub/d.ini", b"d=1\n", b'0', ""));
     tar.extend(tar_record("empty/", b"", b'5', ""));
     tar.extend(tar_record(".phar/x.ini", b"x=1\n", b'0', ""));
+    tar.extend(tar_record(".pharx", b"X", b'0', ""));
+    tar.extend(tar_record(".phar\\y.ini", b"Y", b'0', ""));
     tar.extend(tar_record("l.ini", b"", b'2', "a.ini"));
     tar.extend_from_slice(&[0u8; 1024]);
     let path_buf = std::env::temp_dir().join(format!(
@@ -2566,7 +2574,7 @@ fn test_phar_offset_exists_finds_names_as_php_does() {
     let out = compile_and_run(&format!(
         r#"<?php
 $p = new PharData("{path}");
-foreach (["a.ini", "a.ini/", "./a.ini", "sub", "sub/", "empty", "empty/", ".phar/x.ini", ".phar", ".pharx", "l.ini", "missing", "", "/a.ini", "sub/d.ini"] as $n) {{
+foreach (["a.ini", "a.ini/", "./a.ini", "sub", "sub/", "empty", "empty/", ".phar/x.ini", ".phar", ".pharx", "l.ini", "missing", "", "/a.ini", "sub/d.ini", ".phar\\y.ini"] as $n) {{
     echo $n, ":", isset($p[$n]) ? "yes" : "no", "|";
 }}
 "#
@@ -2574,8 +2582,122 @@ foreach (["a.ini", "a.ini/", "./a.ini", "sub", "sub/", "empty", "empty/", ".phar
     std::fs::remove_file(&path_buf).ok();
     assert_eq!(
         out,
-        "a.ini:yes|a.ini/:no|./a.ini:no|sub:yes|sub/:no|empty:yes|empty/:no|.phar/x.ini:no|.phar:yes|.pharx:no|l.ini:yes|missing:no|:no|/a.ini:no|sub/d.ini:yes|"
+        "a.ini:yes|a.ini/:no|./a.ini:no|sub:yes|sub/:no|empty:yes|empty/:no|.phar/x.ini:no|.phar:yes|.pharx:yes|l.ini:yes|missing:no|:no|/a.ini:no|sub/d.ini:yes|.phar\\y.ini:no|"
     );
+}
+
+/// The `Phar` ArrayAccess methods, `addFromString()` and `delete()` take the entry name as php
+/// 8.5.10's do, as written and never folded as a `phar://` URL is: `offsetGet()` finds
+/// `a.ini/` but not `./a.ini`, refuses `sub/../a.ini` and `/a.ini` with php's exceptions and
+/// the `.phar` names with php's refusals; writes store `./w.ini` as written, `/b.ini` as
+/// `b.ini` and `q.ini/` as `q.ini`, and refuse the stub, the alias, magic, empty, starred and
+/// directory names; `offsetUnset()` and `delete()` take only an exact name, and a NUL byte in
+/// the name is php's `ValueError`.
+#[test]
+fn test_phar_oop_entry_names_follow_php() {
+    let mut tar = Vec::new();
+    tar.extend(tar_record(".phar/stub.php", b"<?php __HALT_COMPILER(); ?>", b'0', ""));
+    tar.extend(tar_record("a.ini", b"a=1\n", b'0', ""));
+    tar.extend(tar_record("sub/d.ini", b"d=1\n", b'0', ""));
+    tar.extend(tar_record(".pharx", b"X", b'0', ""));
+    tar.extend(tar_record("empty/", b"", b'5', ""));
+    tar.extend_from_slice(&[0u8; 1024]);
+    let path_buf = std::env::temp_dir().join(format!(
+        "elephc_phar_oop_entry_names_{}.phar.tar",
+        std::process::id()
+    ));
+    std::fs::write(&path_buf, &tar).unwrap();
+    let f = path_buf.to_string_lossy().into_owned();
+    let source = r#"<?php
+function op(Phar $p, string $op, string $n): string {
+    try {
+        if ($op === "get") {
+            return "ok:" . $p[$n]->getPathname();
+        }
+        if ($op === "read") {
+            return "ok:" . trim($p[$n]->getContent());
+        }
+        if ($op === "set") {
+            $p[$n] = "V";
+            return "ok";
+        }
+        if ($op === "add") {
+            $p->addFromString($n, "V");
+            return "ok";
+        }
+        if ($op === "unset") {
+            unset($p[$n]);
+            return "ok";
+        }
+        if ($op === "isset") {
+            return isset($p[$n]) ? "yes" : "no";
+        }
+        return $p->delete($n) ? "ok:true" : "ok:false";
+    } catch (Throwable $e) {
+        return get_class($e) . ":" . $e->getMessage();
+    }
+}
+$p = new Phar("@PATH@");
+$cases = [
+    ["read", "a.ini/"], ["get", "a.ini/"], ["get", "./a.ini"], ["get", "/a.ini"], ["get", "sub/../a.ini"],
+    ["get", "sub"], ["get", "missing"], ["get", ".phar/stub.php"], ["get", ".phar"], ["get", "a\0b"],
+    ["set", ".phar/stub.php"], ["set", ".phar/alias.txt"], ["set", ".phar/x"], ["set", ""], ["set", "s*t"],
+    ["set", "empty"], ["set", "./w.ini"], ["set", "/b.ini"], ["set", "q.ini/"], ["add", ".phar/x"], ["add", "./z.ini"],
+    ["isset", "./w.ini"], ["isset", "w.ini"], ["isset", "b.ini"], ["isset", "q.ini"], ["isset", "./z.ini"],
+    ["unset", "a.ini/"], ["unset", "./a.ini"], ["isset", "a.ini"], ["delete", "nope"], ["delete", "a.ini/"],
+    ["delete", "sub/d.ini"], ["isset", "sub/d.ini"], ["unset", "a.ini"], ["isset", "a.ini"], ["unset", "a\0b"],
+];
+foreach ($cases as $c) {
+    echo $c[0], " ", str_replace("\0", "<NUL>", $c[1]), " => ", op($p, $c[0], $c[1]), "\n";
+}
+"#
+    .replace("@PATH@", &f);
+    // php ran it with `phar.require_hash=0`, which an unsigned tar phar needs.
+    let out = compile_and_run_with_env(
+        &source,
+        &[("ELEPHC_PHAR_REQUIRE_HASH", std::ffi::OsStr::new("0"))],
+    );
+    std::fs::remove_file(&path_buf).ok();
+    let expected = format!(
+        r#"read a.ini/ => ok:a=1
+get a.ini/ => ok:phar://{f}/a.ini
+get ./a.ini => BadMethodCallException:Entry ./a.ini does not exist
+get /a.ini => RuntimeException:Cannot access phar file entry '//a.ini' in archive '{f}', phar error: invalid path "//a.ini" contains double slash
+get sub/../a.ini => BadMethodCallException:Entry sub/../a.ini does not exist, phar error: invalid path "sub/../a.ini" contains upper directory reference
+get sub => ok:phar://{f}/sub
+get missing => BadMethodCallException:Entry missing does not exist
+get .phar/stub.php => BadMethodCallException:Cannot get stub ".phar/stub.php" directly in phar "{f}", use getStub
+get .phar => BadMethodCallException:Cannot directly get any files or directories in magic ".phar" directory
+get a<NUL>b => ValueError:Phar::offsetGet(): Argument #1 ($localName) must not contain any null bytes
+set .phar/stub.php => BadMethodCallException:Cannot set stub ".phar/stub.php" directly in phar "{f}", use setStub
+set .phar/alias.txt => BadMethodCallException:Cannot set alias ".phar/alias.txt" directly in phar "{f}", use setAlias
+set .phar/x => BadMethodCallException:Cannot set any files or directories in magic ".phar" directory
+set  => BadMethodCallException:Entry  does not exist and cannot be created: phar error: file "" in phar "{f}" must not be empty
+set s*t => BadMethodCallException:Entry s*t does not exist and cannot be created: phar error: invalid path "s*t" contains star
+set empty => BadMethodCallException:Entry empty does not exist and cannot be created: phar error: unable to add new entry "empty" to phar "{f}"
+set ./w.ini => ok
+set /b.ini => ok
+set q.ini/ => ok
+add .phar/x => BadMethodCallException:Cannot create any files in magic ".phar" directory
+add ./z.ini => ok
+isset ./w.ini => yes
+isset w.ini => no
+isset b.ini => yes
+isset q.ini => yes
+isset ./z.ini => yes
+unset a.ini/ => ok
+unset ./a.ini => ok
+isset a.ini => yes
+delete nope => BadMethodCallException:Entry nope does not exist and cannot be deleted
+delete a.ini/ => BadMethodCallException:Entry a.ini/ does not exist and cannot be deleted
+delete sub/d.ini => ok:true
+isset sub/d.ini => no
+unset a.ini => ok
+isset a.ini => no
+unset a<NUL>b => ValueError:Phar::offsetUnset(): Argument #1 ($localName) must not contain any null bytes
+"#
+    );
+    assert_eq!(out, expected);
 }
 
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime

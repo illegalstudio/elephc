@@ -127,9 +127,10 @@ pub(super) fn phar_url_writes_fold_and_check_entry_names_as_php_does() {
 }
 
 /// `Phar::offsetExists()` finds a name as php's method finds it: exactly as the manifest keys
-/// it (a directory record and a link included), never under `.phar`, or as a virtual
-/// directory (`sub`, and `.phar` itself); a trailing `/`, a `./` or a leading `/` is not
-/// folded, the empty name is missing, and so is a name the archive does not hold.
+/// it (a directory record and a link included), never a magic name under `.phar/` or `.phar\`
+/// (`.pharx` is ordinary), or as a virtual directory (`sub`, and `.phar` itself); a trailing
+/// `/`, a `./` or a leading `/` is not folded, the empty name is missing, and so is a name the
+/// archive does not hold.
 #[test]
 pub(super) fn phar_offset_exists_finds_names_as_php_does() {
     let _policy = RequireHashGuard::relaxed();
@@ -142,11 +143,13 @@ pub(super) fn phar_offset_exists_finds_names_as_php_does() {
         file(b"sub/d.ini", b"d=1\n"),
         record(seal(ustar_header(b"empty/", b'5', 0)), b""),
         file(b".phar/x.ini", b"x=1\n"),
+        file(b".pharx", b"X"),
+        file(b".phar\\y.ini", b"Y"),
         link("l.ini", b'2', "a.ini"),
     ];
     std::fs::write(&path, tar(&records)).unwrap();
     let archive = path.to_str().unwrap().as_bytes();
-    let cases: [(&[u8], bool); 15] = [
+    let cases: [(&[u8], bool); 16] = [
         (b"a.ini", true),
         (b"a.ini/", false),
         (b"./a.ini", false),
@@ -156,12 +159,13 @@ pub(super) fn phar_offset_exists_finds_names_as_php_does() {
         (b"empty/", false),
         (b".phar/x.ini", false),
         (b".phar", true),
-        (b".pharx", false),
+        (b".pharx", true),
         (b"l.ini", true),
         (b"missing", false),
         (b"", false),
         (b"/a.ini", false),
         (b"sub/d.ini", true),
+        (b".phar\\y.ini", false),
     ];
     let failed: Vec<_> = cases
         .iter()

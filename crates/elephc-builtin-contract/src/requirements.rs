@@ -207,6 +207,7 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
         &[
             "__elephc_phar_bzip2_archive",
             "__elephc_phar_decompress_archive",
+            "__elephc_phar_entry_op",
             "__elephc_phar_get_file_metadata",
             "__elephc_phar_get_metadata",
             "__elephc_phar_get_signature_hash",

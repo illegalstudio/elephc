@@ -224,6 +224,7 @@ pub enum RuntimeFnId {
     TraitExists,
     ElephcPharBzip2Archive,
     ElephcPharDecompressArchive,
+    ElephcPharEntryOp,
     ElephcPharGetFileMetadata,
     ElephcPharGetMetadata,
     ElephcPharGetSignatureHash,
@@ -2624,6 +2625,7 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharArchiveError
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
+            | RuntimeFnId::ElephcPharEntryOp
             | RuntimeFnId::ElephcPharGetFileMetadata
             | RuntimeFnId::ElephcPharGetMetadata
             | RuntimeFnId::ElephcPharGetSignatureHash
@@ -2803,6 +2805,7 @@ impl RuntimeFnId {
             | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharEntryOp => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureHash => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3247,6 +3250,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharArchiveError
                 | RuntimeFnId::ElephcPharListEntries
                 | RuntimeFnId::ElephcPharHasEntry
+                | RuntimeFnId::ElephcPharEntryOp
                 | RuntimeFnId::ElephcPharGetMetadata
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
@@ -4099,6 +4103,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetSignatureType => "__elephc_phar_get_signature_type",
             RuntimeFnId::ElephcPharGetStub => "__elephc_phar_get_stub",
             RuntimeFnId::ElephcPharGzipArchive => "__elephc_phar_gzip_archive",
+            RuntimeFnId::ElephcPharEntryOp => "__elephc_phar_entry_op",
             RuntimeFnId::ElephcPharHasEntry => "__elephc_phar_has_entry",
             RuntimeFnId::ElephcPharListEntries => "__elephc_phar_list_entries",
             RuntimeFnId::ElephcPharSetCompression => "__elephc_phar_set_compression",

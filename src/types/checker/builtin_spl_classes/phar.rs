@@ -8,7 +8,8 @@
 //! Key details:
 //! - Method bodies are synthetic PHP-like AST, so normal checker and EIR lowering own behavior.
 //! - Archive writes, deletion, and supported compression controls reuse existing
-//!   runtime `phar://` paths or focused internal bridge helpers.
+//!   runtime `phar://` paths or focused internal bridge helpers; the methods that name one
+//!   entry live in `super::phar_entries`, which takes the name as php does.
 //! - Persisted metadata disables class hydration while retaining scalar and array values.
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use crate::parser::ast::{
 use crate::types::traits::FlattenedClass;
 
 use super::common::*;
+use super::phar_entries;
 
 /// Inserts the supported PHAR classes into the builtin metadata registry.
 pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
@@ -93,6 +95,7 @@ fn phar_properties() -> Vec<ClassProperty> {
 /// persist a default stub on construction, while executable `Phar` archives persist
 /// their default stub and receive PHP's default SHA-256 signature.
 fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
+    let class = if is_data { "PharData" } else { "Phar" };
     vec![
         method_with_body(
             "__construct",
@@ -185,13 +188,13 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "offsetExists",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Bool),
-            phar_offset_exists_body(),
+            phar_entries::offset_exists_body(class),
         ),
         method_with_body(
             "offsetGet",
             vec![param("offset", mixed_type())],
             Some(named_type("PharFileInfo")),
-            phar_offset_get_body(),
+            phar_entries::offset_get_body(class),
         ),
         method_with_body(
             "addFromString",
@@ -200,7 +203,7 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
                 param("contents", TypeExpr::Str),
             ],
             Some(TypeExpr::Void),
-            phar_add_from_string_body(),
+            phar_entries::add_from_string_body(class),
         ),
         method_with_body(
             "compressFiles",
@@ -254,19 +257,19 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "delete",
             vec![param("localName", TypeExpr::Str)],
             Some(TypeExpr::Bool),
-            phar_delete_body(),
+            phar_entries::delete_body(class),
         ),
         method_with_body(
             "offsetSet",
             vec![param("offset", mixed_type()), param("value", mixed_type())],
             Some(TypeExpr::Void),
-            phar_offset_set_body(),
+            phar_entries::offset_set_body(class),
         ),
         method_with_body(
             "offsetUnset",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Void),
-            phar_offset_unset_body(),
+            phar_entries::offset_unset_body(class),
         ),
     ]
 }
@@ -703,36 +706,6 @@ fn phar_count_body() -> Vec<crate::parser::ast::Stmt> {
     return_body(count_expr(phar_entries_expr()))
 }
 
-/// Builds `offsetExists()` as the bridge lookup php's method makes: the name as written, in
-/// the manifest (outside `.phar`) or among the virtual directories, never read or folded.
-fn phar_offset_exists_body() -> Vec<crate::parser::ast::Stmt> {
-    return_body(function_call(
-        "__elephc_phar_has_entry",
-        vec![
-            property_access(this_expr(), "path"),
-            cast_expr(CastType::String, var_expr("offset")),
-        ],
-    ))
-}
-
-/// Builds `offsetGet()` as a `PharFileInfo` entry object.
-fn phar_offset_get_body() -> Vec<crate::parser::ast::Stmt> {
-    return_body(new_object_expr(
-        "PharFileInfo",
-        vec![phar_entry_url_expr(var_expr("offset"))],
-    ))
-}
-
-/// Builds `addFromString()` as a typed `file_put_contents()` archive write.
-fn phar_add_from_string_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = vec![expr_stmt(function_call(
-        "file_put_contents",
-        vec![phar_entry_url_expr(var_expr("localName")), var_expr("contents")],
-    ))];
-    body.extend(phar_track_entry_body(var_expr("localName")));
-    body
-}
-
 /// Builds `compressFiles()` as an archive-wide native PHAR compression rewrite.
 fn phar_compress_files_body() -> Vec<crate::parser::ast::Stmt> {
     vec![expr_stmt(function_call(
@@ -812,41 +785,6 @@ fn phar_decompress_body() -> Vec<crate::parser::ast::Stmt> {
     ]
 }
 
-/// Builds `delete()` as an archive-entry `unlink()`.
-fn phar_delete_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = vec![assign_stmt(
-        "deleted",
-        function_call("unlink", vec![phar_entry_url_expr(var_expr("localName"))]),
-    )];
-    body.push(if_stmt(
-        var_expr("deleted"),
-        phar_forget_entry_body(var_expr("localName")),
-        None,
-    ));
-    body.push(return_stmt(var_expr("deleted")));
-    body
-}
-
-/// Builds `offsetSet()` as a `file_put_contents()` write.
-fn phar_offset_set_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = vec![expr_stmt(function_call(
-        "file_put_contents",
-        vec![phar_entry_url_expr(var_expr("offset")), var_expr("value")],
-    ))];
-    body.extend(phar_track_entry_body(var_expr("offset")));
-    body
-}
-
-/// Builds `offsetUnset()` as an archive-entry `unlink()`.
-fn phar_offset_unset_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = vec![expr_stmt(function_call(
-        "unlink",
-        vec![phar_entry_url_expr(var_expr("offset"))],
-    ))];
-    body.extend(phar_forget_entry_body(var_expr("offset")));
-    body
-}
-
 /// Builds the `phar://<archive>/<entry>` URL expression for an ArrayAccess offset.
 fn phar_entry_url_expr(offset: Expr) -> Expr {
     let archive_url = binary_expr(
@@ -863,7 +801,7 @@ fn phar_entry_url_expr(offset: Expr) -> Expr {
 }
 
 /// Builds statements that append one entry name to the object-local iterator list once.
-fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
+pub(super) fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
     vec![
         assign_stmt("entryName", cast_expr(CastType::String, entry)),
         assign_stmt("seen", bool_expr(false)),
@@ -893,7 +831,7 @@ fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
 }
 
 /// Builds statements that remove one entry name from the object-local iterator list.
-fn phar_forget_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
+pub(super) fn phar_forget_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
     vec![
         assign_stmt("entryName", cast_expr(CastType::String, entry)),
         assign_stmt("newEntries", empty_array_expr()),

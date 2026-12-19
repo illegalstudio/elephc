@@ -237,7 +237,9 @@ before recomputing.
   is folded as `phar_fix_filepath()` folds it and checked as `phar_path_check()` checks it
   before an open, a write or an unlink (#2965), while `Phar::offsetExists()` looks its name
   up unfolded, in the manifest (outside `.phar`) or among the virtual directories
-  (`elephc_phar_has_entry`), as php does. The phar bridge loads an
+  (`elephc_phar_has_entry`), as php does; the other ArrayAccess methods, `addFromString()`
+  and `delete()` take the name as written too, with php's checks, refusals and exceptions
+  (`elephc_phar_entry_op`). The phar bridge loads an
   archive as php does for both reads and `url_stat`: one manifest walk per format, and a zip
   php's loader refuses (an entry in a method other than stored, deflate or bzip2, an empty
   name, a bad local header or extra field, an end record that does not end the archive) is

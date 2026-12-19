@@ -514,6 +514,12 @@ pub(super) fn publish_phar_has_entry_function_pointer(ctx: &mut FunctionContext<
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
+/// Publishes the bridge behind the `Phar`/`PharData` ArrayAccess methods and `delete()`.
+pub(super) fn publish_phar_entry_op_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_entry_op", "_elephc_phar_entry_op_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
 /// Publishes the archive global-metadata read bridge.
 pub(super) fn publish_phar_get_metadata_function_pointer(ctx: &mut FunctionContext<'_>) {
     const ENTRIES: &[(&str, &str)] =
