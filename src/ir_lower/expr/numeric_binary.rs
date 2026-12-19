@@ -126,9 +126,67 @@ pub(super) fn lower_numeric_binary(
 ) -> LoweredValue {
     let lhs = lower_expr(ctx, left);
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
-    let rhs = lower_expr(ctx, right);
+    // An owned left operand (`($b * $n) + boom()`) is only SSA while the right side runs, so it
+    // is published across that window when the window can unwind (#2866).
+    let (lhs, rhs) = if left_pins.is_empty() {
+        lower_right_with_parked_left(ctx, lhs, right, expr.span)
+    } else {
+        (lhs, lower_expr(ctx, right))
+    };
     unpin_in_flight_owners(ctx, left_pins, left.span);
     lower_numeric_binary_from_values(ctx, lhs, op, rhs, left, right, expr)
+}
+
+/// Lowers the right operand while an owned left operand stays visible to the unwinder.
+///
+/// A heap left operand is MOVED into an owner slot before the window and taken back out after
+/// it (a load that adopts the slot's reference, then a clear). Unlike a pin that retires with
+/// `unset_local`, this stays balanced when a later pass narrows the operand to a raw scalar:
+/// the narrowed store boxes a fresh cell, and the take hands that cell to the consumer, which
+/// releases it. A string left operand uses the ordinary pending-owner pin, since strings are
+/// never narrowed.
+///
+/// Narrowable numeric results other than mixed arithmetic (checked integer arithmetic,
+/// `min()`/`max()`, string increments; see `Op::yields_narrowable_numeric`) are not parked: their
+/// only storage is the numeric box itself, and once narrowed the take would box every
+/// iteration of loops that are otherwise allocation-free. Mixed arithmetic (`$b * $n` with a
+/// `mixed` `$b`, issue #2866) is parked; its narrowing needs an integer proof of every operand,
+/// so the take costs nothing in practice. Argument-rooting slot releases do not count as throwing here: they would
+/// make every builtin call a window, and the parking would defeat allocation-free
+/// `min()`/`max()` sums. A destructor that throws while such an argument is released can
+/// therefore still strand the left operand.
+fn lower_right_with_parked_left(
+    ctx: &mut LoweringContext<'_, '_>,
+    lhs: LoweredValue,
+    right: &Expr,
+    span: Span,
+) -> (LoweredValue, LoweredValue) {
+    let test = super::pending_owners::UnwindTest::IgnoringSlotReleases;
+    let skipped_numeric = ctx.builder.value_defining_instruction(lhs.value)
+        .is_some_and(|inst| inst.op.yields_narrowable_numeric() && inst.op != Op::MixedNumericBinop);
+    if skipped_numeric {
+        return (lhs, lower_expr(ctx, right));
+    }
+    if matches!(lhs.ir_type, IrType::Heap(_)) && super::call_operand_owners::is_in_flight_owner(ctx, lhs.value) {
+        let (rhs, parked) = super::pending_owners::lower_with_guard_if_unwinding_where(
+            ctx, test,
+            |ctx| lower_expr(ctx, right),
+            |ctx| super::call_operand_owners::publish_fresh_container(ctx, lhs, span),
+        );
+        let lhs = parked.map(|(temp_name, slot)| {
+            super::call_operand_owners::take_fresh_container(ctx, &temp_name, slot, span)
+        }).unwrap_or(lhs);
+        return (lhs, rhs);
+    }
+    if lhs.ir_type != IrType::Str {
+        return (lhs, lower_expr(ctx, right));
+    }
+    let mut pending = [lhs];
+    let (rhs, pins) = super::pending_owners::lower_with_pending_owners_where(
+        ctx, &mut pending, span, test, |ctx| lower_expr(ctx, right),
+    );
+    unpin_in_flight_owners(ctx, pins, span);
+    (pending[0], rhs)
 }
 
 /// Applies the ordinary object, dynamic and numeric paths to already evaluated operands.

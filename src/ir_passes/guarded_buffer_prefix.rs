@@ -244,6 +244,9 @@ fn clone_inst(function: &mut Function, block: BlockId, id: InstId, replacements:
     let clone = InstId::from_raw(function.instructions.len() as u32);
     let result = append_clone(function, block, inst);
     if let Some(scope) = function.inlined_scopes.get(&id).cloned() { function.inlined_scopes.insert(clone, scope); }
+    if let Some(anchor) = function.call_operand_release_anchors.get(&id).copied() {
+        function.call_operand_release_anchors.insert(clone, anchor);
+    }
     if let (Some(old), Some(result)) = (old, result) { replacements.insert(old, result); }
     result
 }

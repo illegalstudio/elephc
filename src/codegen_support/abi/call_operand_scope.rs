@@ -142,6 +142,53 @@ pub(crate) fn emit_unlink_call_operand_owner_at_address(emitter: &mut Emitter, a
     emit_unlink_record(emitter);
 }
 
+/// Moves the head record of the activation chain directly below the record that owns a slot.
+///
+/// The head is the owner record published last. The record is searched by its owner address
+/// (`record + 16`), which for a call-operand owner is the frame address of its slot, so a call
+/// can publish each argument below the previous one and the unwinder then releases them in
+/// argument order. The record keeps its temporary-stack position: retiring it is still the exact
+/// unlink of `emit_pop_call_operand_owner`. When no record owns the anchor slot the chain is
+/// left as it was. Only the reserved scratch registers are written; the two argument-capable
+/// registers the walk borrows are saved and restored, and nothing is called.
+pub(crate) fn emit_sink_call_operand_owner_below(emitter: &mut Emitter, anchor_frame_offset: usize) {
+    let aarch64 = emitter.target.arch == crate::codegen_support::platform::Arch::AArch64;
+    let link = symbol_scratch_reg(emitter);
+    let head = secondary_scratch_reg(emitter);
+    let current = tertiary_scratch_reg(emitter);
+    let anchor = if aarch64 { "x12" } else { "rdx" };
+    emitter.comment("sink the newest call operand owner below its anchor record");
+    emit_reserve_temporary_stack(emitter, 16);
+    emit_store_to_sp(emitter, current, 0);
+    emit_store_to_sp(emitter, anchor, 8);
+    emit_frame_slot_address(emitter, anchor, anchor_frame_offset);
+    emit_load_symbol_to_reg(emitter, head, "_exc_call_frame_top", 0);
+    emit_load_from_address(emitter, current, head, 0);
+    emitter.label("971");
+    if aarch64 {
+        emitter.instruction(&format!("cbz {current}, 973f"));                   // leave the chain unchanged when no record owns the anchor
+    } else {
+        emitter.instruction(&format!("test {current}, {current}"));             // stop at the end of the live chain
+        emitter.instruction("jz 973f");                                         // leave the chain unchanged when no record owns the anchor
+    }
+    emit_load_from_address(emitter, link, current, 16);
+    emitter.instruction(&format!("cmp {link}, {anchor}"));                      // does this record own the anchor slot?
+    emitter.instruction(if aarch64 { "b.eq 972f" } else { "je 972f" });         // splice the head record below it
+    emit_load_from_address(emitter, current, current, 0);
+    emitter.instruction(if aarch64 { "b 971b" } else { "jmp 971b" });           // continue through the previous-record links
+    emitter.label("972");
+    emit_load_from_address(emitter, link, head, 0);
+    emit_symbol_address(emitter, anchor, "_exc_call_frame_top");
+    emit_store_to_address(emitter, link, anchor, 0);
+    emit_load_from_address(emitter, link, current, 0);
+    emit_store_to_address(emitter, link, head, 0);
+    emit_store_to_address(emitter, head, current, 0);
+    emitter.label("973");
+    emit_load_temporary_stack_slot(emitter, current, 0);
+    emit_load_temporary_stack_slot(emitter, anchor, 8);
+    emit_release_temporary_stack(emitter, 16);
+}
+
 /// Splices the record in the secondary scratch register out of the activation chain.
 ///
 /// The common LIFO path uses only the two reserved scratch registers. The uncommon search saves
@@ -221,6 +268,39 @@ mod tests {
             } else { ("sub sp, sp, #16", "add sp, sp, #16") };
             assert_eq!(asm.matches(reserve).count(), asm.matches(release).count(), "{target}: {asm}");
             assert!(!asm.contains("#48") && !asm.contains("rsp, 48"), "{target}: no record allocation");
+        }
+    }
+
+    /// Sinking a record searches the chain by owner address, restores both borrowed registers,
+    /// keeps the temporary stack balanced and calls nothing, on every target.
+    #[test]
+    fn sinking_a_record_below_its_anchor_is_inline_and_balanced_on_all_targets() {
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(target).unwrap());
+            emit_sink_call_operand_owner_below(&mut emitter, 64);
+            let asm = emitter.output();
+            for label in ["971:", "972:", "973:"] {
+                assert!(asm.contains(label), "{target}: {label}: {asm}");
+            }
+            let (anchor, owner_field, save, restore) = if target == "linux-x86_64" {
+                ("lea rdx, [rbp - 64]", "[rcx + 16]", "mov QWORD PTR [rsp + 8], rdx", "mov rdx, QWORD PTR [rsp + 8]")
+            } else {
+                ("sub x12, x29, #64", "[x11, #16]", "str x12, [sp, #8]", "ldr x12, [sp, #8]")
+            };
+            for needle in [anchor, owner_field, save, restore] {
+                assert!(asm.contains(needle), "{target}: {needle}: {asm}");
+            }
+            let (reserve, release) = if target == "linux-x86_64" {
+                ("sub rsp, 16", "add rsp, 16")
+            } else { ("sub sp, sp, #16", "add sp, sp, #16") };
+            assert_eq!(asm.matches(reserve).count(), asm.matches(release).count(), "{target}: {asm}");
+            assert!(
+                !asm.lines().any(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("bl ") || line.starts_with("call ")
+                }),
+                "{target}: no call clobbers"
+            );
         }
     }
 

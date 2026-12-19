@@ -1773,6 +1773,17 @@ pub enum Op {
 }
 
 impl Op {
+    /// Returns whether this op yields a boxed numeric result that loop-storage and narrowing
+    /// passes may later turn back into a raw scalar (checked integer arithmetic, mixed
+    /// arithmetic, `min()`/`max()` selection and `++`/`--` on a string-or-number).
+    ///
+    /// A value from such an op must not be parked in a slot whose retirement assumes the slot
+    /// holds the very reference stored into it: narrowing re-boxes the store.
+    pub fn yields_narrowable_numeric(self) -> bool {
+        matches!(self, Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow
+            | Op::MixedNumericBinop | Op::MixedMinMax | Op::StrIncDec)
+    }
+
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
         use Effects as E;
