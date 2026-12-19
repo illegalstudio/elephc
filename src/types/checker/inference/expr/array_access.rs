@@ -58,6 +58,9 @@ impl Checker {
         match &arr_ty {
             PhpType::Str => {
                 if !is_valid_string_offset_index(index, &idx_ty) {
+                    if self.probes_non_numeric_string_offset(index) {
+                        return Ok(PhpType::Void);
+                    }
                     return Err(CompileError::new(
                         expr.span,
                         "String index must be integer",
@@ -122,6 +125,10 @@ impl Checker {
                         PhpType::Str => {
                             saw_indexable_member = true;
                             if !is_valid_string_offset_index(index, &idx_ty) {
+                                if self.probes_non_numeric_string_offset(index) {
+                                    result_members.push(PhpType::Void);
+                                    continue;
+                                }
                                 first_index_error =
                                     first_index_error.or(Some("String index must be integer"));
                                 continue;
@@ -170,7 +177,11 @@ impl Checker {
                 }
                 let has_concrete_result =
                     result_members.iter().any(|member| *member != PhpType::Void);
-                if !has_concrete_result && saw_indexable_member {
+                // A probe that answered `null` for every indexable member (`?string` under
+                // `isset($s['a'])`) is PHP's `false` / default, not a refused read.
+                let probe_answered_null =
+                    self.null_probe_depth > 0 && first_index_error.is_none();
+                if !has_concrete_result && saw_indexable_member && !probe_answered_null {
                     Err(CompileError::new(
                         expr.span,
                         first_index_error.unwrap_or("Cannot index non-array"),
@@ -218,5 +229,11 @@ impl Checker {
                 if self.null_probe_depth > 0 => Ok(PhpType::Void),
             _ => Err(CompileError::new(expr.span, "Cannot index non-array")),
         }
+    }
+
+    /// Returns true when a probe (`isset()`, `??`) names a string offset by a non-numeric
+    /// literal: PHP answers `false` / the default there instead of `String index must be integer`.
+    fn probes_non_numeric_string_offset(&self, index: &Expr) -> bool {
+        self.null_probe_depth > 0 && matches!(index.kind, ExprKind::StringLiteral(_))
     }
 }
