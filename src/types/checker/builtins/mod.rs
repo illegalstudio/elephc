@@ -318,6 +318,7 @@ impl Checker {
                         self.require_boxed_by_ref_storage(
                             &output, &actual, arg, env, can_widen_local, false,
                             &format!("Builtin '{}'", name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
                     }
