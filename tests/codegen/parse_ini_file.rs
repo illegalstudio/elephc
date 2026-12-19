@@ -861,3 +861,35 @@ const BAD_ZIP: &str = concat!(
     "656e0d000000a000000005000000000000000000000080012b000000632e696e69504b0506000000",
     "0002000200660000005b0000000000",
 );
+
+/// A dynamic callable selector lowers a `parse_ini_file()` wrapper whether or not the program
+/// names the builtin, and the wrapper publishes only the stream readers the program links, so a
+/// program that never calls it directly links (it failed to, on the readers it did not link)
+/// and runs. Called through a name known only at run time, it reads a plain file through
+/// `include_path`; a `phar://` name fails closed there, as such a program does not link the phar
+/// bridge, where php reads the entry. The fixture skips the shared prelude, whose `show()`
+/// calls `parse_ini_file()` directly and so links every reader.
+#[test]
+fn test_parse_ini_file_dynamic_callable_links_without_its_stream_readers() {
+    let archive = tar_archive(&[("a.ini", "a=1\n")]);
+    let main = r#"<?php
+set_error_handler(function ($level, $message) {
+    echo "[$level] ", str_replace(dirname(__DIR__), "D", $message), "\n";
+    return true;
+});
+$names = ["strtoupper", "parse_ini_file"];
+$upper = $names[$argc - 1];
+echo $upper("abc"), "\n";
+$parse = $names[$argc];
+echo json_encode($parse("conf/a.ini")), "\n";
+echo json_encode($parse("phar://" . dirname(__DIR__) . "/p.tar/a.ini")), "\n";
+"#;
+    let out = compile_cli_files_and_run(
+        &[("app/main.php", main), ("conf/a.ini", "a=1\n"), ("p.tar", &archive)],
+        "app/main.php",
+    );
+    assert_eq!(
+        out,
+        "ABC\n{\"a\":\"1\"}\n[2] parse_ini_file(phar://D/p.tar/a.ini): Failed to open stream: operation failed\nfalse\n"
+    );
+}

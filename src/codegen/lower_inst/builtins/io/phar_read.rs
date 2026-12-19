@@ -393,11 +393,22 @@ const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
 ];
 
 /// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
-/// path reads through (`phar://`, `compress.*://`, `php://filter`).
+/// path reads through (`phar://`, `compress.*://`, `php://filter`), the ones this compilation
+/// links. A direct call with such a path links all three through its requirements; a dynamic
+/// callable wrapper is lowered whether or not the program links them, and an unpublished slot
+/// makes that read fail closed.
 pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
-    let mut entries = PHAR_READ_ENTRIES.to_vec();
-    entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
-    entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    let linked = crate::codegen::linked_stream_readers();
+    let mut entries = Vec::new();
+    if linked.phar {
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
+    }
+    if linked.zlib {
+        entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
+    }
+    if linked.bz2 {
+        entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
     publish_phar_bridge_entries(ctx, &entries);
 }
 

@@ -752,6 +752,23 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     elephc::codegen::set_linked_extensions(test_linked_extensions(
         &check_result.required_libraries,
     ));
+    // Mirror `pipeline::backend`: a dynamic callable wrapper of a stream builtin publishes only
+    // the stream readers this fixture links, so the seed has to land before codegen too.
+    let runtime_link_requirements =
+        elephc::codegen::link_requirements_for_runtime_features(ir_module.required_runtime_features);
+    let links = |name: &str| {
+        check_result.required_libraries.iter().any(|library| library == name)
+            || runtime_link_requirements.iter().any(|requirement| match requirement {
+                elephc::codegen::LinkRequirement::Bridge(library) => *library == name,
+                elephc::codegen::LinkRequirement::SystemLibrary(library) => library == name,
+                elephc::codegen::LinkRequirement::NativePackage(_) => false,
+            })
+    };
+    elephc::codegen::set_linked_stream_readers(elephc::codegen::LinkedStreamReaders {
+        phar: links("elephc_phar"),
+        zlib: links("z"),
+        bz2: links("bz2"),
+    });
     let exported_functions = HashMap::new();
     // Honor ELEPHC_REGALLOC so the whole codegen suite can be run under both
     // the linear-scan allocator (default) and the stack fallback.
