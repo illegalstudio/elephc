@@ -668,6 +668,7 @@ impl Checker {
                             can_widen_by_ref_local,
                             layout_contract,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(
                             arg,
@@ -735,6 +736,7 @@ impl Checker {
                         can_widen_by_ref_local,
                         false,
                         &format!("Function '{}' parameter ${}", name, param_name),
+                        false,
                     )?;
                     self.record_boxed_reference_output(
                         arg,

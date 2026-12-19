@@ -514,8 +514,9 @@ impl Checker {
                 }
                 // Widen after the key/value bindings are in the environment so a push of
                 // the foreach value variable joins with its real element type.
+                let loop_event_marker = self.loop_event_log.len();
                 stabilize_loop_storage(self, stmt.span, body, None, None, env, None);
-                let errors = self.check_break_continue_target_body(stmt, body, env);
+                let errors = self.check_break_continue_target_body(stmt, body, env, loop_event_marker);
                 self.end_foreach_views(bound_views);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
@@ -892,9 +893,11 @@ impl Checker {
             }
             StmtKind::DoWhile { body, condition } => {
                 self.boxed_ref_aliased_locals.clear();
+                let loop_event_marker = self.loop_event_log.len();
                 stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
                 let flow = self.snapshot_loop_flow(env);
                 self.begin_loop_flow(flow, false, !crate::termination::expr_is_truthy_literal(condition));
+                self.merge_loop_pre_scan_events(loop_event_marker);
                 let mut errors = self.check_loop_body(body, env);
                 let backedge = self.loop_backedge_env();
                 let mut tail_env = backedge.clone().unwrap_or_else(|| env.clone());
@@ -915,6 +918,9 @@ impl Checker {
             }
             StmtKind::While { condition, body } => {
                 self.boxed_ref_aliased_locals.clear();
+                // The stabilizer walks the body and condition before the loop frame opens; their
+                // reads and `?int &$v` acceptances are merged into the frame once it exists.
+                let loop_event_marker = self.loop_event_log.len();
                 stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
                 self.infer_type_with_assignment_effects(condition, env)?;
                 let flow = self.snapshot_loop_flow(env);
@@ -935,6 +941,7 @@ impl Checker {
                 }
                 let can_exit = !crate::termination::expr_is_truthy_literal(condition);
                 self.begin_loop_flow(flow, can_exit, can_exit);
+                self.merge_loop_pre_scan_events(loop_event_marker);
                 let errors = self.check_loop_body(body, env);
                 let frame = self.pop_loop_flow();
                 for saved_origin in saved_origins.into_iter().rev() {
@@ -1003,6 +1010,9 @@ impl Checker {
                     .packed_loop_counter
                     .as_ref()
                     .map(|counter| counter.name.clone());
+                // The stabilizer walks the body, update and condition before the loop frame
+                // opens; their loop events are merged into the frame once it exists.
+                let loop_event_marker = self.loop_event_log.len();
                 stabilize_loop_storage(
                     self,
                     stmt.span,
@@ -1016,7 +1026,7 @@ impl Checker {
                 // The rest of the arm re-walks this same body, so the counter stays registered
                 // through it — the storage decision must not come out differently on the second
                 // walk than on the first — and is restored on every exit, error paths included.
-                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env);
+                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env, loop_event_marker);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 self.packed_loop_counter = saved_packed_counter;
@@ -1292,7 +1302,7 @@ impl Checker {
     /// Checks the condition, body, and update in PHP execution order.
     fn check_for_tail(
         &mut self, condition: Option<&Expr>, update: Option<&Stmt>,
-        body: &[Stmt], env: &mut TypeEnv,
+        body: &[Stmt], env: &mut TypeEnv, loop_event_marker: usize,
     ) -> Result<(), CompileError> {
         if let Some(condition) = condition {
             self.infer_type_with_assignment_effects(condition, env)?;
@@ -1300,6 +1310,7 @@ impl Checker {
         let flow = self.snapshot_loop_flow(env);
         let can_exit = condition.is_some_and(|condition| !crate::termination::expr_is_truthy_literal(condition));
         self.begin_loop_flow(flow, can_exit, can_exit);
+        self.merge_loop_pre_scan_events(loop_event_marker);
         let mut errors = self.check_loop_body(body, env);
         let backedge = self.loop_backedge_env();
         let mut tail_env = backedge.clone().unwrap_or_else(|| env.clone());
@@ -1320,9 +1331,10 @@ impl Checker {
     }
 
     /// Checks a foreach body while collecting its distinct loop exits.
-    fn check_break_continue_target_body(&mut self, stmt: &Stmt, body: &[Stmt], env: &mut TypeEnv) -> Vec<CompileError> {
+    fn check_break_continue_target_body(&mut self, stmt: &Stmt, body: &[Stmt], env: &mut TypeEnv, loop_event_marker: usize) -> Vec<CompileError> {
         let flow = self.snapshot_loop_flow(env);
         self.begin_loop_flow(flow, true, true);
+        self.merge_loop_pre_scan_events(loop_event_marker);
         if let StmtKind::Foreach { key_var, value_var, .. } = &stmt.kind {
             self.definitely_bound_locals.insert(value_var.clone());
             self.definitely_bound_locals.extend(key_var.iter().cloned());
@@ -1370,7 +1382,30 @@ impl Checker {
     /// Saves the normal back edge separately from break and continue snapshots.
     fn check_loop_body(&mut self, body: &[Stmt], env: &mut TypeEnv) -> Vec<CompileError> {
         Self::purge_property_narrowings(env);
-        let errors = self.check_body(body, env);
+        let mut errors = self.check_body(body, env);
+        // A `?int &$v` binding accepted inside this loop is refused when the variable is read
+        // earlier in the same loop (condition included): that read is lowered with the
+        // pre-call concrete type but executes again after the callee's write-back, so it would
+        // observe the tagged cell's payload instead of the callee's value. The acceptance may
+        // have been recorded by the loop stabilizer's pre-scan, so it is validated here, when
+        // the loop frame (with its merged reads) is complete.
+        if let Some(frame) = self.loop_flow_frames.last() {
+            if frame.is_loop {
+                for (name, accept_span) in &frame.tagged_ref_accepts {
+                    if self.loop_read_precedes_call(name, *accept_span, &self.tagged_ref_call_arg_spans) {
+                        errors.push(CompileError::new(
+                            *accept_span,
+                            &format!(
+                                "the variable ${name} was bound to a `?int &$v` parameter here, but it is \
+                                 read earlier in the same loop; the callee's write-back through the \
+                                 reference would be observed with the pre-call storage. Read the \
+                                 variable only after the call, or declare it `?int ${name}`"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         self.record_loop_body_end(env, !self.body_cannot_fall_through(body));
         errors
     }
