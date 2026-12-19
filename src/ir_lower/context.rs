@@ -427,6 +427,10 @@ const EVAL_ARGV_LOCAL_NAME: &str = "argv";
 
 /// Mutable state for one function body while it is lowered.
 pub(crate) struct LoweringContext<'m, 'f> {
+    /// The target being compiled, read from the per-thread current target set by
+    /// `ir_lower::program::lower`. Gates target-specific lowering (WASM keeps its
+    /// own paths) without threading the value through every signature.
+    pub target: crate::codegen_support::platform::Target,
     pub builder: Builder<'f>,
     pub data: &'m mut DataPool,
     pub local_slots: HashMap<String, LocalSlotId>,
@@ -434,6 +438,15 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub local_types: TypeEnv,
     /// Nested expression depth separates a reference-assignment call from its argument calls.
     pub(crate) expression_depth: usize,
+    /// Spans of string-literal arguments rewritten into a first-class callable by parameter
+    /// binding, so the descriptor they lower to is known to be a NAMED callable, not a `Closure`.
+    pub(crate) named_callable_spans: std::collections::HashSet<Span>,
+    /// The span of the expression whose value its STATEMENT discards, while it is being lowered.
+    ///
+    /// A SPAN rather than a flag, because "this statement throws its value away" says nothing
+    /// about the sub-expressions inside it: only the node whose own span matches may skip
+    /// producing a value.
+    pub(crate) discarded_result_span: Option<Span>,
     /// Printed callable description (`Class::method`) for argument `TypeError` messages.
     pub(crate) call_description: Option<String>,
     /// Call span of the `ReflectionMethod::invoke*()` currently dispatching its target.
@@ -770,6 +783,23 @@ pub(crate) struct LoweringContext<'m, 'f> {
 }
 
 impl<'m, 'f> LoweringContext<'m, 'f> {
+    /// Runs `body` with `span` marked as the expression whose value its statement discards.
+    pub(crate) fn lowering_discarded_result<T>(
+        &mut self,
+        span: Span,
+        body: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.discarded_result_span, Some(span));
+        let produced = body(self);
+        self.discarded_result_span = previous;
+        produced
+    }
+
+    /// Whether the expression at `span` is the one its statement throws away.
+    pub(crate) fn expression_result_is_discarded(&self, span: Span) -> bool {
+        self.discarded_result_span == Some(span)
+    }
+
     /// Creates a lowering context over one function builder and shared module data.
     pub(crate) fn new(
         builder: Builder<'f>,
@@ -847,6 +877,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
         let return_type = return_ir_type(&return_php_type);
         Self {
+            target: crate::codegen_support::platform::current_target(),
             builder,
             data,
             local_slots: HashMap::new(),
@@ -933,6 +964,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             closure_counter: 0,
             hidden_temp_counter: 0,
             expression_depth: 0,
+            named_callable_spans: std::collections::HashSet::new(),
+            discarded_result_span: None,
             reference_call_context: None,
             scoped_write_scopes: Vec::new(),
             taken_owned_temp_values: HashSet::new(),
@@ -5057,7 +5090,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let Some(inst) = self.builder.value_defining_instruction(value) else {
             return false;
         };
-        if inst.op != Op::Cast || inst.immediate != Some(Immediate::CastTarget(IrType::Str)) {
+        if inst.op != Op::Cast
+            || !matches!(
+                inst.immediate,
+                Some(
+                    Immediate::CastTarget(IrType::Str)
+                        | Immediate::ExplicitCastTarget(IrType::Str)
+                )
+            )
+        {
             return false;
         }
         let Some(source) = inst.operands.first().copied() else {
@@ -5077,9 +5118,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         inst.op == Op::Cast
             && matches!(
                 inst.immediate,
-                Some(Immediate::CastTarget(IrType::Heap(
-                    crate::ir::IrHeapKind::Hash | crate::ir::IrHeapKind::Mixed
-                )))
+                Some(
+                    Immediate::CastTarget(IrType::Heap(
+                        crate::ir::IrHeapKind::Hash | crate::ir::IrHeapKind::Mixed
+                    ))
+                    // `(array) $obj` written in the source: the same fresh storage.
+                    | Immediate::ExplicitCastTarget(IrType::Heap(
+                        crate::ir::IrHeapKind::Hash | crate::ir::IrHeapKind::Mixed
+                    ))
+                )
             )
     }
 
@@ -6105,6 +6152,30 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         LoweredValue { value, ir_type }
     }
 
+    /// Emits a value-producing opcode whose EIR storage type differs from what its
+    /// PHP type would imply: a nullable hash-container read keeps the container's
+    /// own pointer storage while its PHP type is the `container|null` union.
+    pub(crate) fn emit_value_with_ir_type(
+        &mut self,
+        op: Op,
+        operands: Vec<ValueId>,
+        immediate: Option<Immediate>,
+        ir_type: IrType,
+        php_type: PhpType,
+        effects: Effects,
+        span: Option<Span>,
+    ) -> LoweredValue {
+        let ownership = Ownership::for_php_type(&php_type);
+        self.invalidate_callable_facts_after_user_code(op, &operands, immediate.as_ref(), effects);
+        let value = self
+            .builder
+            .emit_with_effects(
+                op, operands, immediate, ir_type, php_type, ownership, effects, span,
+            )
+            .expect("value opcode produces a value");
+        LoweredValue { value, ir_type }
+    }
+
     /// Retypes a packed record address only when a pointer sink consumes it.
     ///
     /// Packed producers keep their record-shaped metadata so field-access optimization still
@@ -6869,7 +6940,10 @@ pub(super) fn instruction_has_opaque_user_code_boundary(
         return true;
     }
     if op == Op::Cast
-        && matches!(immediate, Some(Immediate::CastTarget(IrType::Str)))
+        && matches!(
+            immediate,
+            Some(Immediate::CastTarget(IrType::Str) | Immediate::ExplicitCastTarget(IrType::Str))
+        )
         && operand_types
             .first()
             .is_some_and(php_type_may_reach_user_object)

@@ -476,6 +476,16 @@ pub enum UnaryStringRuntime {
 }
 
 impl UnaryStringRuntime {
+    /// Every variant in enum-declaration order, for the WASM capability inventory.
+    pub fn all() -> &'static [UnaryStringRuntime] {
+        use UnaryStringRuntime::*;
+        &[UnaryStringRuntime::AddSlashes, UnaryStringRuntime::Base64Encode, UnaryStringRuntime::BinToHex, UnaryStringRuntime::HexToBin, UnaryStringRuntime::HtmlEntityDecode, UnaryStringRuntime::NlToBr, UnaryStringRuntime::QuoteMeta, UnaryStringRuntime::QuotedPrintableEncode, UnaryStringRuntime::RawUrlDecode, UnaryStringRuntime::RawUrlEncode, UnaryStringRuntime::StripSlashes, UnaryStringRuntime::StrRot13, UnaryStringRuntime::StrReverse, UnaryStringRuntime::StrToLower, UnaryStringRuntime::StrToUpper, UnaryStringRuntime::UrlDecode, UnaryStringRuntime::UrlEncode, UnaryStringRuntime::Utf8Encode, UnaryStringRuntime::Utf8Decode, UnaryStringRuntime::StripCSlashes, UnaryStringRuntime::QuotedPrintableDecode, UnaryStringRuntime::ConvertUuencode, UnaryStringRuntime::Soundex]
+    }
+
+    /// Every `UnaryStringRuntime` variant in enum-declaration order, so the WASM
+    /// capability inventory can enumerate the current revision without re-deriving
+    /// the list. Keep in sync with the enum above; the exhaustive `as_eir` match
+
     /// Returns the stable backend-neutral spelling used by textual EIR and diagnostics.
     pub fn as_eir(self) -> &'static str {
         match self {

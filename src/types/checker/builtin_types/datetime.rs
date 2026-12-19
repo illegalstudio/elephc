@@ -89,7 +89,7 @@ use timezone::*;
 #[allow(unused_imports)]
 use zone_parse::*;
 
-pub(crate) use gate::program_may_reference_datetime;
+pub(crate) use gate::{program_may_reference_datetime, program_may_reference_datetime_for_target};
 pub(crate) use injection::inject_builtin_datetime;
 pub(crate) use static_returns::is_tentative_late_static_return;
 

@@ -561,7 +561,7 @@ fn instruction_range(
         (Op::RuntimeCall, Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(id)))) => {
             runtime_string_metric_range(*id)
         }
-        (Op::Cast, Some(Immediate::CastTarget(IrType::I64))) => {
+        (Op::Cast, Some(Immediate::CastTarget(IrType::I64) | Immediate::ExplicitCastTarget(IrType::I64))) => {
             if inst.result_php_type == PhpType::Bool {
                 Some(IntRange { lo: 0, hi: 1 })
             } else if inst.result_php_type == PhpType::Int

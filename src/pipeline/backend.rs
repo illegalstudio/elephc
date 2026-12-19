@@ -461,7 +461,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
 
     crate::progress::phase("assemble");
     let phase_started = Instant::now();
-    if let Err(message) = linker::assemble(target, &output_paths.asm, &output_paths.obj) {
+    if let Err(message) = linker::assemble(target, &output_paths.asm, output_paths.obj.as_deref().expect("native build plans an object file")) {
         return Err(PipelineFailure::message(FailureKind::Toolchain, message));
     }
     timings.record_since("assemble", phase_started);
@@ -480,7 +480,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     if matches!(emit, Emit::Staticlib) {
         // The consuming project performs the final link and supplies bridge and
         // managed-native archives alongside this library.
-        if let Err(message) = linker::archive(&output_paths.bin, &output_paths.obj, &runtime_object.path) {
+        if let Err(message) = linker::archive(&output_paths.bin, output_paths.obj.as_deref().expect("native build plans an object file"), &runtime_object.path) {
             return Err(PipelineFailure::message(FailureKind::Toolchain, message));
         }
     } else {
@@ -488,7 +488,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             target,
             emit,
             &output_paths.bin,
-            &output_paths.obj,
+            output_paths.obj.as_deref().expect("native build plans an object file"),
             &runtime_object.path,
             &link_plan,
             &forced_bridge_libs,
@@ -570,9 +570,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         }
     }
     if keep_obj_for_debug {
-        files.object = Some(output_paths.obj.clone());
-    } else {
-        let _ = fs::remove_file(&output_paths.obj);
+        files.object = output_paths.obj.clone();
+    } else if let Some(obj) = output_paths.obj.as_deref() {
+        let _ = fs::remove_file(obj);
     }
 
     // Write the build key next to the binary: `elephc monitor <address> --key`

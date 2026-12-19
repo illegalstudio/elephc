@@ -440,7 +440,7 @@ services. See [Profiling](../beyond-php/profiling.md) for both in full.
 | Flag | Values | Default | Description |
 |---|---|---|---|
 | `<source-file>` | path | — | Required. A tagged `.php` or tagless `.lfc` file to compile. Other suffixes retain tagged-PHP behavior. |
-| `--emit KIND` / `--emit=KIND` | `executable` (`exe`, `bin`), `cdylib` (`dylib`, `shared`), `staticlib` (`static`, `lib`), `phpext`, `ir`, `asm` | `executable` | Output artifact kind. `cdylib` builds a C-ABI shared library; `staticlib` builds a C-ABI archive. `lib` is an alias of `staticlib`, not `cdylib`. `phpext` produces a real PHP 8.5 extension using the matching native development SDK. `ir` prints the EIR textual form and stops; `asm` writes assembly and stops before linking. |
+| `--emit KIND` / `--emit=KIND` | `executable` (`exe`, `bin`), `cdylib` (`dylib`, `shared`), `staticlib` (`static`, `lib`), `phpext`, `ir`, `asm`, `npm` | `executable` | Output artifact kind. `cdylib` builds a C-ABI shared library; `staticlib` builds a C-ABI archive. `lib` is an alias of `staticlib`, not `cdylib`. `phpext` produces a real PHP 8.5 extension using the matching native development SDK. `ir` prints the EIR textual form and stops; `asm` writes assembly and stops before linking. `npm` (with `--target wasm32-wasi`) writes a Node.js 20+ ESM package wrapping the module — see [WebAssembly (WASI)](../specs/wasm-compliance.md). |
 | `-o PATH` / `--output PATH` / `--output=PATH` | path | beside the source | Write the final executable or library to exactly `PATH`, creating missing parent directories. Refused when `PATH` is the source file, an intermediate (`.s`, `.o`), or another artifact of the same build. Not accepted with `--check`, `--emit ir`, or `--emit asm`. |
 | `--export-constant NAME` / `--export-constant=NAME` | Fully qualified constant name; repeatable | None | Select a top-level source constant for `--emit phpext`. Exported classes include their public class constants automatically. |
 | `--emit-asm` | — | off | Alias for `--emit asm`: write generated assembly and stop before runtime-object preparation, native assembly, or linking; no target assembler is required. |
@@ -643,7 +643,7 @@ status and headers with `http_response_code()` and `header()`. See
 
 | Flag | Values | Default | Description |
 |---|---|---|---|
-| `--target TARGET` / `--target=TARGET` | `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64` (plus alias spellings; recognized future targets produce an unsupported-backend diagnostic) | host platform | Select the compilation target. iOS is ARM64-only and emits libraries for an app host, not standalone app executables. |
+| `--target TARGET` / `--target=TARGET` | `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`, `wasm32-wasi` (aliases `wasm32-wasip1`, `wasm32-unknown-wasi`, `wasm`; recognized future targets produce an unsupported-backend diagnostic) | host platform | Select the compilation target. iOS is ARM64-only and emits libraries for an app host, not standalone app executables. `wasm32-wasi` compiles to a WebAssembly/WASI Preview 1 command module (experimental, partial PHP support) — see [WebAssembly (WASI)](../specs/wasm-compliance.md). |
 
 See [Targets and cross-compilation](targets.md) for the full list of accepted
 spellings. For `ios-arm64` and `ios-sim-arm64`, use `--emit staticlib` (normally)

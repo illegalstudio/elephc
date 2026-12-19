@@ -242,10 +242,23 @@ pub fn inject_if_used(
     autoloaded_weak_reference: bool,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
 ) -> Program {
+    inject_if_used_for_target(program, autoloaded_weak_map, autoloaded_weak_reference, inventory, false)
+}
+
+/// `inject_if_used` for one target. The WASM target serves no weak references, so reflection or
+/// a dynamic `new` must not pull `WeakMap`/`WeakReference` into a module it would then refuse;
+/// only a program that names them gets them there.
+pub fn inject_if_used_for_target(
+    program: Program,
+    autoloaded_weak_map: bool,
+    autoloaded_weak_reference: bool,
+    inventory: &mut crate::optimize::reachability::PreludeInventory,
+    wasm: bool,
+) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         let usage = crate::prelude_prune::usage::collect(&program);
         let mut declarations = core_declarations();
-        let dynamic = usage.introspects || usage.constructs_dynamic_class;
+        let dynamic = !wasm && (usage.introspects || usage.constructs_dynamic_class);
         let weak_map = autoloaded_weak_map
             || dynamic
             || usage.classes.contains("weakmap")

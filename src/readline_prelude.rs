@@ -28,7 +28,7 @@ mod detect;
 #[cfg(test)]
 mod fragments;
 
-use crate::parser::ast::{Program, Stmt};
+use crate::parser::ast::{Program, Stmt, StmtKind};
 
 /// Builds the readline surface declarations.
 pub(crate) fn readline_declarations() -> Program {
@@ -70,6 +70,43 @@ pub fn inject_if_used(
         inventory.record_program("readline", &declarations);
         declarations.extend(program);
         declarations
+    })
+}
+
+/// Injects the WASM-only `readline` stub when the program references the surface.
+///
+/// `wasm32-wasi` has no native code, so the extern-bridge prelude above can never link
+/// there. The WASM backend instead serves `readline()` itself (`RuntimeFnId::Readline`,
+/// lowered to the module-internal `__rt_readline` helper: a WASI `fd_read` on stdin, with
+/// EOF answering `false`). This stub only gives the checker a signature to resolve
+/// `readline(...)` calls against — EIR lowering intercepts calls to the name and emits
+/// the runtime call directly, so the stub body never executes. A program that declares
+/// its own `readline` is left untouched.
+pub fn inject_wasm_stub_if_used(
+    program: Program,
+    inventory: &mut crate::optimize::reachability::PreludeInventory,
+) -> Program {
+    crate::compiler_stack::with_compiler_stack(|| {
+        if !detect::program_uses_readline(&program) {
+            return program;
+        }
+        let user_declares = program.iter().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::FunctionDecl { name, .. } if name.eq_ignore_ascii_case("readline"))
+        });
+        if user_declares {
+            return program;
+        }
+        let tokens = crate::lexer::tokenize(
+            "<?php function readline(?string $prompt = null): string|false { return false; }",
+        )
+        .expect("wasm readline stub must tokenize");
+        let stub =
+            crate::parser::parse_internal(&tokens).expect("wasm readline stub must parse");
+        inventory.record_program("readline", &stub);
+        let mut out = Vec::with_capacity(program.len() + 1);
+        out.extend(stub);
+        out.extend(program);
+        out
     })
 }
 

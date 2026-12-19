@@ -815,6 +815,100 @@ fn nested_array_literal_releases_pushed_hash_temporary() {
     assert!(release > 0, "expected release after array_push in {text}");
 }
 
+/// Verifies a `match` subject kept in a local slot is acquired once, its call temporary
+/// released immediately after, and the slot retired at the merge every arm branches to.
+///
+/// The current lowering routes the subject through a call-operand-owner slot: the subject
+/// temporary is acquired into the slot, the original is released at once, and
+/// `release_local_slot` at `match.merge` retires the slot on the edge every arm branches
+/// to — so the subject is released exactly once, whichever arm matches.
+#[test]
+fn match_releases_owned_subject_and_conditions_on_each_normal_edge() {
+    let module = super::lower_source(
+        r#"<?php
+function owned_string(string $value): string {
+    return $value . "";
+}
+$result = match (owned_string("subject")) {
+    owned_string("miss") => owned_string("bad"),
+    default => owned_string("ok"),
+};
+echo $result;
+"#,
+    );
+    let text = print_module(&module);
+    let main = main_function_text(&text);
+    // The subject temporary is acquired into its slot, then the call result is released.
+    let acquire = main.find("acquire").expect("expected subject acquire in {main}");
+    let after_acquire = &main[acquire..];
+    let stored = after_acquire.find("store_local").expect("expected subject store in {main}");
+    let released = after_acquire.find("release ").expect("expected temporary release in {main}");
+    assert!(
+        stored < released,
+        "expected the subject store before the temporary release in {main}"
+    );
+    // The condition is compared, then branched on.
+    let strict = main.find("strict_eq").expect("expected match comparison in {main}");
+    let branch = main.find("cond_br").expect("expected match branch in {main}");
+    assert!(strict < branch, "expected comparison before branch in {main}");
+    // Both arms materialize into the result slot and branch to the merge, which retires
+    // the subject slot exactly once.
+    assert!(main.contains("match.result"), "expected arm block in {main}");
+    assert!(main.contains("match.next"), "expected default arm block in {main}");
+    let merge = main.find("match.merge").expect("expected merge block in {main}");
+    let merge_tail = &main[merge..];
+    assert!(
+        merge_tail.contains("release_local_slot"),
+        "expected the subject slot release at the merge in {main}"
+    );
+}
+
+/// Verifies object temporaries used by `match` get the same treatment: the subject is
+/// acquired into its slot and released at the merge, and the condition object is carried
+/// through the call-operand-owner stack around the comparison.
+#[test]
+fn match_releases_owned_object_subject_and_condition() {
+    let module = super::lower_source(
+        r#"<?php
+class MatchValue {}
+$result = match (new MatchValue()) {
+    new MatchValue() => 1,
+    default => 2,
+};
+echo $result;
+"#,
+    );
+    let text = print_module(&module);
+    let main = main_function_text(&text);
+    assert_eq!(
+        main.matches("object_new").count(),
+        2,
+        "expected subject and condition objects in {main}"
+    );
+    // The subject temporary is acquired into its slot and the original released at once.
+    let acquire = main.find("acquire").expect("expected subject acquire in {main}");
+    let after_acquire = &main[acquire..];
+    assert!(
+        after_acquire.contains("release "),
+        "expected the subject temporary release in {main}"
+    );
+    // The condition object rides the call-operand-owner stack around the comparison.
+    let strict = main.find("strict_eq").expect("expected object comparison in {main}");
+    let before = &main[..strict];
+    assert!(
+        before.contains("push_call_operand_owner") && before.contains("object_new"),
+        "expected the condition object owner push before the comparison in {main}"
+    );
+    let branch = main.find("cond_br").expect("expected object match branch in {main}");
+    assert!(strict < branch, "expected comparison before branch in {main}");
+    // The subject slot is retired at the merge every arm branches to.
+    let merge = main.find("match.merge").expect("expected merge block in {main}");
+    assert!(
+        main[merge..].contains("release_local_slot"),
+        "expected the subject slot release at the merge in {main}"
+    );
+}
+
 /// Boxed property mutation borrows the cell already separated and published by PropGetForWrite.
 #[test]
 fn property_array_push_borrows_the_published_write_cell() {
@@ -1062,6 +1156,50 @@ echo $value;
     assert!(function.instructions.iter().all(|inst| {
         inst.op != Op::Release || inst.operands != [argument]
     }), "the caller's borrowed argument must stay alive for the following echo");
+}
+
+/// Verifies a ref-cell payload returned by value becomes an owned value before the owning
+/// cell is released by the function epilogue.
+///
+/// The payload is read as the cell's boxed `mixed`, so the owned return is either an acquire
+/// of it or the owned narrowing to the declared return type; both hand back a reference the
+/// cell's release cannot take away.
+#[test]
+fn returned_ref_cell_payload_is_promoted_to_an_owned_return() {
+    let module = super::lower_source(
+        r#"<?php
+class RefReturnValue {}
+function make_ref_return(): RefReturnValue {
+    $value = new RefReturnValue();
+    $alias =& $value;
+    return $value;
+}
+$result = make_ref_return();
+"#,
+    );
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == "make_ref_return")
+        .expect("expected make_ref_return EIR function");
+    let ref_payload = function
+        .instructions
+        .iter()
+        .find(|instruction| instruction.op == Op::LoadRefCell)
+        .and_then(|instruction| instruction.result)
+        .expect("expected ref-cell payload load");
+    assert!(
+        function.instructions.iter().any(|instruction| {
+            matches!(instruction.op, Op::Acquire | Op::RuntimeCall | Op::MixedUnbox)
+                && instruction.operands.first().copied() == Some(ref_payload)
+                && instruction
+                    .result
+                    .and_then(|result| function.value(result))
+                    .is_some_and(|value| value.ownership == Ownership::Owned)
+        }),
+        "a ref-cell payload must become owned before returning: {}",
+        print_module(&module)
+    );
 }
 
 /// Verifies fresh boxed producers publish `Owned` instead of requiring codegen inference.

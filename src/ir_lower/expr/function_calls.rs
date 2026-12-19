@@ -40,6 +40,44 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     value
 }
 
+/// On `wasm32-wasi`, lowers `readline(...)` straight to `RuntimeFnId::Readline`.
+///
+/// The extern-bridge prelude is never injected on this target (a module links no native
+/// code); the pipeline's wasm stub only exists so the checker can type the call. The WASM
+/// backend lowers the runtime call to its own `__rt_readline` helper — a WASI `fd_read` on
+/// stdin, EOF answering `false` — so no native line editor is needed. php's default prompt
+/// is the empty string, so a zero-argument call passes a `""` literal.
+fn lower_wasm_readline_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if !ctx.target.is_wasm() {
+        return None;
+    }
+    if !name.trim_start_matches('\\').eq_ignore_ascii_case("readline") {
+        return None;
+    }
+    let span = expr.span;
+    let prompt = if args.is_empty() {
+        let data = ctx.data.intern_string("");
+        ctx.builder.emit_const_str(data)
+    } else {
+        super::lower_expr(ctx, &args[0]).value
+    };
+    Some(ctx.emit_value(
+        Op::RuntimeCall,
+        vec![prompt],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+            crate::ir::RuntimeFnId::Readline,
+        ))),
+        PhpType::Mixed,
+        crate::ir::RuntimeFnId::Readline.effects(),
+        Some(span),
+    ))
+}
+
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
 pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
@@ -84,6 +122,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         }
         super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
+    if let Some(value) = lower_wasm_readline_call(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
@@ -764,6 +805,7 @@ fn emit_builtin_call_value_with_target(
             Some(Immediate::ProfiledData {
                 data: ctx.intern_string(fragment),
                 strict_php: crate::strict_php::is_enabled(),
+                named_callable: false,
             }),
             Op::EvalLiteralCall.default_effects(),
         )
@@ -774,6 +816,7 @@ fn emit_builtin_call_value_with_target(
             Immediate::ProfiledData {
                 data,
                 strict_php: crate::strict_php::is_enabled(),
+                named_callable: false,
             }
         } else if matches!(construct_key.as_str(), "exit" | "die") {
             // A statically known float/null/bool status is rejected before codegen in strict
@@ -782,6 +825,7 @@ fn emit_builtin_call_value_with_target(
             Immediate::ProfiledData {
                 data,
                 strict_php: crate::source::current_strict_types(),
+                named_callable: false,
             }
         } else {
             Immediate::Data(data)
