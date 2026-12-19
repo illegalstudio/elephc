@@ -1,7 +1,16 @@
 {
   "schema": 1,
-  "checkpoint": "8dd77642b8842eada251979cbea360e37eb14176",
-  "pending": {},
+  "checkpoint": "c6dfb70ce2a7a70436f2509531b5e61d595da9cc",
+  "pending": {
+    "ea569756958f832b9b9d5fa0792f651f953325f0": {
+      "first_seen": 1797704803,
+      "attempts": 0
+    },
+    "c6dfb70ce2a7a70436f2509531b5e61d595da9cc": {
+      "first_seen": 1797704803,
+      "attempts": 0
+    }
+  },
   "completed": [
     {
       "sha": "298655688091bd49c409c0002db1c48d71bdd2e3",
