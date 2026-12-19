@@ -106,7 +106,12 @@ with a streaming data descriptor are read transparently, and ZIP64 archives
 As PHP's zip loader does, a read refuses the whole archive when any entry uses a
 compression method other than stored, deflate or bzip2 (bzip2 entries load, but
 elephc does not decode them yet:
-[#2969](https://github.com/illegalstudio/elephc/issues/2969)).
+[#2969](https://github.com/illegalstudio/elephc/issues/2969)), has an empty name,
+an extra field that does not fit its declared length, or (for a file entry) a
+local header past the end of the archive or naming another name length, and when
+the end-of-central-directory record does not end the archive, names another disk
+or gives two different entry counts. Encrypted entries are the exception: PHP
+refuses them, elephc reads them (below).
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted

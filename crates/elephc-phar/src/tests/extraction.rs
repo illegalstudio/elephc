@@ -158,6 +158,66 @@ pub(super) fn zip_archives_load_as_php_loads_them() {
     assert_eq!(sibling_read.as_deref(), Some(&b"x=1\n"[..]));
 }
 
+/// Verifies the other refusals of php's zip loader (php 8.5.10), each checked against php: an
+/// empty entry name, a file entry whose local header is past the end or names another length,
+/// an extra field php's walk does not accept, an end record that does not end the archive,
+/// names another disk or two entry counts. Each refuses the whole archive for extraction and
+/// `url_stat` alike, while extra fields php accepts (an extended timestamp, a `nu` field with a
+/// symlink name) load.
+#[test]
+pub(super) fn zip_archives_php_refuses_at_load_are_refused() {
+    let _policy = RequireHashGuard::relaxed();
+    let with_extra = |extra: &[u8]| build_zip_with_extras(&[("a.ini", b"x=1\n", false, b""), ("b.bin", b"bin", false, extra)]);
+    let base = || build_zip(&[("a.ini", b"x=1\n", false), ("b.bin", b"bin", false)]);
+    let eocd = |archive: &[u8]| archive.windows(4).rposition(|window| window == b"PK\x05\x06").unwrap();
+    let mut nu_with_link = b"nu".to_vec();
+    nu_with_link.extend_from_slice(&20u16.to_le_bytes());
+    nu_with_link.extend_from_slice(&[0, 0, 0, 0, 0xa4, 0x01, 0, 0, 0, 0, 0, 0, 0, 0]);
+    nu_with_link.extend_from_slice(b"link12");
+    let mut nu_short = b"nu".to_vec();
+    nu_short.extend_from_slice(&12u16.to_le_bytes());
+    nu_short.extend_from_slice(&[0, 0, 0, 0, 0xa4, 0x01, 0, 0, 0, 0, 0, 0]);
+    let mut cases: Vec<(&str, Vec<u8>, bool)> = vec![("good", base(), true)];
+    let mut archive = base();
+    let (_, local) = zip_record_offsets(&archive, "b.bin");
+    archive[local + 26..local + 28].copy_from_slice(&4u16.to_le_bytes());
+    cases.push(("local name length", archive, false));
+    let mut archive = base();
+    let (central, _) = zip_record_offsets(&archive, "b.bin");
+    archive[central + 42..central + 46].copy_from_slice(&0x7fff_ff00u32.to_le_bytes());
+    cases.push(("local header past the end", archive, false));
+    cases.push(("empty name", build_zip(&[("a.ini", b"x=1\n", false), ("", b"bin", false)]), false));
+    cases.push(("truncated extra header", with_extra(b"UT"), false));
+    cases.push(("extra field over its length", with_extra(b"UT\x08\x00\x01\x00"), false));
+    cases.push(("extended timestamp", with_extra(b"UT\x05\x00\x01\x00\x00\x0c\x5e"), true));
+    cases.push(("nu field with a symlink name", with_extra(&nu_with_link), true));
+    cases.push(("nu field under fourteen bytes", with_extra(&nu_short), false));
+    let mut archive = base();
+    archive.extend_from_slice(b"junk");
+    cases.push(("bytes after the end record", archive, false));
+    let mut archive = base();
+    let end = eocd(&archive);
+    archive[end + 4..end + 6].copy_from_slice(&1u16.to_le_bytes());
+    cases.push(("another disk", archive, false));
+    let mut archive = base();
+    let end = eocd(&archive);
+    archive[end + 8..end + 10].copy_from_slice(&1u16.to_le_bytes());
+    cases.push(("two entry counts", archive, false));
+    let path = std::env::temp_dir().join(format!("elephc_phar_zip_refusals_{}.zip", std::process::id()));
+    let url = format!("phar://{}/a.ini", path.display());
+    let mut outcomes = Vec::new();
+    for (case, archive, loads) in &cases {
+        std::fs::write(&path, archive).unwrap();
+        let read = extract_url_bytes(url.as_bytes());
+        let stat = url_stat_kind(url.as_bytes());
+        let expected = if *loads { (Some(b"x=1\n".to_vec()), URL_STAT_FILE) } else { (None, URL_STAT_MISSING) };
+        outcomes.push((*case, (read, stat) == expected));
+    }
+    std::fs::remove_file(&path).ok();
+    let failed: Vec<&str> = outcomes.iter().filter(|(_, ok)| !ok).map(|(case, _)| *case).collect();
+    assert!(failed.is_empty(), "zip cases not loaded as php loads them: {failed:?}");
+}
+
 /// Verifies entry-name listing across supported archive families.
 #[test]
 pub(super) fn lists_entry_names_for_supported_archive_families() {

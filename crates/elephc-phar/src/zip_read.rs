@@ -23,8 +23,12 @@ pub(super) struct ZipRecord<'a> {
 
 /// Authenticates a ZIP PHAR and walks its central directory without decoding a payload, as
 /// php's zip loader (`phar_parse_zipfile()`) does before an entry opens or its `url_stat`
-/// answers. Like that loader it refuses the whole archive when any entry, control entries
-/// included, uses a compression method other than store, deflate or bzip2.
+/// answers. Like that loader it refuses the whole archive for an entry with an empty name, a
+/// file entry whose local header is missing or names a different length, and, but for
+/// `.phar/signature.bin`, which that loader takes before these checks, an entry compressed
+/// with a method other than store, deflate or bzip2, an extra field its walk does not accept
+/// ([`php_zip_extra_loads`]) or a comment past the end of the archive. Encrypted entries load:
+/// ZipCrypto is an elephc extension, where php refuses them.
 pub(super) fn zip_records<'a>(
     data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -40,25 +44,41 @@ pub(super) fn zip_records<'a>(
             return None;
         }
         let method = le16(data, p + 10)?;
-        if !matches!(method, ZIP_METHOD_STORE | ZIP_METHOD_DEFLATE | ZIP_METHOD_BZIP2) {
-            return None;
-        }
         let mut compressed_size = le32(data, p + 20)? as usize;
         let mut uncompressed_size = le32(data, p + 24)? as usize;
         let name_len = le16(data, p + 28)? as usize;
         let extra_len = le16(data, p + 30)? as usize;
         let entry_comment_len = le16(data, p + 32)? as usize;
         let mut local_offset = le32(data, p + 42)? as usize;
+        if name_len == 0 {
+            return None;
+        }
         let name_start = p.checked_add(46)?;
         let name = data.get(name_start..name_start.checked_add(name_len)?)?;
+        let extra_start = name_start.checked_add(name_len)?;
         apply_zip64_central_extra(
             data,
-            name_start.checked_add(name_len)?,
+            extra_start,
             extra_len,
             &mut uncompressed_size,
             &mut compressed_size,
             &mut local_offset,
         )?;
+        if name.last() != Some(&b'/') {
+            let local = data.get(local_offset..local_offset.checked_add(30)?)?;
+            if usize::from(u16::from_le_bytes([local[26], local[27]])) != name_len {
+                return None;
+            }
+        }
+        if name != b".phar/signature.bin" {
+            let comment_start = extra_start.checked_add(extra_len)?;
+            if !matches!(method, ZIP_METHOD_STORE | ZIP_METHOD_DEFLATE | ZIP_METHOD_BZIP2)
+                || !php_zip_extra_loads(data, extra_start, extra_len)
+                || data.get(comment_start..comment_start.checked_add(entry_comment_len)?).is_none()
+            {
+                return None;
+            }
+        }
         let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
         records.push(ZipRecord {
             name,
@@ -75,6 +95,45 @@ pub(super) fn zip_records<'a>(
             .checked_add(entry_comment_len)?;
     }
     Some(records)
+}
+
+/// Walks a central-directory extra field as php's `phar_zip_process_extra()` does (php 8.5.10,
+/// which bounds every field by what is left of the extra) and answers whether that walk
+/// succeeds. Each field needs its four-byte header and its declared size inside the extra; a
+/// `UT` field of at least five bytes has them read, and a `nu` field (whose size 10, an
+/// omitted CRC-32, counts as 14) must hold the fourteen bytes php reads. A read past the end of
+/// the archive fails, a skip does not.
+fn php_zip_extra_loads(data: &[u8], start: usize, len: usize) -> bool {
+    let in_file = |at: usize, count: usize| start + at + count <= data.len();
+    let (mut at, mut left) = (0usize, len);
+    while left > 0 {
+        if left < 4 || !in_file(at, 4) {
+            return false;
+        }
+        let header = start + at;
+        let tag = &data[header..header + 2];
+        let size = usize::from(u16::from_le_bytes([data[header + 2], data[header + 3]]));
+        at += 4;
+        left -= 4;
+        if size > left {
+            return false;
+        }
+        let field = if tag == b"nu" {
+            let field = if size == 10 { 14 } else { size };
+            if field < 14 || field > left || !in_file(at, 14) {
+                return false;
+            }
+            field
+        } else {
+            if tag == b"UT" && size >= 5 && !in_file(at, 5) {
+                return false;
+            }
+            size
+        };
+        at += field;
+        left -= field;
+    }
+    true
 }
 
 /// Authenticates a ZIP PHAR and decodes only the requested non-control entry, the first of
@@ -111,14 +170,15 @@ pub(super) fn parse_zip_archive(data: &[u8]) -> Option<Archive> {
     parse_zip_archive_with_public_key(data, None, false, false)
 }
 
-/// Parses a zip-based PHAR and authenticates an OpenSSL signature with `public_key`.
+/// Parses a zip-based PHAR and authenticates an OpenSSL signature with `public_key`, after
+/// [`zip_records`] loaded it as php's zip loader does.
 pub(super) fn parse_zip_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Archive> {
-    verify_zip_phar_signature(data, public_key, openssl_expected, require_hash)?;
+    zip_records(data, public_key, openssl_expected, require_hash)?;
     let eocd = find_zip_eocd(data)?;
     let (entry_count, central_dir_offset) = zip_eocd_info(data)?;
     let comment_len = le16(data, eocd + 20)? as usize;
@@ -202,23 +262,31 @@ pub(super) fn zip_compression_from_method(method: u16) -> Option<PharCompression
     }
 }
 
-/// Finds the ZIP end-of-central-directory record.
+/// Finds the ZIP end-of-central-directory record as php's `phar_find_eocd()` does: the last
+/// `PK\x05\x06` signature in the final 65558 bytes whose archive comment ends exactly at the
+/// end of the data.
 pub(super) fn find_zip_eocd(data: &[u8]) -> Option<usize> {
     if data.len() < 22 {
         return None;
     }
-    let start = data.len().saturating_sub(65_557);
-    (start..=data.len() - 22)
-        .rev()
-        .find(|&i| data.get(i..i + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]))
+    let start = data.len().saturating_sub(22 + 65_536);
+    (start..=data.len() - 22).rev().find(|&i| {
+        data.get(i..i + 4) == Some(&[0x50, 0x4b, 0x05, 0x06])
+            && le16(data, i + 20).is_some_and(|comment| i + 22 + usize::from(comment) == data.len())
+    })
 }
 
 /// Returns a ZIP archive's `(total entry count, central-directory offset)`,
 /// transparently following the ZIP64 EOCD record when the regular EOCD uses
 /// sentinels for an entry count, central-directory size, or offset that overflows
-/// its 32-/16-bit field.
+/// its 32-/16-bit field. Like php's zip loader it refuses an archive whose end record
+/// names another disk or two different entry counts.
 pub(super) fn zip_eocd_info(data: &[u8]) -> Option<(usize, usize)> {
     let eocd = find_zip_eocd(data)?;
+    // php refuses an archive split over several disks and one whose two entry counts differ.
+    if le16(data, eocd + 4)? != 0 || le16(data, eocd + 6)? != 0 || le16(data, eocd + 8)? != le16(data, eocd + 10)? {
+        return None;
+    }
     let mut entry_count = le16(data, eocd + 10)? as usize;
     let cd_size = le32(data, eocd + 12)?;
     let mut cd_offset = le32(data, eocd + 16)? as usize;

@@ -113,9 +113,17 @@ pub(super) fn build_tar_typed(entries: &[(&str, &[u8], u8)]) -> Vec<u8> {
 
 /// Builds a ZIP archive with central-directory records.
 pub(super) fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let entries: Vec<(&str, &[u8], bool, &[u8])> =
+        entries.iter().map(|(name, content, deflate)| (*name, *content, *deflate, &b""[..])).collect();
+    build_zip_with_extras(&entries)
+}
+
+/// Builds a ZIP archive whose central-directory records carry the given extra fields (the
+/// local headers carry none), for the loader's extra-field checks.
+pub(super) fn build_zip_with_extras(entries: &[(&str, &[u8], bool, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
-    for (name, content, deflate) in entries {
+    for (name, content, deflate, extra) in entries {
         let local_offset = out.len() as u32;
         let stored = if *deflate {
             let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
@@ -150,13 +158,14 @@ pub(super) fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         central.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         central.extend_from_slice(&(content.len() as u32).to_le_bytes());
         central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(extra.len() as u16).to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&local_offset.to_le_bytes());
         central.extend_from_slice(name.as_bytes());
+        central.extend_from_slice(extra);
     }
     let central_offset = out.len() as u32;
     out.extend_from_slice(&central);

@@ -37,7 +37,7 @@ use crate::codegen_support::runtime::arrays::value_error::{
     emit_throw_value_error_aarch64, emit_throw_value_error_x86_64,
 };
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, platform::Target};
-use super::include_open::{INCLUDE_OPEN, INCLUDE_PHAR_WORD, INCLUDE_WRAPPER};
+use super::include_open::{INCLUDE_OPEN, INCLUDE_PHAR_WORD, INCLUDE_WRAPPER, W_PHAR};
 use super::stream_inner_sources::emit_fd_state_reset;
 
 /// Diagnostic and message texts owned by the run-time stream layer.
@@ -1062,7 +1062,9 @@ const I_FRAME: usize = 80;
 /// `php://memory`/`php://temp`, `file://` and plain paths. `x0` = 1 when an open-only
 /// `php://filter` resource created a filter, else 0. Under `FLAG_INCLUDE` a path that is no
 /// wrapper of this layer opens as an include opens it first (`__rt_stream_include_open`), and
-/// only a wrapper with an opener of its own goes on to the readers below.
+/// only a wrapper with an opener of its own goes on to the readers below, but for `phar://`,
+/// whose entry reads there through `__rt_phar_read_entry` (php's phar wrapper matches its
+/// scheme in any letter case, the readers below only in lowercase: #2919).
 fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     let record = I_FRAME - 16;
     emitter.blank();
@@ -1101,7 +1103,17 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("bl {INCLUDE_OPEN}"));                         // x0 = what the include-style open did
     emitter.instruction("cbz x0, __rt_sir_fail");                               // refused, or nothing to open
     emitter.instruction(&format!("cmp x0, #{INCLUDE_WRAPPER}"));                // a wrapper with its own opener?
-    emitter.instruction("b.eq __rt_sir_any");                                   // yes: its reader below opens it
+    emitter.instruction("b.ne __rt_sir_descriptor");                            // no: a regular file opened
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", I_OUT + 16));             // the wrapper the name selected
+    emitter.instruction(&format!("cmp x9, #{W_PHAR}"));                         // php's phar wrapper?
+    emitter.instruction("b.ne __rt_sir_any");                                   // no: its reader below opens it
+    // -- the phar wrapper matched the scheme in any letter case: read its entry here --
+    emitter.instruction(&format!("ldp x0, x1, [sp, #{I_PATH}]"));               // the inner phar URL
+    emitter.instruction("bl __rt_phar_read_entry");                             // x0 = the entry's descriptor, or -1
+    emitter.instruction("cmp x0, #0");                                          // did the entry read?
+    emitter.instruction("b.lt __rt_sir_fail");                                  // no: the inner stream does not open
+    emitter.instruction(&format!("str x0, [sp, #{I_OUT}]"));                    // keep it as the opened descriptor
+    emitter.label("__rt_sir_descriptor");
     emitter.instruction(&format!("ldr x0, [sp, #{I_OUT}]"));                    // the regular file's descriptor
     emit_fd_state_reset(emitter, "x0");
     emitter.instruction("add x2, x0, #1");                                      // the marker carries the descriptor
@@ -1241,7 +1253,17 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // refused, or nothing to open?
     emitter.instruction("jz __rt_sir_fail_x86");                                // yes: the inner stream does not open
     emitter.instruction(&format!("cmp rax, {INCLUDE_WRAPPER}"));                // a wrapper with its own opener?
-    emitter.instruction("je __rt_sir_any_x86");                                 // yes: its reader below opens it
+    emitter.instruction("jne __rt_sir_descriptor_x86");                         // no: a regular file opened
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {}], {W_PHAR}", I_OUT + 16)); // the wrapper the name selected is php's phar wrapper?
+    emitter.instruction("jne __rt_sir_any_x86");                                // no: its reader below opens it
+    // -- the phar wrapper matched the scheme in any letter case: read its entry here --
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {I_PATH}]"));       // the inner phar URL pointer
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {I_PATH_LEN}]"));   // the inner phar URL length
+    emitter.instruction("call __rt_phar_read_entry");                           // rax = the entry's descriptor, or -1
+    emitter.instruction("test rax, rax");                                       // did the entry read?
+    emitter.instruction("js __rt_sir_fail_x86");                                // no: the inner stream does not open
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_OUT}], rax"));        // keep it as the opened descriptor
+    emitter.label("__rt_sir_descriptor_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {I_OUT}]"));        // the regular file's descriptor
     emit_fd_state_reset(emitter, "rax");
     emitter.instruction("lea rdx, [rax + 1]");                                  // the marker carries the descriptor

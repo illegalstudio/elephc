@@ -466,7 +466,8 @@ parse_ini_file(): http:// wrapper is disabled in the server configuration by all
     );
 }
 
-/// `phar://` names read an archive entry, with the scheme in any case, and a `phar://`
+/// `phar://` names read an archive entry, with the scheme in any case (as the inner resource of
+/// a `php://filter/` or `compress.zlib://` URL too), and a `phar://`
 /// `include_path` entry serves the names under it before the later entries, as php's
 /// `php_resolve_path()` keeps the first candidate the phar wrapper's `url_stat` finds; a
 /// literal relative name links the phar bridge for that. A compress wrapper's inner resource
@@ -488,6 +489,10 @@ fn test_parse_ini_file_reads_phar_entries_and_phar_include_path_entries() {
     let out = run_fixture(
         r##"show("phar://conf.tar/a.ini");
 show("PHAR://conf.tar/a.ini");
+foreach (["php://filter/read=string.toupper/resource=PHAR://conf.tar/a.ini", "php://filter/read=string.toupper/resource=Phar://conf.tar/a.ini",
+    "compress.zlib://PHAR://conf.tar/a.ini", "php://filter/read=string.toupper/resource=PHAR://conf.tar/nosuch.ini"] as $name) {
+    show($name);
+}
 set_include_path("/nonexistent" . PATH_SEPARATOR . "phar://conf.tar" . PATH_SEPARATOR . ".");
 foreach (["b.ini", "c.ini", "./c.ini", substr($argv[0], 0, 0) . "b.ini", "php://filter/read=string.toupper/resource=b.ini",
     "compress.zlib://g.ini.gz", "php://filter/resource=compress.zlib://g.ini.gz", "compress.zlib://php://filter/resource=c.ini"] as $name) {
@@ -518,6 +523,13 @@ foreach (["sub", "empty", "compress.zlib://sub", "php://filter/resource=empty", 
         out,
         r##"-- phar://conf.tar/a.ini: {"a":"1"}
 -- PHAR://conf.tar/a.ini: {"a":"1"}
+-- php://filter/read=string.toupper/resource=PHAR://conf.tar/a.ini: {"A":"1"}
+-- php://filter/read=string.toupper/resource=Phar://conf.tar/a.ini: {"A":"1"}
+-- compress.zlib://PHAR://conf.tar/a.ini: [2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(compress.zlib://PHAR://conf.tar/a.ini): Failed to open stream: operation failed
+false
+-- php://filter/read=string.toupper/resource=PHAR://conf.tar/nosuch.ini: [2] parse_ini_file(php://filter/read=string.toupper/resource=PHAR://conf.tar/nosuch.ini): Failed to open stream: operation failed
+false
 -- b.ini: {"b":"from_phar"}
 -- c.ini: {"c":"phar"}
 -- ./c.ini: {"c":"cwd"}
@@ -556,7 +568,9 @@ false
 /// does not accept refuses the whole archive, so a direct read fails and a `phar://`
 /// `include_path` entry over it is passed over; an entry whose deflate stream is corrupt is
 /// still found by the phar `url_stat`, so its read fails and the search ends there, while its
-/// siblings read. The archives are written by the program (`hex2bin()`), as the fixture files
+/// siblings read. The loader's other refusals (a local header naming another name length or
+/// past the end, a central extra field over its length, bytes after the end record, another
+/// disk) are refused whole the same way. The archives are written by the program (`hex2bin()`), as the fixture files
 /// are text. The expected output is the PHP 8.5.10 one except the failed opens, where php gives
 /// the phar wrapper's cause (`phar error: ...`, and zlib's `data error` notice) and elephc
 /// says `operation failed` (#2942).
@@ -574,6 +588,25 @@ show("a.ini");
 set_include_path("phar://bad.zip" . PATH_SEPARATOR . "later");
 show("c.ini");
 show("a.ini");
+// sib.zip with b.bin stored (method 0 in its local header at 41 and its central record at 131)
+$good = substr_replace(substr_replace(file_get_contents("sib.zip"), "\0\0", 49, 2), "\0\0", 141, 2);
+// a central extra field declaring 8 bytes where 2 follow: b.bin's extra length, the directory size
+$over = substr($good, 0, 182) . "UT\x08\x00\x01\x00" . substr($good, 182);
+$over = substr_replace(substr_replace($over, "\x06\x00", 161, 2), "\x6c\x00\x00\x00", 200, 4);
+$variants = [
+    "good" => $good,
+    "local" => substr_replace($good, "\x04\x00", 67, 2),
+    "offset" => substr_replace($good, "\x00\xff\xff\x7f", 173, 4),
+    "extra" => $over,
+    "trailing" => $good . "junk",
+    "disk" => substr_replace($good, "\x01\x00", 186, 2),
+];
+foreach ($variants as $name => $bytes) {{
+    file_put_contents("$name.zip", $bytes);
+    show("phar://$name.zip/a.ini");
+    set_include_path("phar://$name.zip" . PATH_SEPARATOR . "later");
+    show("a.ini");
+}}
 "##,
             sib = SIB_ZIP,
             bad = BAD_ZIP,
@@ -591,6 +624,23 @@ false
 -- c.ini: [2] parse_ini_file(phar://bad.zip/c.ini): Failed to open stream: operation failed
 false
 -- a.ini: {"x":"bad_a"}
+-- phar://good.zip/a.ini: {"x":"sib"}
+-- a.ini: {"x":"sib"}
+-- phar://local.zip/a.ini: [2] parse_ini_file(phar://local.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://offset.zip/a.ini: [2] parse_ini_file(phar://offset.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://extra.zip/a.ini: [2] parse_ini_file(phar://extra.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://trailing.zip/a.ini: [2] parse_ini_file(phar://trailing.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://disk.zip/a.ini: [2] parse_ini_file(phar://disk.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
 "##
     );
 }
