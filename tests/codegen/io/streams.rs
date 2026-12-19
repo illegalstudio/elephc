@@ -1974,9 +1974,12 @@ const BZIP2_PHAR_BLOB: &[u8] = &[
 
 /// Builds a native-format PHAR (PHP stub + manifest + data section) from
 /// explicit per-entry stored bytes and flags, matching the byte layout PHP's
-/// `Phar` class produces. crc32 and signature are omitted because the reader
-/// ignores them. Lets the `phar://` codegen tests exercise uncompressed and
-/// gzip (raw-DEFLATE) entries as deterministic, php-free fixtures.
+/// `Phar` class produces, without a signature. An uncompressed entry carries the
+/// CRC-32 of its bytes, which php (and the reader) checks on an unsigned archive's
+/// first read; a compressed entry carries none, so a fixture holding one must be
+/// signed ([`write_signed_phar_fixture`]), as php skips the check then. Lets the
+/// `phar://` codegen tests exercise uncompressed and gzip (raw-DEFLATE) entries as
+/// deterministic, php-free fixtures.
 fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(entries.len() as u32).to_le_bytes()); // num_files
@@ -1990,7 +1993,14 @@ fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
         manifest.extend_from_slice(&e.uncompressed_size.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes()); // timestamp
         manifest.extend_from_slice(&(e.stored.len() as u32).to_le_bytes()); // compressed size
-        manifest.extend_from_slice(&0u32.to_le_bytes()); // crc32 (ignored by the reader)
+        let crc = if e.flags & 0x0000_f000 == 0 {
+            let mut crc = flate2::Crc::new();
+            crc.update(e.stored);
+            crc.sum()
+        } else {
+            0
+        };
+        manifest.extend_from_slice(&crc.to_le_bytes()); // crc32 of an uncompressed entry
         manifest.extend_from_slice(&e.flags.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes()); // entry metadata length (none)
     }
