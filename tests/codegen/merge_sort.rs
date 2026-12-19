@@ -14,6 +14,27 @@
 
 use crate::support::*;
 
+/// Scratch is allocated by libc, so PHP heap counters cannot detect a missing unwind release.
+#[test]
+fn test_merge_sort_guards_scratch_across_comparisons() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let asm = elephc::codegen::generate_runtime(8_388_608, target);
+        let (_, body) = asm.split_once("__rt_merge_sort:\n").unwrap();
+        let (normal, unwind) = body.split_once("__rt_merge_sort_unwind:\n").expect("scratch cleanup");
+        let (setup, guarded) = normal.split_once("__rt_exception_guard_owned").unwrap();
+        assert!(setup.contains(&target.extern_symbol("malloc")), "{name}");
+        assert!(setup.contains("__rt_merge_sort_unwind"), "{name}");
+        let (passes, detached) = guarded.split_once("__rt_exception_unguard_owned").unwrap();
+        assert!(passes.contains("__rt_merge_sort_pass:"), "{name}");
+        assert!(passes.contains("__rt_merge_sort_copy_end:"), "{name}");
+        let free = target.extern_symbol("free");
+        let (call, jump) = if name == "linux-x86_64" { ("call", "jmp") } else { ("bl", "b") };
+        assert!(detached.contains(&format!("{call} {free}\n")), "{name}");
+        assert!(unwind.lines().take(8).any(|line| line.trim() == format!("{jump} {free}")), "{name}");
+    }
+}
+
 /// Exact order of `sort`/`rsort`/`usort` results, stability, numeric strings, thrown comparators
 /// and inconsistent comparators, byte for byte against PHP 8.5.
 #[test]

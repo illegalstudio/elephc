@@ -6014,6 +6014,9 @@ RAW_ARRAY_OWNER_CALLS = re.compile(
     r"__rt_(?:heap_(?:alloc|free)\w*|(?:incref|decref)\w*|str_persist|reference_cell_clone\w*)"
 )
 RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(", "frame_owners::emit_release(")
+NATIVE_ALLOCATOR = r"(?:malloc|calloc|realloc|reallocarray|aligned_alloc|posix_memalign|free|strdup|strndup)"
+NATIVE_CALL = re.compile(r"\b(?:bl|call|b|jmp)\s+_?" + NATIVE_ALLOCATOR + r"\b")
+NATIVE_EMITTER = re.compile(r"(?:bl_c|emit_call_label|emit_jump|extern_symbol|\.call)\s*\([^;]*$")
 RAW_MEMORY_TEMPLATE_CALL = re.compile(
     r"[ \t]*(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
 )
@@ -6038,6 +6041,14 @@ def audit_centralized_memory_access(
     except ValueError as error:
         return [Finding("rust-source", location, str(error))]
     for body, body_offset in literals:
+        if location.startswith(("src/codegen/", "src/codegen_support/")) and (
+            NATIVE_CALL.search(body)
+            or (re.fullmatch("_?" + NATIVE_ALLOCATOR, body)
+                and NATIVE_EMITTER.search(source[max(0, body_offset - 160):body_offset]))
+        ):
+            line = source.count("\n", 0, body_offset) + 1
+            findings.append(Finding("native-allocator", f"{location}:{line}",
+                                    "libc allocation and release must use a Memoir owner"))
         for match in re.finditer(r'_[A-Za-z0-9_]+', body):
             symbol = match.group(0)
             if symbol in PRIVATE_HASH_LIFETIME_SYMBOLS:
@@ -6115,6 +6126,11 @@ def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
     """Keep private Memoir calls out of handwritten native assembly templates."""
     array_runtime = location.startswith("src/codegen_support/runtime/arrays/")
     return [
+        Finding("native-allocator", f"{location}:{number}",
+                "libc allocation and release must use a Memoir owner")
+        for number, line in enumerate(source.splitlines(), start=1)
+        if NATIVE_CALL.match(line.lstrip())
+    ] + [
         Finding("raw-heap-call", f"{location}:{number}",
                 f"{symbol} in an assembly template must use a Memoir fragment")
         for number, line in enumerate(source.splitlines(), start=1)

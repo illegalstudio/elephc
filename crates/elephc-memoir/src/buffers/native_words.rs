@@ -2,13 +2,50 @@
 //! Emits temporary word-vector allocation and retirement through libc.
 //!
 //! Called from:
-//! - Float sorting and native regex capture emitters.
+//! - Merge sorting, float sorting and native regex capture emitters.
 //!
 //! Key details:
 //! - The vector's element count uses the caller's existing bounds.
 //! - These buffers always use the matching libc deallocator.
 
 use crate::{abi, callables::argument_storage, Arch, Emitter, ValueTag};
+
+const SORT_CLEANUP: &str = "__rt_merge_sort_unwind";
+
+/// Allocates two adjacent runs and guards their single libc owner across comparator calls.
+/// The packed heap payload has a 32-bit byte bound, so doubling fits both target ABIs.
+pub fn emit_guard_sort_runs(emitter: &mut impl Emitter, bytes: usize, slot: usize) {
+    use crate::activation_records::{GUARD_BYTES, GUARD_OWNER};
+    emitter.load_at_offset(emitter.int_arg_reg_name(0), bytes);
+    emitter.instruction(match emitter.arch() {
+        Arch::AArch64 => "lsl x0, x0, #1",
+        Arch::X86_64 => "shl rdi, 1",
+    });                                                                         // keep both merge runs in one allocation
+    emitter.bl_c("malloc");
+    let result = emitter.int_result_reg();
+    emitter.store_at_offset(result, slot);
+    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_merge_sort_allocated");
+    emitter.emit_jump("__rt_heap_allocation_failed");
+    emitter.label("__rt_merge_sort_allocated");
+    emitter.emit_reserve_temporary_stack(GUARD_BYTES);
+    crate::guarded_owners::emit_publish_at_stack(
+        emitter, result, SORT_CLEANUP, emitter.secondary_scratch_reg(),
+        crate::RecordOffset::new(0), crate::RecordOffset::new(GUARD_OWNER),
+    );
+}
+
+/// Cancels exceptional cleanup before freeing both runs on successful copy-back.
+pub fn emit_release_sort_runs(emitter: &mut impl Emitter, slot: usize) {
+    crate::guarded_owners::emit_detach_at_stack(emitter, crate::RecordOffset::new(0));
+    emitter.emit_release_temporary_stack(crate::activation_records::GUARD_BYTES);
+    emit_release_frame_vector(emitter, slot);
+}
+
+/// Frees only the detached scratch allocation, leaving the original array intact.
+pub fn emit_sort_run_cleanup(emitter: &mut impl Emitter) {
+    let free = emitter.extern_symbol("free");
+    crate::foreign_release::emit_foreign_record_cleanup(emitter, SORT_CLEANUP, &free);
+}
 
 /// Controls when a frame slot stops publishing its libc-owned pointer.
 #[derive(Clone, Copy)]
@@ -143,16 +180,16 @@ pub fn emit_pack_array_owners(
     emitter.emit_load_from_address(table, stack, count);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x9, x10");                                  // compare the cursor with the initialized row count
-            emitter.instruction(&format!("b.hs {free}"));                        // every row owner has transferred
+            emitter.instruction("cmp x9, x10");                                 // compare the cursor with the initialized row count
+            emitter.instruction(&format!("b.hs {free}"));                       // every row owner has transferred
             emitter.emit_load_from_address(table, stack, vector);
-            emitter.instruction("add x11, x10, x9, lsl #3");                     // address the current owner slot
+            emitter.instruction("add x11, x10, x9, lsl #3");                    // address the current owner slot
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp r9, r10");                                  // compare the cursor with the initialized row count
-            emitter.instruction(&format!("jae {free}"));                         // every row owner has transferred
+            emitter.instruction("cmp r9, r10");                                 // compare the cursor with the initialized row count
+            emitter.instruction(&format!("jae {free}"));                        // every row owner has transferred
             emitter.emit_load_from_address(table, stack, vector);
-            emitter.instruction("lea r11, [r10 + r9 * 8]");                      // address the current owner slot
+            emitter.instruction("lea r11, [r10 + r9 * 8]");                     // address the current owner slot
         }
     }
     crate::frame_owners::emit_take_addressed(emitter, address, crate::RecordOffset::new(0));
