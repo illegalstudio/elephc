@@ -44,6 +44,12 @@ pub(crate) fn replace_reporting_mask(emitter: &mut Emitter, register: &str, unch
 const FRAME: usize = 1024;
 const BUFFER: usize = 704;
 const LENGTH: usize = 712;
+/// The dispatcher frame offsets `__rt_warning_docref_escape` rewrites through its frame base.
+pub(super) const WARNING_BUFFER_SLOT: usize = BUFFER;
+/// The buffered diagnostic's total length slot.
+pub(super) const WARNING_LENGTH_SLOT: usize = LENGTH;
+/// The recognised level prefix length slot.
+pub(super) const WARNING_PREFIX_SLOT: usize = PREFIX;
 const LEVEL: usize = 720;
 const PREFIX: usize = 728;
 const ARRAY: usize = 736;
@@ -191,6 +197,10 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
     save(e, LEVEL);
     abi::emit_jump(e, "__rt_warning_default");
     e.label("__rt_warning_runtime_level");
+    // php_verror escapes an internal function's message once under html_errors, before the
+    // handler, error_get_last() and both php_error_cb copies see it.
+    abi::emit_temporary_stack_address(e, a0, 0);
+    abi::emit_call_label(e, "__rt_warning_docref_escape");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_callable", 0);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_default");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_mask", 0);
@@ -226,63 +236,27 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         // Under `--emit phpext`, `__rt_diag_write` forwards each write to the host
         // PHP error handler. The host adds the newline and source location itself,
         // exactly as for an internal PHP diagnostic, so send only the raw message.
-        abi::emit_jump(e, "__rt_warning_plain_message");
+        if arm {
+            arg(e, 1, BUFFER);
+            arg(e, 2, LENGTH);
+        } else {
+            arg(e, 0, BUFFER);
+            arg(e, 1, LENGTH);
+        }
+        abi::emit_call_label(e, "__rt_diag_write");
     } else {
-    // php-src prefixes every displayed diagnostic with one newline.
-    if arm {
-        abi::emit_symbol_address(e, a1, "_rt_diag_leading_newline");
-        abi::emit_load_int_immediate(e, abi::int_arg_reg_name(e.target, 2), 1);
-    } else {
-        abi::emit_symbol_address(e, a0, "_rt_diag_leading_newline");
-        abi::emit_load_int_immediate(e, a1, 1);
+        // php_error_cb's log and display copies: one shared emitter renders both, honouring
+        // log_errors/error_log, display_errors and html_errors. The message is the one a
+        // handler receives; a line nobody recognised keeps its own category text.
+        use crate::codegen_support::runtime::EMIT_RAW_MESSAGE;
+        abi::emit_load_int_immediate(e, scratch, 0);
+        abi::emit_load_temporary_stack_slot(e, result, PREFIX);
+        abi::emit_branch_if_int_result_nonzero(e, "__rt_warning_emit_categorised");
+        abi::emit_load_int_immediate(e, scratch, EMIT_RAW_MESSAGE);
+        e.label("__rt_warning_emit_categorised");
+        abi::emit_store_reg_to_symbol(e, scratch, "_rt_error_emit_flags", 0);
+        emit_error_call(e, "__rt_php_error_emit", "emit");
     }
-    abi::emit_call_label(e, "__rt_diag_write");
-    // A warning producer's message is a complete line. PHP adds the caller location itself,
-    // so append it here when the compiler published a source line for this instruction.
-    abi::emit_load_symbol_to_reg(e, result, "_php_diagnostic_line", 0);
-    abi::emit_branch_if_int_result_zero(e, "__rt_warning_plain_message");
-    if arm {
-        arg(e, 1, BUFFER);
-        arg(e, 2, LENGTH);
-        e.instruction("sub x2, x2, #1");                                    // omit the line terminator before the location suffix
-    } else {
-        arg(e, 0, BUFFER);
-        arg(e, 1, LENGTH);
-        e.instruction("sub rsi, 1");                                        // omit the line terminator before the location suffix
-    }
-    abi::emit_call_label(e, "__rt_diag_write");
-    abi::emit_load_temporary_stack_slot(e, scratch, LENGTH);
-    ins(e, "sub x10, x10, #1", "sub r10, 1");
-    abi::emit_store_reg_to_symbol(e, scratch, "_rt_diag_warning_message_len", 0);
-    emit_diag_static(e, "_rt_diag_in", 4);
-    if arm {
-        abi::emit_load_symbol_to_reg(e, "x1", "_php_diagnostic_file", 0);
-        abi::emit_load_symbol_to_reg(e, "x2", "_php_diagnostic_file_len", 0);
-    } else {
-        abi::emit_load_symbol_to_reg(e, "rdi", "_php_diagnostic_file", 0);
-        abi::emit_load_symbol_to_reg(e, "rsi", "_php_diagnostic_file_len", 0);
-    }
-    abi::emit_call_label(e, "__rt_diag_write");
-    emit_diag_static(e, "_rt_diag_on_line", 9);
-    abi::emit_load_symbol_to_reg(e, result, "_php_diagnostic_line", 0);
-    abi::emit_call_label(e, "__rt_itoa");
-    if !arm {
-        e.instruction("mov rdi, rax");                                      // pass the formatted line-number pointer
-        e.instruction("mov rsi, rdx");                                      // pass its byte length
-    }
-    abi::emit_call_label(e, "__rt_diag_write");
-    emit_diag_static(e, "_rt_diag_newline", 1);
-    abi::emit_jump(e, "__rt_warning_release");
-    }
-    e.label("__rt_warning_plain_message");
-    if arm {
-        arg(e, 1, BUFFER);
-        arg(e, 2, LENGTH);
-    } else {
-        arg(e, 0, BUFFER);
-        arg(e, 1, LENGTH);
-    }
-    abi::emit_call_label(e, "__rt_diag_write");
     e.label("__rt_warning_release");
     abi::emit_store_zero_to_symbol(e, "_rt_diag_warning_message_len", 0);
     abi::emit_load_temporary_stack_slot(e, scratch, ACTIVATION);
@@ -315,15 +289,17 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
 /// `php_error_cb` stores the last error ahead of both. The message is the one a handler
 /// receives: without the level prefix, the location suffix and the line terminator.
 fn emit_record_last_error(e: &mut Emitter) {
+    emit_error_call(e, "__rt_last_error_record", "record");
+}
+
+/// Calls `callee(level, message, message_len, file, file_len, line)` with the buffered
+/// diagnostic: the message without its level prefix and line terminator, at the published site.
+/// `tag` keeps the local labels of each expansion distinct.
+fn emit_error_call(e: &mut Emitter, callee: &str, tag: &str) {
     let arm = e.target.arch == Arch::AArch64;
     let scratch = if arm { "x10" } else { "r10" };
-    abi::emit_load_symbol_to_reg(e, scratch, "_rt_diag_warning_message_len", 0);
-    ins(e, "cbnz x10, __rt_warning_record_length_ready", "test r10, r10");
-    if !arm {
-        e.instruction("jnz __rt_warning_record_length_ready");                  // keep the length recorded before the location suffix
-    }
+    let ready = format!("__rt_warning_{tag}_message_ready");
     abi::emit_load_temporary_stack_slot(e, scratch, LENGTH);
-    e.label("__rt_warning_record_length_ready");
     arg(e, 1, BUFFER);
     abi::emit_load_temporary_stack_slot(e, if arm { "x11" } else { "r11" }, PREFIX);
     ins(e, "add x1, x1, x11", "add rsi, r11");
@@ -331,36 +307,21 @@ fn emit_record_last_error(e: &mut Emitter) {
     if !arm {
         e.instruction("sub rdx, r11");                                          // drop the level prefix from the recorded length
     }
-    ins(e, "cbz x2, __rt_warning_record_message_ready", "test rdx, rdx");
+    ins(e, &format!("cbz x2, {ready}"), "test rdx, rdx");
     if !arm {
-        e.instruction("jz __rt_warning_record_message_ready");                  // an empty message has no terminator to strip
+        e.instruction(&format!("jz {ready}"));                                  // an empty message has no terminator to strip
     }
     ins(e, "add x11, x1, x2", "lea r11, [rsi + rdx]");
     ins(e, "ldrb w11, [x11, #-1]", "movzx r11d, BYTE PTR [r11 - 1]");
     ins(e, "cmp w11, #10", "cmp r11d, 10");
-    ins(e, "b.ne __rt_warning_record_message_ready", "jne __rt_warning_record_message_ready");
+    ins(e, &format!("b.ne {ready}"), &format!("jne {ready}"));
     ins(e, "sub x2, x2, #1", "sub rdx, 1");
-    e.label("__rt_warning_record_message_ready");
+    e.label(&ready);
     arg(e, 0, LEVEL);
     for (index, symbol) in [(3, "_php_diagnostic_file"), (4, "_php_diagnostic_file_len"), (5, "_php_diagnostic_line")] {
         abi::emit_load_symbol_to_reg(e, abi::int_arg_reg_name(e.target, index), symbol, 0);
     }
-    abi::emit_call_label(e, "__rt_last_error_record");
-}
-
-/// Writes one static diagnostic fragment through the target's diagnostic ABI.
-fn emit_diag_static(e: &mut Emitter, symbol: &str, len: usize) {
-    match e.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(e, "x1", symbol);
-            abi::emit_load_int_immediate(e, "x2", len as i64);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(e, "rdi", symbol);
-            abi::emit_load_int_immediate(e, "rsi", len as i64);
-        }
-    }
-    abi::emit_call_label(e, "__rt_diag_write");
+    abi::emit_call_label(e, callee);
 }
 
 /// Builds the four handler arguments with copied strings and owned boxed cells.

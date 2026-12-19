@@ -80,6 +80,16 @@ fn pinned_libmagic_version() -> &'static str {
         .map(|version| version.version)
         .unwrap_or("5.46")
 }
+/// Splits the rendered table around the value of its `html_errors` row, returning the text up
+/// to `html_errors => ` and the text from the row's newline on; `None` when the table has no
+/// such row (the compact module section).
+pub(crate) fn split_html_errors_row(text: &str) -> Option<(&str, &str)> {
+    let marker = "\nhtml_errors => ";
+    let start = text.find(marker)? + marker.len();
+    let end = start + text[start..].find('\n')?;
+    Some((&text[..start], &text[end..]))
+}
+
 /// Renders PHP's `On`/`Off` spelling for boolean INI directives.
 fn normalize_directive_value(key: &str, value: String) -> String {
     let boolean = matches!(

@@ -735,6 +735,27 @@ fn emit_ir_prints_without_artifacts() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `--ini` drops one pair of surrounding single quotes like php's INI scanner, so the
+/// compiled program reads `--ini "error_log='/x.log'"` back as `/x.log`, as `php -d` does.
+#[test]
+fn ini_values_lose_single_quotes() {
+    let dir = std::env::temp_dir().join(format!("elephc-cli-ini-quotes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let source = dir.join("main.php");
+    std::fs::write(&source, "<?php\nvar_dump(ini_get('error_log'));\n")
+        .expect("write fixture");
+    let output = run(&[
+        "build",
+        "--ini",
+        "error_log='/x.log'",
+        source.to_str().expect("utf-8 temp path"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let run = Command::new(dir.join("main")).output().expect("run the compiled program");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "string(6) \"/x.log\"\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `init` creates missing parent directories for an explicit manifest path.
 #[test]
 fn init_creates_nested_parent_directories() {

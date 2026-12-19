@@ -187,6 +187,22 @@ pub fn lower_core_builtin(
         }
         _ => call.operands.to_vec(),
     };
+    let internal_diagnostic = matches!(
+        operation,
+        CoreBuiltinOp::BuiltinNotice
+            | CoreBuiltinOp::BuiltinWarning
+            | CoreBuiltinOp::BuiltinWarningAt
+            | CoreBuiltinOp::BuiltinDeprecated
+            | CoreBuiltinOp::BuiltinDeprecatedAt
+    );
+    let operands = if internal_diagnostic {
+        escape_internal_message(ctx, call, operands)
+    } else {
+        operands
+    };
+    // The escaped copy is the diagnostic's own temporary: the handler arguments and the
+    // error_get_last() record copy it, so it is released once the diagnostic is done.
+    let message_copy = internal_diagnostic.then(|| operands.first().copied()).flatten();
     let handler_temporaries = if matches!(
         operation,
         CoreBuiltinOp::SetErrorHandler | CoreBuiltinOp::SetExceptionHandler,
@@ -207,12 +223,34 @@ pub fn lower_core_builtin(
         operation.effects(),
         Some(call.span),
     );
-    for owner in handler_temporaries {
+    for owner in handler_temporaries.into_iter().chain(message_copy) {
         ctx.emit_void(
             Op::Release, vec![owner], None, Op::Release.default_effects(), Some(call.span),
         );
     }
     Ok(result)
+}
+
+/// Replaces an internal diagnostic's message operand with its php_verror form: escaped once
+/// under the live html_errors when it has the `name(...)` shape, so the handler, the
+/// `error_get_last()` record and both php_error_cb copies all see the same text.
+fn escape_internal_message(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+    mut operands: Vec<crate::ir::ValueId>,
+) -> Vec<crate::ir::ValueId> {
+    if let Some(message) = operands.first_mut() {
+        *message = ctx
+            .emit_runtime_call(
+                crate::ir::RuntimeCallTarget::ErrorDocrefEscape,
+                vec![*message],
+                PhpType::Str,
+                crate::ir::Effects::READS_GLOBAL,
+                Some(call.span),
+            )
+            .value;
+    }
+    operands
 }
 
 /// Returns one supplied operand or emits the integer default required by the Core signature.

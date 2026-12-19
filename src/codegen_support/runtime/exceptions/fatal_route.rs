@@ -14,7 +14,9 @@
 //!   nothing. `_rt_display_errors` already holds that mode (compile-time `--ini`, runtime `ini_set`).
 //! - `_rt_fatal_route` is the per-report translation read by `__rt_stdout_write`: 0 normal output
 //!   path, 1 discard, 2 raw stderr, 3 raw stderr whose first write still carries the
-//!   stdout-form leading newline (php-src's stderr form starts at `Fatal error:`). The report writers keep calling `__rt_stdout_write`, so this
+//!   stdout-form leading newline (php-src's stderr form starts at `Fatal error:`), and 4, set
+//!   directly by `__rt_report_uncaught_exception`, captures the text as the message
+//!   `__rt_php_error_emit` renders. The report writers keep calling `__rt_stdout_write`, so this
 //!   file never changes how a report's text or location is produced.
 //! - Both helpers are leaves that clobber only caller-saved scratch registers (`x9`/`x10`,
 //!   `r10`/`r11`), so they can run before the reports have built any frame.

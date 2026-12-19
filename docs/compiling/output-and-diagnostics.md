@@ -206,13 +206,42 @@ reports below always use stderr.
 The runtime fatals that reproduce a php message follow the same decision: the
 uncaught-exception report and the `Allowed memory size ... exhausted` report go to
 stdout (or the `--web` response body) for `display_errors=1`, to stderr for
-`display_errors=stderr`, and are not printed for `display_errors=0`; the exit status
-is 255 in every case, and a runtime `ini_set('display_errors', ...)` made before the
-fatal is honoured. `log_errors` and `error_log` are not implemented (for warnings
-either), so with `display_errors=0` php would still log the fatal to stderr with a
-`PHP ` prefix when `log_errors=1`, while elephc stays silent. elephc-specific
-internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are
-not php messages and always write to stderr.
+`display_errors=stderr`, and are not printed for `display_errors=0`; the exit
+status is 255 in every case, and a runtime `ini_set('display_errors', ...)` made
+before the fatal is honoured. The uncaught
+report (and the `__debugInfo()` follow-up fatal) is also recorded for
+`error_get_last()` (type `E_ERROR`, or `E_WARNING` for the `Warning: Uncaught`
+flavours), with php's leading blank line and ` in <file> on line <n>` location.
+elephc-specific internal fatals (heap debug, buffer bounds, null pointer, unhandled
+`match`, ...) are not php messages and always write to stderr.
+
+### `html_errors`, `log_errors` and `error_log`
+
+Warnings, notices, deprecations, `trigger_error()` and the uncaught report share
+one path modeled on php's `php_error_cb()`:
+
+- `html_errors` (CLI default `0`, `--web` default `1`) renders the display copy as
+  `<br />\n<b>Warning</b>:  message in <b>file</b> on line <b>n</b><br />`. As in
+  php, fatal (`E_ERROR`) messages such as the uncaught report and the messages of
+  internal functions (`iconv(): Wrong encoding ...`) are HTML-escaped (`&`, `"`,
+  `<`, `>`, and invalid UTF-8 becomes U+FFFD), while engine messages
+  (`Undefined array key "<b>"`) and `trigger_error()`'s text are printed as
+  given. A fatal message is escaped in the display copy only; an internal
+  function's message is escaped once when it is raised, so the error handler,
+  `error_get_last()` and the log line see the escaped text too. An HTML copy always goes through the output layer, even with
+  `display_errors=stderr`, and `phpinfo()` reports the live value.
+- `log_errors=1` writes `PHP Warning:  message in file on line n` before the
+  display copy: to stderr when `error_log` is empty, or appended to the `error_log`
+  file with php's `[dd-Mon-yyyy hh:mm:ss UTC] ` prefix. `error_log=syslog` is not
+  modeled and falls back to stderr. The log copy is never HTML.
+- Like php, a run-time `ini_set('error_log', $path)` outside `open_basedir` is
+  refused: it warns `open_basedir restriction in effect` and returns `false`.
+  Each `open_basedir` entry is a directory: `/srv/a` admits `/srv/a` and
+  `/srv/a/x.log`, not `/srv/ab/x.log`.
+  `syslog`, the empty value and `--ini error_log=...` are not checked.
+
+All three directives are readable with `ini_get()` and follow `--ini`,
+`ini_set()` and `ini_restore()` at run time.
 
 ### `--gc-stats`
 

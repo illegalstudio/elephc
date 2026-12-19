@@ -116,10 +116,12 @@ pub(crate) fn directive(operation: u32) -> Stmt {
             // Evaluate the set before syncing: the shared store must hold the new value
             // when `open_basedir_sync_arm` reads it back for the zip global.
             s_assign("__elephc_shared_ini_previous", call),
+            error_log_basedir_warning(),
             open_basedir_sync_arm(),
+            error_ini_sync_arm(),
             s_return(e_var("__elephc_shared_ini_previous")),
         ],
-        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), s_return_void()],
+        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), error_ini_sync_arm(), s_return_void()],
         _ => unreachable!("single-directive INI operation"),
     };
     s_if(
@@ -358,6 +360,72 @@ fn error_reporting_directive(operation: u32) -> Vec<Stmt> {
     }
     body.push(s_return(e_var("__elephc_reporting_text")));
     body
+}
+
+/// Raises php_check_open_basedir's warning when the store refused a runtime `error_log` path
+/// outside `open_basedir` (`error_log` is `PHP_INI_ALL`, so that is its only refusal).
+fn error_log_basedir_warning() -> Stmt {
+    let roots = e_cast(CastType::String, e_call(
+        "__elephc_shared_ini",
+        vec![e_int(i64::from(INI_GET)), e_str("open_basedir"), e_str(""), e_bool(false)],
+    ));
+    let message = [
+        e_str("ini_set(): open_basedir restriction in effect. File("),
+        e_cast(CastType::String, e_var("value")),
+        e_str(") is not within the allowed path(s): ("),
+        roots,
+        e_str(")"),
+    ].into_iter().reduce(|left, right| e_binop(left, BinOp::Concat, right)).expect("message parts");
+    s_if(
+        e_binop(
+            e_binop(e_var("option"), BinOp::StrictEq, e_str("error_log")),
+            BinOp::And,
+            e_binop(e_var("__elephc_shared_ini_previous"), BinOp::StrictEq, e_bool(false)),
+        ),
+        vec![s_expr(e_call("__elephc_builtin_warning", vec![message]))],
+        vec![],
+        None,
+    )
+}
+
+/// Publishes the live `html_errors`, `log_errors` or `error_log` value after a set or a
+/// restore, read back from the Core INI store so a refused change keeps the old copy.
+///
+/// The runtime error emitter reads its own copies, not the store, exactly as the diagnostic
+/// writer does for `display_errors`. The two booleans follow php's `zend_ini_parse_bool`:
+/// `on`/`yes`/`true` in any case, otherwise a nonzero leading integer.
+fn error_ini_sync_arm() -> Stmt {
+    let is = |name: &str| e_binop(e_var("option"), BinOp::StrictEq, e_str(name));
+    let text = e_var("__elephc_error_ini_text");
+    let lower = e_var("__elephc_error_ini_lower");
+    let truthy = ["on", "yes", "true"].into_iter()
+        .map(|name| e_binop(lower.clone(), BinOp::StrictEq, e_str(name)))
+        .chain([e_binop(e_cast(CastType::Int, text.clone()), BinOp::NotEq, e_int(0))])
+        .reduce(|left, right| e_binop(left, BinOp::Or, right)).expect("ini bool spellings");
+    s_if(
+        e_binop(e_binop(is("html_errors"), BinOp::Or, is("log_errors")), BinOp::Or, is("error_log")),
+        vec![
+            s_assign("__elephc_error_ini_text", e_cast(CastType::String, e_call(
+                "__elephc_shared_ini",
+                vec![e_int(i64::from(INI_GET)), e_var("option"), e_str(""), e_bool(false)],
+            ))),
+            s_if(
+                is("error_log"),
+                vec![s_expr(e_call("__elephc_set_error_ini", vec![e_int(2), e_int(0), text.clone()]))],
+                vec![],
+                Some(vec![
+                    s_assign("__elephc_error_ini_lower", e_call("strtolower", vec![text.clone()])),
+                    s_expr(e_call("__elephc_set_error_ini", vec![
+                        e_ternary(is("html_errors"), e_int(0), e_int(1)),
+                        e_ternary(truthy, e_int(1), e_int(0)),
+                        e_str(""),
+                    ])),
+                ]),
+            ),
+        ],
+        vec![],
+        None,
+    )
 }
 
 /// Mirrors the shared `open_basedir` store into the global the zip prelude reads.

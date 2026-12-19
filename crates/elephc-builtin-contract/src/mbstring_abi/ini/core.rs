@@ -13,14 +13,19 @@ use super::catalog::Directive;
 /// Stable indices in sorted Core directive storage.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
-pub enum Key { Separators, DisplayErrors, FilterDefault, FilterFlags, MaxNesting, MaxVariables, OpenBaseDir }
+pub enum Key { Separators, DisplayErrors, ErrorLog, FilterDefault, FilterFlags, HtmlErrors, LogErrors, MaxNesting, MaxVariables, OpenBaseDir }
 
 /// Core declarations needed by the query parser and its diagnostic policy.
-pub const DIRECTIVES: [Directive; 7] = [
+pub const DIRECTIVES: [Directive; 10] = [
     Directive { name: "arg_separator.input", default: Some("&"), access: 6 },
     Directive { name: "display_errors", default: Some("1"), access: 7 },
+    // The diagnostic routing directives: the runtime reads live copies of them (see
+    // `codegen_support::runtime::error_emit`), synced after every successful set/restore.
+    Directive { name: "error_log", default: Some(""), access: 7 },
     Directive { name: "filter.default", default: Some("unsafe_raw"), access: 6 },
     Directive { name: "filter.default_flags", default: Some(""), access: 6 },
+    Directive { name: "html_errors", default: Some("0"), access: 7 },
+    Directive { name: "log_errors", default: Some("0"), access: 7 },
     Directive { name: "max_input_nesting_level", default: Some("64"), access: 6 },
     Directive { name: "max_input_vars", default: Some("1000"), access: 6 },
     // PHP_INI_ALL: php-src's ext/curl checks read it through PG(open_basedir) and the
@@ -31,7 +36,7 @@ pub const DIRECTIVES: [Directive; 7] = [
 ];
 
 /// Core startup handler order, before extension INI registration.
-pub const REGISTRATION_ORDER: [Key; 7] = [Key::DisplayErrors, Key::Separators, Key::FilterDefault, Key::FilterFlags, Key::MaxNesting, Key::MaxVariables, Key::OpenBaseDir];
+pub const REGISTRATION_ORDER: [Key; 10] = [Key::DisplayErrors, Key::HtmlErrors, Key::LogErrors, Key::ErrorLog, Key::Separators, Key::FilterDefault, Key::FilterFlags, Key::MaxNesting, Key::MaxVariables, Key::OpenBaseDir];
 
 /// Parses the Core `display_errors` directive into php's display mode.
 ///

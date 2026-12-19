@@ -575,10 +575,30 @@ pub fn ini_overrides() -> Vec<(String, String)> {
 /// Reports whether the compiled binary renders default diagnostics as HTML.
 ///
 /// PHP applies the last directive, so a later `html_errors=0` disables an earlier `=1`.
+/// Without one, the web SAPI starts with php's built-in `On` and the CLI with its
+/// hardcoded `Off` (php_cli.c's `INI_DEFAULT("html_errors", "0")`).
 pub(crate) fn html_errors_enabled() -> bool {
     ini_overrides().iter().rev()
-        .find(|(name, _)| name.eq_ignore_ascii_case("html_errors"))
-        .is_some_and(|(_, value)| ini_truthy(value))
+        .find(|(name, _)| name == "html_errors")
+        .map_or_else(compile_is_web_sapi, |(_, value)| ini_bool(unquote_ini_value(value)))
+}
+
+/// Reports whether the compiled binary starts with `log_errors` on (last directive wins).
+pub(crate) fn log_errors_enabled() -> bool {
+    ini_overrides().iter().rev()
+        .find(|(name, _)| name == "log_errors")
+        .is_some_and(|(_, value)| ini_bool(unquote_ini_value(value)))
+}
+
+/// Returns the compiled `error_log` destination, or `None` when it is unset or empty.
+///
+/// The INI quotes are removed like the sibling directives' (`error_log=""` is unset), and
+/// the value is cut at its first NUL byte, the C string php-src opens.
+pub(crate) fn error_log_path() -> Option<String> {
+    ini_overrides().iter().rev()
+        .find(|(name, _)| name == "error_log")
+        .map(|(_, value)| unquote_ini_value(value).split('\0').next().unwrap_or_default().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Returns the compiled binary's nonempty `open_basedir` roots, unparsed.
@@ -716,11 +736,6 @@ fn highlight_texts(overrides: &[(String, String)]) -> [String; 5] {
             .map_or(HIGHLIGHT_DEFAULTS[index], |(_, value)| crate::opcache::directives::ini_scanner_value(value))
             .to_string()
     })
-}
-
-/// Parses PHP's INI boolean spellings used by the overrides this compiler honours.
-fn ini_truthy(value: &str) -> bool {
-    !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no" | "none")
 }
 
 #[cfg(test)]
@@ -905,6 +920,32 @@ mod tests {
             ("html_errors".to_string(), "1".to_string()),
         ]);
         assert!(html_errors_enabled());
+    }
+
+    /// The compiled `log_errors` and `html_errors` parse like php's zend_ini_parse_bool, so
+    /// `foo` is off, `On`/`yes`/`2` are on, and the names are matched exactly, as php does.
+    #[test]
+    fn compiled_error_switches_use_zend_ini_parse_bool() {
+        let _restore = OverrideRestore;
+        for (value, on) in [("foo", false), ("On", true), ("yes", true), ("2", true), ("0", false), ("\"on\"", true)] {
+            set_ini_overrides(vec![("log_errors".to_string(), value.to_string()), ("html_errors".to_string(), value.to_string())]);
+            assert_eq!(log_errors_enabled(), on, "{value}");
+            assert_eq!(html_errors_enabled(), on, "{value}");
+        }
+        set_ini_overrides(vec![("LOG_ERRORS".to_string(), "1".to_string()), ("HTML_ERRORS".to_string(), "1".to_string())]);
+        assert!(!log_errors_enabled());
+        assert!(!html_errors_enabled());
+    }
+
+    /// The compiled `error_log` drops INI quotes like php (`error_log=""` leaves it unset,
+    /// `"/x.log"` opens `/x.log`) and stops at a NUL byte.
+    #[test]
+    fn compiled_error_log_is_unquoted_like_php() {
+        let _restore = OverrideRestore;
+        for (value, path) in [("\"\"", None), ("''", None), ("\"/x.log\"", Some("/x.log")), ("/y.log\0z", Some("/y.log")), ("/plain.log", Some("/plain.log"))] {
+            set_ini_overrides(vec![("error_log".to_string(), value.to_string())]);
+            assert_eq!(error_log_path().as_deref(), path, "{value:?}");
+        }
     }
 
     /// Verifies an empty final `open_basedir` disables confinement, as PHP does.

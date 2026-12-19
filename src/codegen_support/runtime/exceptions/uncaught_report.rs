@@ -1,8 +1,9 @@
 //! Purpose:
 //! Emits `__rt_report_uncaught_exception`, the fatal path taken when a `throw` finds no active
-//! handler. It prints PHP's complete uncaught-exception report -- class, message, source
+//! handler. It builds PHP's complete uncaught-exception report -- class, message, source
 //! location, the `Stack trace:` block, the `Next ...` chain of previous exceptions and the
-//! closing `thrown in` line -- then exits with PHP's status.
+//! closing `thrown in` line -- reports it through the shared error path, then exits with PHP's
+//! status.
 //!
 //! Called from:
 //! - `super::throw_current::emit_throw_current` on both architectures, replacing an inline
@@ -59,9 +60,15 @@
 //!   no readers (the prologue publishes `0`). Internal-function frames
 //!   (`#0 [internal function]: ...`, `intdiv(1, 0)`) have no activation and are not printed.
 //!
-//! - All output goes through `__rt_stdout_write`, the funnel behind `echo`, after the output
-//!   buffers are flushed, so the report reaches stdout (PHP CLI writes it there) and, in a
-//!   `--web` worker, the response body instead of a stray process descriptor.
+//! - The report writers produce the MESSAGE (`Uncaught <chain with traces>`) through
+//!   `__rt_stdout_write` while `_rt_fatal_route` is 4, which captures it into
+//!   `_rt_error_capture_*` instead of printing. `__rt_uncaught_finish` (`uncaught_emit.rs`) then
+//!   appends `\n  thrown`, records it for `error_get_last()` and hands it to
+//!   `__rt_php_error_emit`, which adds the label and the ` in <file> on line <n>` location and
+//!   follows display_errors, html_errors (escaping this message only) and log_errors like
+//!   php's `php_error_cb()`. The display copy still goes through the `echo` funnel: stdout for
+//!   the CLI, the response body in a `--web` worker. Only the `__debugInfo()` follow-up fatal
+//!   keeps the raw `__rt_fatal_route_enable` route.
 //!
 //! - The exit status moves from `1` to `255`, which is what reference PHP returns for an uncaught
 //!   exception.
@@ -79,7 +86,6 @@
 //!   tail jump may arrive 8-off.
 
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNING_PREFIX};
 use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -88,8 +94,8 @@ mod eval_class_name;
 /// Byte length of `"\nFatal error: Uncaught "`.
 const UNCAUGHT_PREFIX_LEN: usize = 23;
 
-/// Byte length of `"\nWarning: Uncaught "`, the prefix used for an exception escaping `__debugInfo()`.
-const DEBUGINFO_WARNING_PREFIX_LEN: usize = DEBUGINFO_WARNING_PREFIX.len();
+/// Byte length of `"Uncaught "`, the tail of `_uncaught_exc_prefix` that opens php's message.
+const UNCAUGHT_WORD_LEN: usize = 9;
 
 /// Byte length of the `": "` separator between class name and message.
 const UNCAUGHT_SEPARATOR_LEN: usize = 2;
@@ -99,9 +105,6 @@ const UNCAUGHT_IN_LEN: usize = 4;
 
 /// Byte length of the `":"` between the filename and the line number.
 const UNCAUGHT_COLON_LEN: usize = 1;
-
-/// Byte length of a single `"\n"`.
-const UNCAUGHT_NEWLINE_LEN: usize = 1;
 
 /// Byte length of `"\nStack trace:\n"`.
 const UNCAUGHT_STACK_TRACE_LEN: usize = 14;
@@ -120,12 +123,6 @@ fn uncaught_trace_options() -> i64 {
     });
     if ignore_args { 2 } else { 0 }
 }
-
-/// Byte length of `"\n  thrown in "`.
-const UNCAUGHT_THROWN_IN_LEN: usize = 13;
-
-/// Byte length of `" on line "`.
-const UNCAUGHT_ON_LINE_LEN: usize = 9;
 
 /// Byte length of the constant fallback message, kept in sync with `data::fixed`.
 const UNCAUGHT_FALLBACK_LEN: usize = 32;
@@ -169,9 +166,12 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the report is written
-    emitter.instruction("bl __rt_fatal_route_enable");                          // the report text follows display_errors (stdout, stderr or nothing)
+    // The report writers below produce php's error MESSAGE (`Uncaught ...\n  thrown`) into the
+    // capture route; `__rt_uncaught_finish` then records it and renders it like php_error_cb.
+    emitter.instruction("mov x9, #4");                                          // route 4 = capture the report text as the error message
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_fatal_route", 0);         // every report write below lands in the capture buffer
+    abi::emit_store_zero_to_symbol(emitter, "_rt_error_capture_len", 0);
 
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
     emitter.instruction("cbz x9, __rt_uncaught_fallback");                      // no throwable published: keep the constant message rather than dereferencing null
 
@@ -179,12 +179,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address for the nested helper calls
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_prefix");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_PREFIX_LEN));          // "\nFatal error: Uncaught "
-    emitter.instruction("cbz x10, __rt_uncaught_prefix_ready");                 // ordinary uncaught exception: keep the fatal prefix
-    abi::emit_symbol_address(emitter, "x0", "_debuginfo_warning_prefix");
-    emitter.instruction(&format!("mov x1, #{}", DEBUGINFO_WARNING_PREFIX_LEN)); // "\nWarning: Uncaught " for an exception escaping __debugInfo()
-    emitter.label("__rt_uncaught_prefix_ready");
-    emitter.instruction("bl __rt_stdout_write");                                // PHP writes this report to stdout, not stderr (measured)
+    let skip = UNCAUGHT_PREFIX_LEN - UNCAUGHT_WORD_LEN;
+    emitter.instruction(&format!("add x0, x0, #{skip}"));                       // skip "\nFatal error: ": the emitter adds the category
+    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_WORD_LEN));            // "Uncaught " opens every flavour's message
+    emitter.instruction("bl __rt_stdout_write");                                // capture the message head
 
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_throwable_capture_trace");                     // a no-op unless this exception bypassed the ordinary throw helper
@@ -193,29 +191,8 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_uncaught_render_chain");                       // previous chain first, then the thrown exception, each with its trace
 
-    // -- closing `  thrown in <file> on line <n>` for the OUTERMOST exception --
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_throwable_location_borrowed");                 // the same effective location the getters report
-    emitter.instruction("cbz x3, __rt_uncaught_newline");                       // no known origin: omit rather than invent
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_thrown_in");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_THROWN_IN_LEN));       // "\n  thrown in "
-    emitter.instruction("bl __rt_stdout_write");                                // introduce the file of the thrown exception
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_uncaught_write_location_file");                // its effective filename
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_on_line");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_ON_LINE_LEN));         // " on line "
-    emitter.instruction("bl __rt_stdout_write");                                // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_throwable_location_borrowed");                 // the effective line, in x0
-    emitter.instruction("bl __rt_itoa");                                        // returns pointer in x1 and length in x2
-    emitter.instruction("mov x0, x1");                                          // the write funnel takes the digits pointer in x0
-    emitter.instruction("mov x1, x2");                                          // and their length in x1
-    emitter.instruction("bl __rt_stdout_write");                                // write the decimal creation line
-
-    emitter.label("__rt_uncaught_newline");
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_nl");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
-    emitter.instruction("bl __rt_stdout_write");                                // terminate the report
+    // -- `\n  thrown`, error_get_last(), and the log/display copies at the thrown location --
+    emitter.instruction("bl __rt_uncaught_finish");                             // php_error_cb's path for the captured message
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
     emitter.instruction("cbz x10, __rt_uncaught_exit");                         // ordinary uncaught exception: the report is complete
     emitter.instruction(&format!("cmp x10, #{UNCAUGHT_WARNING_MODE}"));         // assert.bail reporting the exception its callback threw?
@@ -224,6 +201,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("mov x0, #0");                                          // php-src exits 0 once assert.bail reported a warning
     emitter.instruction("b __rt_uncaught_exit_with_status");                    // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
+    emitter.instruction("bl __rt_fatal_route_enable");                          // the follow-up fatal text still honours display_errors
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
@@ -569,38 +547,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
     emitter.syscall(1);
 
-    emitter.blank();
-    emitter.comment("--- runtime: debuginfo_fatal_text ---");
-    emitter.label_global("__rt_debuginfo_fatal_text");
-    emitter.instruction("sub sp, sp, #16");                                     // reserve the linkage frame
-    emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the frame pointer
-    abi::emit_symbol_address(emitter, "x0", "_debuginfo_fatal_msg");
-    emitter.instruction(&format!("mov x1, #{}", DEBUGINFO_FATAL_MSG.len()));    // "\nFatal error: __debuginfo() must return an array"
-    emitter.instruction("bl __rt_stdout_write");                                // write the fatal text
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_call_line", 0);
-    emitter.instruction("cbz x10, __rt_debuginfo_fatal_nl");                    // no recorded dump call: omit the location rather than invent one
-    abi::emit_load_symbol_to_reg(emitter, "x11", "_script_source_file_len", 0);
-    emitter.instruction("cbz x11, __rt_debuginfo_fatal_nl");                    // a module with no source path has no filename to print
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_in");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_IN_LEN));              // " in "
-    emitter.instruction("bl __rt_stdout_write");                                // introduce the file
-    emitter.instruction("bl __rt_uncaught_write_file");                         // the canonical script path
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_on_line");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_ON_LINE_LEN));         // " on line "
-    emitter.instruction("bl __rt_stdout_write");                                // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_debuginfo_call_line", 0);
-    emitter.instruction("bl __rt_itoa");                                        // returns pointer in x1 and length in x2
-    emitter.instruction("mov x0, x1");                                          // the write funnel takes the digits pointer in x0
-    emitter.instruction("mov x1, x2");                                          // and their length in x1
-    emitter.instruction("bl __rt_stdout_write");                                // write the decimal dump line
-    emitter.label("__rt_debuginfo_fatal_nl");
-    abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_nl");
-    emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
-    emitter.instruction("bl __rt_stdout_write");                                // terminate the fatal line
-    emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the linkage frame
-    emitter.instruction("ret");                                                 // back to the caller
+    super::uncaught_emit::emit_debuginfo_fatal_text(emitter);
 
     // -- entry for an exception escaping a run-time `__debugInfo()` (see `objects::debug_info`) --
     emitter.blank();
@@ -630,21 +577,20 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the report is written
-    emitter.instruction("call __rt_fatal_route_enable");                        // the report text follows display_errors (stdout, stderr or nothing)
+    // See the ARM64 path: the report text is captured as php's error message.
+    emitter.instruction("mov r11d, 4");                                         // route 4 = capture the report text as the error message
+    abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_fatal_route", 0);        // every report write below lands in the capture buffer
+    abi::emit_store_zero_to_symbol(emitter, "_rt_error_capture_len", 0);
 
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
     abi::emit_load_symbol_to_reg(emitter, "r8", "_exc_value", 0);
     emitter.instruction("test r8, r8");                                         // no throwable published: keep the constant message rather than dereferencing null
     emitter.instruction("jz __rt_uncaught_fallback");                           // use the constant fallback when no throwable is published
 
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_prefix");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_PREFIX_LEN));          // "\nFatal error: Uncaught "
-    emitter.instruction("test r10, r10");                                       // is this the exception-escaping-__debugInfo() flavour?
-    emitter.instruction("jz __rt_uncaught_prefix_ready");                       // ordinary uncaught exception: keep the fatal prefix
-    abi::emit_symbol_address(emitter, "rdi", "_debuginfo_warning_prefix");
-    emitter.instruction(&format!("mov esi, {}", DEBUGINFO_WARNING_PREFIX_LEN)); // "\nWarning: Uncaught " for an exception escaping __debugInfo()
-    emitter.label("__rt_uncaught_prefix_ready");
-    emitter.instruction("call __rt_stdout_write");                              // PHP writes this report to stdout, not stderr (measured)
+    let skip = UNCAUGHT_PREFIX_LEN - UNCAUGHT_WORD_LEN;
+    emitter.instruction(&format!("add rdi, {skip}"));                           // skip "\nFatal error: ": the emitter adds the category
+    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_WORD_LEN));            // "Uncaught " opens every flavour's message
+    emitter.instruction("call __rt_stdout_write");                              // capture the message head
 
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_throwable_capture_trace");                   // a no-op unless this exception bypassed the ordinary throw helper
@@ -653,31 +599,8 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_uncaught_render_chain");                     // previous chain first, then the thrown exception, each with its trace
 
-    // -- closing `  thrown in <file> on line <n>` for the OUTERMOST exception --
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_throwable_location_borrowed");               // the same effective location the getters report
-    emitter.instruction("test r8, r8");                                         // is the origin known?
-    emitter.instruction("jz __rt_uncaught_newline");                            // no known origin: omit rather than invent
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_thrown_in");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_THROWN_IN_LEN));       // "\n  thrown in "
-    emitter.instruction("call __rt_stdout_write");                              // introduce the file of the thrown exception
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_uncaught_write_location_file");              // its effective filename
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_on_line");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_ON_LINE_LEN));         // " on line "
-    emitter.instruction("call __rt_stdout_write");                              // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_throwable_location_borrowed");               // the effective line, in rcx
-    emitter.instruction("mov rax, rcx");                                        // itoa takes the line in rax
-    emitter.instruction("call __rt_itoa");                                      // returns pointer in rax and length in rdx
-    emitter.instruction("mov rdi, rax");                                        // the write funnel takes the digits pointer in rdi
-    emitter.instruction("mov rsi, rdx");                                        // and their length in rsi
-    emitter.instruction("call __rt_stdout_write");                              // write the decimal creation line
-
-    emitter.label("__rt_uncaught_newline");
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_nl");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
-    emitter.instruction("call __rt_stdout_write");                              // terminate the report
+    // -- `\n  thrown`, error_get_last(), and the log/display copies at the thrown location --
+    emitter.instruction("call __rt_uncaught_finish");                           // php_error_cb's path for the captured message
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
     emitter.instruction("test r10, r10");                                       // is this a `Warning: Uncaught ...` flavour?
     emitter.instruction("jz __rt_uncaught_exit");                               // ordinary uncaught exception: the report is complete
@@ -687,6 +610,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("xor edi, edi");                                        // php-src exits 0 once assert.bail reported a warning
     emitter.instruction("jmp __rt_uncaught_exit_with_status");                  // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
+    emitter.instruction("call __rt_fatal_route_enable");                        // the follow-up fatal text still honours display_errors
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
@@ -1047,38 +971,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("syscall");                                             // terminate the process
     emitter.instruction("ud2");                                                 // terminate control flow if the exit syscall unexpectedly returns
 
-    emitter.blank();
-    emitter.comment("--- runtime: debuginfo_fatal_text ---");
-    emitter.label_global("__rt_debuginfo_fatal_text");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align the stack
-    emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
-    abi::emit_symbol_address(emitter, "rdi", "_debuginfo_fatal_msg");
-    emitter.instruction(&format!("mov esi, {}", DEBUGINFO_FATAL_MSG.len()));    // "\nFatal error: __debuginfo() must return an array"
-    emitter.instruction("call __rt_stdout_write");                              // write the fatal text
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_call_line", 0);
-    emitter.instruction("test r10, r10");                                       // was the dump call line recorded?
-    emitter.instruction("jz __rt_debuginfo_fatal_nl");                          // no recorded dump call: omit the location rather than invent one
-    abi::emit_load_symbol_to_reg(emitter, "r11", "_script_source_file_len", 0);
-    emitter.instruction("test r11, r11");                                       // a module with no source path has no filename to print
-    emitter.instruction("jz __rt_debuginfo_fatal_nl");                          // omit the location when the module has no source filename
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_in");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_IN_LEN));              // " in "
-    emitter.instruction("call __rt_stdout_write");                              // introduce the file
-    emitter.instruction("call __rt_uncaught_write_file");                       // the canonical script path
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_on_line");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_ON_LINE_LEN));         // " on line "
-    emitter.instruction("call __rt_stdout_write");                              // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_debuginfo_call_line", 0);
-    emitter.instruction("call __rt_itoa");                                      // returns pointer in rax and length in rdx
-    emitter.instruction("mov rdi, rax");                                        // the write funnel takes the digits pointer in rdi
-    emitter.instruction("mov rsi, rdx");                                        // and their length in rsi
-    emitter.instruction("call __rt_stdout_write");                              // write the decimal dump line
-    emitter.label("__rt_debuginfo_fatal_nl");
-    abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_nl");
-    emitter.instruction(&format!("mov esi, {}", UNCAUGHT_NEWLINE_LEN));         // terminating newline
-    emitter.instruction("call __rt_stdout_write");                              // terminate the fatal line
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // back to the caller
+    super::uncaught_emit::emit_debuginfo_fatal_text(emitter);
 
     // -- entry for an exception escaping a run-time `__debugInfo()` (see `objects::debug_info`) --
     emitter.blank();
@@ -1174,7 +1067,7 @@ mod tests {
         assert!(asm.contains("__rt_uncaught_location:\n"));
         assert!(asm.contains("bl __rt_throwable_location_borrowed"));
         assert!(asm.contains("cbz x3, __rt_uncaught_trace"));
-        assert!(asm.contains("cbz x3, __rt_uncaught_newline"));
+        assert!(asm.contains("bl __rt_uncaught_finish"), "the thrown-in tail is __rt_uncaught_finish's");
         assert!(asm.contains("bl __rt_uncaught_write_location_file"));
         assert!(asm.contains("_uncaught_exc_in"));
         assert!(asm.contains("_uncaught_exc_colon"));
@@ -1202,8 +1095,7 @@ mod tests {
         assert!(asm.contains("bl __rt_throwable_trace_borrowed"));
         assert!(asm.contains("bl __rt_throwable_capture_trace"));
         assert!(asm.contains("_fiber_main_saved_call_frame"), "a coroutine continues in its resumer");
-        assert!(asm.contains("_uncaught_exc_thrown_in"));
-        assert!(asm.contains("_uncaught_exc_on_line"));
+        assert!(asm.contains("__rt_uncaught_finish"), "the `thrown` tail and location moved to __rt_uncaught_finish");
     }
 
     /// Verifies the x86_64 report makes the same decisions, in SysV registers.
@@ -1290,8 +1182,7 @@ mod tests {
         assert!(asm.contains("call __rt_throwable_trace_borrowed"));
         assert!(asm.contains("call __rt_throwable_capture_trace"));
         assert!(asm.contains("_fiber_main_saved_call_frame"), "a coroutine continues in its resumer");
-        assert!(asm.contains("_uncaught_exc_thrown_in"));
-        assert!(asm.contains("_uncaught_exc_on_line"));
+        assert!(asm.contains("__rt_uncaught_finish"), "the `thrown` tail and location moved to __rt_uncaught_finish");
     }
 
     /// Verifies both throw paths JUMP to the report instead of inlining the old constant write.

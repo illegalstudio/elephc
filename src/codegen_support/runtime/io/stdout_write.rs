@@ -51,11 +51,16 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("mov x29, sp");                                         // establish a frame pointer for the call
 
     // -- fatal display_errors route: a runtime fatal report sets _rt_fatal_route (1 discard,
-    //    2 raw stderr, 3 raw stderr dropping the report's leading newline) so the text
-    //    follows php's display_errors decision. Zero is every ordinary write and costs one
-    //    load and one branch. --
+    //    2 raw stderr, 3 raw stderr dropping the report's leading newline, 4 capture into the
+    //    message __rt_php_error_emit renders) so the text follows php's error path. Zero is
+    //    every ordinary write and costs one load and one branch. --
     crate::codegen::abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_fatal_route", 0); // load the fatal-report route
     emitter.instruction("cbz x9, __rt_stdout_write_route_normal");              // no fatal report is routing: take the ordinary output path
+    emitter.instruction("cmp x9, #4");                                          // is a fatal report assembling its message?
+    emitter.instruction("b.ne __rt_stdout_write_route_stream");                 // no: the raw display routes follow
+    emitter.instruction("bl __rt_error_capture_append");                        // capture the bytes (ptr=x0, len=x1) for __rt_php_error_emit
+    emitter.instruction("b __rt_stdout_write_done");                            // the captured bytes reach no stream yet
+    emitter.label("__rt_stdout_write_route_stream");
     emitter.instruction("cmp x9, #1");                                          // does display_errors=0 discard the report?
     emitter.instruction("b.eq __rt_stdout_write_done");                         // display_errors=0: the report prints nothing
     emitter.instruction("cmp x9, #3");                                          // is this the report's first stderr write?
@@ -185,10 +190,15 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align rsp for the capture-branch call
     emitter.instruction("mov rbp, rsp");                                        // establish a frame base
 
-    // -- fatal display_errors route: see the AArch64 variant (1 discard, 2 raw stderr) --
+    // -- fatal display_errors route: see the AArch64 variant (1 discard, 2/3 raw stderr, 4 capture) --
     crate::codegen::abi::emit_load_symbol_to_reg(emitter, "r11", "_rt_fatal_route", 0); // load the fatal-report route
     emitter.instruction("test r11, r11");                                       // is a fatal report routing its text?
     emitter.instruction("jz __rt_stdout_write_route_normal");                   // no fatal report is routing: take the ordinary output path
+    emitter.instruction("cmp r11, 4");                                          // is a fatal report assembling its message?
+    emitter.instruction("jne __rt_stdout_write_route_stream");                  // no: the raw display routes follow
+    emitter.instruction("call __rt_error_capture_append");                      // capture the bytes (ptr=rdi, len=rsi) for __rt_php_error_emit
+    emitter.instruction("jmp __rt_stdout_write_done");                          // the captured bytes reach no stream yet
+    emitter.label("__rt_stdout_write_route_stream");
     emitter.instruction("cmp r11, 1");                                          // does display_errors=0 discard the report?
     emitter.instruction("je __rt_stdout_write_done");                           // display_errors=0: the report prints nothing
     emitter.instruction("cmp r11, 3");                                          // is this the report's first stderr write?

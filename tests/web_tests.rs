@@ -1923,10 +1923,11 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(raw_response_body(&response).contains("body"));
     // Every web binary builds its superglobals through the query engine of the mbstring
     // bridge, so `header()` takes that bridge's response path: its late warning is php's
-    // displayed diagnostic in the response body, not the legacy line on stderr.
+    // displayed diagnostic in the response body, not the legacy line on stderr. A web SAPI
+    // displays with html_errors on, like php's.
     let body = raw_response_body(&response);
     assert!(
-        body.contains("Warning: header(): Cannot modify header information - headers already sent"),
+        body.contains("<br />\n<b>Warning</b>:  header(): Cannot modify header information - headers already sent"),
         "missing late header warning: body {body:?}, stderr {diagnostics:?}"
     );
     assert!(
@@ -4272,6 +4273,9 @@ mod environment;
 
 #[path = "web/getopt.rs"]
 mod getopt;
+
+#[path = "web/html_errors.rs"]
+mod html_errors;
 
 /// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
 /// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).

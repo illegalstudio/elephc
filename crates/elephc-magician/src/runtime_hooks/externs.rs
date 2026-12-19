@@ -45,6 +45,16 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_resource_state(resource: *mut RuntimeCell, subtype: i64);
     /// Writes an already-dispatched diagnostic without invoking the user handler again.
     pub(super) fn __elephc_eval_warning_raw(message: *const u8, length: u64);
+    /// Renders one default-path diagnostic through the host's `php_error_cb` path, which
+    /// applies `@`, `error_reporting`, `log_errors`, `display_errors` and `html_errors`.
+    pub(super) fn __elephc_eval_php_error(
+        level: i64,
+        message: *const u8,
+        message_length: u64,
+        file: *const u8,
+        file_length: u64,
+        line: i64,
+    );
     /// Records the error `error_get_last()` reports; the host copies both strings.
     pub(super) fn __elephc_eval_record_last_error(
         level: i64,

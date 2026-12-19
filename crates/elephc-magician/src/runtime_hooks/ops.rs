@@ -86,6 +86,22 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         Ok(())
     }
 
+    /// Renders a default-path diagnostic through the host's shared error path, so eval output
+    /// gets the same leading newline, log copy and html form as the compiled program.
+    fn php_error_unhandled(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
+        unsafe {
+            __elephc_eval_php_error(
+                level,
+                message.as_ptr(),
+                message.len() as u64,
+                file.as_ptr(),
+                file.len() as u64,
+                line,
+            );
+        }
+        Ok(())
+    }
+
     /// Hands a default-path diagnostic to the host's `error_get_last()` record.
     fn record_last_error(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
         unsafe {

@@ -8,6 +8,8 @@
 //! - Startup validates quantities once; query callbacks read the resulting signed limits.
 //! - Runtime changes respect access masks and preserve leased PHP string identities.
 //! - Request reset restores the configured global values, including display_errors.
+//! - A runtime `error_log` path outside the live `open_basedir` is refused like php's
+//!   `OnUpdateErrorLog`; startup overrides are not checked, as in php.
 
 use elephc_builtin_contract::mbstring_abi::ini::core::{lookup, Key, DIRECTIVES, REGISTRATION_ORDER};
 use crate::{arrays::{ArrayGraph, Key as ArrayKey, Value}, coercion::Diagnostic};
@@ -45,6 +47,7 @@ impl CoreIni {
             let accepted = match key {
                 Key::Separators => !value.is_empty(),
                 Key::FilterDefault | Key::FilterFlags => true,
+                Key::ErrorLog | Key::HtmlErrors | Key::LogErrors => true,
                 Key::DisplayErrors => { state.display_errors = numeric::display_errors(value); true },
                 // `open_basedir`: any string is a legal value (php validates the paths only
                 // against real file access); empty means "no restriction" and stays valid.
@@ -77,6 +80,12 @@ impl CoreIni {
     pub fn set(&mut self, name: &[u8], value: IniString) -> Option<IniString> {
         let key = lookup(name)?;
         if DIRECTIVES[key as usize].access & 1 == 0 { return None; }
+        // php's OnUpdateErrorLog refuses a runtime log file outside open_basedir (the caller
+        // reports the warning); `syslog` and the empty value name no file.
+        if key == Key::ErrorLog && &*value != b"syslog" && !value.is_empty()
+            && !within_open_basedir(&value, &self.local[Key::OpenBaseDir as usize]) {
+            return None;
+        }
         // Only display_errors derives a parsed mode; every other Core directive stores its
         // raw string as given.
         if key == Key::DisplayErrors {
@@ -132,4 +141,50 @@ impl CoreIni {
         }
         (ArrayGraph::new(0, arrays).expect("unique Core keys and complete detail children"), strings)
     }
+}
+
+/// Reports whether `path` lies under one of the `:`-separated `open_basedir` roots, with
+/// php 8's php_check_specific_open_basedir rules: both sides are made absolute against the
+/// working directory, `.`/`..` are folded lexically, the longest existing prefix is resolved
+/// through symlinks, and each root is a directory: a separator is appended before the prefix
+/// test (`/srv/a` admits `/srv/a/x` but not `/srv/ab`), and the root itself is admitted. An
+/// empty `open_basedir` admits everything.
+fn within_open_basedir(path: &[u8], open_basedir: &[u8]) -> bool {
+    if open_basedir.is_empty() { return true; }
+    let Some(mut resolved) = resolve_path(path) else { return false; };
+    if path.ends_with(b"/") && !resolved.ends_with(b"/") { resolved.push(b'/'); }
+    open_basedir.split(|byte| *byte == b':').filter(|root| !root.is_empty()).any(|root| {
+        let Some(mut base) = resolve_path(root) else { return false; };
+        if !base.ends_with(b"/") { base.push(b'/'); }
+        resolved.starts_with(&base) || resolved == base[..base.len() - 1]
+    })
+}
+
+/// Makes `path` absolute, folds `.` and `..` lexically, and resolves the longest existing
+/// prefix through symlinks; `None` when the working directory is unknown or the path holds a
+/// NUL byte.
+fn resolve_path(path: &[u8]) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Path, PathBuf};
+    if path.contains(&0) { return None; }
+    let raw = Path::new(std::ffi::OsStr::from_bytes(path));
+    let absolute = if raw.is_absolute() { raw.to_path_buf() } else { std::env::current_dir().ok()?.join(raw) };
+    let mut folded = PathBuf::from("/");
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => { folded.pop(); },
+            Component::Normal(part) => folded.push(part),
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {},
+        }
+    }
+    let mut existing = folded.clone();
+    let mut rest = Vec::new();
+    let canonical = loop {
+        if let Ok(canonical) = existing.canonicalize() { break canonical; }
+        rest.push(existing.file_name()?.to_os_string());
+        if !existing.pop() { return None; }
+    };
+    let mut resolved = canonical;
+    for part in rest.into_iter().rev() { resolved.push(part); }
+    Some(resolved.into_os_string().into_vec())
 }
