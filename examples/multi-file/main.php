@@ -29,3 +29,9 @@ echo "version loaded (" . $ok . "): " . library_version() . "\n";
 // `require` of a config file yields the file's `return` value.
 $settings = require 'settings.php';
 echo "settings: " . $settings["name"] . " / " . $settings["answer"] . "\n";
+
+// Stream URLs naming a local file are included too: file:// and the compress
+// wrappers, whose included file keeps its own __FILE__ (banner.php.gz here).
+$again = require 'file://' . __DIR__ . '/settings.php';
+echo "settings again: " . $again["name"] . "\n";
+include 'compress.zlib://' . __DIR__ . '/banner.php.gz';

@@ -452,8 +452,10 @@ Differences from PHP:
   opened for writing (or with `+`) still attaches its first filter at compile time; when
   only the mode is a variable, the choice between the two routes is made when the call
   runs.
-- `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
-  is not supported.
+- `stream_get_meta_data()` does not report these wrappers. `include` reads a
+  `compress.zlib://` or `compress.bzip2://` URL over a local file, because includes are
+  resolved when the program is built; a `php://filter` URL is a compile error (see
+  "Stream URLs" under [Include / Require](namespaces.md#include--require)).
 - The include-style open of `parse_ini_file()`, `highlight_file()`, `show_source()` and
   `php_strip_whitespace()` reads these URLs too. `copy()` and the other path readers named
   neither here nor in the next section read plain files only.
