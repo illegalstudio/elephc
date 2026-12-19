@@ -15,12 +15,29 @@ use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::Checker;
 
+#[cfg(test)]
+#[path = "returns_tests.rs"]
+mod tests;
+
 /// Holds the inferred type and whether a return statement provided a value.
 /// Used by return-type checking to collect return type information across all paths.
 #[derive(Clone)]
 pub(crate) struct ReturnInfo {
     pub ty: PhpType,
     pub has_value: bool,
+}
+
+/// Folds the return types of an unhinted body pairwise, or `None` when it has no `return`.
+///
+/// `keep_scalars` selects [`Checker::wider_type`] (different scalars widen to `Mixed`) over
+/// [`Checker::coercing_wider_type`] (`string`/`float` absorb the other scalar). A caller passes
+/// `false` when a return type in the fold may be a placeholder rather than a real type, see
+/// [`Checker::wider_type`].
+pub(crate) fn fold_inferred_return_infos(infos: &[ReturnInfo], keep_scalars: bool) -> Option<PhpType> {
+    let (first, rest) = infos.split_first()?;
+    Some(rest.iter().fold(first.ty.clone(), |acc, info| {
+        Checker::wider_return_type(&acc, &info.ty, keep_scalars)
+    }))
 }
 
 /// Adds one scalar member to an inferred return type, the way [`nullable_return_type`] adds
@@ -619,31 +636,61 @@ impl Checker {
     /// - If equal, returns a clone.
     /// - `Never` is absorbed by the other type (it materializes no value).
     /// - `Void` (elephc's spelling of PHP `null`) makes the other type NULLABLE.
-    /// - Str + anything → Str; Float + anything → Float; otherwise → Mixed.
+    /// - `false`/`bool` beside `string`/`float` build `string|false`, `float|bool`, ...
+    /// - `mixed` absorbs everything; a union keeps every member (normalized).
+    /// - Any other disagreement, including two different scalars, widens to `Mixed`.
     ///
-    /// The `Void` arm must be tested BEFORE `Str`/`Float`, and `Never` before `Void`.
+    /// The arm order matters: `Never` before `Void`, and `Void`, `False` and `Bool` before the
+    /// final `Mixed`, so a null or a sentinel arm is never lost.
     /// `Void` used to resolve to the other type outright, which silently deleted the null
     /// arm of a hint-less union return: `function f($x) { if ($x) { return "s"; } return null; }`
     /// inferred `Str`, so `return null` was lowered as `i_to_str(const_null)` and the caller
     /// saw `""` instead of `NULL`. Writing `: ?string` was already correct, and the ternary
     /// spelling of the same function already inferred `string|null` through
     /// `nullable_match_arm_type` — this makes the multi-`return` fold agree with both.
-    /// `False` and `Bool` are subject to the SAME rule as `Void`, for the same reason, and
-    /// their arms must likewise precede `Str`/`Float` (issue #398).
+    /// `False` and `Bool` are subject to the SAME rule as `Void`, for the same reason
+    /// (issue #398).
     ///
     /// `false` is a VALUE, not a width. A function that returns `false` on failure and a
     /// string otherwise returns `string|false`, and every PHP caller tests that with
-    /// `=== false`. Letting `Str` absorb it below inferred plain `Str`, so the failure arm
-    /// was lowered as a string and the caller saw `""` — `image_type_to_extension()` on an
+    /// `=== false`. Letting `Str` absorb it inferred plain `Str`, so the failure arm was
+    /// lowered as a string and the caller saw `""` — `image_type_to_extension()` on an
     /// unknown type returned `""` instead of `false`, and so did any hint-less user function
     /// of that shape. `Float` did the same with `0.0`, and `Bool` was absorbed into `"1"`.
-    ///
-    /// `int|false` never had the bug only because it fell through to `Mixed`, which carries
-    /// the value distinctly — the accident that made the defect look image-specific.
-    ///
     /// Writing `: string|false` was already correct; this makes the hint-less fold agree
     /// with the declared spelling, exactly as the `Void` arm above does for `?string`.
+    ///
+    /// A `string` beside any other arm (`1` and `"a"`, `2.5` and `"a"`, `"a"` and `[1]`), and a
+    /// `float` beside a non-scalar arm, widen to `Mixed`: an unhinted `return` converts
+    /// nothing, so `string`/`float` absorbing the other arm returned `"1"`, `"Array"` or
+    /// `1.0`. `Mixed` rather than `int|string` because every typed sink (a `string` property
+    /// or return, a builtin's `float` parameter) already converts a `Mixed` value at run time
+    /// the way PHP's coercive mode does, while a scalar union is refused there at compile time.
+    ///
+    /// `int` beside `float` still folds to `float`, on purpose: the value stays numerically
+    /// equal (only `var_dump()`/`gettype()` see `float(1)` instead of `int(1)`), and boxing
+    /// every return of an int/float numeric helper made a hot call about twenty times slower.
+    /// `bool` beside `int` was already `Mixed`, and beside `string`/`float` already a union.
+    ///
+    /// That is only sound when every return type in the fold is real. The return type of an
+    /// unhinted function still being resolved is the `Int` placeholder of
+    /// `provisional_return_type`, and it flows into a return through `return f()`, a local
+    /// (`$r = f(); return $r;`), a ternary, or a mutual-recursion partner. Such folds, and the
+    /// method slots shared with an override (whose members must agree on one representation),
+    /// use [`Checker::coercing_wider_type`] instead, which lets `string`/`float` absorb the
+    /// placeholder as before.
     pub(crate) fn wider_type(a: &PhpType, b: &PhpType) -> PhpType {
+        Self::wider_return_type(a, b, true)
+    }
+
+    /// [`Checker::wider_type`] with `string` and `float` absorbing any other scalar or
+    /// non-scalar arm, in PHP's coercion order: the fold used before scalars were kept apart.
+    pub(crate) fn coercing_wider_type(a: &PhpType, b: &PhpType) -> PhpType {
+        Self::wider_return_type(a, b, false)
+    }
+
+    /// Shared body of [`Checker::wider_type`] and [`Checker::coercing_wider_type`].
+    pub(crate) fn wider_return_type(a: &PhpType, b: &PhpType, keep_scalars: bool) -> PhpType {
         match (a, b) {
             _ if a == b => a.clone(),
             (PhpType::Never, other) | (other, PhpType::Never) => other.clone(),
@@ -658,7 +705,7 @@ impl Checker {
             | (other @ (PhpType::Str | PhpType::Float), PhpType::Bool) => {
                 union_return_type(other, PhpType::Bool)
             }
-            // A union already carries its members distinctly, so `Str`/`Float` below must
+            // A union already carries its members distinctly, so the coercing arms below must
             // not absorb one back into a single scalar. Without this the fold only survived
             // TWO returns: a third collapsed the union the first two had correctly built.
             // That applied to the `Void` arm above as well — `null`, `"one"`, `"two"`
@@ -667,15 +714,16 @@ impl Checker {
             (PhpType::Union(_), _) | (_, PhpType::Union(_)) => {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
-            (PhpType::Str, _) | (_, PhpType::Str) => PhpType::Str,
-            (PhpType::Float, _) | (_, PhpType::Float) => PhpType::Float,
+            (PhpType::Str, _) | (_, PhpType::Str) if !keep_scalars => PhpType::Str,
+            (PhpType::Float, PhpType::Int) | (PhpType::Int, PhpType::Float) => PhpType::Float,
+            (PhpType::Float, _) | (_, PhpType::Float) if !keep_scalars => PhpType::Float,
             _ => PhpType::Mixed,
         }
     }
 
     /// Unions two inferred parameter types for call-site specialization: identical
     /// types stay, `Void`/`Never` are absorbed by the other type, and any genuine
-    /// disagreement widens to `Mixed`. Unlike `wider_type` (which lets `Str`/`Float`
+    /// disagreement widens to `Mixed`. Unlike `coercing_wider_type` (which lets `Str`/`Float`
     /// absorb other scalars for coercion), this preserves the distinction between
     /// scalar tags, so a parameter called with both an int and a string is `Mixed`
     /// (boxed) rather than collapsed to one type and mis-tagged at runtime.
