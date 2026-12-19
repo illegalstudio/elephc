@@ -613,6 +613,12 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         "Returns the process group id of the current process.",
     ),
     posix_contract(
+        "posix_getpid",
+        &[],
+        TypeSpec::Int,
+        "Returns the process id of the current process.",
+    ),
+    posix_contract(
         "posix_isatty",
         &[ParamSpec {
             name: "file_descriptor",
