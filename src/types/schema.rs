@@ -522,6 +522,15 @@ pub struct ClassInfo {
     /// so the slot holds an EIR adapter that supplies the override's defaults, while the method
     /// key itself names the new, wider slot (see `docs/internals/the-type-checker.md`).
     pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>,
+    /// Declared return types of methods whose physical return was widened to a vtable slot's
+    /// shared representation, keyed by `(method key, is_static)`.
+    ///
+    /// A slot whose overrides return different representations (an untyped parent returning
+    /// `int` overridden by one returning `string`, or a declared `string` override of a
+    /// `?string` parent) gets one physical return type for every member, so a call through any
+    /// receiver reads the same ABI. A declared member keeps its own declared type here: its body
+    /// verifies and coerces against it first, then converts to the shared physical return.
+    pub override_return_guards: HashMap<(String, bool), PhpType>,
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
     pub static_method_declaring_classes: HashMap<String, String>,

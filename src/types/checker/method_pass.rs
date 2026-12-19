@@ -87,8 +87,11 @@ impl Checker {
     ///
     /// Each pass type-checks every non-abstract method body, collecting return types and
     /// errors. If a pass changes `self.classes` (e.g., via inferred return types), another
-    /// pass runs. Iteration stops when types stabilize or `2 * class_count + 1` passes
-    /// are exhausted.
+    /// pass runs. Once a pass changes nothing, `unify_override_return_slots` gives every
+    /// vtable slot whose overrides disagree one shared return type; if that widened anything,
+    /// at least one more pass runs. Iteration stops when types stabilize (without a widening),
+    /// or when `2 * class_count + 1` passes are exhausted without stabilizing; only a stable
+    /// pass unifies slots, so the last walked bodies always match the published signatures.
     ///
     /// For non-static methods, `$this` is inserted into the per-method `TypeEnv` as an
     /// `Object` of the declaring class. Parameters are resolved against declared type hints
@@ -115,6 +118,7 @@ impl Checker {
         errors: &mut Vec<CompileError>,
     ) -> Result<(), CompileError> {
         let mut method_passes_remaining = (flattened_classes.len().max(1) * 2) + 1;
+        let mut unify_rounds_remaining = (flattened_classes.len().max(1) * 2) + 1;
         loop {
             self.method_property_refinements = Some(std::collections::HashSet::new());
             let classes_before_pass = self.classes.clone();
@@ -340,8 +344,27 @@ impl Checker {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;
-            let out_of_passes = method_passes_remaining == 0;
-            if stabilized || out_of_passes {
+            // Inference has converged with every body's own return type. A vtable slot whose
+            // overrides disagree now gets one shared return type; that changes what callers
+            // and bodies see, so inference runs again, with at least one more pass, until
+            // nothing widens any more. Once the unify rounds are spent, `Force` widens any slot
+            // whose abstract member would still change type, which only grows the widened set,
+            // so the loop converges without leaving a slot on a stale shared type.
+            if stabilized {
+                let mode = if unify_rounds_remaining > 0 {
+                    super::override_returns::UnifyMode::Permanent
+                } else {
+                    super::override_returns::UnifyMode::Force
+                };
+                if self.unify_override_return_slots(mode) {
+                    unify_rounds_remaining = unify_rounds_remaining.saturating_sub(1);
+                    method_passes_remaining = method_passes_remaining.max(1);
+                    continue;
+                }
+                errors.extend(pass_errors);
+                break;
+            }
+            if method_passes_remaining == 0 {
                 errors.extend(pass_errors);
                 break;
             }
@@ -570,6 +593,28 @@ impl Checker {
         if !receivers.iter().any(|name| name == &class.name) {
             receivers.push(class.name.clone());
         }
+        // A slot whose overrides disagree returns its shared physical type from every member.
+        // A declared member's body still checks against its own type, refreshed every pass
+        // because a declared `array` carries the body's current element type.
+        let slot_type = self
+            .override_return_slot_types
+            .get(&(class.name.clone(), method_key.clone(), method.is_static))
+            .cloned();
+        if let Some(slot_type) = &slot_type {
+            if method.return_type.is_some() {
+                let guard_key = (method_key.clone(), method.is_static);
+                for name in &receivers {
+                    let Some(info) = self.classes.get_mut(name) else { continue; };
+                    if effective_return == *slot_type {
+                        info.override_return_guards.remove(&guard_key);
+                    } else {
+                        info.override_return_guards
+                            .insert(guard_key.clone(), effective_return.clone());
+                    }
+                }
+            }
+        }
+        let effective_return = slot_type.unwrap_or(effective_return);
         for name in receivers {
             let Some(ci) = self.classes.get_mut(&name) else {
                 continue;
