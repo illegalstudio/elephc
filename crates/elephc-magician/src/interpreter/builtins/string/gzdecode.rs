@@ -5,7 +5,7 @@
 //! - `crate::interpreter::builtins::string`.
 //!
 //! Key details:
-//! - Runtime dispatch is declared here and implemented through the gzip/zlib hook.
+//! - The gzip decoder validates input and enforces the optional output limit here.
 
 eval_builtin! {
     contract: "gzdecode",
@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use flate2::read::GzDecoder;
 
 /// Evaluates PHP `gzdecode(...)` over eval expressions.
 pub(in crate::interpreter) fn eval_builtin_gzdecode(
@@ -36,14 +37,27 @@ pub(in crate::interpreter) fn eval_gzdecode_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if let [_, max_length] = evaluated_args {
-        if eval_int_value(*max_length, values)? < 0 {
-            return eval_throw_builtin_value_error(
-                "gzdecode(): Argument #2 ($max_length) must be greater than or equal to 0",
-                context,
-                values,
-            );
-        }
+    let (data, max_length) = match evaluated_args {
+        [data] => (*data, None),
+        [data, max_length] => (*data, Some(*max_length)),
+        _ => return Err(EvalStatus::RuntimeFatal),
+    };
+    let data = values.string_bytes(data)?;
+    let max_length = match max_length {
+        Some(max_length) => eval_int_value(max_length, values)?,
+        None => 0,
+    };
+    if max_length < 0 {
+        return eval_throw_builtin_value_error(
+            "gzdecode(): Argument #2 ($max_length) must be greater than or equal to 0",
+            context,
+            values,
+        );
     }
-    super::gzcompress::eval_gzip_named_result("gzdecode", evaluated_args, values)
+    match super::gzcompress::eval_gz_read(GzDecoder::new(data.as_slice())) {
+        Ok(decoded) if max_length == 0 || decoded.len() <= max_length as usize => {
+            values.string_bytes_value(&decoded)
+        }
+        _ => values.bool_value(false),
+    }
 }

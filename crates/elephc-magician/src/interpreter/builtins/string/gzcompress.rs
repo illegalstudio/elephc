@@ -15,7 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
-use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, ZlibEncoder};
 use flate2::Compression;
 use std::io::{Read, Write};
@@ -67,22 +67,6 @@ pub(in crate::interpreter) fn eval_gzip_named_result(
     let data = values.string_bytes(data)?;
     match name {
         "gzcompress" => eval_gz_encode(data, option, true, values),
-        "gzdecode" => {
-            let max_length = match option {
-                Some(limit) => eval_int_value(limit, values)?,
-                None => 0,
-            };
-            if max_length < 0 {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let decoded = eval_gz_read(GzDecoder::new(data.as_slice()));
-            match decoded {
-                Ok(decoded) if max_length == 0 || decoded.len() <= max_length as usize => {
-                    values.string_bytes_value(&decoded)
-                }
-                _ => values.bool_value(false),
-            }
-        }
         "gzdeflate" => eval_gz_encode(data, option, false, values),
         "gzuncompress" => eval_gz_decode(data, true, values),
         "gzinflate" => eval_gz_decode(data, false, values),
@@ -154,7 +138,7 @@ fn eval_gz_write_all<W: Write>(
 }
 
 /// Reads all bytes from a decompression stream.
-fn eval_gz_read<R: Read>(mut decoder: R) -> std::io::Result<Vec<u8>> {
+pub(super) fn eval_gz_read<R: Read>(mut decoder: R) -> std::io::Result<Vec<u8>> {
     let mut decoded = Vec::new();
     decoder.read_to_end(&mut decoded)?;
     Ok(decoded)
