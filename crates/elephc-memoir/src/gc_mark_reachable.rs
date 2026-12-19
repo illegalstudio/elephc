@@ -304,6 +304,10 @@ pub fn emit_gc_mark_reachable(emitter: &mut impl Emitter) {
     emitter.instruction("add x11, x11, #8");                                    // skip the leading class_id field
     emitter.instruction("ldr x13, [sp, #32]");                                  // reload the descriptor pointer for this property slot
     emitter.instruction("ldrb w13, [x13, x9]");                                 // load the compile-time property tag
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "x13", "x10", "x11", false,
+        "__rt_gc_mark_reachable_object_child", "__rt_gc_mark_reachable_object_next",
+    );
     crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::REFERENCE_CELL); // owned property references are cell graph edges
     emitter.instruction("b.eq __rt_gc_mark_reachable_object_child");            // follow the object-to-cell ownership edge
     crate::emit_compare_value_tag(emitter, "x13", crate::ValueTag::INDEXED_ARRAY); // is this a compile-time indexed-array property?
@@ -625,6 +629,10 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("add r8, 8");                                           // skip the leading class_id field to reach the selected property slot
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the per-class descriptor pointer for the selected property slot
     emitter.instruction("movzx r9d, BYTE PTR [r9 + rcx]");                      // load the compile-time property tag for the selected object property
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "r9", "rdx", "r8", false,
+        "__rt_gc_mark_reachable_object_child", "__rt_gc_mark_reachable_object_next",
+    );
     crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::REFERENCE_CELL); // owned property references are cell graph edges
     emitter.instruction("je __rt_gc_mark_reachable_object_child");              // follow the object-to-cell ownership edge
     crate::emit_compare_value_tag(emitter, "r9", crate::ValueTag::INDEXED_ARRAY); // is this property statically typed as an indexed array?

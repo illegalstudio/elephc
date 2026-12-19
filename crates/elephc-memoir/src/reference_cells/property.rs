@@ -203,9 +203,85 @@ pub fn emit_bind_property(
         emitter.emit_reg_move(result, previous);
         emitter.emit_call_label("__rt_reference_cell_release");
     } else {
+        // A typed parameter may also point into a caller frame or an array. Keep the
+        // original address in all cases and acquire only a proven managed cell.
+        let borrowed = format!("{safe}_borrowed");
+        let publish = format!("{safe}_publish");
+        let done = format!("{safe}_done");
+        let marker = emitter.secondary_scratch_reg();
+        let marker = if marker == object { emitter.symbol_scratch_reg() } else { marker };
+        emitter.emit_push_reg(object);
+        emitter.emit_push_reg(result);
+        emitter.emit_call_label("__rt_reference_cell_owner");
+        emitter.emit_branch_if_int_result_zero(&borrowed);
+        emitter.emit_call_label("__rt_incref");
+        emitter.emit_load_int_immediate(marker, MANAGED);
+        emitter.emit_jump(&publish);
+        emitter.label(&borrowed);
+        emitter.emit_load_int_immediate(marker, 0);
+        emitter.label(&publish);
+        emitter.emit_pop_reg(result);
+        emitter.emit_pop_reg(object);
+        let previous = if marker == emitter.symbol_scratch_reg() || object == emitter.symbol_scratch_reg() {
+            emitter.tertiary_scratch_reg()
+        } else {
+            emitter.symbol_scratch_reg()
+        };
+        emitter.emit_load_from_address(previous, object, offset);
         emitter.emit_store_to_address(result, object, offset);
-        emitter.emit_store_zero_to_address(object, offset + 8);
+        emitter.emit_load_from_address(result, object, offset + 8);
+        emitter.emit_store_to_address(marker, object, offset + 8);
+        skip_borrowed(emitter, result, &done);
+        emitter.emit_reg_move(result, previous);
+        emitter.emit_call_label("__rt_reference_cell_release");
+        emitter.label(&done);
     }
+}
+
+/// Object GC descriptor only, outside the range of PHP payload tags. The high word
+/// distinguishes a managed reference cell from a borrowed frame or array address.
+pub const CONDITIONAL_REFERENCE: crate::ValueTag = crate::ValueTag::new(12);
+
+/// Only this marker grants ownership. Zero and the typed uninitialized sentinel do not.
+const MANAGED: i64 = 1;
+
+/// Skips cell operations for a raw address, including an as yet unbound property.
+pub(crate) fn skip_borrowed(emitter: &mut impl Emitter, marker: &str, skip: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {marker}, #{MANAGED}"));          // require an acquired cell lease
+            emitter.instruction(&format!("b.ne {skip}"));                       // borrowed addresses have no heap header
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {marker}, {MANAGED}"));           // require an acquired cell lease
+            emitter.instruction(&format!("jne {skip}"));                        // borrowed addresses have no heap header
+        }
+    }
+}
+
+/// Routes conditional slots to the ordinary managed edge or past it. On entry the
+/// index is a byte offset into the object. The ARM boxed clone already advanced it.
+pub(crate) fn emit_conditional_edge(
+    emitter: &mut impl Emitter, tag: &str, object: &str, offset: &str,
+    at_marker: bool, owned: &str, skip: &str,
+) {
+    let ordinary = format!("{skip}_ordinary");
+    crate::emit_compare_value_tag(emitter, tag, CONDITIONAL_REFERENCE);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("b.ne {ordinary}"));                   // leave ordinary descriptors unchanged
+            emitter.instruction(&format!("add {tag}, {object}, {offset}"));     // locate the conditional property
+            let delta = if at_marker { 0 } else { 8 };
+            emitter.instruction(&format!("ldr {tag}, [{tag}, #{delta}]"));      // inspect the ownership marker
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("jne {ordinary}"));                    // leave ordinary descriptors unchanged
+            emitter.instruction(&format!("mov {tag}, QWORD PTR [{object} + {offset} + 8]")); // inspect the ownership marker
+        }
+    }
+    skip_borrowed(emitter, tag, skip);
+    emitter.emit_jump(owned);
+    emitter.label(&ordinary);
 }
 
 /// Stores the persisted string pair into one object slot, through a fresh reference cell when

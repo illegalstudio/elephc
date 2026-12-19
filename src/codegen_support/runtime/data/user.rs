@@ -1668,7 +1668,7 @@ pub(crate) fn emit_runtime_data_user(
                     if class_info.property_slot_owns_reference(i) {
                         elephc_memoir::ValueTag::REFERENCE_CELL
                     } else {
-                        elephc_memoir::ValueTag::INT
+                        elephc_memoir::reference_cells::property::CONDITIONAL_REFERENCE
                     }
                 } else if prop_ty.codegen_repr() == PhpType::TaggedScalar {
                     // An inline `{payload, tag}` slot owns no heap reference: reading it as

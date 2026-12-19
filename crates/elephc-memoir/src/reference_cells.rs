@@ -420,12 +420,24 @@ pub fn emit_clone(emitter: &mut impl Emitter) {
     }
     let tag = match emitter.arch() { Arch::AArch64 => "x9", Arch::X86_64 => "r9" };
     abi::load_at_offset(emitter, tag, 24);
+    // A reference-property string write can free the old bytes directly. A
+    // separated cell therefore needs independent storage, just like a string slot.
+    crate::emit_compare_value_tag(emitter, tag, crate::ValueTag::STRING);
+    abi::emit_branch_if_equal_wide(emitter, "__rt_reference_cell_clone_string");
     emit_singleton_mixed_clone_branch(emitter);
     emit_payload_dispatch(emitter, "__rt_reference_cell_clone_retain", "__rt_reference_cell_clone_retain");
     abi::emit_jump(emitter, "__rt_reference_cell_clone_finish");
     emitter.label("__rt_reference_cell_clone_retain");
     abi::emit_call_label(emitter, "__rt_incref");
     abi::emit_jump(emitter, "__rt_reference_cell_clone_finish");
+    emitter.label("__rt_reference_cell_clone_string");
+    let (ptr, len) = emitter.string_result_regs();
+    emitter.emit_reg_move(ptr, result);
+    abi::load_at_offset(emitter, scratch, 8);
+    emitter.emit_load_from_address(len, scratch, 8);
+    emitter.emit_call_label("__rt_str_persist");
+    emitter.emit_reg_move(result, ptr);
+    emitter.emit_jump("__rt_reference_cell_clone_store");
     emitter.label("__rt_reference_cell_clone_mixed");
     abi::emit_call_label(emitter, "__rt_mixed_clone");
     abi::emit_jump(emitter, "__rt_reference_cell_clone_store");
@@ -539,14 +551,6 @@ pub mod eval_writeback;
 
 pub mod staged_pin;
 
-/// Allocates temporary two-word reference-argument storage for an already staged value.
-pub fn emit_allocate_argument_pair(emitter: &mut impl crate::Emitter, destination: &str) {
-    let result = emitter.int_result_reg();
-    emitter.emit_load_int_immediate(result, crate::layout::REFERENCE_CELL_SIZE as i64);
-    emitter.emit_call_label("__rt_heap_alloc");
-    emitter.emit_push_reg(result);
-    emitter.emit_pop_reg(destination);
-}
 
 pub mod canonical;
 

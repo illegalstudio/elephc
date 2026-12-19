@@ -69,7 +69,6 @@ pub(super) fn lower_direct_call(ctx: &mut FunctionContext<'_>, inst: &Instructio
         &ref_params,
         true,
         &borrowed_stack_mixed_args,
-        RefArgCellLifetime::CallOnly,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
@@ -119,7 +118,6 @@ pub(super) fn materialize_direct_call_args_with_refs(
         param_types,
         ref_params,
         false,
-        RefArgCellLifetime::CallOnly,
     )
 }
 
@@ -130,7 +128,6 @@ pub(super) fn materialize_direct_call_args_with_refs_and_options(
     param_types: &[PhpType],
     ref_params: &[bool],
     track_mixed_temp_cleanups: bool,
-    ref_cell_lifetime: RefArgCellLifetime,
 ) -> Result<CallArgMaterialization> {
     materialize_direct_call_args_with_refs_and_borrowed_options(
         ctx,
@@ -139,7 +136,6 @@ pub(super) fn materialize_direct_call_args_with_refs_and_options(
         ref_params,
         track_mixed_temp_cleanups,
         &[],
-        ref_cell_lifetime,
     )
 }
 
@@ -151,7 +147,6 @@ pub(super) fn materialize_direct_call_args_with_refs_and_borrowed_options(
     ref_params: &[bool],
     track_mixed_temp_cleanups: bool,
     borrowed_stack_mixed_args: &[BorrowedStackMixedArg],
-    ref_cell_lifetime: RefArgCellLifetime,
 ) -> Result<CallArgMaterialization> {
     if args.len() != param_types.len() {
         return Err(CodegenIrError::invalid_module(format!(
@@ -175,7 +170,6 @@ pub(super) fn materialize_direct_call_args_with_refs_and_borrowed_options(
         param_types,
         ref_params,
         &ref_writebacks,
-        ref_cell_lifetime,
     )?;
     emit_ref_arg_cell_block(
         ctx,
@@ -213,7 +207,6 @@ pub(super) fn materialize_direct_call_args_with_refs_and_borrowed_options(
                 ctx,
                 *value,
                 index,
-                param_ty,
                 arg_temp_bytes,
                 &ref_writebacks,
                 &ref_temp_cells,
@@ -285,7 +278,6 @@ pub(super) fn materialize_static_method_call_args_with_refs(
         param_types,
         ref_params,
         &ref_writebacks,
-        RefArgCellLifetime::CallOnly,
     )?;
     emit_ref_arg_cell_block(
         ctx,
@@ -312,7 +304,6 @@ pub(super) fn materialize_static_method_call_args_with_refs(
                 ctx,
                 *value,
                 index,
-                param_ty,
                 arg_temp_bytes,
                 &ref_writebacks,
                 &ref_temp_cells,

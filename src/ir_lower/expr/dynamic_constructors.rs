@@ -288,13 +288,13 @@ fn dynamic_new_class_is_planning_candidate(
     let Some(sig) = constructor_owner.methods.get(constructor_key) else {
         return false;
     };
-    let owns_promoted_references = body_owner.constructor_param_to_prop.iter().flatten()
+    let has_promoted_references = body_owner.constructor_param_to_prop.iter().flatten()
         .any(|property| body_owner.visible_property_index(property)
-            .is_some_and(|slot| body_owner.property_slot_owns_reference(slot)));
+            .is_some_and(|slot| body_owner.property_slot_is_reference(slot, property)));
     // Eval and backtraces append a hidden collector even to nonvariadic constructors.
     // The generic padding thunk refuses references, so these constructors must retain the
     // fixed-class argument planner that promotes and transfers their caller-owned cells.
-    if owns_promoted_references && crate::func_args::sig_collects_surplus_args(sig)
+    if has_promoted_references && crate::func_args::sig_collects_surplus_args(sig)
         && !args.iter().any(is_spread_arg)
     {
         if crate::types::call_args::has_named_args(args) {
@@ -316,10 +316,7 @@ fn dynamic_new_class_is_planning_candidate(
             && dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
             && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok();
     }
-    if !dynamic_new_args_need_planning(sig, args)
-        && !owns_promoted_references
-        && !dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
-    {
+    if !dynamic_new_args_need_planning(sig, args) && !has_promoted_references {
         return false;
     }
     dynamic_new_args_lower_to_exact_arity(ctx, sig, args)

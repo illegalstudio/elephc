@@ -397,14 +397,12 @@ pub(super) fn emit_constructor_call(
     let mut ref_params = Vec::with_capacity(constructor_ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend_from_slice(constructor_ref_params);
-    let lifetime = super::super::constructor_ref_cell_lifetime(ctx, class_name);
     let call_args = super::super::materialize_direct_call_args_with_refs_and_options(
         ctx,
         &args,
         &param_types,
         &ref_params,
         true,
-        lifetime,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);

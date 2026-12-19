@@ -58,6 +58,9 @@ mod tests {
         assert!(rows.contains(&format!("    .quad {scalar_tag}\n")),
             "{name}: owned scalar metadata authenticates physical shape without changing the logical tag");
         let borrowed_class = &module.class_infos["BorrowedSerializationCell"];
+        let conditional = elephc_memoir::reference_cells::property::CONDITIONAL_REFERENCE;
+        assert!(assembly.contains(&format!("_class_gc_desc_{}:\n    .byte {conditional}\n", borrowed_class.class_id)),
+            "{name}: GC must check the ownership marker before following the reference");
         let marker = format!("_class_serprop_{}:\n", borrowed_class.class_id);
         let borrowed = assembly.split_once(&marker).unwrap().1
             .split_once(".globl _class_serprop_declaring_").unwrap().0;

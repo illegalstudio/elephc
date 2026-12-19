@@ -350,6 +350,10 @@ pub fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r8, r10");                                         // preserve the logical property index while scaling it into a byte offset
     emitter.instruction("imul r8, 16");                                         // scale the property index by 16 bytes per object property slot
     emitter.instruction("add r8, 8");                                           // skip the leading class_id field to reach the selected property slot
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "rcx", "r9", "r8", false,
+        "__rt_gc_collect_cycles_count_object_child", "__rt_gc_collect_cycles_count_object_next",
+    );
     crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::REFERENCE_CELL); // owned property references point to independent graph nodes
     emitter.instruction("je __rt_gc_collect_cycles_count_object_child");        // count the object-to-cell ownership edge
     crate::emit_compare_value_tag(emitter, "rcx", crate::ValueTag::INDEXED_ARRAY); // is this property statically typed as an indexed array?

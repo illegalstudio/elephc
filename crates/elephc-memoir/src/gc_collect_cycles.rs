@@ -293,6 +293,10 @@ pub fn emit_gc_collect_cycles(emitter: &mut impl Emitter) {
     emitter.instruction("mul x0, x15, x0");                                     // compute the byte offset for this property slot
     emitter.instruction("add x0, x0, #8");                                      // skip the leading class_id field
     emitter.instruction("ldrb w10, [x14, x15]");                                // load the compile-time property tag for this slot
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "x10", "x12", "x0", false,
+        "__rt_gc_collect_cycles_count_object_child", "__rt_gc_collect_cycles_count_object_next",
+    );
     crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::REFERENCE_CELL); // owned property references point to independent graph nodes
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_object_child");      // count the object-to-cell ownership edge
     crate::emit_compare_value_tag(emitter, "x10", crate::ValueTag::INDEXED_ARRAY); // is this a compile-time indexed-array property?

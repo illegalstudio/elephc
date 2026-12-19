@@ -354,8 +354,7 @@ fn lower_signature_argument(
     }
     guard_boxed_object_reference_argument(ctx, sig, index, place_arg);
     promote_boxed_reference_local_argument(ctx, sig, index, place_arg);
-    promote_tagged_reference_local_argument(ctx, sig, index, place_arg);
-    promote_reference_return_local_argument(ctx, sig, index, place_arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, place_arg);
     // A property by-reference rewrite stages `$temp = <place>` as the argument so the read
     // happens at this argument's source position. Execute that assignment now, then pass the
     // hidden local's storage exactly like an ordinary variable argument.
@@ -758,7 +757,8 @@ fn promote_boxed_reference_local_argument(
     };
     if !ctx.boxed_reference_promotion_is_authorized(name, arg.span)
         && ctx.local_type(name) != PhpType::Mixed
-        && !constructor_argument_owns_mixed_reference(ctx, index)
+        && !constructor_reference_slot(ctx, index).is_some_and(|(info, slot)|
+            info.property_slot_owns_reference(slot) && info.properties[slot].1 == PhpType::Mixed)
     {
         return;
     }
@@ -770,74 +770,18 @@ fn promote_boxed_reference_local_argument(
     }
 }
 
-/// Gives a whole local the inline nullable tagged cell a `?int &$v` parameter binds.
-///
-/// `?int`'s EIR storage is one `{payload, tag}` pair, while a concrete int local keeps its
-/// value in a raw word. The callee reads and writes through the caller's storage with the
-/// tagged layout, so the slot must be widened before its address is taken. The checker accepts
-/// this only for an ordinary local (`can_widen_local`), which is the same set lowering may
-/// relabel; a declared, aliased, global or static local keeps its storage and is refused there.
-fn promote_tagged_reference_local_argument(
-    ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
-    index: usize,
-    arg: &Expr,
-) {
-    if !sig.ref_params.get(index).copied().unwrap_or(false) {
-        return;
-    }
-    let Some((_, param_ty)) = sig.params.get(index) else {
-        return;
-    };
-    if param_ty.codegen_repr() != PhpType::TaggedScalar {
-        return;
-    }
-    let ExprKind::Variable(name) = &arg.kind else {
-        return;
-    };
-    let current = ctx.local_type(name);
-    if current.codegen_repr() == PhpType::TaggedScalar {
-        // An earlier binding (or a declared `?int` local) already holds the parameter's cell.
-        return;
-    }
-    if !matches!(
-        current.codegen_repr(),
-        PhpType::Int | PhpType::Void | PhpType::Never
-    ) || !ctx.local_can_own_reference_cell(name)
-    {
-        // Fail closed rather than pass a mismatched slot to the callee: the callee writes a
-        // 16-byte tagged pair through this address, so a slot that is neither the parameter's
-        // tagged cell nor a concrete int local this call could widen (a `foreach` key's boxed
-        // `Mixed` cell, a pre-boxed local, ...) would be memory corruption, not a diagnostic.
-        // A ref-bound local keeps its established reference-cell handling instead.
-        if !ctx.is_ref_bound_local(name) {
-            crate::ir_lower::diagnostics::refuse(
-                arg.span,
-                &format!(
-                    "cannot bind ${name} to the `?int` by-reference parameter: its storage is \
-                     neither the parameter's nullable-integer cell nor a concrete int local \
-                     this call could widen. Declare the variable `?int ${name}`, initialize it \
-                     with an int (for example `${name} = 0`), or declare the parameter `mixed &$p`"
-                ),
-            );
-        }
-        return;
-    }
-    ctx.promote_local_tagged_ref_storage(name, param_ty);
-}
-
-/// Applies the selected constructor's storage contract after dynamic class dispatch.
-fn constructor_argument_owns_mixed_reference(ctx: &LoweringContext<'_, '_>, index: usize) -> bool {
-    let Some((class, method)) = ctx.call_description.as_deref().and_then(|name| name.rsplit_once("::")) else {
-        return false;
-    };
-    if !method.eq_ignore_ascii_case("__construct") { return false; }
-    let Some((owner, info)) = crate::types::constructor_owner(ctx.classes, class) else { return false; };
+/// Resolves the physical promoted reference slot on the constructor's declaring class.
+fn constructor_reference_slot<'m>(
+    ctx: &LoweringContext<'m, '_>, index: usize,
+) -> Option<(&'m crate::types::ClassInfo, usize)> {
+    let (class, method) = ctx.call_description.as_deref()?.rsplit_once("::")?;
+    if !method.eq_ignore_ascii_case("__construct") { return None; }
+    let (owner, info) = crate::types::constructor_owner(ctx.classes, class)?;
     let implementation = info.method_impl_classes.get("__construct").map(String::as_str).unwrap_or(owner);
-    let Some(info) = ctx.classes.get(implementation) else { return false; };
-    let Some(property) = info.constructor_param_to_prop.get(index).and_then(Option::as_ref) else { return false; };
-    info.visible_property_index(property).is_some_and(|slot|
-        info.property_slot_owns_reference(slot) && info.properties[slot].1 == PhpType::Mixed)
+    let info = ctx.classes.get(implementation)?;
+    let property = info.constructor_param_to_prop.get(index)?.as_ref()?;
+    let slot = info.visible_property_index(property)?;
+    info.property_slot_is_reference(slot, property).then_some((info, slot))
 }
 
 /// Materializes a proven callable array as the descriptor required by a Callable slot.
@@ -881,24 +825,32 @@ pub(super) fn lower_tracked_callable_array_param(
     Some(lower_callable_array_value(ctx, &target, arg))
 }
 
-/// Gives an escaping by-reference return a managed owner for a caller local.
+/// Gives an escaping reference return or promoted constructor argument a managed caller cell.
 ///
 /// A reference-returning callee can hand a by-reference parameter's address back to the caller.
 /// A raw caller frame address has no `__rt_reference_cell_owner`, so promote the local before the
 /// call and pass a fresh `LoadRefCell` marker that resolves to the managed cell pointer. Array
 /// normalization runs first so the cell stores the final parameter-compatible representation.
-fn promote_reference_return_local_argument(
+fn promote_escaping_reference_local_argument(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
     arg: &Expr,
 ) {
-    if !sig.by_ref_return || !sig.ref_params.get(index).copied().unwrap_or(false) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
         return;
     }
     let ExprKind::Variable(name) = &arg.kind else {
         return;
     };
+    // A promoted property can survive the caller frame. Exact Mixed slots already
+    // use boxed promotion above. Preserve the native representation for typed slots.
+    if !sig.by_ref_return && !(ctx.local_is_promotable_to_ref_cell(name)
+        && constructor_reference_slot(ctx, index).is_some_and(|(info, slot)|
+            !info.property_slot_owns_reference(slot)))
+    {
+        return;
+    }
     ctx.promote_local_ref_cell(name, Some(arg.span));
 }
 
@@ -2834,7 +2786,7 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
         let local = ctx.load_local(name, Some(arg.span));
         let boxed = ctx.box_value_as_mixed(local, param_ty.clone(), Some(arg.span));
         ctx.store_call_argument_local(name, boxed, param_ty.clone(), Some(arg.span));
-        promote_reference_return_local_argument(ctx, sig, index, arg);
+        promote_escaping_reference_local_argument(ctx, sig, index, arg);
         return Some(ctx.load_local(name, Some(arg.span)).value);
     }
     // Only a written array type is a layout contract; a plain `array` hint keeps the paths below.
@@ -2859,7 +2811,7 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
         Some(arg.span),
     );
     ctx.store_call_normalized_local(name, converted, array_ty, Some(arg.span));
-    promote_reference_return_local_argument(ctx, sig, index, arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, arg);
     Some(ctx.load_local(name, Some(arg.span)).value)
 }
 
@@ -2917,7 +2869,7 @@ fn convert_packed_local_for_reference(
         );
         ctx.store_mutated_local(name, boxed, storage_ty, Some(arg.span));
     }
-    promote_reference_return_local_argument(ctx, sig, index, arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, arg);
     ctx.load_local(name, Some(arg.span)).value
 }
 

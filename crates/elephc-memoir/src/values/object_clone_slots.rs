@@ -12,13 +12,15 @@
 use crate::{Arch, Emitter, abi};
 
 /// Describes how direct lowering acquires ownership of a copied property slot.
-pub enum SlotOwner {
+pub enum SlotOwner<'a> {
     /// The slot contains only non-owning data.
     Plain,
     /// The low word identifies a heap-backed value that must be retained.
     Retain,
     /// The low word is a managed reference cell that must be cloned.
     Reference,
+    /// Clone a typed promotion only when its high word records a managed owner.
+    ConditionalReference(&'a str),
 }
 
 /// Copies two words and acquires the selected owner, preserving both object registers.
@@ -27,7 +29,7 @@ pub fn emit_direct_slot(
     source: &str,
     destination: &str,
     offset: usize,
-    owner: SlotOwner,
+    owner: SlotOwner<'_>,
 ) {
     let low = emitter.int_result_reg();
     let high = emitter.tertiary_scratch_reg();
@@ -40,6 +42,10 @@ pub fn emit_direct_slot(
         SlotOwner::Plain => return,
         SlotOwner::Retain => "__rt_incref",
         SlotOwner::Reference => "__rt_reference_cell_clone",
+        SlotOwner::ConditionalReference(done) => {
+            crate::reference_cells::property::skip_borrowed(emitter, high, done);
+            "__rt_reference_cell_clone"
+        }
     };
     emitter.emit_push_reg(source);
     emitter.emit_push_reg(destination);
@@ -47,8 +53,11 @@ pub fn emit_direct_slot(
     emitter.emit_call_label(entry);
     emitter.emit_pop_reg(destination);
     emitter.emit_pop_reg(source);
-    if matches!(owner, SlotOwner::Reference) {
+    if matches!(owner, SlotOwner::Reference | SlotOwner::ConditionalReference(_)) {
         emitter.emit_store_to_address(low, destination, offset);
+    }
+    if let SlotOwner::ConditionalReference(done) = owner {
+        emitter.label(done);
     }
 }
 
@@ -167,6 +176,10 @@ fn aarch64_tagged_slots(emitter: &mut impl Emitter) {
     emitter.instruction("str x14, [x11, x10]");                                 // store the property high word on the clone
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload the property-tag descriptor pointer
     emitter.instruction("ldrb w14, [x11, x12]");                                // load the compile-time ownership tag for this slot
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "x14", "x9", "x10", true,
+        "__rt_object_clone_shallow_boxed_reference", "__rt_object_clone_shallow_boxed_next",
+    );
     crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::REFERENCE_CELL); // owned property references require PHP reference-aware cloning
     emitter.instruction("b.eq __rt_object_clone_shallow_boxed_reference");      // share live aliases and separate singleton cells
     crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::STRING);   // does the slot hold an owned string payload?
@@ -236,6 +249,10 @@ fn x86_64_tagged_slots(emitter: &mut impl Emitter) {
     emitter.instruction("mov QWORD PTR [r8 + rcx + 8], rdx");                   // store the property high word on the clone
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property-tag descriptor pointer
     emitter.instruction("movzx r11, BYTE PTR [r9 + r10]");                      // load the compile-time ownership tag for this slot
+    crate::reference_cells::property::emit_conditional_edge(
+        emitter, "r11", "r8", "rcx", false,
+        "__rt_object_clone_shallow_boxed_reference_x86", "__rt_object_clone_shallow_boxed_next_x86",
+    );
     crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::REFERENCE_CELL); // owned property references require PHP reference-aware cloning
     emitter.instruction("je __rt_object_clone_shallow_boxed_reference_x86");    // share live aliases and separate singleton cells
     crate::emit_compare_value_tag(emitter, "r11", crate::ValueTag::STRING);   // does the slot hold an owned string payload?

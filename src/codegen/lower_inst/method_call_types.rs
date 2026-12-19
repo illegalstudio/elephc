@@ -62,19 +62,6 @@ pub(super) struct BorrowedStackMixedArg {
     pub(super) source_ty: PhpType,
 }
 
-/// Determines whether omitted reference cells can retire the caller's lease after the call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RefArgCellLifetime {
-    /// The caller owns a managed lease until return or throw. An escaping closure may
-    /// retain the cell independently, so this lifetime does not prohibit reference escape.
-    CallOnly,
-    /// The callee may keep an unowned raw reference property. Exact Mixed constructor
-    /// references retain managed cells and use CallOnly. Other promoted payloads still
-    /// borrow their cell for the object's lifetime, so their persistent fallback outlives
-    /// this frame. That legacy fallback is not freed until their ownership model changes.
-    MayOutliveCall,
-}
-
 /// A managed cell for a reference argument without a caller variable, typically a default.
 /// Its stack slot holds the cell pointer, followed by an unwind record for the caller lease.
 /// There is no source location to write back; escaping closures retain independent leases.

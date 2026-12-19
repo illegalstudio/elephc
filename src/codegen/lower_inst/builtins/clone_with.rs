@@ -50,7 +50,7 @@ pub(crate) mod overrides;
 use super::super::{
     direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups, emit_ref_arg_writebacks,
     emit_resolved_method_call, materialize_method_call_args_with_receiver_reg_and_refs,
-    resolve_method_call_target, MethodCallTarget, RefArgCellLifetime,
+    resolve_method_call_target, MethodCallTarget,
 };
 
 const CLONE_OWNER_BYTES: usize = 16 + abi::CALL_OPERAND_OWNER_RECORD_BYTES;
@@ -678,7 +678,6 @@ fn emit_clone_hook(
             &operands,
             &params,
             &refs,
-            RefArgCellLifetime::CallOnly,
         )?;
         let pad = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
         abi::emit_reserve_temporary_stack(ctx.emitter, pad);
