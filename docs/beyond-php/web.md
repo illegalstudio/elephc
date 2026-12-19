@@ -56,9 +56,11 @@ The produced binary accepts these arguments at runtime:
 | `--workers N` | No | CPU count | Number of worker processes to prefork. Minimum 1. |
 | `--max-body-size N` | No | `8388608` (8 MiB) | Max request body in bytes. A request whose body exceeds the cap gets `413 Payload Too Large` and the PHP handler never runs. `0` removes the cap in `worker` only: `pool` and `request` hand the body to a separate handler process over the broker protocol, which refuses anything above its own 64 MiB frame limit with the same `413`. |
 | `--max-file-uploads N` | No | `20` | Non-empty file parts accepted per `multipart/form-data` request, PHP's `max_file_uploads`; later parts are skipped without being written. `0` accepts none. See [`$_FILES`](#request-input). |
+| `--upload-max-filesize SIZE` | No | `2M` | Largest single uploaded file, PHP's `upload_max_filesize` (bytes, or a `K`/`M`/`G` suffix; `0` = unlimited). A larger file is not written and its `$_FILES` entry has `error` 1 (`UPLOAD_ERR_INI_SIZE`), taking precedence over the form's `MAX_FILE_SIZE` (error 2). |
 | `--max-requests N` | No | `0` (never) | Recycle each worker after N completed requests. It stops accepting, drains active HTTP connections, and exits after isolated handlers/brokers are reaped; the master then respawns it. |
 | `--access-log` | No | off | Log one line per request to stderr (`<ip> "<method> <path>" <status> <ms>`). |
-| `--max-execution-time N` | No | `0` (none) | In `worker`, terminate and respawn the worker. In `pool`/`request`, terminate only the timed-out handler process. |
+| `--max-execution-time N` | No | `30` | Seconds a handler may run (`php -S`'s `max_execution_time`); `0` removes the limit. In `worker`, terminate and respawn the worker. In `pool`/`request`, terminate only the timed-out handler process. |
+| `--max-connections N` | No | `1024` | Concurrent connections one worker keeps open; `0` is unlimited. Past the cap a new connection is accepted and closed at once, without a response, and connections already held are unaffected. The default follows `php -S`, whose `select()` loop is bound by `FD_SETSIZE` (1024): probed with `php -n -S`, the ~1013th simultaneous connection is reset while the established ones and later requests keep working. |
 | `--handler-concurrency N` | No | `1` | Handler processes per web worker. Available only in `pool` and `request`. |
 | `--max-handler-requests N` | No | `1000` | Requests served by one persistent handler before replacement; `0` disables recycling. Available only in `pool`. |
 | `--body-read-timeout N` | No | `30` | Seconds allowed to receive a request body; `0` means unlimited. Enforced in every isolation mode, including the default `worker`. Expiry answers `408 Request Timeout` and closes the connection. |
@@ -66,6 +68,13 @@ The produced binary accepts these arguments at runtime:
 | `--gzip` | No | off | Compress responses when the client sends `Accept-Encoding: gzip`. |
 | `--apm` | No | off | Count every request per route (status class, wall time, latency histogram) for [`elephc monitor --apm`](apm.md). Needs a binary built with `--with-apm` or `--with-monitoring`; any other binary refuses it with exit code 2. |
 | `--help`, `--version` | No | — | Print usage / version and exit 0. |
+
+A numeric flag whose value is missing or is not a non-negative integer (for example
+`--max-execution-time 30s`) is a startup error naming the flag and the value, with exit
+code 2; it never falls back to the default. If workers keep dying right after they start
+(a taken `--listen` address, a handler that crashes every request) the master gives up
+and exits with status 1. A failed `accept` (descriptor exhaustion) is retried after a
+short pause instead of spinning.
 
 Mode-specific runtime flags are rejected by binaries that cannot implement
 them; they are never silently ignored.
@@ -136,8 +145,10 @@ every request and readable inside any function scope (no `global` needed):
     validating the upload. Every temp file still at its `tmp_name` is deleted when the request
     ends — normal end, `exit`, an uncaught exception — and before the worker takes the next
     request; a file you renamed away is untouched. A handler killed by `--max-execution-time`
-    or a crash cannot clean up and leaves its files in the temp directory, as `php` does when
-    it is killed.
+    or a crash cannot clean up, so the server removes its files within about a second (the
+    temp files are named `elephc_up_p<pid>_…`, and the master unlinks those whose writer
+    process no longer exists). A file larger than `--upload-max-filesize` (default `2M`) is
+    never written and gets `error` 1.
   - `move_uploaded_file()` and `is_uploaded_file()` are currently unavailable.
   - The `$_FILES` registration of one form name goes through the `parse_str()` engine, whose
     `max_input_vars` limit of 1000 variables is six per entry: the first 166 entries of the
@@ -476,7 +487,7 @@ available. The following are not yet available:
   `SIGINT`/`SIGTERM` terminate workers promptly. The application lifecycle drains
   active requests before shutdown.
 - **Worker mode does not stream responses** — `pool` and `request` do.
-- **Execution is intentionally unbounded when `--max-execution-time 0`** — a
+- **Execution is unbounded only with an explicit `--max-execution-time 0`** (the default is 30 seconds) — a
   handler that never returns keeps its process slot while its client remains
   connected. Client disconnect and response-write timeout cancellation still
   reclaim isolated handlers.

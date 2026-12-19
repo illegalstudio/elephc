@@ -19,6 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod archive_api;
 mod archive_core;
 mod binary;
+mod budget;
 mod compression;
 mod ffi_archive;
 mod ffi_stream;
@@ -38,6 +39,8 @@ use archive_api::*;
 use archive_core::*;
 #[allow(unused_imports)]
 use binary::*;
+#[allow(unused_imports)]
+use budget::*;
 #[allow(unused_imports)]
 use compression::*;
 #[allow(unused_imports)]
@@ -70,6 +73,11 @@ pub use archive_api::{
 };
 pub use ffi_archive::*;
 pub use ffi_stream::*;
+
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// the archive budget charges through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
 
 #[cfg(test)]
 mod tests;

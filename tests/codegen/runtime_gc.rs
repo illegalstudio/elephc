@@ -81,6 +81,9 @@ mod memory_limit_runtime;
 mod fatal_display_errors;
 #[path = "runtime_gc/memory_fatal_report.rs"]
 mod memory_fatal_report;
+
+#[path = "runtime_gc/sort_scratch_memory.rs"]
+mod sort_scratch_memory;
 #[path = "runtime_gc/mixed_string_cast_return.rs"]
 mod mixed_string_cast_return;
 #[path = "runtime_gc/stream_registry.rs"]

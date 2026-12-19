@@ -33,6 +33,9 @@ mod apm;
 #[path = "cdylib/callee_saved.rs"]
 mod callee_saved;
 
+#[path = "cdylib/sorts.rs"]
+mod sorts;
+
 /// Creates an isolated temporary directory for one cdylib test, unique across
 /// parallel test threads and processes.
 fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {

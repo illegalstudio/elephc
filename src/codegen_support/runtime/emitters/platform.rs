@@ -196,7 +196,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_ob_append(emitter);
     io::emit_ob_contents(emitter);
     io::emit_ob_queries(emitter);
-    io::emit_ob_process_and_write(emitter);
+    io::emit_ob_process_and_write(emitter, features.web);
     io::emit_ob_pop_free(emitter);
     io::emit_ob_gated_ops(emitter);
     io::emit_ob_get_pop_ops(emitter);

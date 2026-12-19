@@ -1,7 +1,7 @@
 //! Purpose:
 //! PHP `session.use_trans_sid` URL rewriting for the `--web` prefork server.
 //! Decides whether a response needs SID propagation, then appends the session
-//! id to same-origin URLs in the HTML body and the `Location` header, and
+//! id to same-origin URLs in the HTML body (php leaves `Location` alone), and
 //! injects a hidden SID field into `<form>` tags — mirroring PHP's own
 //! `url_rewriter` output filter.
 //!
@@ -14,9 +14,9 @@
 //!   `use_only_cookies=0`, an active session with a non-empty id) AND the
 //!   absence of the session cookie on the request, so the default configuration
 //!   and every cookie-carrying request pay nothing.
-//! - Only same-origin URLs are rewritten (relative, protocol-relative to the
-//!   request host, or absolute to a `trans_sid_hosts`/request-host match); this
-//!   matches PHP and avoids leaking the SID to third-party hosts.
+//! - Only same-origin URLs are rewritten: relative ones, and absolute or protocol-relative
+//!   ones whose host is listed in `trans_sid_hosts` (php 8.5 never allows the request host
+//!   implicitly); verified against `php -S` with the same ini values.
 //! - The scanner is a focused tag/attribute walker, not a full HTML parser:
 //!   when a construct is malformed or ambiguous it leaves the bytes untouched.
 
@@ -99,28 +99,23 @@ fn activation() -> Option<Activation> {
     }
 }
 
-/// Rewrites trans-SID response headers before first output and reports whether
-/// the HTML body also needs whole-response buffering.
+/// Reports whether an activated trans-SID response needs whole-response buffering because
+/// its body is HTML. Headers are never rewritten: php leaves `Location` alone.
 ///
-/// Inactive and non-HTML responses retain the immediate streaming path. A
-/// same-origin `Location` is still rewritten before headers are committed.
+/// Inactive and non-HTML responses retain the immediate streaming path.
 pub(crate) fn prepare_streaming_response(headers: &mut Vec<(String, String)>) -> bool {
-    let Some(act) = activation() else {
+    if activation().is_none() {
         return false;
-    };
-    let req_host = crate::request_state::request_header_owned("host");
-    rewrite_location_header(headers, &act, req_host.as_deref());
+    }
     content_type_is_html(headers)
 }
 
-/// Rewrites the response body and `Location` header to propagate the session id
-/// when `session.use_trans_sid` is active, returning the (possibly rewritten)
-/// body. When inactive the body is returned unchanged with zero allocation.
+/// Rewrites the response body to propagate the session id when `session.use_trans_sid`
+/// is active, returning the (possibly rewritten) body. When inactive the body is returned
+/// unchanged with zero allocation.
 ///
-/// `req_cookie`/`req_host` are the incoming request's `Cookie`/`Host` header
-/// values. `resp_headers` is the taken response header list, mutated in place to
-/// rewrite a same-origin `Location` and to drop a now-stale explicit
-/// `Content-Length` when the body length changes (hyper recomputes it).
+/// `resp_headers` is the taken response header list, mutated in place only to drop a
+/// now-stale explicit `Content-Length` when the body length changes (hyper recomputes it).
 pub fn maybe_rewrite_response(
     resp_headers: &mut Vec<(String, String)>,
     body: Vec<u8>,
@@ -129,8 +124,6 @@ pub fn maybe_rewrite_response(
         Some(a) => a,
         None => return body,
     };
-    let req_host = crate::request_state::request_header_owned("host");
-    rewrite_location_header(resp_headers, &act, req_host.as_deref());
     // Only HTML bodies are rewritten; a missing Content-Type is treated as HTML.
     if !content_type_is_html(resp_headers) {
         return body;
@@ -146,7 +139,6 @@ pub fn maybe_rewrite_response(
         &act.id,
         &act.tags,
         &act.hosts,
-        req_host.as_deref(),
     ) {
         Some(new_body) => {
             // The body length changed: drop any explicit Content-Length so the
@@ -155,27 +147,6 @@ pub fn maybe_rewrite_response(
             new_body.into_bytes()
         }
         None => text.into_bytes(),
-    }
-}
-
-/// Rewrites a same-origin `Location` header using an activated session.
-fn rewrite_location_header(
-    headers: &mut Vec<(String, String)>,
-    activation: &Activation,
-    req_host: Option<&str>,
-) {
-    for (n, v) in headers.iter_mut() {
-        if n.eq_ignore_ascii_case("location") {
-            if let Some(new) = rewrite_url(
-                v,
-                &activation.name,
-                &activation.id,
-                &activation.hosts,
-                req_host,
-            ) {
-                *v = new;
-            }
-        }
     }
 }
 
@@ -302,7 +273,6 @@ fn rewrite_html(
     id: &str,
     tags: &[(String, String)],
     hosts: &[String],
-    req_host: Option<&str>,
 ) -> Option<String> {
     let mut out = String::with_capacity(body.len() + 64);
     let mut pos = 0;
@@ -323,15 +293,15 @@ fn rewrite_html(
                         if tag.name == "form" {
                             inject_form = true;
                         }
-                    } else if let Some(new_tag) =
-                        rewrite_attr(&tag_text, a, name, id, hosts, req_host)
-                    {
+                    } else if let Some(new_tag) = rewrite_attr(&tag_text, a, name, id, hosts) {
                         tag_text = new_tag;
                         changed = true;
                     }
                 }
                 out.push_str(&tag_text);
-                if inject_form {
+                // php adds the hidden field unless the form posts to a host that is not in
+                // `trans_sid_hosts` (its `action` is an absolute or protocol-relative URL).
+                if inject_form && !form_posts_off_origin(&tag_text, hosts) {
                     out.push_str(&format!(
                         "<input type=\"hidden\" name=\"{}\" value=\"{}\" />",
                         html_attr_escape(name),
@@ -370,8 +340,47 @@ fn rewrite_attr(
     name: &str,
     id: &str,
     hosts: &[String],
-    req_host: Option<&str>,
 ) -> Option<String> {
+    let (vstart, vend) = attr_value_span(tag, attr)?;
+    let value = &tag[vstart..vend];
+    let new_url = rewrite_url(value, name, id, hosts)?;
+    let mut res = String::with_capacity(tag.len() + new_url.len());
+    res.push_str(&tag[..vstart]);
+    res.push_str(&new_url);
+    res.push_str(&tag[vend..]);
+    Some(res)
+}
+
+/// Returns whether the `<form>` tag text has an `action` that is an absolute or
+/// protocol-relative URL to a host outside `trans_sid_hosts`: php adds no hidden field then.
+fn form_posts_off_origin(tag: &str, hosts: &[String]) -> bool {
+    let Some((vstart, vend)) = attr_value_span(tag, "action") else {
+        return false;
+    };
+    let action = &tag[vstart..vend];
+    action_has_authority(action) && !is_same_origin(action, hosts)
+}
+
+/// Returns whether `url` names a host (`//host/…` or `scheme://host/…`).
+fn action_has_authority(url: &str) -> bool {
+    if url.starts_with("//") {
+        return true;
+    }
+    match url.find("://") {
+        Some(pos) => {
+            let scheme = &url[..pos];
+            !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+        }
+        None => false,
+    }
+}
+
+/// Locates the value of the first real `attr` attribute of a single opening tag string and
+/// returns its byte span (without quotes), or `None` when absent or malformed.
+fn attr_value_span(tag: &str, attr: &str) -> Option<(usize, usize)> {
     let lower = tag.to_ascii_lowercase();
     let al = attr.to_ascii_lowercase();
     let b = tag.as_bytes();
@@ -418,15 +427,7 @@ fn rewrite_attr(
             }
             (vs, k)
         };
-        let value = &tag[vstart..vend];
-        if let Some(new_url) = rewrite_url(value, name, id, hosts, req_host) {
-            let mut res = String::with_capacity(tag.len() + new_url.len());
-            res.push_str(&tag[..vstart]);
-            res.push_str(&new_url);
-            res.push_str(&tag[vend..]);
-            return Some(res);
-        }
-        return None;
+        return Some((vstart, vend));
     }
     None
 }
@@ -443,7 +444,6 @@ fn rewrite_url(
     name: &str,
     id: &str,
     hosts: &[String],
-    req_host: Option<&str>,
 ) -> Option<String> {
     if url.is_empty() || url.starts_with('#') {
         return None;
@@ -455,7 +455,7 @@ fn rewrite_url(
     if has_query_param(main, name) {
         return None;
     }
-    if !is_same_origin(main, hosts, req_host) {
+    if !is_same_origin(main, hosts) {
         return None;
     }
     let sep = if main.contains('?') { '&' } else { '?' };
@@ -477,14 +477,21 @@ fn has_query_param(main: &str, name: &str) -> bool {
 /// Decides whether `main` is same-origin and therefore eligible for rewriting.
 ///
 /// Relative URLs are same-origin; protocol-relative (`//host/…`) and absolute
-/// (`scheme://host/…`) URLs are same-origin only when their host matches the
-/// allow-list or request host; non-hierarchical schemes (`mailto:`,
-/// `javascript:`, `tel:`, `data:`) are never same-origin.
-fn is_same_origin(main: &str, hosts: &[String], req_host: Option<&str>) -> bool {
+/// (`scheme://host/…`) URLs are same-origin only when their host is listed in
+/// `session.trans_sid_hosts` (php never treats the request host as implicitly allowed);
+/// non-hierarchical schemes (`mailto:`, `javascript:`, `tel:`, `data:`) are never
+/// same-origin.
+///
+/// php 8.5 treats a URL starting with a backslash (`\evil.com`, `/\evil.com`) as a relative
+/// path and appends the session id (`\evil.com?PHPSESSID=…`), although browsers read both as
+/// `//evil.com`. elephc reproduces php exactly, so no special case exists here.
+fn is_same_origin(main: &str, hosts: &[String]) -> bool {
     // Protocol-relative: //host/path
     if let Some(rest) = main.strip_prefix("//") {
-        let host = rest.split(|c| c == '/' || c == '?').next().unwrap_or("");
-        return host_matches(host, hosts, req_host);
+        return match authority_host(rest) {
+            Some(host) => host_matches(host, hosts),
+            None => false,
+        };
     }
     // Absolute: scheme://host/path
     if let Some(pos) = main.find("://") {
@@ -495,8 +502,10 @@ fn is_same_origin(main: &str, hosts: &[String], req_host: Option<&str>) -> bool 
                 .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
         {
             let after = &main[pos + 3..];
-            let host = after.split(|c| c == '/' || c == '?').next().unwrap_or("");
-            return host_matches(host, hosts, req_host);
+            return match authority_host(after) {
+                Some(host) => host_matches(host, hosts),
+                None => false,
+            };
         }
     }
     // Non-hierarchical scheme (mailto:, javascript:, tel:, data:): a ':' appears
@@ -517,28 +526,44 @@ fn is_same_origin(main: &str, hosts: &[String], req_host: Option<&str>) -> bool 
     true
 }
 
-/// Returns true when an absolute URL `host` (optionally with a `:port`) is
-/// allowed: it matches an entry in `hosts` when that list is non-empty, else it
-/// matches the request `Host`. Ports are ignored on both sides for the
-/// host-key comparison.
-fn host_matches(host: &str, hosts: &[String], req_host: Option<&str>) -> bool {
-    if host.is_empty() {
-        return true;
-    }
-    let hk = host.split(':').next().unwrap_or(host);
-    if !hosts.is_empty() {
-        return hosts.iter().any(|h| {
-            let ek = h.split(':').next().unwrap_or(h);
-            ek.eq_ignore_ascii_case(hk) || h.eq_ignore_ascii_case(host)
-        });
-    }
-    match req_host {
-        Some(rh) => {
-            let rk = rh.split(':').next().unwrap_or(rh);
-            rk.eq_ignore_ascii_case(hk)
+/// Extracts the host (with its optional `:port`) a browser would connect to from the text
+/// that follows `//`: the authority ends at the first `/`, `\`, `?` or `#`, and everything up
+/// to its last `@` is userinfo, not host (`example.com:x@evil.com` is the host `evil.com`).
+/// Returns `None` when the authority has no host (`http:///evil.com/`) or a malformed port.
+fn authority_host(after_slashes: &str) -> Option<&str> {
+    let end = after_slashes
+        .find(|c| matches!(c, '/' | '\\' | '?' | '#'))
+        .unwrap_or(after_slashes.len());
+    let authority = &after_slashes[..end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = if let Some(inner) = host_port.strip_prefix('[') {
+        let close = inner.find(']')?;
+        (&host_port[..close + 2], &inner[close + 1..])
+    } else {
+        match host_port.find(':') {
+            Some(colon) => (&host_port[..colon], &host_port[colon..]),
+            None => (host_port, ""),
         }
-        None => false,
+    };
+    if host.is_empty() || host == "[]" {
+        return None;
     }
+    if !port.is_empty() && !(port.starts_with(':') && port[1..].bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(host_port)
+}
+
+/// Returns true when the host of an absolute URL (optionally with a `:port`, which is
+/// ignored) equals, case-insensitively, an entry of `session.trans_sid_hosts`. Entries are
+/// compared as written, so an entry carrying a port never matches (php 8.5 behaviour), and the
+/// request `Host` is not implicitly allowed: with an empty list no absolute URL is rewritten.
+fn host_matches(host: &str, hosts: &[String]) -> bool {
+    let bare = match host.strip_prefix('[') {
+        Some(_) => host.split_inclusive(']').next().unwrap_or(host),
+        None => host.split(':').next().unwrap_or(host),
+    };
+    !bare.is_empty() && hosts.iter().any(|entry| entry.eq_ignore_ascii_case(bare))
 }
 
 #[cfg(test)]
@@ -553,6 +578,110 @@ mod tests {
             .collect()
     }
 
+    /// Rewrites one `<a href>` pointing at `url` for a request to `example.com` and returns
+    /// whether the SID was appended.
+    fn rewritten(url: &str) -> bool {
+        let t = tags(&[("a", "href")]);
+        let html = format!("<a href=\"{url}\">n</a>");
+        rewrite_html(&html, "PHPSESSID", "ID", &t, &[]).is_some()
+    }
+
+    /// Same as `rewritten` but with `session.trans_sid_hosts` set to `hosts`.
+    fn rewritten_with_hosts(url: &str, hosts: &[&str]) -> bool {
+        let t = tags(&[("a", "href")]);
+        let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
+        let html = format!("<a href=\"{url}\">n</a>");
+        rewrite_html(&html, "PHPSESSID", "ID", &t, &hosts).is_some()
+    }
+
+    /// php 8.5 (`session.use_trans_sid=1`, `use_only_cookies=0`, `use_cookies=0`, request to
+    /// `localhost:PORT`) leaves every absolute and protocol-relative URL alone when
+    /// `trans_sid_hosts` is empty, even one naming the request host; with the list set, only
+    /// a listed host name (port ignored, case-insensitive, an entry with a port never
+    /// matching) is rewritten.
+    #[test]
+    fn absolute_urls_follow_trans_sid_hosts_only() {
+        for url in [
+            "//localhost/p",
+            "//localhost:18932/p",
+            "//listed.test/p",
+            "http://localhost/p",
+            "http://localhost:18932/p",
+            "http://evil.com/p",
+        ] {
+            assert!(!rewritten_with_hosts(url, &[]), "{url} with no trans_sid_hosts");
+        }
+        let listed = ["listed.test", "localhost:18935"];
+        for url in [
+            "//listed.test/p",
+            "//listed.test:81/p",
+            "http://LISTED.test/p",
+            "http://u@listed.test/p",
+        ] {
+            assert!(rewritten_with_hosts(url, &listed), "{url} is listed");
+        }
+        for url in ["//localhost/p", "http://localhost:18935/p", "http://evil.com/p", "http://listed.test@evil.com/p"] {
+            assert!(!rewritten_with_hosts(url, &listed), "{url} is not listed");
+        }
+        assert!(rewritten_with_hosts("http://localhost:18932/p", &["localhost"]));
+    }
+
+    /// php hides the hidden field only from a `<form>` whose `action` is an absolute or
+    /// protocol-relative URL to an unlisted host; relative or listed actions get it.
+    #[test]
+    fn form_field_skipped_only_for_unlisted_hosts() {
+        let t = tags(&[("form", "")]);
+        let run = |action: &str, hosts: &[String]| {
+            rewrite_html(&format!("<form action=\"{action}\"></form>"), "PHPSESSID", "ID", &t, hosts)
+                .is_some()
+        };
+        let listed = vec!["listed.test".to_string()];
+        assert!(run("/f", &[]));
+        assert!(!run("http://evil.com/f", &[]));
+        assert!(!run("//evil.com/f", &[]));
+        assert!(!run("http://listed.test/f", &[]));
+        assert!(run("http://listed.test/f", &listed));
+    }
+
+    /// The SID never reaches another origin through userinfo, an empty authority, a
+    /// malformed port or an unterminated IPv6 literal, even when the real host is listed.
+    #[test]
+    fn off_origin_urls_in_disguise_are_not_rewritten() {
+        for url in [
+            "http://example.com:x@evil.com/",
+            "http://example.com@evil.com/",
+            "http:///evil.com/",
+            "///evil.com/",
+            "http://example.com:abc/",
+            "http://[example.com/",
+        ] {
+            assert!(!rewritten_with_hosts(url, &["example.com"]), "{url} must not receive the session id");
+        }
+        for url in ["http://example.com/x", "http://user:pw@example.com:8080/x", "//example.com/x"] {
+            assert!(rewritten_with_hosts(url, &["example.com"]), "{url} is listed and must be rewritten");
+        }
+        for url in ["/x", "x?y=1"] {
+            assert!(rewritten(url), "{url} is relative and must be rewritten");
+        }
+    }
+
+    /// php 8.5 treats a URL starting with a backslash as a relative path and appends the id
+    /// (`\evil.com?PHPSESSID=ID`, `/\evil.com?PHPSESSID=ID`), although browsers read both as
+    /// `//evil.com`. This pins php's behaviour on purpose; it is the single place to revisit
+    /// if elephc ever decides to diverge.
+    #[test]
+    fn backslash_urls_are_rewritten_like_php() {
+        let t = tags(&[("a", "href")]);
+        for (url, expected) in [
+            ("\\evil.com", "\\evil.com?PHPSESSID=ID"),
+            ("/\\evil.com", "/\\evil.com?PHPSESSID=ID"),
+        ] {
+            let html = format!("<a href=\"{url}\">n</a>");
+            let out = rewrite_html(&html, "PHPSESSID", "ID", &t, &[]).unwrap();
+            assert_eq!(out, format!("<a href=\"{expected}\">n</a>"));
+        }
+    }
+
     /// A relative `<a href>` gains the SID as a new `?` query parameter.
     #[test]
     fn rewrites_relative_anchor() {
@@ -563,7 +692,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         )
         .unwrap();
         assert_eq!(out, "<a href=\"/x?PHPSESSID=ID\">n</a>");
@@ -579,7 +707,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         )
         .unwrap();
         assert_eq!(out, "<a href=\"/x?a=1&PHPSESSID=ID\">n</a>");
@@ -595,7 +722,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         )
         .unwrap();
         assert_eq!(
@@ -614,7 +740,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         );
         assert!(out.is_none(), "off-host URL should be left untouched");
     }
@@ -628,8 +753,7 @@ mod tests {
             "PHPSESSID",
             "ID",
             &t,
-            &[],
-            Some("example.com")
+            &[]
         )
         .is_none());
         assert!(rewrite_html(
@@ -637,8 +761,7 @@ mod tests {
             "PHPSESSID",
             "ID",
             &t,
-            &[],
-            Some("example.com")
+            &[]
         )
         .is_none());
     }
@@ -653,7 +776,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         );
         assert!(out.is_none(), "URL with existing SID should be untouched");
     }
@@ -661,59 +783,16 @@ mod tests {
     /// The SID is inserted before a `#fragment`, preserving the fragment.
     #[test]
     fn inserts_sid_before_fragment() {
-        let out = rewrite_url("/x#section", "PHPSESSID", "ID", &[], Some("example.com")).unwrap();
+        let out = rewrite_url("/x#section", "PHPSESSID", "ID", &[]).unwrap();
         assert_eq!(out, "/x?PHPSESSID=ID#section");
     }
 
-    /// An absolute URL to the request host is same-origin and gets the SID.
-    #[test]
-    fn rewrites_absolute_to_request_host() {
-        let out = rewrite_url(
-            "http://example.com/p",
-            "PHPSESSID",
-            "ID",
-            &[],
-            Some("example.com"),
-        )
-        .unwrap();
-        assert_eq!(out, "http://example.com/p?PHPSESSID=ID");
-    }
-
-    /// An absolute URL to a configured `trans_sid_hosts` entry is rewritten even
-    /// when it is not the request host.
+    /// An absolute URL to a configured `trans_sid_hosts` entry is rewritten.
     #[test]
     fn rewrites_absolute_to_configured_host() {
         let hosts = vec!["cdn.example.com".to_string()];
-        let out = rewrite_url(
-            "https://cdn.example.com/a",
-            "PHPSESSID",
-            "ID",
-            &hosts,
-            Some("example.com"),
-        )
-        .unwrap();
+        let out = rewrite_url("https://cdn.example.com/a", "PHPSESSID", "ID", &hosts).unwrap();
         assert_eq!(out, "https://cdn.example.com/a?PHPSESSID=ID");
-    }
-
-    /// A protocol-relative URL matching the request host is rewritten.
-    #[test]
-    fn rewrites_protocol_relative_same_host() {
-        let out = rewrite_url("//example.com/p", "PHPSESSID", "ID", &[], Some("example.com")).unwrap();
-        assert_eq!(out, "//example.com/p?PHPSESSID=ID");
-    }
-
-    /// Host matching ignores the port on both the URL and the request Host.
-    #[test]
-    fn host_match_ignores_port() {
-        let out = rewrite_url(
-            "http://127.0.0.1:8080/p",
-            "PHPSESSID",
-            "ID",
-            &[],
-            Some("127.0.0.1:8080"),
-        )
-        .unwrap();
-        assert_eq!(out, "http://127.0.0.1:8080/p?PHPSESSID=ID");
     }
 
     /// A single-quoted attribute value is rewritten in place.
@@ -726,7 +805,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         )
         .unwrap();
         assert_eq!(out, "<a href='/x?PHPSESSID=ID'>n</a>");
@@ -743,7 +821,6 @@ mod tests {
             "ID",
             &t,
             &[],
-            Some("example.com"),
         )
         .unwrap();
         assert_eq!(out, "1 < 2 <a href=\"/x?PHPSESSID=ID\">n</a>");

@@ -19,13 +19,15 @@ use tiny_skia::Pixmap;
 
 use super::{next_id, surfaces};
 use crate::codec::set_encoded;
-use crate::{cstr_arg, ffi_guard, lock_recover};
+use crate::{can_allocate_pixels, cstr_arg, ffi_guard, lock_recover};
 
 /// Creates an RGBA8 image surface of the given size. Returns its handle, or -1.
 #[no_mangle]
 pub extern "C" fn elephc_cairo_surface_create(w: i64, h: i64) -> i64 {
     ffi_guard(-1, move || {
-        if w <= 0 || h <= 0 {
+        // `w as u32` would truncate and the pixmap allocator aborts on failure, so the
+        // size is validated first (positive, within the pixel ceiling, reservable).
+        if !can_allocate_pixels(w, h) {
             return -1;
         }
         let Some(pm) = Pixmap::new(w as u32, h as u32) else {

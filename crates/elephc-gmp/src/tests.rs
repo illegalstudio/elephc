@@ -190,6 +190,41 @@ mod native {
         }
     }
 
+    /// Results sized by an exponent, count or shift are refused by the memory charge before
+    /// libgmp is entered (libgmp aborts the process on allocation failure), while results
+    /// that fit still compute.
+    #[test]
+    fn attacker_sized_results_are_charged_before_libgmp_runs() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(1 << 20);
+        let refused = |packet: String| {
+            assert_eq!(packet, "EAllowed memory size exhausted", "got {packet:?}");
+        };
+        refused(unary(UN_POW, "2", 4_294_967_296));
+        refused(unary(UN_POW, "3", 99_999_999_999));
+        refused(unary(UN_FACT, "100000000", 0));
+        refused(unary(UN_BINOMIAL, "100000000000", 50_000_000_000));
+        refused(unary(UN_SHL, "1", 9_999_999_999));
+        refused(bit("0", 2_000_000_000, true));
+        refused(call_random_bits(1 << 40));
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        // Inside the limit everything still works and releases its charge.
+        assert_eq!(ok_packet(unary(UN_POW, "2", 64)), "18446744073709551616");
+        assert_eq!(ok_packet(unary(UN_FACT, "20", 0)), "2432902008176640000");
+        assert_eq!(ok_packet(unary(UN_BINOMIAL, "10", 5)), "252");
+        assert_eq!(ok_packet(unary(UN_SHL, "1", 70)), "1180591620717411303424");
+        // Magnitude-one bases never grow, so a huge exponent is not charged.
+        assert_eq!(ok_packet(unary(UN_POW, "1", 99_999_999_999)), "1");
+        assert_eq!(ok_packet(unary(UN_POW, "0", 99_999_999_999)), "0");
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        elephc_memory_contract::fake::reset();
+    }
+
+    /// Calls the random-bits entry point and copies its packet.
+    fn call_random_bits(bits: i64) -> String {
+        unsafe { call_string(elephc_gmp_random_bits(bits)) }
+    }
+
     /// Builds one NUL-terminated fixture string.
     fn c_str(value: &str) -> *const std::os::raw::c_char {
         // Leaking every fixture keeps the pointer valid for the duration of the test.

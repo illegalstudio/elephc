@@ -5,7 +5,7 @@
 // Run:     ./examples/web-session-trans-sid/main --listen 127.0.0.1:8080
 // Try (no cookie jar, so URL rewriting kicks in):
 //          curl -s 127.0.0.1:8080/          # links/forms get ?PHPSESSID=<id>
-//          curl -si 127.0.0.1:8080/go       # Location: header rewritten too
+//          curl -si 127.0.0.1:8080/go       # Location: left alone, like php
 // Try (with a cookie jar, so rewriting stays OFF — the cookie carries the id):
 //          curl -s -c jar -b jar 127.0.0.1:8080/
 //
@@ -20,9 +20,9 @@
 //   - the request did NOT already send the session cookie
 // The rewrite runs on the buffered response before it is sent: same-origin
 // href/src attributes get ?PHPSESSID=<id> appended, <form> tags get a hidden
-// PHPSESSID field injected, and a same-origin Location: header is rewritten too.
-// Off-host URLs, mailto:/javascript:, and fragment-only links are left alone, so
-// the id never leaks to third parties.
+// PHPSESSID field injected. Absolute URLs (unless their host is listed in
+// session.trans_sid_hosts), mailto:/javascript:, fragment-only links and the
+// Location: header are left alone, so the id never leaks to third parties.
 
 // Opt into URL propagation for this demo (both flags are required).
 session_start([
@@ -37,7 +37,7 @@ if ($q !== false) {
 }
 
 if ($path === '/go') {
-    // A redirect whose same-origin Location gets the session id appended.
+    // A redirect: php does not append the session id to Location, and neither do we.
     http_response_code(302);
     header('Location: /landed');
     echo "redirecting...\n";

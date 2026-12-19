@@ -394,6 +394,15 @@ impl PgConn {
         result.value(0, 0).map(|value| String::from_utf8_lossy(value).into_owned()).unwrap_or_default()
     }
 
+    /// Escapes `input` for a `'...'` literal from libpq's cached session parameters, like
+    /// `PQescapeStringConn`; `None` when `input` is not valid in the client encoding.
+    pub fn escape_string(&mut self, input: &[u8]) -> Option<Vec<u8>> {
+        let encoding = self.client.parameter_status("client_encoding").ok()?;
+        let standard_conforming =
+            self.client.parameter_status("standard_conforming_strings").ok().as_deref() != Some("off");
+        crate::pg_native::pg_escape_string(input, &encoding, standard_conforming)
+    }
+
     /// Returns the connected PostgreSQL server version.
     pub fn server_version(&mut self) -> String {
         format_server_version(self.client.server_version())

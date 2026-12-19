@@ -37,7 +37,7 @@ fn mbstring_response_assembles_on_all_supported_targets() {
                 super::super::ob_handler::emit_ob_apply_handler(&mut emitter);
                 super::super::ob_handler::emit_ob_invoke_descriptor(&mut emitter);
                 super::super::ob_handler::emit_ob_eval_trampoline(&mut emitter);
-                super::super::ob_buffer::emit_ob_process_and_write(&mut emitter);
+                super::super::ob_buffer::emit_ob_process_and_write(&mut emitter, false);
                 super::super::ob_buffer::emit_ob_start(&mut emitter);
                 super::super::ob_buffer::emit_ob_pop_free(&mut emitter);
                 super::super::ob_buffer::emit_ob_get_pop_ops(&mut emitter);

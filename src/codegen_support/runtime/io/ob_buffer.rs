@@ -299,8 +299,10 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
 
 /// Emits the shared flush/clean core, including FINAL retirement before deferred exceptions escape.
 /// Inputs are slot, phase, and parent-write flag in the target C argument convention.
-pub fn emit_ob_process_and_write(emitter: &mut Emitter) {
-    super::ob_process::emit(emitter);
+/// With `web` set, a callback that exits during `__rt_ob_flush_all` drops its raw bytes instead
+/// of passing them on, as php does.
+pub fn emit_ob_process_and_write(emitter: &mut Emitter, web: bool) {
+    super::ob_process::emit(emitter, web);
 }
 
 /// Emits buffer removal with auxiliary storage freed before native or eval callback destruction.
@@ -1043,7 +1045,7 @@ mod tests {
     fn render(platform: Platform, arch: Arch) -> String {
         let mut emitter = Emitter::new(Target::new(platform, arch));
         emit_ob_start(&mut emitter);
-        emit_ob_process_and_write(&mut emitter);
+        emit_ob_process_and_write(&mut emitter, false);
         emit_ob_pop_free(&mut emitter);
         emit_ob_append(&mut emitter);
         emit_ob_contents(&mut emitter);
@@ -1157,5 +1159,25 @@ mod tests {
         let linux_x86 = render(Platform::Linux, Arch::X86_64);
         assert!(linux_x86.contains("_ob_chunk_sizes"));
         assert!(linux_x86.contains("call __rt_ob_process_and_write"));
+    }
+
+    /// Only a `--web` runtime asks the bridge whether a failed callback was an `exit()` during the
+    /// request-end drain (and drops its bytes then); other runtimes never reference the bridge.
+    #[test]
+    fn web_final_drain_exit_check_is_web_only_and_on_every_target() {
+        for (platform, arch) in [
+            (Platform::MacOS, Arch::AArch64),
+            (Platform::Linux, Arch::AArch64),
+            (Platform::Linux, Arch::X86_64),
+        ] {
+            let mut web = Emitter::new(Target::new(platform, arch));
+            emit_ob_process_and_write(&mut web, true);
+            let web = web.output();
+            assert!(web.contains("elephc_web_exit_pending"), "{platform:?} {arch:?}");
+            assert!(web.contains("_ob_flushing"), "{platform:?} {arch:?}");
+            let mut plain = Emitter::new(Target::new(platform, arch));
+            emit_ob_process_and_write(&mut plain, false);
+            assert!(!plain.output().contains("elephc_web_exit_pending"), "{platform:?} {arch:?}");
+        }
     }
 }

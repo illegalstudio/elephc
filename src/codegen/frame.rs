@@ -1144,6 +1144,12 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     emit_registered_instr_enter(ctx);
     emit_exception_activation_push(ctx, WEB_HANDLER_SYMBOL);
     emit_web_exit_handler_push(ctx);
+    if !ctx.module.web_application {
+        // An `exit()` that no catch-all of the body takes (a session write handler run by the
+        // wrapper's `finally`) lands at the request-wide handler: this phase sends it to the
+        // start of the epilogue, so the shutdown functions, destructors and request-end steps run.
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_BODY);
+    }
 }
 
 /// Label the request-wide exit handler resumes at, in the `--web` handler's epilogue.
@@ -1161,6 +1167,31 @@ const WEB_SHUTDOWN_LANDING_LABEL: &str = "__web_handler_shutdown_exit_landing";
 
 /// Landing stub that forgets the pending roots before resuming after the main-local cleanup.
 const WEB_CLEANUP_FORGET_LABEL: &str = "__web_handler_cleanup_forget";
+
+/// Label at the start of the first epilogue copy; an `exit()` that escaped the body's catch-all
+/// (the session save in its `finally`) resumes here, so the whole epilogue still runs.
+const WEB_EPILOGUE_START_LABEL: &str = "__web_handler_epilogue_start";
+
+/// Label right after the epilogue's eval-context cleanup; an `exit()` raised there resumes here.
+const WEB_EVAL_RESUME_LABEL: &str = "__web_handler_eval_resume";
+
+/// Label right after the epilogue's output-buffer drain; an `exit()` raised by an output callback
+/// resumes here once the buffers still open were dropped.
+const WEB_FLUSH_RESUME_LABEL: &str = "__web_handler_flush_resume";
+
+/// Landing stub that drops the buffers still open before resuming after the drain.
+const WEB_FLUSH_DISCARD_LABEL: &str = "__web_handler_flush_discard";
+
+/// `_web_shutdown_phase` value while the epilogue frees the eval contexts (their values' destructors).
+const WEB_PHASE_EVAL: i64 = 3;
+
+/// `_web_shutdown_phase` value while the epilogue drains the output buffers (user callbacks).
+const WEB_PHASE_FLUSH: i64 = 4;
+
+/// `_web_shutdown_phase` value from the handler prologue until the epilogue starts: an `exit()`
+/// that no catch-all took (a session write handler run by the wrapper's `finally`) resumes at
+/// the start of the epilogue.
+const WEB_PHASE_BODY: i64 = 5;
 
 /// `_web_shutdown_phase` value while the registered shutdown functions run.
 const WEB_PHASE_SHUTDOWN: i64 = 1;
@@ -1255,6 +1286,12 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_CLEANUP}")); // was the main-local cleanup running?
             ctx.emitter.instruction(&format!("b.eq {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_EVAL}"));    // was an eval context being freed?
+            ctx.emitter.instruction(&format!("b.eq {WEB_EVAL_RESUME_LABEL}"));  // yes: resume right after that cleanup
+            ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_FLUSH}"));   // was an output callback running in the final drain?
+            ctx.emitter.instruction(&format!("b.eq {WEB_FLUSH_DISCARD_LABEL}")); // yes: drop the open buffers, then resume after the drain
+            ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_BODY}"));    // did the exit escape the body's catch-all?
+            ctx.emitter.instruction(&format!("b.eq {WEB_EPILOGUE_START_LABEL}")); // yes: run the whole epilogue
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
@@ -1265,6 +1302,12 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_CLEANUP}"));  // was the main-local cleanup running?
             ctx.emitter.instruction(&format!("je {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_EVAL}"));     // was an eval context being freed?
+            ctx.emitter.instruction(&format!("je {WEB_EVAL_RESUME_LABEL}"));    // yes: resume right after that cleanup
+            ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_FLUSH}"));    // was an output callback running in the final drain?
+            ctx.emitter.instruction(&format!("je {WEB_FLUSH_DISCARD_LABEL}"));  // yes: drop the open buffers, then resume after the drain
+            ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_BODY}"));     // did the exit escape the body's catch-all?
+            ctx.emitter.instruction(&format!("je {WEB_EPILOGUE_START_LABEL}")); // yes: run the whole epilogue
         }
     }
     abi::emit_jump(ctx.emitter, WEB_SHUTDOWN_RESUME_LABEL);
@@ -1277,6 +1320,13 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
         abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
     }
     abi::emit_jump(ctx.emitter, WEB_CLEANUP_RESUME_LABEL);
+    // php drops every buffer still open when an output callback exits in the final drain (the
+    // one that exited included), without calling any other callback: forget the stack, then go
+    // on with the request-end steps.
+    ctx.emitter.label(WEB_FLUSH_DISCARD_LABEL);
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_level", 0);
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_in_handler", 0);
+    abi::emit_jump(ctx.emitter, WEB_FLUSH_RESUME_LABEL);
 }
 
 /// Releases the `Error` an `exit()` left in `_exc_value` and clears the slot and the ob guard.
@@ -1489,6 +1539,12 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // register_shutdown_function() before its destructors, and `__rt_web_reset` rearms the queue.
     // An application lifecycle ends its bootstrap here instead and runs them at worker shutdown.
     if !ctx.module.web_application {
+        // Every return point emits this epilogue; the first copy defines the label an `exit()`
+        // that escaped the body's catch-all resumes at.
+        if !ctx.web_epilogue_start_defined {
+            ctx.web_epilogue_start_defined = true;
+            ctx.emitter.label(WEB_EPILOGUE_START_LABEL);
+        }
         // An exit() inside a shutdown function lands at the exit landing, which sees the phase
         // word and resumes right after this call: the remaining callbacks are skipped (as in
         // php) while the destructors, the output flush and the worker's next request go on.
@@ -1519,10 +1575,30 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         }
         abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
     }
+    if !ctx.module.web_application {
+        // Freeing an eval context can run destructors of the values it still holds.
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_EVAL);
+    }
     emit_eval_context_epilogue_cleanup(ctx);
+    if !ctx.module.web_application {
+        if !ctx.web_eval_resume_defined {
+            ctx.web_eval_resume_defined = true;
+            ctx.emitter.label(WEB_EVAL_RESUME_LABEL);
+        }
+        // An output callback can `exit()` too: the landing drops the buffers still open and
+        // resumes right after the drain, so the request-end steps below still run once.
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_FLUSH);
+    }
     // php flushes the buffers still open at request shutdown, after the destructors, so
     // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
+    if !ctx.module.web_application {
+        abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
+        if !ctx.web_flush_resume_defined {
+            ctx.web_flush_resume_defined = true;
+            ctx.emitter.label(WEB_FLUSH_RESUME_LABEL);
+        }
+    }
     // The drain's re-entry guard stays set after it finishes (a process exit never needs it
     // back). A handler that returns to a longer-lived loop must clear it, or the application
     // lifecycle's first request, whose own end-of-request drain follows, would drain nothing.

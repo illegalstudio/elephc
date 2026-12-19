@@ -70,13 +70,29 @@ pub(super) struct EvalSocketNames {
     pub(super) peer: Option<String>,
 }
 
-/// Normalizes supported TCP-style stream socket addresses.
+/// Normalizes supported TCP-style stream socket addresses. The `ssl://` and `tls://`
+/// schemes are NOT stripped: eval has no TLS client, so they must fail rather than carry
+/// data a program believes encrypted over plain TCP (see `eval_is_tls_address`).
 pub(super) fn eval_tcp_address(address: &str) -> &str {
-    address
-        .strip_prefix("tcp://")
-        .or_else(|| address.strip_prefix("ssl://"))
-        .or_else(|| address.strip_prefix("tls://"))
-        .unwrap_or(address)
+    address.strip_prefix("tcp://").unwrap_or(address)
+}
+
+/// Reports whether `address` names a TLS-wrapped transport (`ssl://`, `tls://`, `tlsv1.x://`,
+/// `sslv3://`), which eval cannot provide.
+pub(super) fn eval_is_tls_address(address: &str) -> bool {
+    let Some((scheme, _)) = address.split_once("://") else {
+        return false;
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    scheme == "ssl" || scheme == "tls" || scheme.starts_with("tlsv") || scheme.starts_with("sslv")
+}
+
+/// The error returned instead of silently downgrading a TLS socket to plain TCP.
+pub(super) fn eval_tls_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "TLS stream sockets are not supported in eval; refusing to fall back to plain TCP",
+    )
 }
 
 /// Converts Rust's socket shutdown enum into libc constants.

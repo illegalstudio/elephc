@@ -1192,11 +1192,11 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/set") {
     );
 }
 
-/// Verifies state created by a destructor during the request reset cannot survive into
-/// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
-/// this destructor re-opens an output buffer and publishes a fresh stream context after
-/// the early clears, so only the final clear before `emit_heap_arena_reset` prevents the
-/// next request from observing pointers into the arena it is about to reclaim.
+/// Verifies state created by a destructor at request end cannot survive into the next handler.
+/// A static property's destructor runs in the request's own tail (php shuts the object store
+/// down there, so its output is part of that response); this destructor re-opens an output
+/// buffer and publishes a fresh stream context, and the next request must neither see the
+/// buffer level nor the context. Expected bodies are php 8.5's (`php -S`).
 #[test]
 fn web_reset_clears_state_created_by_destructors_during_reset() {
     let dir = make_test_dir("web_reset_destructor_residue");
@@ -1229,17 +1229,13 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
     let r2 = http_get(&addr, "/check");
     let _ = child.kill();
     let _ = child.wait();
-    assert!(r1.ends_with("first"), "first response body: {:?}", r1);
+    assert!(r1.ends_with("firstRESIDUE"), "first response body: {:?}", r1);
     assert!(
-        r2.ends_with("level=0;stale=;opts=[]") || r2.ends_with("level=0;stale=;opts={}"),
-        "second request inherited state created by the reset destructor: {:?}",
+        r2.ends_with("level=0;stale=;opts=[]RESIDUE") || r2.ends_with("level=0;stale=;opts={}RESIDUE"),
+        "second request inherited state created by the destructor: {:?}",
         r2
     );
-    assert!(
-        !r2.contains("RESIDUE") && !r2.contains("X-Residue"),
-        "second request leaked reset-destructor state: {:?}",
-        r2
-    );
+    assert!(!r2.contains("X-Residue"), "second request leaked destructor state: {:?}", r2);
 }
 
 /// Verifies the tick functions die with the request that registered them: the destructor of
@@ -1298,6 +1294,92 @@ fn web_server_requires_listen() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "expected nonzero exit when --listen is missing");
     assert!(stderr.contains("--listen"), "expected --listen in stderr: {:?}", stderr);
+}
+
+/// Verifies an unparsable numeric flag value is a startup error naming the flag and the
+/// value, instead of silently falling back to the default (`30s` used to mean "unlimited").
+#[test]
+fn web_server_rejects_unparsable_numeric_flag() {
+    let dir = make_test_dir("web_badflag");
+    let bin = compile_web(&dir, "<?php echo \"ok\";", "app");
+    let output = output_with_timeout(
+        {
+            let mut command = Command::new(&bin);
+            command.args(["--listen", "127.0.0.1:0", "--max-execution-time", "30s"]);
+            command
+        },
+        Duration::from_secs(20),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr:?}");
+    assert!(
+        stderr.contains("--max-execution-time") && stderr.contains("30s"),
+        "the error must name the flag and the value: {stderr:?}"
+    );
+}
+
+/// Verifies the master exits non-zero after giving up on a crash loop (the listen
+/// address is already taken, so every worker dies on startup) instead of exit 0.
+#[test]
+fn web_master_exits_nonzero_when_workers_keep_dying() {
+    let dir = make_test_dir("web_crashloop_exit");
+    let bin = compile_web(&dir, "<?php echo \"ok\";", "app");
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = holder.local_addr().unwrap().to_string();
+    let output = output_with_timeout(
+        {
+            let mut command = Command::new(&bin);
+            command.args(["--listen", &addr, "--workers", "1"]);
+            command
+        },
+        Duration::from_secs(60),
+    );
+    drop(holder);
+    assert!(
+        !output.status.success(),
+        "gave up on a crash loop but exited {:?}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Verifies `--max-connections` behaves like `php -S` past its descriptor bound: a connection
+/// over the cap is accepted and closed without a response while the first holds the only slot,
+/// and connections are served again once that slot frees.
+#[test]
+fn web_max_connections_caps_concurrent_connections() {
+    let dir = make_test_dir("web_maxconn");
+    let bin = compile_web(&dir, "<?php echo \"ok\";", "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let _server = spawn_server_with_args(&bin, &addr, "1", &["--max-connections", "1"]);
+    wait_until_ready(&addr);
+    // Let the worker retire the readiness probe's connection before taking the only slot.
+    std::thread::sleep(Duration::from_millis(500));
+    let holder = TcpStream::connect(&addr).expect("first connection");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut second = TcpStream::connect(&addr).expect("over-cap connection");
+    let _ = second.write_all(
+        format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    );
+    second.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let mut refused = String::new();
+    let _ = second.read_to_string(&mut refused);
+    assert!(
+        !refused.contains("ok"),
+        "the over-cap connection was served while the cap was full: {refused:?}"
+    );
+    // The held connection is untouched and the slot comes back once it closes.
+    drop(holder);
+    let mut served = false;
+    for _ in 0..100 {
+        if try_http_get(&addr, "/").ends_with("ok") {
+            served = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(served, "a new connection must be served after the slot frees");
 }
 
 /// Verifies that with --workers 2, two sequential requests both succeed and
@@ -1886,6 +1968,38 @@ fn web_header_sets_response_header() {
     let _ = child.wait();
     assert!(resp.to_lowercase().contains("x-greeting: hello"), "headers: {:?}", resp);
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
+}
+
+/// Verifies a header the HTTP layer cannot carry (control byte in the value, space in the name)
+/// is dropped on its own: the status, the other headers and the body survive, instead of the
+/// whole response collapsing into an empty 200. A CR/LF header is refused by php itself
+/// (warning, header not sent), and the rest of the response is still delivered.
+#[test]
+fn web_unsendable_header_does_not_replace_the_response() {
+    let dir = make_test_dir("web_header_unsendable");
+    let bin = compile_web(
+        &dir,
+        "<?php header(\"X-A: 1\"); header(\"X-Ctl: a\\x01b\"); header(\"bad name: v\"); \
+         header(\"X-Inj: ok\\r\\nSet-Cookie: x\"); http_response_code(202); echo \"body\";",
+        "app",
+    );
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let resp = http_request(&addr, "GET", "/", &[], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    let lower = resp.to_lowercase();
+    assert!(resp.starts_with("HTTP/1.1 202"), "status line: {:?}", resp);
+    assert!(lower.contains("x-a: 1"), "valid header lost: {:?}", resp);
+    assert!(!lower.contains("set-cookie"), "CR/LF header must not be sent: {:?}", resp);
+    assert!(!lower.contains("x-ctl"), "unsendable header must be dropped: {:?}", resp);
+    assert!(resp.contains("body"), "body lost: {:?}", resp);
+    assert!(
+        resp.contains("Header may not contain more than a single header, new line detected"),
+        "missing php's CR/LF warning: {:?}",
+        resp
+    );
 }
 
 /// Verifies header/status mutations after the first streamed byte are ignored
@@ -3696,6 +3810,78 @@ fn web_uploads_are_removed_when_the_request_ends() {
             assert!(served, "{mode} {query}: the server did not recover");
         }
         assert_eq!(fs::read_to_string(probe.join("kept.bin")).unwrap(), "PAYLOAD");
+    }
+}
+
+/// `upload_max_filesize` (php: 2M default, `--upload-max-filesize` here) refuses a larger
+/// file with error 1 and writes nothing, as `php -S -d upload_max_filesize=10` does; a file of
+/// exactly the limit is kept. Uses the default limit and an explicit one.
+#[test]
+fn web_upload_max_filesize_refuses_with_error_one() {
+    let dir = make_test_dir("web_upload_max_filesize");
+    let tmp = dir.join("spool");
+    fs::create_dir_all(&tmp).unwrap();
+    let src = "<?php $f = $_FILES['a'] ?? []; echo ($f['error'] ?? 'x'), '|', ($f['size'] ?? 'x'), '|', (($f['tmp_name'] ?? '') === '' ? 'nofile' : 'file');";
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &["--upload-max-filesize", "10"]);
+    let case = |data: &str| post_multipart(&addr, "/", &[upload_part("a", Some("a.txt"), None, data)]);
+    assert_eq!(case("1234567890"), "0|10|file", "exactly the limit is accepted");
+    assert_eq!(case("12345678901"), "1|0|nofile", "one byte over is error 1");
+    assert_eq!(spooled_uploads(&tmp), 0);
+    let default_addr = format!("127.0.0.1:{}", free_port());
+    let _default = spawn_server_in_tmp(&bin, &default_addr, &tmp, &[]);
+    let two_mb = "x".repeat(2 * 1024 * 1024);
+    let over = format!("{two_mb}x");
+    let body = |data: &str| post_multipart(&default_addr, "/", &[upload_part("a", Some("a.txt"), None, data)]);
+    assert_eq!(body(&two_mb), format!("0|{}|file", two_mb.len()), "php's 2M default is inclusive");
+    assert_eq!(body(&over), "1|0|nofile", "over php's 2M default");
+}
+
+/// A handler killed by `--max-execution-time` cannot remove its spooled upload; the master
+/// sweeps it once the writer process is gone, in every isolation model.
+#[test]
+fn web_killed_handler_upload_is_swept() {
+    for mode in ["worker", "pool"] {
+        let dir = make_test_dir(&format!("web_upload_sweep_{mode}"));
+        let tmp = dir.join("spool");
+        fs::create_dir_all(&tmp).unwrap();
+        let src = "<?php $t = $_FILES['f']['tmp_name'] ?? ''; if (($_GET['m'] ?? '') === 'hang') { while (true) {} } echo 'ok';";
+        let bin = if mode == "worker" {
+            compile_web(&dir, src, "app")
+        } else {
+            compile_isolated_web(&dir, src, "app", mode)
+        };
+        let addr = format!("127.0.0.1:{}", free_port());
+        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &["--max-execution-time", "1"]);
+        let body = format!("{}--B--\r\n", upload_part("f", Some("a.txt"), None, "PAYLOAD"));
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .write_all(
+                format!(
+                    "POST /?m=hang HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut seen_spooled = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut swept = false;
+        while Instant::now() < deadline {
+            let count = spooled_uploads(&tmp);
+            if count > 0 {
+                seen_spooled = true;
+            } else if seen_spooled {
+                swept = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut sink = String::new();
+        let _ = stream.read_to_string(&mut sink);
+        assert!(seen_spooled, "{mode}: the upload was never spooled");
+        assert!(swept, "{mode}: the killed handler's upload was never removed");
     }
 }
 

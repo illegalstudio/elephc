@@ -167,6 +167,20 @@ mod tests {
         assert_eq!(host_env[OsStr::new("LIBS")], Some(OsStr::new(cpp_library(Target::detect_host()))));
     }
 
+    /// The embedded shim keeps its handle registry per thread with unguessable handles and
+    /// empties it at request end; a process-global table with a sequential counter would let
+    /// one `--web` request name another request's objects.
+    #[test]
+    fn shim_handle_registry_is_per_thread_random_and_reset_per_request() {
+        let registry = SHIM.split("registry() {").nth(1).expect("registry accessor");
+        assert!(registry.trim_start().starts_with("static thread_local"), "registry must be per thread");
+        assert!(!SHIM.contains("next_handle()++"), "handles must not come from a counter");
+        assert!(SHIM.contains("std::random_device"), "handles must be seeded from OS entropy");
+        let reset = SHIM.split("elephc_icu_intl_request_reset(void) {").nth(1).expect("reset entry");
+        let reset = reset.split("\n}\n").next().unwrap();
+        assert!(reset.contains("registry().clear()"), "request reset must release every handle");
+    }
+
     #[test]
     fn cpp_runtime_matches_every_supported_target() {
         assert_eq!(cpp_library(Target::new(Platform::MacOS, Arch::AArch64)), "-lc++");

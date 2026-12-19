@@ -12,3 +12,5 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 serde_json = "1"
 regex = "1"
+# Inflated entry bytes are charged against the program's memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }

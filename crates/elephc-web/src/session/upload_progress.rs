@@ -158,6 +158,12 @@ pub(crate) struct Tracker {
     /// replaced when the part completes. Latching it permanently is what made a body fed one
     /// byte at a time settle on an empty progress key.
     key_provisional: bool,
+    /// Whether the client-supplied session id has already been checked against
+    /// `session.use_strict_mode` (done once, when the id first becomes known).
+    sid_settled: bool,
+    /// The fresh id minted in place of an unknown client id under strict mode, which php
+    /// then announces with a `Set-Cookie` on the response.
+    minted_sid: Option<String>,
 }
 
 /// The in-flight part's parsed header block, held across frames.
@@ -199,6 +205,7 @@ impl Tracker {
             return;
         }
         self.advance(body);
+        self.settle_sid(super::state::deployment_strict_mode());
         if !self.ready_to_write() || !(enough_bytes && enough_time) {
             return;
         }
@@ -215,6 +222,42 @@ impl Tracker {
             self.last_write_bytes = bytes;
             self.last_write_time = Instant::now();
         }
+    }
+
+    /// Applies `session.use_strict_mode` to the client-supplied session id, once, as soon as
+    /// it is known: php never adopts a client-chosen id that has no session, it mints a fresh
+    /// one and tracks progress (and creates the session file) under that id instead. The
+    /// minted id replaces `sid`, so no `sess_<client id>` file is ever created, and is kept in
+    /// `minted_sid` for the response's `Set-Cookie`.
+    fn settle_sid(&mut self, strict: bool) {
+        if self.sid_settled {
+            return;
+        }
+        let Some(sid) = self.sid.as_deref() else {
+            return;
+        };
+        self.sid_settled = true;
+        if !strict {
+            return;
+        }
+        let known = configured_session_file_path(&self.save_path, sid).is_some_and(|p| p.is_file());
+        if known {
+            return;
+        }
+        // The id length and charset are php's request defaults (32 characters, 4 bits each):
+        // no PHP code has run yet, so none could have changed `session.sid_*`.
+        if let Some(fresh) = super::id::random_readable_id(32, 4) {
+            self.sid = Some(fresh.clone());
+            self.minted_sid = Some(fresh);
+        }
+    }
+
+    /// The `Set-Cookie` value php sends for the id minted by strict mode
+    /// (`<name>=<id>; path=/`, the default cookie parameters), or `None` when the client's
+    /// own id was used.
+    pub(crate) fn minted_cookie(&self) -> Option<String> {
+        let id = self.minted_sid.as_deref()?;
+        Some(format!("{}={}; path=/", String::from_utf8_lossy(&self.sid_field), id))
     }
 
     /// Whether a progress entry may be written yet.
@@ -245,6 +288,7 @@ impl Tracker {
     /// when `cleanup` is on, or persisting the `done => true` snapshot otherwise.
     pub(crate) fn complete(&mut self, body: &[u8]) {
         self.advance(body);
+        self.settle_sid(super::state::deployment_strict_mode());
         if !self.ready_to_write() {
             return; // No session id, or no COMPLETE trigger field: nothing to finalize.
         }
@@ -571,6 +615,7 @@ pub(crate) fn initialize_config() {
         let _ = super::state::elephc_web_session_get_upload_progress_enabled();
         let _ = super::state::elephc_web_session_get_upload_progress_cleanup();
         let _ = super::state::elephc_web_session_get_use_only_cookies();
+        let _ = super::state::deployment_strict_mode();
     }
 }
 
@@ -666,6 +711,8 @@ pub(crate) fn begin(
         inflight: None,
         inflight_unparsable: false,
         key_provisional: false,
+        sid_settled: false,
+        minted_sid: None,
     })
 }
 
@@ -1379,6 +1426,41 @@ mod tests {
 
     mod reload_tests;
 
+    /// Under `session.use_strict_mode` an unknown client id is replaced by a freshly minted
+    /// one (php creates `sess_<fresh id>` and announces it with `Set-Cookie`), an existing
+    /// session keeps its id, and outside strict mode the client's id is adopted as before.
+    #[test]
+    fn strict_mode_mints_a_fresh_id_for_an_unknown_client_id() {
+        let dir = std::env::temp_dir().join(format!("elephc_strict_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sess_realsession"), b"").unwrap();
+        let tracker_for = |sid: &str| {
+            let mut t = incremental_tracker();
+            t.save_path = dir.to_string_lossy().into_owned();
+            t.sid = Some(sid.to_string());
+            t
+        };
+
+        let mut unknown = tracker_for("attackerchosenid");
+        unknown.settle_sid(true);
+        let fresh = unknown.sid.clone().unwrap();
+        assert_ne!(fresh, "attackerchosenid");
+        assert_eq!(fresh.len(), 32);
+        assert!(valid_sid(&fresh));
+        assert_eq!(unknown.minted_cookie(), Some(format!("PHPSESSID={fresh}; path=/")));
+
+        let mut known = tracker_for("realsession");
+        known.settle_sid(true);
+        assert_eq!(known.sid.as_deref(), Some("realsession"));
+        assert_eq!(known.minted_cookie(), None);
+
+        let mut lax = tracker_for("attackerchosenid");
+        lax.settle_sid(false);
+        assert_eq!(lax.sid.as_deref(), Some("attackerchosenid"));
+        assert_eq!(lax.minted_cookie(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The `php`-handler serializer must match PHP `serialize()` byte-for-byte
     /// for the progress array shape (verified against `php -r`).
     #[test]
@@ -1413,6 +1495,8 @@ mod tests {
             inflight: None,
             inflight_unparsable: false,
             key_provisional: false,
+            sid_settled: false,
+            minted_sid: None,
         };
         let out = t.serialize_progress(&files, 453489, false);
         let expected = b"a:5:{s:10:\"start_time\";i:1234567890;s:14:\"content_length\";i:57343257;s:15:\"bytes_processed\";i:453489;s:4:\"done\";b:0;s:5:\"files\";a:1:{i:0;a:7:{s:10:\"field_name\";s:5:\"file1\";s:4:\"name\";s:7:\"foo.avi\";s:8:\"tmp_name\";s:0:\"\";s:5:\"error\";i:0;s:4:\"done\";b:0;s:10:\"start_time\";i:1234567890;s:15:\"bytes_processed\";i:68767;}}}";
@@ -1541,6 +1625,8 @@ mod tests {
             inflight: None,
             inflight_unparsable: false,
             key_provisional: false,
+            sid_settled: false,
+            minted_sid: None,
         };
         // Completed trigger field, then a file part still streaming (no closing
         // boundary yet).
@@ -1584,6 +1670,8 @@ mod tests {
             inflight: None,
             inflight_unparsable: false,
             key_provisional: false,
+            sid_settled: false,
+            minted_sid: None,
         };
         let body = b"--BOUND\r\nContent-Disposition: form-data; name=\"PHPSESSID\"\r\n\r\nsid123\r\n--BOUND\r\nContent-Disposition: form-data; name=\"PHP_SESSION_UPLOAD_PROGRESS\"\r\n\r\nkey\r\n--BOUND--\r\n";
         tracker.advance(body);
@@ -1620,6 +1708,8 @@ mod tests {
             inflight: None,
             inflight_unparsable: false,
             key_provisional: false,
+            sid_settled: false,
+            minted_sid: None,
         }
     }
 

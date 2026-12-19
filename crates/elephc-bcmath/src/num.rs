@@ -11,6 +11,8 @@
 
 use std::cmp::Ordering;
 
+use crate::error::BcError;
+
 /// An exact signed base-10 number whose coefficient is `digits * 10^-scale`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BcNum {
@@ -173,11 +175,24 @@ pub(crate) fn add_small(digits: &[u8], value: u8) -> Vec<u8> {
 }
 
 /// Appends decimal zero digits, equivalent to multiplying by a power of ten.
-pub(crate) fn append_zeros(mut digits: Vec<u8>, count: usize) -> Vec<u8> {
+///
+/// The growth is charged against `memory_limit` before it is allocated, so an
+/// attacker-sized scale or exponent ends in PHP's memory fatal (or `BcError::Memory` where
+/// the host returns) instead of an allocator abort. The charge covers the peak while the
+/// grown buffer is built and is released when the helper returns.
+pub(crate) fn append_zeros(mut digits: Vec<u8>, count: usize) -> Result<Vec<u8>, BcError> {
     if !is_zero_digits(&digits) {
+        let _peak = reserve_bytes(count)?;
+        digits.try_reserve(count).map_err(|_| BcError::Memory)?;
         digits.resize(digits.len().saturating_add(count), 0);
     }
-    digits
+    Ok(digits)
+}
+
+/// Charges `bytes` of digit storage against `memory_limit`, mapping a refusal to
+/// [`BcError::Memory`]. The returned guard releases the charge when dropped.
+pub(crate) fn reserve_bytes(bytes: usize) -> Result<elephc_memory_contract::Charge, BcError> {
+    elephc_memory_contract::Charge::new(bytes).ok_or(BcError::Memory)
 }
 
 /// Divides two unsigned coefficients and returns quotient and remainder.
