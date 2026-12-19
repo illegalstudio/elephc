@@ -82,3 +82,21 @@ foreach ($merged_config as $key => $value) {
     echo $key . "=" . $value . " ";
 }
 echo "\n";
+
+// Unpacking an array only known at run time into a typed variadic: each value is
+// checked and converted like a direct argument.
+function average_of(array $values): int {
+    return average(...$values);
+}
+echo "average_of([3, \"5\"]) = " . average_of([3, "5"]) . "\n";
+
+// Unpacking into a builtin's variadic passes each value on its own.
+$service = ["web", 8080];
+printf("%s listens on port %d\n", ...$service);
+
+// A generator (any Traversable) unpacks into a call, in argument order.
+function ports() {
+    yield 80;
+    yield 443;
+}
+labeled_pair(...ports());
