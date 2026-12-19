@@ -21,7 +21,7 @@ builtin! {
     ),
 }
 
-/// Returns `PhpType::Union([Str, Bool])` for a `gzdecode` call.
+/// Returns `PhpType::Union([Str, False])` for a `gzdecode` call.
 ///
 /// The union return (string on success, false on decompression error) cannot be expressed
 /// inline in the `builtin!` macro so a check hook is required.

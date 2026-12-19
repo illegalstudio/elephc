@@ -49,7 +49,7 @@ pub(super) fn lower_gzinflate_aarch64(
 
     // -- initialize the selected decoder --
     ctx.emitter.instruction("mov x0, sp");                                      // pass the z_stream pointer
-    ctx.emitter.instruction(&format!("mov x1, #{}", window_bits));               // select raw DEFLATE or gzip input
+    ctx.emitter.instruction(&format!("mov x1, #{}", window_bits));              // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "x2", "_zlib_version");
     ctx.emitter.instruction("mov x3, #112");                                    // pass sizeof(z_stream)
     ctx.emitter.bl_c("inflateInit2_");                                          // initialize the zlib stream
@@ -170,7 +170,7 @@ pub(super) fn lower_gzinflate_x86_64(
 
     // -- initialize the selected decoder --
     ctx.emitter.instruction("mov rdi, rsp");                                    // pass the z_stream pointer
-    ctx.emitter.instruction(&format!("mov esi, {}", window_bits));               // select raw DEFLATE or gzip input
+    ctx.emitter.instruction(&format!("mov esi, {}", window_bits));              // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "rdx", "_zlib_version");
     ctx.emitter.instruction("mov ecx, 112");                                    // pass sizeof(z_stream)
     ctx.emitter.instruction("call inflateInit2_");                              // initialize the zlib stream

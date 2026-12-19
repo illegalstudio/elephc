@@ -94,35 +94,37 @@ fn lower_inflate(
         let limit_done = ctx.next_label("gzdecode_limit_done");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");
+                // -- Preserve the decoded result, then enforce the optional output limit. --
+                ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");             // preserve the decoded string while reading the limit
                 load_as_int(ctx, limit, name)?;
-                ctx.emitter.instruction("mov x10, x0");
-                ctx.emitter.instruction("ldp x1, x2, [sp], #16");
-                ctx.emitter.instruction(&format!("cbz x1, {}", limit_done));
-                ctx.emitter.instruction(&format!("cbz x10, {}", limit_done));
-                ctx.emitter.instruction("cmp x2, x10");
-                ctx.emitter.instruction(&format!("b.ls {}", within_limit));
-                ctx.emitter.instruction("mov x0, x1");
+                ctx.emitter.instruction("mov x10, x0");                         // keep the requested limit across register restoration
+                ctx.emitter.instruction("ldp x1, x2, [sp], #16");               // restore the decoded string pointer and length
+                ctx.emitter.instruction(&format!("cbz x1, {}", limit_done));    // skip limiting a failed decode
+                ctx.emitter.instruction(&format!("cbz x10, {}", limit_done));   // a zero limit means no maximum
+                ctx.emitter.instruction("cmp x2, x10");                         // compare decoded length with the requested maximum
+                ctx.emitter.instruction(&format!("b.ls {}", within_limit));     // retain a result within the maximum
+                ctx.emitter.instruction("mov x0, x1");                          // pass an oversized result to the heap releaser
                 abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-                ctx.emitter.instruction("mov x1, #0");
-                ctx.emitter.instruction("mov x2, #0");
+                ctx.emitter.instruction("mov x1, #0");                          // mark an oversized result as failure
+                ctx.emitter.instruction("mov x2, #0");                          // clear the length of the failed result
                 ctx.emitter.label(&within_limit);
                 ctx.emitter.label(&limit_done);
             }
             Arch::X86_64 => {
+                // -- Preserve the decoded result, then enforce the optional output limit. --
                 abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
                 load_as_int(ctx, limit, name)?;
-                ctx.emitter.instruction("mov r10, rax");
+                ctx.emitter.instruction("mov r10, rax");                        // keep the requested limit across register restoration
                 abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
-                ctx.emitter.instruction("test rax, rax");
-                ctx.emitter.instruction(&format!("jz {}", limit_done));
-                ctx.emitter.instruction("test r10, r10");
-                ctx.emitter.instruction(&format!("jz {}", limit_done));
-                ctx.emitter.instruction("cmp rdx, r10");
-                ctx.emitter.instruction(&format!("jbe {}", within_limit));
+                ctx.emitter.instruction("test rax, rax");                       // skip limiting a failed decode
+                ctx.emitter.instruction(&format!("jz {}", limit_done));         // skip limiting a failed decode
+                ctx.emitter.instruction("test r10, r10");                       // a zero limit means no maximum
+                ctx.emitter.instruction(&format!("jz {}", limit_done));         // a zero limit means no maximum
+                ctx.emitter.instruction("cmp rdx, r10");                        // compare decoded length with the requested maximum
+                ctx.emitter.instruction(&format!("jbe {}", within_limit));      // retain a result within the maximum
                 abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-                ctx.emitter.instruction("xor eax, eax");
-                ctx.emitter.instruction("xor edx, edx");
+                ctx.emitter.instruction("xor eax, eax");                        // mark an oversized result as failure
+                ctx.emitter.instruction("xor edx, edx");                        // clear the length of the failed result
                 ctx.emitter.label(&within_limit);
                 ctx.emitter.label(&limit_done);
             }

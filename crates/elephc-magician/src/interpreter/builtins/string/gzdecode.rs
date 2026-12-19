@@ -23,13 +23,27 @@ pub(in crate::interpreter) fn eval_builtin_gzdecode(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::gzcompress::eval_builtin_gzip_named("gzdecode", args, context, scope, values)
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_gzdecode_result(&evaluated_args, context, values)
 }
 
 /// Applies PHP `gzdecode(...)` to already evaluated arguments.
 pub(in crate::interpreter) fn eval_gzdecode_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if let [_, max_length] = evaluated_args {
+        if eval_int_value(*max_length, values)? < 0 {
+            return eval_throw_builtin_value_error(
+                "gzdecode(): Argument #2 ($max_length) must be greater than or equal to 0",
+                context,
+                values,
+            );
+        }
+    }
     super::gzcompress::eval_gzip_named_result("gzdecode", evaluated_args, values)
 }

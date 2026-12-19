@@ -507,7 +507,7 @@ impl EvalValuesHook {
             Self::StrRot13 => one_arg(evaluated_args, values, eval_str_rot13_result),
             Self::Gzip => match name {
                 "gzcompress" => eval_gzcompress_result(evaluated_args, values),
-                "gzdecode" => eval_gzdecode_result(evaluated_args, values),
+                "gzdecode" => eval_gzdecode_result(evaluated_args, context, values),
                 "gzdeflate" => eval_gzdeflate_result(evaluated_args, values),
                 "gzinflate" => eval_gzinflate_result(evaluated_args, values),
                 "gzuncompress" => eval_gzuncompress_result(evaluated_args, values),

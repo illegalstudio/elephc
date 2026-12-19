@@ -79,7 +79,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Mixed,
+        returns: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::False]),
         by_ref_return: false,
         summary: "Decode a gzip-compressed string.",
         examples: &[

@@ -132,13 +132,16 @@ echo ":";
 echo gzdecode("invalid") === false ? "invalid" : "bad";
 echo ":";
 echo call_user_func("gzdecode", $gzip) === "hello\0world" ? "callable" : "bad";
+echo ":";
+try { gzdecode($gzip, -1); echo "bad"; }
+catch (ValueError $e) { echo "negative"; }
 return function_exists("gzdecode");"#,
     )
     .expect("parse eval fragment");
     let mut scope = ElephcEvalScope::new();
     let mut values = FakeOps::default();
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-    assert_eq!(values.output, "decoded:limit:invalid:callable");
+    assert_eq!(values.output, "decoded:limit:invalid:callable:negative");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 /// Verifies eval `str_repeat()` dispatches through direct, named, and callable paths.
