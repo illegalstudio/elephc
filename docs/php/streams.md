@@ -116,6 +116,10 @@ directory entry without its trailing `/`, a `.phar/signature.bin/` directory in 
 zip is a signature that cannot be read (the archive is refused), and a
 `.phar/stub.php/` directory makes the archive an executable phar, which
 `phar.require_hash` refuses when it is unsigned.
+Elephc does not model `phar.readonly`: archives are written and read as PHP does with
+`phar.readonly=0`. With PHP's default `phar.readonly=1`, PHP refuses those writes, and it
+refuses every open of a tar or zip without `.phar/stub.php` whose path holds `.phar` after
+the first one in a process ([#2975](https://github.com/illegalstudio/elephc/issues/2975)).
 Tar archives load as PHP 8.5.10's tar loader loads them. Every header's checksum is
 checked, and a mismatch refuses the archive. An archive whose first header lacks the
 `ustar` magic loads as an old (v7) tar. A name loses one trailing `/`, and a record is a
@@ -128,6 +132,12 @@ the signature refuses the archive. A file whose first header passes the checksum
 tar, and so is any file whose name holds `.tar` before its end or a `.`, as PHP guesses.
 As in PHP, the reserved `.phar/` files of a tar or zip archive read through `phar://` and
 answer `stat()` (`.phar/signature.bin` excepted); only the `Phar` API hides them.
+Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
+zip entry's local header must agree with its central record (the CRC-32 and both sizes,
+taken from the data descriptor when the header defers them), and the entry's bytes must
+match their CRC-32, in a zip and in an unsigned native phar (a signed one is covered by its
+signature; tar entries carry no CRC). A failed check fails that read, while `stat()` still
+finds the entry, so an `include_path` search ends there as in PHP.
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted

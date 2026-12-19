@@ -570,7 +570,9 @@ false
 /// still found by the phar `url_stat`, so its read fails and the search ends there, while its
 /// siblings read. The loader's other refusals (a local header naming another name length or
 /// past the end, a central extra field over its length, bytes after the end record, another
-/// disk) are refused whole the same way. php's loaders key a directory entry without its
+/// disk) are refused whole the same way. An entry whose CRC-32 does not match its bytes, or
+/// whose local header disagrees with its central record, is found by `url_stat` and fails on
+/// its first read, so the search ends there too. php's loaders key a directory entry without its
 /// trailing `/`: a zip `.phar/signature.bin/` directory is a signature that cannot be read, and
 /// a zip or tar `.phar/stub.php/` directory makes an unsigned archive an executable phar, which
 /// the default `phar.require_hash` refuses. The archives are written by the program (`hex2bin()`), as the fixture files
@@ -604,6 +606,9 @@ $variants = [
     "extra" => $over,
     "trailing" => $good . "junk",
     "disk" => substr_replace($good, "\x01\x00", 186, 2),
+    // a.ini's CRC-32 (local header at 14, central record at 96) zeroed in both, then in the local one
+    "crc" => substr_replace(substr_replace($good, "\0\0\0\0", 14, 4), "\0\0\0\0", 96, 4),
+    "local_crc" => substr_replace($good, "\0\0\0\0", 14, 4),
 ];
 foreach ($variants as $name => $bytes) {{
     file_put_contents("$name.zip", $bytes);
@@ -658,6 +663,14 @@ false
 -- phar://disk.zip/a.ini: [2] parse_ini_file(phar://disk.zip/a.ini): Failed to open stream: operation failed
 false
 -- a.ini: {"x":"later_a"}
+-- phar://crc.zip/a.ini: [2] parse_ini_file(phar://crc.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: [2] parse_ini_file(phar://crc.zip/a.ini): Failed to open stream: operation failed
+false
+-- phar://local_crc.zip/a.ini: [2] parse_ini_file(phar://local_crc.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: [2] parse_ini_file(phar://local_crc.zip/a.ini): Failed to open stream: operation failed
+false
 -- phar://signature.zip/a.ini: [2] parse_ini_file(phar://signature.zip/a.ini): Failed to open stream: operation failed
 false
 -- a.ini: {"x":"later_a"}

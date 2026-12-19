@@ -9,7 +9,9 @@
 
 use super::*;
 
-/// Builds a minimal native PHAR fixture with entries carrying explicit flags.
+/// Builds a minimal native PHAR fixture with entries carrying explicit flags. Each entry's
+/// CRC-32 is that of its decoded payload, which php checks on the first read of an entry of an
+/// unsigned phar; a payload that does not decode (a deliberate bomb) records zero.
 pub(super) fn build_native_phar_with_flags(entries: &[(&str, &[u8], u32, u32)]) -> Vec<u8> {
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -23,7 +25,8 @@ pub(super) fn build_native_phar_with_flags(entries: &[(&str, &[u8], u32, u32)]) 
         manifest.extend_from_slice(&uncompressed_len.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes());
         manifest.extend_from_slice(&(stored.len() as u32).to_le_bytes());
-        manifest.extend_from_slice(&0u32.to_le_bytes());
+        let decoded = decode_phar_payload(stored, *flags, *uncompressed_len as usize);
+        manifest.extend_from_slice(&decoded.map_or(0, |payload| crc32(&payload)).to_le_bytes());
         manifest.extend_from_slice(&flags.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes());
     }

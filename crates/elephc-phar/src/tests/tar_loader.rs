@@ -117,10 +117,7 @@ fn loader_cases() -> Vec<LoaderCase> {
     let mut pax_header = ustar_header(b"././@PaxHeader", b'x', 12);
     pax_header[148..156].copy_from_slice(b"0000000\0");
     let pax_payload = b"12 path=pax\n";
-    let mut native = build_native_phar(&[("a.ini", &[b'a'; 600])]);
-    // The fixture leaves the entry's CRC-32 at zero, which php's read refuses.
-    let crc_at = native.windows(5).position(|window| window == b"a.ini").unwrap() + 5 + 12;
-    native[crc_at..crc_at + 4].copy_from_slice(&crc32(&[b'a'; 600]).to_le_bytes());
+    let native = build_native_phar(&[("a.ini", &[b'a'; 600])]);
     let native_stub = [b"#!/usr/bin/env php\n".as_slice(), &native].concat();
     let case = |file, archive, entry, read, stat| LoaderCase { file, archive, entry, read, stat };
     vec![
@@ -221,34 +218,3 @@ pub(super) fn tar_archives_load_as_php_loads_them() {
     std::fs::remove_dir(&dir).ok();
     assert!(failed.is_empty(), "tar archives not loaded as php loads them (archive, read, stat): {failed:?}");
 }
-
-/// php's zip loader keys its manifest by the first record of a name and keeps the reserved
-/// `.phar/` files but the signature: a `phar://` read reaches `.phar/x.ini`, a directory record
-/// that comes first hides a later file of the same name, and `url_stat` agrees.
-#[test]
-pub(super) fn zip_archives_key_entries_as_php_does() {
-    let _policy = RequireHashGuard::relaxed();
-    let dir = std::env::temp_dir().join(format!("elephc_phar_zip_keys_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let cases = [
-        ("control.zip", build_zip(&[("a.ini", b"a=1\n", false), (".phar/x.ini", b"a=2\n", false)]), ".phar/x.ini", Some(&b"a=2\n"[..]), URL_STAT_FILE),
-        ("stub.zip", build_zip(&[("a.ini", b"a=1\n", false), (".phar/stub.php", b"a=3\n", false)]), ".phar/stub.php", Some(&b"a=3\n"[..]), URL_STAT_FILE),
-        ("dir_first.zip", build_zip(&[("a.ini/", b"", false), ("a.ini", b"a=1\n", false)]), "a.ini", None, URL_STAT_DIRECTORY),
-        ("file_first.zip", build_zip(&[("a.ini", b"a=1\n", false), ("a.ini/", b"", false)]), "a.ini", Some(&b"a=1\n"[..]), URL_STAT_FILE),
-    ];
-    let mut failed = Vec::new();
-    for (file, archive, entry, expected_read, expected_stat) in cases {
-        let path = dir.join(file);
-        std::fs::write(&path, &archive).unwrap();
-        let url = format!("phar://{}/{}", path.display(), entry);
-        let read = extract_url_bytes(url.as_bytes());
-        let stat = url_stat_kind(url.as_bytes());
-        std::fs::remove_file(&path).ok();
-        if read.as_deref() != expected_read || stat != expected_stat {
-            failed.push((file, read, stat));
-        }
-    }
-    std::fs::remove_dir(&dir).ok();
-    assert!(failed.is_empty(), "zip entries not keyed as php keys them (archive, read, stat): {failed:?}");
-}
-

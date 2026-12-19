@@ -10,7 +10,8 @@
 use super::*;
 
 /// One central-directory record of a ZIP PHAR: the entry name, borrowed from the archive,
-/// and what decoding its local payload needs.
+/// what decoding its local payload needs, its CRC-32, and whether its sizes came from a
+/// ZIP64 extra (an elephc extension php's loader does not read).
 pub(super) struct ZipRecord<'a> {
     pub(super) name: &'a [u8],
     pub(super) method: u16,
@@ -19,6 +20,8 @@ pub(super) struct ZipRecord<'a> {
     pub(super) local_offset: usize,
     pub(super) encrypted: bool,
     pub(super) check_byte: u8,
+    pub(super) crc32: u32,
+    pub(super) zip64: bool,
 }
 
 /// Authenticates a ZIP PHAR and walks its central directory without decoding a payload, as
@@ -50,6 +53,8 @@ pub(super) fn zip_records<'a>(
         let extra_len = le16(data, p + 30)? as usize;
         let entry_comment_len = le16(data, p + 32)? as usize;
         let mut local_offset = le32(data, p + 42)? as usize;
+        let crc32 = le32(data, p + 16)?;
+        let zip64 = compressed_size == u32::MAX as usize || uncompressed_size == u32::MAX as usize;
         if name_len == 0 {
             return None;
         }
@@ -88,6 +93,8 @@ pub(super) fn zip_records<'a>(
             local_offset,
             encrypted,
             check_byte,
+            crc32,
+            zip64,
         });
         p = name_start
             .checked_add(name_len)?
@@ -163,10 +170,10 @@ pub(super) fn parse_zip_entry_with_public_key(
         .iter()
         .filter(|record| zip_loader_name(record.name) != PHAR_SIGNATURE_ENTRY)
         .find(|record| zip_loader_name(record.name) == entry)?;
-    if record.name.len() != entry.len() {
+    if record.name.len() != entry.len() || !zip_local_header_matches(data, record) {
         return None;
     }
-    decode_zip_local_entry(
+    let payload = decode_zip_local_entry(
         data,
         record.local_offset,
         record.method,
@@ -174,7 +181,41 @@ pub(super) fn parse_zip_entry_with_public_key(
         record.uncompressed_size,
         record.encrypted,
         record.check_byte,
-    )
+    )?;
+    // php's first read of a zip entry checks the CRC-32 of its bytes (`phar_postprocess_file()`).
+    (crc32(&payload) == record.crc32).then_some(payload)
+}
+
+/// Checks a file entry's local header against its central record before its first read, as
+/// php's `phar_postprocess_file()` does for a zip entry: the name length, CRC-32 and both
+/// sizes must agree, taken from the data descriptor when the local header's bit 3 defers them
+/// (sixteen bytes past the payload, with or without the `PK\x07\x08` signature). A ZIP64
+/// entry (an elephc extension) compares only its CRC-32, its sizes living in extras php does
+/// not read.
+fn zip_local_header_matches(data: &[u8], record: &ZipRecord<'_>) -> bool {
+    let local = record.local_offset;
+    let field = |at: usize| le32(data, local + at);
+    let (Some(flags), Some(name_len), Some(extra_len)) =
+        (le16(data, local + 6), le16(data, local + 26), le16(data, local + 28))
+    else {
+        return false;
+    };
+    let mut sizes = [field(14), field(18), field(22)];
+    if flags & 0x8 != 0 {
+        let descriptor = local + 30 + usize::from(name_len) + usize::from(extra_len) + record.compressed_size;
+        let Some(descriptor) = data.get(descriptor..descriptor + 16) else {
+            return false;
+        };
+        let values = if descriptor.starts_with(b"PK") { &descriptor[4..16] } else { &descriptor[..12] };
+        sizes = [le32(values, 0), le32(values, 4), le32(values, 8)];
+    }
+    let [Some(crc), Some(compressed), Some(uncompressed)] = sizes else {
+        return false;
+    };
+    usize::from(name_len) == record.name.len()
+        && crc == record.crc32
+        && (record.zip64
+            || (compressed as usize == record.compressed_size && uncompressed as usize == record.uncompressed_size))
 }
 
 /// Parses a zip-based phar into entries plus its global metadata and stub.

@@ -117,13 +117,16 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     })
 }
 
-/// One record of a native PHAR manifest: the entry name, its stored bytes, and the flags and
-/// uncompressed size its payload decodes with. Both slices borrow the archive.
+/// One record of a native PHAR manifest: the entry name, its stored bytes, the flags and
+/// uncompressed size its payload decodes with, its CRC-32, and whether php takes that CRC as
+/// already checked (a signed archive). Both slices borrow the archive.
 pub(super) struct NativeRecord<'a> {
     pub(super) name: &'a [u8],
     pub(super) stored: &'a [u8],
     pub(super) flags: u32,
     pub(super) uncompressed: usize,
+    pub(super) crc32: u32,
+    pub(super) crc_checked: bool,
 }
 
 /// Authenticates a native PHAR and walks its manifest without decoding any payload: what php
@@ -179,6 +182,7 @@ pub(super) fn native_phar_records<'a>(
         let uncompressed = le32(data, q)? as usize;
         q = q.checked_add(8)?; // uncompressed size and timestamp
         let compressed = le32(data, q)? as usize;
+        let crc32 = le32(data, q.checked_add(4)?)?;
         q = q.checked_add(8)?; // compressed size and CRC32
         let flags = le32(data, q)?;
         q = q.checked_add(4)?;
@@ -187,7 +191,8 @@ pub(super) fn native_phar_records<'a>(
 
         let start = data_section.checked_add(data_offset)?;
         let stored = data.get(start..start.checked_add(compressed)?)?;
-        records.push(NativeRecord { name, stored, flags, uncompressed });
+        let crc_checked = global_flags & PHAR_HDR_SIGNATURE != 0;
+        records.push(NativeRecord { name, stored, flags, uncompressed, crc32, crc_checked });
         data_offset = data_offset.checked_add(compressed)?;
     }
     Some(records)
@@ -204,7 +209,9 @@ pub(super) fn parse_native_phar_entry_with_public_key(
 ) -> Option<Vec<u8>> {
     let records = native_phar_records(data, public_key, openssl_expected, require_hash)?;
     let record = records.iter().find(|record| record.name == entry)?;
-    decode_phar_payload(record.stored, record.flags, record.uncompressed)
+    let payload = decode_phar_payload(record.stored, record.flags, record.uncompressed)?;
+    // php's first read of an entry of an unsigned phar checks its CRC-32 (`phar_postprocess_file()`).
+    (record.crc_checked || crc32(&payload) == record.crc32).then_some(payload)
 }
 
 /// Extracts the PHAR compression mode from per-entry flags.

@@ -79,6 +79,7 @@ mod fixtures;
 mod metadata;
 mod mutation;
 mod php_src_compliance;
+mod read_checks;
 mod security;
 mod signatures;
 mod tar_loader;
