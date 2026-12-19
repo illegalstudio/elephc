@@ -100,6 +100,7 @@ mod min_max_result_ownership;
 mod foreach_key_cells;
 mod counter_fast_paths;
 mod counter_region_comparisons;
+mod integer_counter_steps;
 mod integer_property_updates;
 #[path = "optimizer/concat_reset.rs"]
 mod concat_reset;
