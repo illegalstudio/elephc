@@ -597,6 +597,23 @@ echo count($a) . ":" . $a[0];
     assert_eq!(out, "2:x");
 }
 
+/// Dynamic SPL list allocation must box the live object before dropping the raw owner.
+#[test]
+fn test_dynamic_new_boxes_owned_spl_lists() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function makeList(string $class): mixed { return new $class(); }
+foreach (["SplDoublyLinkedList", "SplQueue", "SplStack"] as $class) {
+    $list = makeList($class);
+    echo get_class($list), ":", count($list), "|";
+}
+"#,
+    );
+    assert!(out.success, "{} {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "SplDoublyLinkedList:0|SplQueue:0|SplStack:0|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies that dynamic class-string lookup follows PHP's case-insensitive class rules.
 #[test]
 fn test_class_dynamic_instantiation_is_case_insensitive() {

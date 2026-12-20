@@ -832,6 +832,15 @@ pub(super) fn emit_dynamic_new_mixed_spl_fixed_array_candidate(
     ctx.store_result_value(result)
 }
 
+/// Both allocation helpers return a fresh raw object. Generic PHP object storage
+/// is already boxed, so use the native object view and transfer the allocation.
+fn box_dynamic_object_result(ctx: &mut FunctionContext<'_>) {
+    emit_box_current_owned_value_as_mixed(
+        ctx.emitter,
+        &PhpType::Object(crate::ir::RUNTIME_OBJECT_VIEW_CLASS.into()),
+    );
+}
+
 /// Allocates a dynamic SPL doubly-linked-list-family candidate through runtime storage.
 pub(super) fn emit_dynamic_new_mixed_spl_dll_candidate(
     ctx: &mut FunctionContext<'_>,
@@ -845,7 +854,7 @@ pub(super) fn emit_dynamic_new_mixed_spl_dll_candidate(
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
     abi::emit_call_label(ctx.emitter, "__rt_spl_dll_new");
-    emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+    box_dynamic_object_result(ctx);
     ctx.store_result_value(result)
 }
 
@@ -994,7 +1003,7 @@ pub(super) fn emit_dynamic_new_mixed_fallback(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_new_by_name");
             ctx.emitter.instruction(&format!("cbz x0, {}", miss_label));        // registry miss is PHP's class-not-found fatal for source-level dynamic construction
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+            box_dynamic_object_result(ctx);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the fatal path after a registry allocation
             ctx.emitter.label(&miss_label);
             emit_dynamic_new_class_not_found_fatal(ctx);
@@ -1007,7 +1016,7 @@ pub(super) fn emit_dynamic_new_mixed_fallback(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("test rax, rax");                           // did the runtime class registry produce an object?
             ctx.emitter.instruction(&format!("jz {}", miss_label));             // registry miss is PHP's class-not-found fatal
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+            box_dynamic_object_result(ctx);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the fatal path after a registry allocation
             ctx.emitter.label(&miss_label);
             emit_dynamic_new_class_not_found_fatal(ctx);
