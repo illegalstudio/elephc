@@ -268,6 +268,10 @@ fn php_open(a: &mut Asm<'_>) {
     a.note("-- the ValueError unwinds through the cleanup record --");
     let message = "_ini_file_negative_memory";
     if a.e.target.arch == Arch::X86_64 {
+        // The thrower opens a frame as a callee does, on a stack 8 bytes off a 16-byte boundary,
+        // so its allocation call is aligned. This frame stays live, as the cleanup record in
+        // it unwinds the throw; the unwinder never returns here.
+        a.e.instruction("sub rsp, 8");                                          // enter the thrower where a call leaves its callee
         crate::codegen_support::runtime::arrays::value_error::emit_throw_value_error_x86_64(a.e, message, text_len(message));
     } else {
         crate::codegen_support::runtime::arrays::value_error::emit_throw_value_error_aarch64(a.e, message, text_len(message));
