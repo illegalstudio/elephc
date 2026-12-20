@@ -1960,6 +1960,46 @@ t(fn() => d3("MyDate"));
     );
 }
 
+/// A late-static factory under an ErrorException subclass keeps its arity refusal arm.
+#[test]
+fn test_dynamic_new_constrained_factory_reports_builtin_surplus_arity() {
+    let out = compile_and_run(
+        r#"<?php
+class FactoryError extends ErrorException {
+    public static function make() { return new static("m", 3, 1, null, null, null, "extra"); }
+}
+try {
+    FactoryError::make();
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: ErrorException::__construct() expects at most 6 arguments, 7 given\n"
+    );
+}
+
+/// WeakReference's guard-only constructor still throws its direct-instantiation Error for `new $c`.
+#[test]
+fn test_dynamic_new_direct_instantiation_of_weak_reference_throws_guard_error() {
+    let out = compile_and_run(
+        r#"<?php
+function make_ref(string $c) { return new $c(1); }
+try {
+    make_ref("WeakReference");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Direct instantiation of WeakReference is not allowed, use WeakReference::create instead\n"
+    );
+}
+
 /// WeakMap's compiler-only prelude constructor does not expose a PHP arity bound:
 /// `new $c(1, ...)` ignores surplus arguments as PHP does.
 #[test]

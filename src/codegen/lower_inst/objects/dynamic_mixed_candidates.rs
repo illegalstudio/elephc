@@ -145,8 +145,22 @@ pub(super) fn constructor_rejects_surplus_arguments(
     if constructor_accepts_surplus_arguments(constructor) {
         return false;
     }
-    arg_count > crate::types::call_args::regular_param_count(constructor)
-        && constructor_is_builtin(classes, owner)
+    if arg_count <= crate::types::call_args::regular_param_count(constructor) {
+        return false;
+    }
+    let declaring = classes.get(owner)
+        .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
+        .map_or(owner, String::as_str);
+    if constructor_handles_own_surplus_arguments(declaring) {
+        return false;
+    }
+    constructor_is_builtin(classes, owner)
+}
+
+/// Returns true when a prelude constructor implements its own PHP-visible surplus handling.
+fn constructor_handles_own_surplus_arguments(declaring: &str) -> bool {
+    // IntlGregorianCalendar::__construct() emits its own deprecation and "Too many arguments" error.
+    php_symbol_key(declaring.trim_start_matches('\\')) == "intlgregoriancalendar"
 }
 
 /// Classes a `new $c(...)` can NAME but cannot CONSTRUCT at this site's arity, with php's message.
@@ -378,11 +392,15 @@ pub(super) fn reflection_constructor_visibility_refusal(
     })
 }
 
-/// Returns every constructor this lexical scope cannot access under one dynamic-factory parent.
-pub(super) fn dynamic_new_visibility_refusals(
+/// Returns constructor refusals for classes under one dynamic-factory parent.
+pub(super) fn dynamic_new_constrained_refusals(
     ctx: &FunctionContext<'_>,
     required_parent: &str,
+    arg_count: usize,
+    line: u32,
+    matched: &[String],
 ) -> Vec<DynamicNewRefusal> {
+    let constructor_key = php_symbol_key("__construct");
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     let mut refusals = Vec::new();
@@ -390,11 +408,71 @@ pub(super) fn dynamic_new_visibility_refusals(
         if class_info.is_abstract
             || ctx.module.enum_infos.contains_key(class_name)
             || !class_is_same_or_descends_from(ctx, class_name, required_parent)
+            || matched.iter().any(|name| name == class_name)
         {
             continue;
         }
         if let Some(refusal) = constructor_visibility_refusal(ctx, class_name, class_info) {
             refusals.push(refusal);
+            continue;
+        }
+        let Some((constructor_class_name, constructor_class_info)) =
+            crate::types::constructor_owner(&ctx.module.class_infos, class_name)
+        else {
+            continue;
+        };
+        let Some(constructor) = constructor_class_info.methods.get(&constructor_key) else {
+            continue;
+        };
+        let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+            .map_or(constructor_class_name, String::as_str);
+        let regular = crate::types::call_args::regular_param_count(constructor);
+        let required = constructor
+            .defaults
+            .iter()
+            .take(regular)
+            .filter(|default| default.is_none())
+            .count();
+        if arg_count < required {
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: too_few_arguments_message(
+                    constructor_class_name,
+                    ctx.module.source_path.as_deref().unwrap_or(""),
+                    line,
+                    arg_count,
+                    required,
+                    required == regular && constructor.variadic.is_none(),
+                ),
+                kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
+            continue;
+        }
+        if constructor_rejects_surplus_arguments(
+            &ctx.module.class_infos,
+            constructor_class_name,
+            constructor,
+            arg_count,
+        ) {
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
+                kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
+            continue;
+        }
+        if let Some(element) = dynamic_new_uncastable_collector(constructor, arg_count) {
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: cannot_coerce_message(constructor_class_name, regular + 1, &element),
+                kind: DynamicNewRefusalKind::TypeError,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
         }
     }
     refusals
@@ -468,12 +546,13 @@ fn too_few_arguments_message(
     )
 }
 
-/// Returns true when the constructor is a compiler-only adapter with no PHP-visible arity.
+/// Returns true when a prelude constructor must run without a generic PHP arity bound.
 fn constructor_is_compiler_only(declaring: &str) -> bool {
-    // WeakMap and DOMNodeList prelude constructors root internal storage; PHP exposes no constructor.
+    // WeakMap and DOMNodeList expose no PHP constructor; WeakReference's constructor
+    // only throws its direct-instantiation Error.
     matches!(
         php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
-        "weakmap" | "domnodelist"
+        "weakmap" | "domnodelist" | "weakreference"
     )
 }
 

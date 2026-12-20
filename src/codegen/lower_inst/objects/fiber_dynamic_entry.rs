@@ -92,8 +92,18 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
         CodegenIrError::invalid_module("dynamic_object_new missing class operand")
     })?;
     let candidates = dynamic_new_candidates(ctx, &required_parent, constructor_args.len(), inst)?;
-    let visibility_refusals = dynamic_new_visibility_refusals(ctx, &required_parent);
-    if candidates.is_empty() && visibility_refusals.is_empty() {
+    let matched = candidates
+        .iter()
+        .map(|candidate| candidate.class_name.clone())
+        .collect::<Vec<_>>();
+    let refusals = dynamic_new_constrained_refusals(
+        ctx,
+        &required_parent,
+        constructor_args.len(),
+        inst.span.map_or(0, |span| span.line),
+        &matched,
+    );
+    if candidates.is_empty() && refusals.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "dynamic object construction for {} without EIR-lowered candidates",
             required_parent
@@ -121,7 +131,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
             label
         })
         .collect::<Vec<_>>();
-    let refusal_labels = visibility_refusals
+    let refusal_labels = refusals
         .iter()
         .map(|refusal| {
             let label = ctx.next_label("dynamic_new_refused");
@@ -138,14 +148,42 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
     ctx.emitter.label(&invalid_label);
     emit_dynamic_new_fatal(ctx, &required_parent);
 
-    for (refusal, label) in visibility_refusals.iter().zip(refusal_labels.iter()) {
+    for (refusal, label) in refusals.iter().zip(refusal_labels.iter()) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        super::super::exceptions::emit_error_at(
-            ctx,
-            &refusal.message,
-            refusal_location.clone(),
-        );
+        if refusal.resets_intl_error {
+            ctx.emitter.bl_c("elephc_intl_reset_error");
+        }
+        match refusal.kind {
+            DynamicNewRefusalKind::ArgumentCount => {
+                super::super::exceptions::emit_argument_count_error(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::TypeError => {
+                super::super::exceptions::emit_type_error_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::Error => {
+                super::super::exceptions::emit_error_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::Reflection => {
+                super::super::exceptions::emit_reflection_exception_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+        }
     }
 
     for (candidate, label) in candidates.iter().zip(case_labels.iter()) {

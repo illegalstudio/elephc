@@ -1016,6 +1016,31 @@ try {
     assert_eq!(out, "No variant with 4 arguments (excluding trailing NULLs)\nToo many arguments\n");
 }
 
+/// Dynamic construction of IntlGregorianCalendar keeps both its deprecation and too-many error.
+#[test]
+fn test_review_dynamic_new_intl_gregorian_calendar_keeps_bespoke_surplus_sequence() {
+    if skip_without_intl("test_review_dynamic_new_intl_gregorian_calendar_keeps_bespoke_surplus_sequence") { return; }
+    let out = compile_and_run(
+        r#"<?php
+error_reporting(E_ALL);
+$seen = [];
+set_error_handler(function (int $errno, string $message) use (&$seen) {
+    $seen[] = $errno;
+    return true;
+});
+function make_calendar(string $c) { return new $c(2020, 5, 10, 12, 30, 45, 1); }
+try {
+    make_calendar("IntlGregorianCalendar");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+restore_error_handler();
+echo count($seen), ":", ($seen[0] === E_USER_DEPRECATED ? "deprecated" : "unexpected"), "\n";
+"#,
+    );
+    assert_eq!(out, "ArgumentCountError: Too many arguments\n1:deprecated\n");
+}
+
 /// DateTimeZone accepts PHP's full ±99:59 range and resolves IANA IDs case-insensitively.
 #[test]
 fn test_review_datetime_zone_offset_range_and_iana_case() {
