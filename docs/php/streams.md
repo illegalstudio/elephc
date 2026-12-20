@@ -124,8 +124,11 @@ Tar archives load as PHP 8.5.10's tar loader loads them. Every header's checksum
 checked, and a mismatch refuses the archive. An archive whose first header lacks the
 `ustar` magic loads as an old (v7) tar. A name loses one trailing `/`, and a record is a
 directory by its type. The last record of a name is the one read. GNU `L` long names and
-pax headers are honored. Hard and symbolic links read their target; a link that names its
-target relative to its own directory does not resolve, as in PHP. Only regular-file
+pax headers are honored. Hard and symbolic links read their target; a `phar://` read of a
+link that names its target relative to its own directory fails, as in PHP. PHP's
+`PharFileInfo::getContent()` resolves such a link once and reads it, where elephc's answers
+as the `phar://` read does ([#2991](https://github.com/illegalstudio/elephc/issues/2991)).
+Only regular-file
 records skip their payload. A truncated record, a hard link to a name not yet seen, a
 second metadata record, an invalid `.phar/alias.txt`, or anything but a zero block after
 the signature refuses the archive. A file whose first header passes the checksum is a

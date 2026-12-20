@@ -54,8 +54,9 @@ impl<'a> TarManifest<'a> {
     ///
     /// Each link names its target literally, or with a leading `/` that is dropped. php also
     /// tries a relative link against the link's directory, but that lookup shortens the
-    /// link's own name, so the second resolution of every read fails it: such a link never
-    /// reads in php 8.5.10, and it does not here.
+    /// link's own name, so the second resolution of a `phar://` read fails it: such a link
+    /// never reads through a php 8.5.10 stream, and it does not here. php's
+    /// `PharFileInfo::getContent()` resolves once and does read it (#2991).
     pub(super) fn link_source<'m>(&'m self, entry: &'m TarManifestEntry<'a>) -> Option<&'m TarManifestEntry<'a>> {
         let mut current = entry;
         for _ in 0..=self.entries.len() {
