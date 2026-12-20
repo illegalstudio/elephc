@@ -58,6 +58,11 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jge {}", user_wrapper_label));    // dispatch synthetic handles without indexing fd tables
         }
     }
+    // -- drop buffered filtered bytes first: nothing below may skip it by throwing --
+    if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the read-ahead release helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_ra_release");                       // free buffered filtered bytes; the fd comes back in the result register
     emit_zlib_flush_on_close_for_current_fd(ctx);
     emit_bz2_flush_on_close_for_current_fd(ctx);
     emit_iconv_flush_on_close_for_current_fd(ctx);

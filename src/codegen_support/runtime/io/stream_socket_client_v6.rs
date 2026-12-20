@@ -183,7 +183,7 @@ pub fn emit_stream_socket_client_v6(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // return the connected descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #128");                                    // release the frame
-    emitter.instruction("ret");                                                 // return the connected socket
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_sscv6_fail_close");
     super::fileinfo_streams::capture_socket_error(emitter);
@@ -339,7 +339,8 @@ fn emit_stream_socket_client_v6_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the connected descriptor
     emitter.instruction("add rsp, 112");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the connected socket
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_sscv6_fail_close_x86");
     super::fileinfo_streams::capture_socket_error(emitter);
