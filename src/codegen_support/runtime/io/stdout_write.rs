@@ -17,6 +17,8 @@
 //!   path: save/restore `x29`/`x30` (AArch64) and keep `rsp` 16-byte aligned across
 //!   the `call` (x86_64), then `ret`.
 //! - Mbstring response commitment follows return-mode capture, handler suppression, and buffers.
+//! - `--web` drops terminal bytes while `_web_output_discard` is set (the per-request reset runs
+//!   destructors), after the capture branches, so `ob_*` and `print_r(..., true)` still capture.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -91,6 +93,14 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("bl __rt_ob_append");                                   // append the bytes (ptr=x0, len=x1) to the top output buffer
     emitter.instruction("b __rt_stdout_write_done");                            // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
+
+    if web {
+        // -- the web reset runs destructors between two responses: what reaches the terminal
+        //    then belongs to neither response and is dropped (captures above still ran) --
+        let discard = crate::codegen_support::runtime::data::WEB_OUTPUT_DISCARD;
+        crate::codegen::abi::emit_load_symbol_to_reg(emitter, "x9", discard, 0); // load the web reset's output-discard flag
+        emitter.instruction("cbnz x9, __rt_stdout_write_done");                 // inside the web reset: drop the terminal bytes
+    }
 
     if mbstring { super::response_metadata::commit(emitter); }
 
@@ -213,6 +223,14 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     emitter.instruction("call __rt_ob_append");                                 // append the bytes (ptr=rdi, len=rsi) to the top output buffer
     emitter.instruction("jmp __rt_stdout_write_done");                          // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
+
+    if web {
+        // -- the web reset's output discard: see the AArch64 variant --
+        let discard = crate::codegen_support::runtime::data::WEB_OUTPUT_DISCARD;
+        crate::codegen::abi::emit_load_symbol_to_reg(emitter, "r11", discard, 0); // load the web reset's output-discard flag
+        emitter.instruction("test r11, r11");                                   // is the web reset running destructors?
+        emitter.instruction("jnz __rt_stdout_write_done");                      // inside the web reset: drop the terminal bytes
+    }
 
     if mbstring { super::response_metadata::commit(emitter); }
 

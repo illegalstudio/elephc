@@ -16,6 +16,10 @@ use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 impl ElephcRuntimeOps {
     /// Propagates a protected native cleanup status through eval's throwable state.
     pub(super) fn handle_native_cleanup_status(&self, status: u64) -> Result<(), EvalStatus> {
+        // A destructor the collection ran parked an exit(): unwind the interpreter like its own.
+        if crate::runtime_hooks::pending_exit::exit_parked() {
+            return Err(EvalStatus::Exit);
+        }
         match status {
             0 => Ok(()),
             2 => {

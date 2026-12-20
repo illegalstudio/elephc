@@ -20,6 +20,7 @@ mod object_owners;
 #[cfg(not(test))]
 mod tags;
 pub(crate) mod owner_frames;
+pub(crate) mod pending_exit;
 #[cfg(not(test))]
 pub(crate) mod release;
 
@@ -41,21 +42,24 @@ use externs::{
 pub struct ElephcRuntimeOps {
     context: *const ElephcEvalContext,
     native_class_scope: Option<String>,
+    /// Marks Rust frames live while this adapter can call native code (see `pending_exit`).
+    _activation: pending_exit::RustActivation,
 }
 
 #[cfg(not(test))]
 impl ElephcRuntimeOps {
     /// Creates a runtime hook adapter without caller-sensitive eval context.
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             context: std::ptr::null(),
             native_class_scope: None,
+            _activation: pending_exit::RustActivation::enter(),
         }
     }
 
     /// Creates a runtime hook adapter that can expose the active class scope to generated helpers.
-    pub const fn with_context(context: *const ElephcEvalContext) -> Self {
-        Self { context, native_class_scope: None }
+    pub fn with_context(context: *const ElephcEvalContext) -> Self {
+        Self { context, native_class_scope: None, _activation: pending_exit::RustActivation::enter() }
     }
 
     /// Converts a runtime wrapper result into an interpreter handle.

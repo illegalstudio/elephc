@@ -37,6 +37,42 @@ echo "end of script\n";
     assert_eq!(out, "end of script\ndestruct c\ndestruct a\ndestruct b\n");
 }
 
+/// `gc_disable()` only stops automatic collection: php still destructs the objects a cycle keeps
+/// alive at program end (`php` prints `body[A][B]`).
+#[test]
+fn test_destruct_cycle_at_program_end_after_gc_disable() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public $peer; public function __destruct() { echo "[A]"; } }
+class B { public $peer; public function __destruct() { echo "[B]"; } }
+gc_disable();
+$a = new A(); $b = new B(); $a->peer = $b; $b->peer = $a; unset($a, $b);
+echo "body";
+"#,
+    );
+    assert_eq!(out, "body[A][B]");
+}
+
+/// A cycle object whose destructor throws at program end is reported as php's uncaught
+/// exception, with exit status 255. php stops there; elephc's collector still runs the other
+/// destructor of the cycle (`[B]`), which this test leaves unasserted.
+#[test]
+fn test_destruct_cycle_throw_at_program_end_is_uncaught() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class A { public $peer; public function __destruct() { echo "[A]"; throw new Exception("boom"); } }
+class B { public $peer; public function __destruct() { echo "[B]"; } }
+gc_disable();
+$a = new A(); $b = new B(); $a->peer = $b; $b->peer = $a; unset($a, $b);
+echo "body";
+"#,
+    );
+    let report = format!("{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.starts_with("body[A]"), "{report}");
+    assert!(report.contains("Fatal error: Uncaught Exception: boom"), "{report}");
+    assert_eq!(out.status.code(), Some(255), "{report}");
+}
+
 /// A destructor fires at function scope exit, before control returns to the
 /// caller's following statement.
 #[test]

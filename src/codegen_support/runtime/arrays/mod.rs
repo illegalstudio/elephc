@@ -501,6 +501,7 @@ pub use hash_chunk::emit_hash_chunk;
 pub use gc_collect_cycles::emit_gc_collect_cycles;
 /// Emit garbage collection cycle collector.
 pub use gc_control::emit_gc_control;
+pub(crate) use gc_control::GC_IN_FLIGHT_FLAGS;
 pub use memory::emit_memory;
 /// Emits the C-ABI routines that charge bridge allocations against `memory_limit`.
 pub use bridge_memory::emit_bridge_memory;

@@ -124,6 +124,11 @@ pub(in crate::codegen) fn emit_eval_status_helper_body(ctx: &mut FunctionContext
     emit_eval_fatal_message(ctx, EVAL_ESCAPING_PCNTL_CALLABLE_MESSAGE);
     if ctx.module.web {
         ctx.emitter.label(&exit_label);
+        if ctx.module.required_runtime_features.eval_bridge {
+            // An exit a destructor parked below the interpreter is the one raised here.
+            let take = ctx.emitter.target.extern_symbol("__elephc_eval_take_pending_exit");
+            abi::emit_call_label(ctx.emitter, &take);
+        }
         // The interpreter already echoed a string status; the request ends like a compiled exit.
         super::super::system::emit_exit_zero(ctx);
     }

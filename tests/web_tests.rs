@@ -35,6 +35,9 @@ mod exit;
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
+#[path = "web/request_end.rs"]
+mod request_end;
+
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
 

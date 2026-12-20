@@ -30,6 +30,7 @@ use crate::codegen::{
     emit_write_current_string_stderr, emit_write_literal_stderr,
 };
 use crate::codegen_support::data_section::DataWord;
+use crate::codegen_support::runtime::data::{DESTRUCTORS_OFF, EVAL_DESTRUCTOR_EXIT_FN};
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE};
 use crate::ir::{
     Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op, RuntimeCallTarget,
@@ -1111,11 +1112,12 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     // every function is emitted; the call here forward-references its label.
     ctx.emitter.comment("reset per-request persistent state");
     abi::emit_call_label(ctx.emitter, "__rt_web_reset");
-    if ctx.module.web_application {
-        let register = abi::int_result_reg(ctx.emitter);
-        abi::emit_symbol_address(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_ENTRY);
-        abi::emit_store_reg_to_symbol(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
-    }
+    // A stream whose last owner dies (a local at the request end, say) is closed like
+    // `fclose()` closes it: pending filter output is finalized, a TLS session and a user
+    // wrapper are closed, instead of a bare descriptor close that leaks their state.
+    let register = abi::int_result_reg(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_ENTRY);
+    abi::emit_store_reg_to_symbol(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
     // A hosted PHP extension lives for the whole worker, but its request does not: the reset
     // ended the previous request (RSHUTDOWN); start this one (RINIT).
     if super::block_emit::module_hosts_php_ext(ctx.module) {
@@ -1134,6 +1136,15 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
         ctx.emitter.comment("eval exit() hands the request-ending unwind back to compiled code");
         let symbol = ctx.emitter.target.extern_symbol("elephc_eval_exit_unwinds");
         abi::emit_store_imm_to_symbol(ctx.emitter, &symbol, 0, 1);
+        // An eval destructor's exit() returns to the native destructor call, which raises the
+        // request-ending unwind through this stub, outside the interpreter's Rust frames.
+        let scratch = abi::int_result_reg(ctx.emitter);
+        abi::emit_symbol_address(ctx.emitter, scratch, WEB_EVAL_DESTRUCTOR_EXIT_LABEL);
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, EVAL_DESTRUCTOR_EXIT_FN, 0);
+        // No eval frame is live yet: forget what an earlier request's exit left (an abandoned
+        // Rust activation, an exit no native caller took).
+        let begin = ctx.emitter.target.extern_symbol("__elephc_eval_request_begin");
+        abi::emit_call_label(ctx.emitter, &begin);
     }
     capture_concat_base(ctx);
     zero_initialize_main_cleanup_locals(ctx);
@@ -1157,21 +1168,37 @@ const WEB_EXIT_LANDING_LABEL: &str = "__web_handler_exit_landing";
 /// Label right after the epilogue's shutdown-function call; an `exit()` inside one resumes here.
 const WEB_SHUTDOWN_RESUME_LABEL: &str = "__web_handler_shutdown_resume";
 
-/// Label right after the epilogue's main-local cleanup; an `exit()` raised by a destructor there
-/// resumes here (the destructors still pending are skipped, as in php).
+/// Label right after the epilogue's main-local cleanup, before the roots release; an `exit()`
+/// raised by a request-end destructor resumes here with destruction off (no destructor runs
+/// again, as in php), so the statics and globals are still released and their streams closed.
 const WEB_CLEANUP_RESUME_LABEL: &str = "__web_handler_cleanup_resume";
+
+/// Prefix of the labels right after each eval context's free in the epilogue; an `exit()` a
+/// destructor of that free raised resumes there with destruction off, with the next context.
+const WEB_EVAL_RESUME_LABEL: &str = "__web_handler_eval_resume";
+
+/// Stub `__rt_call_object_destructor` jumps to when an eval destructor called `exit()`: it
+/// raises the same request-ending unwind as a compiled `exit()`.
+const WEB_EVAL_DESTRUCTOR_EXIT_LABEL: &str = "__web_handler_eval_destructor_exit";
+
+/// Prefix of the landing stubs of an `exit()` raised while one eval context was freed.
+const WEB_EVAL_LANDING_LABEL: &str = "__web_handler_eval_exit_landing";
 
 /// Label of the exit landing's branch for an `exit()` raised inside one epilogue phase.
 const WEB_SHUTDOWN_LANDING_LABEL: &str = "__web_handler_shutdown_exit_landing";
 
-/// Landing stub that forgets the pending roots before resuming after the main-local cleanup.
-const WEB_CLEANUP_FORGET_LABEL: &str = "__web_handler_cleanup_forget";
+/// Landing stub that turns destruction off before resuming at the roots release.
+const WEB_CLEANUP_STOP_LABEL: &str = "__web_handler_cleanup_stop";
 
 /// `_web_shutdown_phase` value while the registered shutdown functions run.
 const WEB_PHASE_SHUTDOWN: i64 = 1;
 
 /// `_web_shutdown_phase` value while the epilogue releases the main-local variables (destructors).
 const WEB_PHASE_CLEANUP: i64 = 2;
+
+/// `_web_shutdown_phase` value while the epilogue frees the first eval context (the `n`th uses
+/// this value plus `n`).
+const WEB_PHASE_EVAL: i64 = 3;
 
 /// Pushes the request-wide exception handler of a `--web` handler onto the handler chain.
 ///
@@ -1221,6 +1248,13 @@ pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("web handler exit landing");
     ctx.emitter.label(WEB_EXIT_LANDING_LABEL);
+    // The exit unwound every native frame above this one, possibly a cycle collection or a deep
+    // release it interrupted (an automatic collection in the body, a request-end one): their
+    // reentrancy flags would make every later collection, this request's and the reset's
+    // backstop, return at once. Nothing is collecting any more.
+    for symbol in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
+    }
     if !ctx.module.web_application {
         let phase = abi::int_result_reg(ctx.emitter);
         abi::emit_load_symbol_to_reg(ctx.emitter, phase, "_web_shutdown_phase", 0);
@@ -1235,6 +1269,12 @@ pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
     abi::emit_return(ctx.emitter);
     if !ctx.module.web_application {
         emit_web_shutdown_exit_landing(ctx);
+    }
+    if ctx.module.required_runtime_features.eval_bridge {
+        // Reached by a jump from `__rt_call_object_destructor` (never returns): an eval
+        // destructor's exit() ends the request like a compiled `exit;`.
+        ctx.emitter.label(WEB_EVAL_DESTRUCTOR_EXIT_LABEL);
+        crate::codegen::lower_inst::builtins::system::emit_exit_zero(ctx);
     }
 }
 
@@ -1259,7 +1299,13 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_web_shutdown_phase", 0);
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_CLEANUP}")); // was the main-local cleanup running?
-            ctx.emitter.instruction(&format!("b.eq {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("b.eq {WEB_CLEANUP_STOP_LABEL}")); // yes: stop destruction, then release the roots
+            for index in web_eval_landing_indexes(ctx) {
+                let phase = WEB_PHASE_EVAL + index as i64;
+                let landing = web_eval_landing_label(index);
+                ctx.emitter.instruction(&format!("cmp x10, #{phase}"));         // was this eval context being freed?
+                ctx.emitter.instruction(&format!("b.eq {landing}"));            // yes: stop destruction, resume after its free
+            }
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
@@ -1269,19 +1315,39 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_web_shutdown_phase", 0);
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_CLEANUP}"));  // was the main-local cleanup running?
-            ctx.emitter.instruction(&format!("je {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("je {WEB_CLEANUP_STOP_LABEL}"));   // yes: stop destruction, then release the roots
+            for index in web_eval_landing_indexes(ctx) {
+                let phase = WEB_PHASE_EVAL + index as i64;
+                let landing = web_eval_landing_label(index);
+                ctx.emitter.instruction(&format!("cmp r10, {phase}"));          // was this eval context being freed?
+                ctx.emitter.instruction(&format!("je {landing}"));              // yes: stop destruction, resume after its free
+            }
         }
     }
     abi::emit_jump(ctx.emitter, WEB_SHUTDOWN_RESUME_LABEL);
-    // A destructor's exit skips the destructors still pending, as in php: zero the static locals,
-    // globals and tick functions without releasing them, or their destructors would run in the
-    // next request.
-    ctx.emitter.label(WEB_CLEANUP_FORGET_LABEL);
-    abi::emit_call_label(ctx.emitter, "__rt_web_forget_roots");
-    for symbol in crate::codegen_support::runtime::TICK_WORDS {
-        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
-    }
+    // A destructor's exit skips the destructors still pending, as php marks every object
+    // destructed: no destructor runs again until the next reset has released all of this
+    // request's owners. The statics, globals and tick functions are still released (phase
+    // cleanup again), without destructors, so a stream they hold is closed like `fclose()` closes
+    // it, as php closes every resource at shutdown. Each slot is emptied before its release, so
+    // an exit from a stream's user close resumes here and moves on to the next slot.
+    ctx.emitter.label(WEB_CLEANUP_STOP_LABEL);
+    abi::emit_store_imm_to_symbol(ctx.emitter, DESTRUCTORS_OFF, 0, 1);
+    abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_CLEANUP);
     abi::emit_jump(ctx.emitter, WEB_CLEANUP_RESUME_LABEL);
+    for index in web_eval_landing_indexes(ctx) {
+        // An exit from a destructor an eval context's free ran stops destruction the same way,
+        // and resumes with the next context's free: every context is still freed.
+        ctx.emitter.label(&web_eval_landing_label(index));
+        abi::emit_store_imm_to_symbol(ctx.emitter, DESTRUCTORS_OFF, 0, 1);
+        abi::emit_jump(ctx.emitter, &web_eval_resume_label(index));
+    }
+}
+
+/// Returns the eval context indexes whose epilogue free has an exit landing (none before the
+/// epilogue defined their resume labels).
+fn web_eval_landing_indexes(ctx: &FunctionContext<'_>) -> std::ops::Range<usize> {
+    if ctx.web_eval_resume_defined { 0..eval_context_locals(ctx).len() } else { 0..0 }
 }
 
 /// Releases the `Error` an `exit()` left in `_exc_value` and clears the slot and the ob guard.
@@ -1490,6 +1556,14 @@ pub(super) fn module_links_intl_bridge(module: &Module) -> bool {
 pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("web handler epilogue + ret");
+    // The handler's own frame is the only native frame left, so no collection or deep release
+    // is running. An `exit()` that a destructor raised inside an automatic collection or
+    // `gc_collect_cycles()` in the body unwound straight to the body's catch-all and left the
+    // collector's in-flight flags set: clear them, or every request-end collection would
+    // return at once and the cycles they must destruct (and the streams they hold) would wait.
+    for symbol in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
+    }
     // Each request is a PHP request: php-src calls the functions it registered with
     // register_shutdown_function() before its destructors, and `__rt_web_reset` rearms the queue.
     // An application lifecycle ends its bootstrap here instead and runs them at worker shutdown.
@@ -1512,19 +1586,34 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     }
     emit_main_local_epilogue_cleanup(ctx);
     if !ctx.module.web_application {
+        if !ctx.web_cleanup_resume_defined {
+            ctx.web_cleanup_resume_defined = true;
+            ctx.emitter.label(WEB_CLEANUP_RESUME_LABEL);
+        }
         // Function static locals and ordinary globals die with the request, after the locals as
         // in php: their destructors run here, inside the request, not at the next one's reset.
         abi::emit_call_label(ctx.emitter, "__rt_web_release_roots");
         // So do the tick functions, after the globals as in the CLI epilogue: what only their
         // arguments or receivers keep alive is destructed into this request's response.
         abi::emit_call_label(ctx.emitter, "__rt_tick_release");
-        if !ctx.web_cleanup_resume_defined {
-            ctx.web_cleanup_resume_defined = true;
-            ctx.emitter.label(WEB_CLEANUP_RESUME_LABEL);
-        }
         abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
     }
-    emit_eval_context_epilogue_cleanup(ctx);
+    if ctx.module.web_application || eval_context_locals(ctx).is_empty() {
+        emit_eval_context_epilogue_cleanup(ctx);
+    } else {
+        emit_web_eval_context_cleanup(ctx);
+    }
+    if !ctx.module.web_application {
+        // An object only a reference cycle keeps alive is garbage once the roots and the eval
+        // context are gone: php destructs it at request shutdown, so it is collected here, inside
+        // this request and before the output flush, not at the next one's reset. A destructor
+        // throw is contained and dropped, as the throws of the destructors above are. After a
+        // destructor above called `exit()` destruction is off: the collection only frees. The
+        // collection is a protected call, so a cycle destructor's own `exit()` lands inside it
+        // (not at the exit landing); the routine answers that exit and turns destruction off.
+        ctx.emitter.comment("request end: collect cycles so their destructors run in this request");
+        abi::emit_call_label(ctx.emitter, super::web::WEB_COLLECT_CYCLES_LABEL);
+    }
     // php flushes the buffers still open at request shutdown, after the destructors, so
     // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
@@ -1699,9 +1788,7 @@ pub(super) fn emit_web_entry_stub(
     for (entry, body) in rust_entries {
         ctx.emitter.sysv_callee_saved_entry(&entry, &body);
     }
-    if ctx.module.web_application {
-        crate::codegen::lower_inst::builtins::io::emit_application_stream_closer(ctx);
-    }
+    crate::codegen::lower_inst::builtins::io::emit_application_stream_closer(ctx);
     Ok(())
 }
 
@@ -1956,6 +2043,52 @@ fn emit_eval_context_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
         ctx.emitter.comment(&format!("epilogue cleanup {}", name));
         emit_eval_context_cleanup(ctx, offset);
     }
+}
+
+/// Frees each eval context of a `--web` request handler, one phase per context.
+///
+/// Freeing a context runs the destructors of what it holds (an eval-declared class's static
+/// property). An `exit()` one of them raises ends destruction, as in php, but every remaining
+/// context is still freed: none may leak its Rust allocation or leave stale dynamic-object
+/// registrations behind. A native unwind to the exit landing resumes right after the context
+/// being freed (its slot was zeroed before the free, so the loop never frees it twice). The
+/// eval runtime usually keeps the exit itself: an eval destructor's is parked (no unwind may
+/// cross the teardown's Rust frames) and a compiled one's lands in the release boundary below
+/// Rust, so each free is followed by answering either kind.
+fn emit_web_eval_context_cleanup(ctx: &mut FunctionContext<'_>) {
+    let define = !ctx.web_eval_resume_defined;
+    ctx.web_eval_resume_defined = true;
+    for (index, (name, offset)) in eval_context_locals(ctx).into_iter().enumerate() {
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_EVAL + index as i64);
+        ctx.emitter.comment(&format!("epilogue cleanup {}", name));
+        emit_eval_context_cleanup(ctx, offset);
+        if define {
+            ctx.emitter.label(&web_eval_resume_label(index));
+        }
+        let unparked = ctx.next_label("web_eval_exit_unparked");
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_take_pending_exit");
+        abi::emit_call_label(ctx.emitter, &symbol);
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &unparked);
+        abi::emit_store_imm_to_symbol(ctx.emitter, DESTRUCTORS_OFF, 0, 1);
+        ctx.emitter.label(&unparked);
+        let answered = ctx.next_label("web_eval_exit_answered");
+        ctx.emitter.bl_c("elephc_web_exit_pending");
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &answered);
+        abi::emit_store_imm_to_symbol(ctx.emitter, DESTRUCTORS_OFF, 0, 1);
+        ctx.emitter.bl_c("elephc_web_handle_uncaught_exception");
+        ctx.emitter.label(&answered);
+    }
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
+}
+
+/// Returns the label right after the free of the `index`th eval context in a `--web` epilogue.
+fn web_eval_resume_label(index: usize) -> String {
+    format!("{WEB_EVAL_RESUME_LABEL}_{index}")
+}
+
+/// Returns the exit landing stub that resumes after the `index`th eval context's free.
+fn web_eval_landing_label(index: usize) -> String {
+    format!("{WEB_EVAL_LANDING_LABEL}_{index}")
 }
 
 /// Frees one persistent eval scope handle when it was allocated.

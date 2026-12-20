@@ -165,7 +165,11 @@ fn finish_bridge_ownership(
     Ok(escaped)
 }
 
-/// Runs an eval destructor, returning zero for a miss, one for success, or two with an owned Throwable.
+/// Runs an eval destructor, returning zero for a miss, one for success, two with an owned
+/// Throwable, or three when the destructor called `exit()` in a host whose requests end on exit
+/// and no Rust frame is below (the native caller then raises the request-ending unwind). With
+/// Rust frames below, the exit is parked instead (`pending_exit`) and one is returned; while an
+/// exit is parked, eval destructors are skipped.
 ///
 /// # Safety
 /// `object` must be null or a live elephc runtime object pointer. The runtime
@@ -206,6 +210,9 @@ unsafe fn dynamic_object_destruct_inner(
     if object.is_null() {
         return Ok(0);
     }
+    // Rust frames below this callback (eval code releasing a value, a context teardown) must
+    // never be crossed by the native request-ending unwind.
+    let nested = crate::runtime_hooks::pending_exit::rust_frames_active();
     let identity = object as u64;
     let Some(context) = dynamic_object_owner_context(identity) else {
         return Ok(0);
@@ -226,6 +233,14 @@ unsafe fn dynamic_object_destruct_inner(
         }
         return Ok(0);
     }
+    if crate::runtime_hooks::pending_exit::exit_parked() {
+        // An exit() is ending the request: php runs no further destructor. Raise it now when
+        // only native frames are below; otherwise keep it parked for the Rust caller.
+        if !nested && crate::runtime_hooks::pending_exit::take_parked_exit() {
+            return Ok(3);
+        }
+        return Ok(1);
+    }
 
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     let object_cell = ElephcRuntimeOps::object_from_raw(object)?;
@@ -240,6 +255,15 @@ unsafe fn dynamic_object_destruct_inner(
     if let Some(thrown) = escaped {
         unsafe { *throwable_out = thrown.as_ptr(); }
         return Ok(2);
+    }
+    if matches!(destruct_result, Err(EvalStatus::Exit)) {
+        if nested {
+            // Raised natively it would jump over the Rust frames below: park it, so their next
+            // native release reports `EvalStatus::Exit` and the interpreter unwinds itself.
+            crate::runtime_hooks::pending_exit::park_exit();
+            return Ok(1);
+        }
+        return Ok(3);
     }
     destruct_result.map(u64::from)
 }

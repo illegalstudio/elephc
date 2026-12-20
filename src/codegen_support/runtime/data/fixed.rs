@@ -9,6 +9,7 @@
 //! - Fixed symbols are cached across compilations, with target and PHP-profile inputs covered by the cache key.
 
 use super::{
+    DESTRUCTORS_OFF, EVAL_DESTRUCTOR_EXIT_FN, WEB_OUTPUT_DISCARD,
     ALLOC_OVERFLOW_MSG, CONCAT_OVERFLOW_MSG, ARRAY_ALLOC_SIZE_MSG, BUFFER_ALLOC_SIZE_MSG, RANGE_SIZE_MSG,
     DIRNAME_LEVELS_MSG, HASH_COPY_FINALIZED_CTX_MSG, HASH_FINAL_FINALIZED_CTX_MSG,
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
@@ -752,6 +753,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // connection). The checked write then drops every later byte, as php-src disables output,
     // so the shutdown functions the abort runs cannot fail a second time.
     out.push_str(".globl _rt_stdout_aborted\n_rt_stdout_aborted:\n    .quad 0\n");
+    // _rt_destructors_off: non-zero once an exit() ended destruction (see DESTRUCTORS_OFF);
+    // __rt_call_object_destructor then marks a receiver destructed without calling it.
+    out.push_str(&comm_directive(DESTRUCTORS_OFF, 8, target));
+    out.push_str(&comm_directive(EVAL_DESTRUCTOR_EXIT_FN, 8, target));
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -776,6 +781,10 @@ pub(crate) fn emit_runtime_data_fixed(
             target,
         ));
         out.push_str(&comm_directive("_web_shutdown_phase", 8, target));
+        // _web_output_discard: non-zero while __rt_web_reset can run destructors between two
+        // responses; __rt_stdout_write drops the bytes that reach the terminal then, after its
+        // print_r and output-buffer capture branches, so a destructor can still capture output.
+        out.push_str(&comm_directive(WEB_OUTPUT_DISCARD, 8, target));
     }
     // Heap headers and object-handle side-table indices use 16-byte granules.
     // Keep payload alignment stable when preceding runtime symbols change.
@@ -1908,13 +1917,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // _user_wrappers: USER_WRAPPER_REGISTRATIONS_CAP = 64 scheme→class
     // registrations, each entry 32 bytes (protocol_ptr/len + class_ptr/len).
     // Slot is free when protocol_ptr is null. 64 × 32 = 2048 bytes.
-    out.push_str(&comm_directive("_user_wrappers", 2048, target));
+    out.push_str(&comm_directive("_user_wrappers", super::USER_WRAPPERS_BYTES, target));
     out.push_str(&comm_directive("_simplexml_unwind_stream", 8, target));
     // _user_wrapper_handles: USER_WRAPPER_HANDLES_CAP = 256 active stream-handle
     // slots, each storing the wrapper object pointer keyed by synthetic fd
     // `USER_WRAPPER_FD_BASE + slot_index`. Slot is free when the stored pointer
     // is null. 256 slots × 8 bytes = 2048 bytes.
-    out.push_str(&comm_directive("_user_wrapper_handles", 2048, target));
+    out.push_str(&comm_directive("_user_wrapper_handles", super::USER_WRAPPER_HANDLES_BYTES, target));
     // _user_wrapper_drain_buf: 1 MiB accumulation buffer for the codegen-level
     // feof-gated read loop emitted by stream_get_contents on a wrapper fd.
     // Each fread chunk is copied here, building one contiguous result. Drains
@@ -1947,7 +1956,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // is free when filter_name_ptr is null. User filter IDs are slot_index
     // + USER_FILTER_ID_BASE (128) so they don't collide with the existing
     // u8 built-in filter IDs (1..=4). 128 × 32 = 4096 bytes.
-    out.push_str(&comm_directive("_user_filter_registry", 4096, target));
+    out.push_str(&comm_directive("_user_filter_registry", super::USER_FILTER_REGISTRY_BYTES, target));
     // _user_filter_instances: one wrapper-class instance per attached filter, keyed by
     // (fd, direction) as a (read, write) pair per fd in a growable per-fd table emitted
     // with `_eof_flags`. An entry is null when no user filter is attached.
@@ -2395,6 +2404,22 @@ fn emit_spl_autoload_extensions_data() -> String {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::{Arch, Platform};
+
+    /// Every fixed table `--web`'s reset zero-fills is declared with exactly the size the reset
+    /// clears, on every target: a mismatch would leave a tail of stale entries or overrun the
+    /// next symbol.
+    #[test]
+    fn web_reset_fixed_tables_match_their_declared_sizes() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let asm = emit_runtime_data_fixed(8_388_608, target, PhpVersion::Php85, crate::codegen_support::RuntimeFeatures::all());
+            for (symbol, bytes) in super::super::WEB_RESET_FIXED_TABLES {
+                let declared = comm_directive(symbol, bytes, target);
+                assert!(asm.contains(&declared), "{name}: {symbol} is not declared with {bytes} bytes");
+                assert_eq!(asm.matches(&format!(" {symbol},")).count(), 1, "{name}: {symbol} declared once");
+            }
+        }
+    }
 
     /// Each range of the builtin callable table is sorted by `__rt_strcasecmp` order, which the
     /// binary search in `__rt_is_callable_string` relies on, and the strict range comes first.

@@ -1492,6 +1492,7 @@ The runtime also resets the concat-buffer cursor before the final `longjmp`, so 
 | `__rt_checkdate` | Validate a Gregorian month/day/year, leap-year aware | `x0`-`x2` = month, day, year | `x0` = 0/1 |
 | `__rt_microtime` / `__rt_hrtime` | Current wall-clock (`gettimeofday`) / monotonic (`clock_gettime`) time, as a float/string or `[sec, nsec]` array | flag | result |
 | `__rt_date_default_timezone_get` / `__rt_date_default_timezone_set` / `__rt_tz_init_utc` | Read / set the process default timezone (`putenv("TZ=…")` + `tzset`); `__rt_tz_init_utc` lazily defaults it to UTC like PHP | — / `x1`/`x2` = id | — |
+| `__rt_tz_request_reset` | `--web` request reset: forgets a zone the request configured and applies UTC again through `__rt_tz_init_utc`, so the default timezone is request state as in PHP | — | — |
 
 `DateTimeZone` introspection (`getLocation()`, `getTransitions()`, `listAbbreviations()`) is backed by the bundled **`elephc-tz`** workspace crate, which bakes PHP timelib's IANA timezone tables into committed data files and exposes them through the `elephc_tz_location` / `elephc_tz_transitions` / `elephc_tz_abbreviations` ABI symbols. Like the `elephc-tls` and `elephc-phar` bridges it is linked only into programs that use it. The offset/DST resolution used by `date()`/`getdate()`/`localtime()` themselves is delegated to libc (`localtime_r`/`tzset`) through `__rt_tm_fill`, which computes the calendar fields itself so a timestamp outside libc's range never reaches a NULL result.
 

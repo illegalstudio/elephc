@@ -499,6 +499,9 @@ pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext)
     // `teardown_active` and returns without taking a second Box, while this owner keeps the context
     // live across every destructor callback.
     let mut context = unsafe { Box::from_raw(ctx) };
+    // Destructors run below this teardown: an exit() they raise is parked, never jumped over it.
+    #[cfg(not(test))]
+    let _activation = crate::runtime_hooks::pending_exit::RustActivation::enter();
     let mut thrown = context.take_pending_throw();
     loop {
         let cells = context.take_persistent_cell_owners();

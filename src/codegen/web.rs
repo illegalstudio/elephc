@@ -22,6 +22,11 @@
 //! - Refcounted release is memory-safety-critical: every release is guarded by
 //!   the static's init marker / typed-property sentinel so an uninitialized slot
 //!   (all-zero `.comm`) or a sentinel-as-pointer is never released.
+//! - `__rt_web_release_roots` (also called by the request epilogue) empties each slot before
+//!   releasing its old owner and repeats its pass while a destructor republishes into a slot,
+//!   the same one included; the reset ends with `__rt_web_forget_roots` and sets
+//!   `_web_output_discard` while it can run destructors (terminal writes only; capture works).
+//! - Each reset step opens with a `web-reset step:` marker comment the ordering tests read.
 //! - Function statics are zeroed (value + marker) so their initializers re-run.
 //!   Raw static properties retain their old words until their initializers re-run.
 //!   Optional managed Mixed bindings detach their cell and restore the uninitialized marker.
@@ -31,6 +36,7 @@ use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 use crate::codegen_support::fd_tables::FdTable;
+use crate::codegen_support::runtime::data::WEB_OUTPUT_DISCARD;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
 use crate::names::{ir_global_symbol, ir_global_written_symbol};
@@ -43,6 +49,23 @@ mod application;
 /// Minimal frame: just the x29/x30 footer (AArch64) or `push rbp` (x86_64),
 /// which keeps the stack 16-byte aligned across the runtime helper calls.
 const RESET_FRAME_SIZE: usize = 16;
+
+/// Frame of the roots routines: the footer, two local slots for the release pass loop, and the
+/// owner taken out of a slot while it is released (padded to keep the stack 16-byte aligned).
+const ROOTS_FRAME_SIZE: usize = 48;
+
+/// Frame slot set when a release pass found a live static local or global.
+const ROOTS_RELEASED_SLOT: usize = 8;
+
+/// Frame slot counting the release passes still allowed.
+const ROOTS_PASSES_LEFT_SLOT: usize = 16;
+
+/// Frame slot holding the owner taken out of a static local or global while it is released.
+const ROOTS_TAKEN_OWNER_SLOT: usize = 24;
+
+/// Bound on the release passes: a destructor that republishes a value every time it runs stops
+/// being chased here, and the final forget pass of `__rt_web_reset` zeroes what it left.
+const ROOTS_MAX_PASSES: i64 = 16;
 
 /// Monotonic per-routine label counter so the reset's internal skip labels never
 /// collide with each other across the many static slots it touches.
@@ -64,6 +87,68 @@ impl LabelGen {
     }
 }
 
+/// Prefix of the marker comment each `__rt_web_reset` step emits; tests read the step order
+/// from these markers instead of from symbol names other code may also mention.
+const RESET_STEP_MARKER: &str = "web-reset step: ";
+
+/// Emits the unique marker comment that opens one `__rt_web_reset` step.
+fn emit_reset_step(emitter: &mut Emitter, step: &str) {
+    emitter.comment(&format!("{RESET_STEP_MARKER}{step}"));
+}
+
+/// Routine that runs one cycle collection with any destructor throw contained and dropped.
+pub(super) const WEB_COLLECT_CYCLES_LABEL: &str = "__rt_web_collect_cycles";
+
+/// Emits `__rt_web_collect_cycles`: one explicit cycle collection under a protected cleanup
+/// call. The request epilogue calls it once the roots and the eval context are released, and
+/// the reset calls it again as a backstop. Both run for every program: what a cycle can hold
+/// is not only an object with a destructor but also a stream whose close finalizes a zlib
+/// block, a TLS session or a user wrapper, and the reset's collection was unconditional before.
+/// The reset runs before the handler arms any exception record, so a destructor throw escaping
+/// the collector would end the worker; the routine drops the throw instead, as the epilogue
+/// drops the throws of the destructors its other cleanups run.
+///
+/// The protected call is also where a cycle destructor's `exit()` lands: the throw helper aims
+/// an exit at the oldest record before `_web_exit_handler`, which is this call's. The exit
+/// unwound the collector without restoring its in-flight flags, and php runs no destructor
+/// after it, so the routine then clears those flags, turns destruction off (the next reset
+/// turns it back on) and tells the bridge the exit was answered.
+fn emit_web_collect_cycles_routine(emitter: &mut Emitter) {
+    let scope = crate::codegen_support::runtime::CleanupScope { arm: 0, x86: 16 };
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.raw(".align 2");
+    }
+    emitter.blank();
+    emitter.comment(&format!("--- runtime: {WEB_COLLECT_CYCLES_LABEL} ---"));
+    emitter.label_global(WEB_COLLECT_CYCLES_LABEL);
+    abi::emit_frame_prologue(emitter, ROOTS_FRAME_SIZE);
+    // `begin` arms the pending flag; `finish` hands the collector its normal suppression state
+    // back before the call, as the application request end does.
+    scope.begin(emitter);
+    scope.finish(emitter);
+    scope.call(emitter, "__rt_gc_collect_cycles_explicit", false);
+    scope.finish(emitter);
+    let done = "__rt_web_collect_cycles_done";
+    abi::emit_branch_if_int_result_zero(emitter, done);
+    let value = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, value, "_exc_value", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    let exit_check = "__rt_web_collect_cycles_exit_check";
+    abi::emit_branch_if_int_result_zero(emitter, exit_check);
+    abi::emit_call_label(emitter, "__rt_decref_any");
+    emitter.label(exit_check);
+    emitter.bl_c("elephc_web_exit_pending");
+    abi::emit_branch_if_int_result_zero(emitter, done);
+    for symbol in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
+    abi::emit_store_imm_to_symbol(emitter, crate::codegen_support::runtime::data::DESTRUCTORS_OFF, 0, 1);
+    emitter.bl_c("elephc_web_handle_uncaught_exception");
+    emitter.label(done);
+    abi::emit_frame_restore(emitter, ROOTS_FRAME_SIZE);
+    abi::emit_return(emitter);
+}
+
 /// Emits the `__rt_web_reset` routine for the module.
 ///
 /// Always emitted in `--web` builds, even without statics, to reset shared request state.
@@ -73,6 +158,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     let mut labels = LabelGen::new();
     emit_web_roots_routine(emitter, module, data, &mut labels, false);
     emit_web_roots_routine(emitter, module, data, &mut labels, true);
+    emit_web_collect_cycles_routine(emitter);
     if emitter.target.arch == Arch::AArch64 {
         emitter.raw(".align 2");
     }
@@ -81,6 +167,22 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emitter.label_global("__rt_web_reset");
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
 
+    // The request this reset ends already sent its response, and the one about to run has not
+    // started: anything a destructor below prints belongs to neither, so it is dropped instead
+    // of reaching the next response. Only the terminal write is dropped: a destructor's own
+    // `ob_start()`/`ob_get_clean()` or `print_r($x, true)` still captures what it prints.
+    emit_reset_step(emitter, "discard-output");
+    abi::emit_store_imm_to_symbol(emitter, WEB_OUTPUT_DISCARD, 0, 1);
+    // The previous request's handler installed the `fclose()` closer, which can run a user
+    // wrapper's `stream_close()` or a filter's `onClose()`. No exception handler is armed here,
+    // so a throw from one would end the worker: a stream the reset releases is closed bare, as
+    // before the closer existed, and the handler installs the closer again after this reset.
+    abi::emit_store_zero_to_symbol(emitter, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
+    // A collection or deep release an exit() abandoned outside the epilogue phases leaves the
+    // collector's in-flight flags set; clear them before the reset releases or collects anything.
+    for symbol in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
     // A request cannot legitimately finish inside a boxed-array callback or reference validation.
     // Clear both stack-backed registries before reset cleanup can run user destructors, so a
     // failed request never leaves readers scanning its retired native stack.
@@ -94,6 +196,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // The remaining transient owners point into the request heap. Clear them before the static
     // and global cleanup below can run user destructors: a destructor that echoes, throws, or
     // performs an HTTP call must never observe a previous request's buffer or callback state.
+    emit_reset_step(emitter, "early-transient-clears");
     emit_output_buffer_reset(emitter);
     emit_print_r_capture_reset(emitter);
     emit_transient_pointer_reset(emitter);
@@ -102,7 +205,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     // The static locals and ordinary globals are released first, as the request's epilogue
     // already did; this call only reaches what a first request or an application worker left.
+    emit_reset_step(emitter, "release-roots");
     abi::emit_call_label(emitter, "__rt_web_release_roots");
+    emit_reset_step(emitter, "static-properties");
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in static_properties {
         emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
@@ -111,6 +216,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
     // so stale request arrays are gone before the next prelude builds replacements.
+    emit_reset_step(emitter, "superglobals");
     for name in superglobals::SUPERGLOBALS {
         emit_superglobal_reset(emitter, &ir_global_symbol(name), &mut labels);
     }
@@ -138,6 +244,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // spanned two requests. Carrying the pointer over instead would be a new
     // hazard, because the per-request local cleanup can release a case that
     // reached a top-level local.
+    emit_reset_step(emitter, "enum-slots");
     super::enum_singletons::emit_enum_slot_resets(emitter, module);
 
     // Every root of the previous request is released above, so an object that only a
@@ -146,16 +253,22 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // wipe, instead of leaking its native resources into the next request.
     // A shutdown function registered after the request's run (by a destructor) never runs, as in
     // php-src; drop its owners while their destructors can still run, and rearm the queue.
+    emit_reset_step(emitter, "shutdown-functions");
     abi::emit_call_label(emitter, "__rt_shutdown_release");
     // php-src drops the tick functions and resets the tick counter at the end of each request.
     // The handler epilogue does so inside the request; this is the backstop for the paths that
     // skip it.
     abi::emit_call_label(emitter, "__rt_tick_release");
-    emitter.comment("collect the previous request's cycles so their destructors run");
-    abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
+    // The request's epilogue already collected its cycles; this backstop reaches what a
+    // destructor run since then left, under a protected call: no handler is armed this early,
+    // so a destructor throw must not unwind out of the reset.
+    emit_reset_step(emitter, "cycle-collection");
+    abi::emit_call_label(emitter, WEB_COLLECT_CYCLES_LABEL);
 
     emit_concat_offset_reset(emitter);
+    emit_reset_step(emitter, "core-handlers");
     emit_core_handler_reset(emitter);
+    emit_reset_step(emitter, "resource-inventory");
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
     // The string `strtok()` holds lives in the arena reset below: forget it first.
@@ -171,6 +284,10 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
+    // php-src's date extension frees the request's default timezone (`DATEG(timezone)`) at
+    // RSHUTDOWN, so the next request starts from the startup default again.
+    emit_reset_step(emitter, "timezone");
+    abi::emit_call_label(emitter, "__rt_tz_request_reset");
 
     // The heap arena reset MUST be the final reset step: the static/global releases
     // above may run destructors or decref shared values, which require the arena to
@@ -186,10 +303,19 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // kept those destructors from observing the previous request's state; these final
     // clears keep the state they create from surviving into the arena reset. Ordering
     // matters: the fd-keyed tables are cleared only after `__rt_resource_inventory_reset`
-    // and all later cleanup has finished consuming them.
+    // and all later cleanup has finished consuming them. No step from here on runs PHP code,
+    // so nothing can publish a request pointer after these clears (and a stream opened here
+    // would never be closed: its inventory node lives in the arena reset below).
+    // A destructor above may have stored a new value into a static local or a global the
+    // release pass had already emptied: forget those slots (their storage goes with the arena),
+    // so the next request never reads, or releases again, a reclaimed pointer.
+    emit_reset_step(emitter, "forget-roots");
+    abi::emit_call_label(emitter, "__rt_web_forget_roots");
+    emit_reset_step(emitter, "final-transient-clears");
     emit_output_buffer_reset(emitter);
     emit_print_r_capture_reset(emitter);
     emit_transient_pointer_reset(emitter);
+    emit_reset_step(emitter, "request-tables");
     emit_extension_request_state_reset(emitter);
     emit_cstr_buffer_reset(emitter);
     if module.required_runtime_features.native_reference_validation {
@@ -197,7 +323,13 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, &entry);
         abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
     }
+    emit_reset_step(emitter, "heap-arena");
     emit_heap_arena_reset(emitter);
+    emit_reset_step(emitter, "restore-output");
+    abi::emit_store_zero_to_symbol(emitter, WEB_OUTPUT_DISCARD, 0);
+    // Every owner of the previous request is gone: destruction may run again (an exit() in a
+    // request-end destructor had turned it off for the rest of that request's teardown).
+    abi::emit_store_zero_to_symbol(emitter, crate::codegen_support::runtime::data::DESTRUCTORS_OFF, 0);
     if module.web_application {
         abi::emit_store_imm_to_symbol(emitter, "_gc_candidates_enabled", 0, 1);
         abi::emit_symbol_address(emitter, abi::int_result_reg(emitter), "__rt_web_candidate_roots");
@@ -234,7 +366,17 @@ fn emit_web_roots_routine(
     emitter.blank();
     emitter.comment(&format!("--- runtime: {name} ---"));
     emitter.label_global(name);
-    abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
+    abi::emit_frame_prologue(emitter, ROOTS_FRAME_SIZE);
+    let pass = labels.next("roots_pass");
+    if !forget {
+        // A destructor one pass runs can store a new value into a slot the pass already
+        // released (a static local or a global): pass again until one releases nothing, so the
+        // republished owners die in this request too instead of outliving the arena reset.
+        abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), ROOTS_MAX_PASSES);
+        abi::store_at_offset(emitter, abi::int_result_reg(emitter), ROOTS_PASSES_LEFT_SLOT);
+        emitter.label(&pass);
+        abi::emit_store_zero_to_local_slot(emitter, ROOTS_RELEASED_SLOT);
+    }
     for record in data.static_locals() {
         emit_static_local_reset(emitter, record, labels, forget);
     }
@@ -251,8 +393,29 @@ fn emit_web_roots_routine(
         }
         emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
     }
-    abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
+    if !forget {
+        let done = labels.next("roots_settled");
+        let result = abi::int_result_reg(emitter);
+        abi::load_at_offset(emitter, result, ROOTS_RELEASED_SLOT);
+        abi::emit_branch_if_int_result_zero(emitter, &done);
+        abi::load_at_offset(emitter, result, ROOTS_PASSES_LEFT_SLOT);
+        match emitter.target.arch {
+            Arch::AArch64 => emitter.instruction("sub x0, x0, #1"),             // one release pass fewer is still allowed
+            Arch::X86_64 => emitter.instruction("sub rax, 1"),                  // one release pass fewer is still allowed
+        }
+        abi::store_at_offset(emitter, result, ROOTS_PASSES_LEFT_SLOT);
+        abi::emit_branch_if_int_result_nonzero(emitter, &pass);
+        emitter.label(&done);
+    }
+    abi::emit_frame_restore(emitter, ROOTS_FRAME_SIZE);
     abi::emit_return(emitter);
+}
+
+/// Records, in the roots routine's frame, that the current pass found a live slot.
+fn emit_mark_root_released(emitter: &mut Emitter) {
+    let scratch = abi::int_result_reg(emitter);
+    abi::emit_load_int_immediate(emitter, scratch, 1);
+    abi::store_at_offset(emitter, scratch, ROOTS_RELEASED_SLOT);
 }
 
 /// Discards output buffers abandoned by the previous request.
@@ -331,6 +494,17 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_ser_obj_count",
         "_unser_count",
         "_unser_active",
+        // An aborted unserialize() (a throwing `__wakeup`/`__unserialize`, an exit) leaves its
+        // parser context, its deferred hydration owners and its `allowed_classes` list behind;
+        // all of them point into the arena the reset reclaims.
+        "_unser_context",
+        "_unser_temporaries",
+        "_unser_allowed_list",
+        "_unser_allowed_list_mixed",
+        "_unser_depth",
+        // An aborted var_dump() walk leaves its indentation and its recursion stack depth.
+        "_vd_indent",
+        "_vd_seen_n",
         "_http_active_host_ptr",
         "_http_active_proxy_ptr",
     ] {
@@ -350,11 +524,7 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
 /// not consume are cleared here rather than left dangling.
 fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     emitter.comment("clear request-scoped stream tables before the heap arena is reclaimed");
-    for (symbol, byte_len) in [
-        ("_user_wrappers", 2_048),
-        ("_user_wrapper_handles", 2_048),
-        ("_user_filter_registry", 4_096),
-    ] {
+    for (symbol, byte_len) in crate::codegen_support::runtime::data::WEB_RESET_FIXED_TABLES {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
     // Read-ahead entries own libc blocks: free them before the entries are zeroed below, so a
@@ -454,21 +624,18 @@ fn emit_gc_state_reset(emitter: &mut Emitter) {
         "_gc_enabled",
         0,
     );
+    for symbol in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    }
     for symbol in [
-        "_gc_collecting",
         "_gc_pending_throw",
-        "_gc_freeing_unreachable",
-        "_gc_release_suppressed",
         "_free_pending",
-        "_gc_mark_active",
-        "_gc_mark_stack_count",
         "_cmp_guard_obj",
         "_cmp_guard_depth",
         "_gc_runs",
         "_gc_collected",
         "_gc_safe_point_credit",
         "_gc_safe_point_live_limit",
-        "_gc_destructor_depth",
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
@@ -520,7 +687,7 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
 #[cfg(test)]
 mod handler_reset_tests {
     use super::*;
-    use crate::codegen::platform::{AppleVariant, Platform, Target};
+    use crate::codegen::platform::{Platform, Target};
 
     /// Weak type sources expire only after PHP shutdown callbacks and before arena addresses recycle.
     #[test]
@@ -598,97 +765,228 @@ mod handler_reset_tests {
         assert!(global < release && superglobal < release && release < heap, "{asm}");
     }
 
-    /// Every target releases handlers before inventory cleanup and before resetting the heap.
+    /// Splits the `__rt_web_reset` routine into its marked steps, in emission order, each with
+    /// the assembly it emits up to the next marker.
+    fn reset_steps(asm: &str) -> Vec<(String, String)> {
+        let body = asm.split_once("__rt_web_reset:").expect("reset routine").1;
+        let mut steps: Vec<(String, String)> = Vec::new();
+        for line in body.lines() {
+            if let Some((_, step)) = line.split_once(RESET_STEP_MARKER) {
+                steps.push((step.trim().to_string(), String::new()));
+            } else if let Some((_, text)) = steps.last_mut() {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        steps
+    }
+
+    /// Returns the position of the step named `name`, failing when the reset never emits it.
+    fn step_index(steps: &[(String, String)], name: &str) -> usize {
+        steps.iter().position(|(step, _)| step == name).unwrap_or_else(|| panic!("missing step {name}"))
+    }
+
+    /// Every target runs the reset steps in their required order: output is discarded first,
+    /// the transient pointers clear before any destructor can run, the destructor-running steps
+    /// come before the resource inventory, the forget pass and the final clears follow every
+    /// step that can run PHP code, and the heap arena goes last.
     #[test]
-    fn web_handler_reset_precedes_heap_reset_on_every_target() {
-        for target in [
-            Target::new(Platform::MacOS, Arch::AArch64),
-            Target::new_apple(Arch::AArch64, AppleVariant::IOS),
-            Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
-            Target::new(Platform::Linux, Arch::AArch64),
-            Target::new(Platform::Linux, Arch::X86_64),
-        ] {
+    fn web_reset_steps_run_in_order_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.required_runtime_features.eval_bridge = true;
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &module, &DataSection::new());
+            let steps = reset_steps(&emitter.output());
+            let order = [
+                "discard-output", "early-transient-clears", "release-roots", "static-properties",
+                "superglobals", "enum-slots", "shutdown-functions", "cycle-collection", "core-handlers",
+                "resource-inventory", "timezone", "forget-roots", "final-transient-clears",
+                "request-tables", "heap-arena", "restore-output",
+            ];
+            let positions: Vec<usize> = order.iter().map(|step| step_index(&steps, step)).collect();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{name}: {:?}",
+                steps.iter().map(|(step, _)| step.as_str()).collect::<Vec<_>>());
+            assert_eq!(steps.len(), order.len(), "{name}: every step is checked");
+        }
+    }
+
+    /// Both transient clears zero every request pointer and counter, the early one before any
+    /// destructor runs and the final one after the last step that can run PHP code.
+    #[test]
+    fn web_reset_clears_transient_state_twice_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
             let mut emitter = Emitter::new(target);
             emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
-            let asm = emitter.output();
-            let borrowed_refs = asm.find("_rt_unmanaged_ref_borrow_top").unwrap();
-            let validation_pins = asm.find("_rt_reference_validation_pins_top").unwrap();
-            let magic_set_guards = asm.find("_magic_set_guard_head").unwrap();
-            let saved_magic_set_guards = asm.find("_fiber_main_saved_magic_set_guard").unwrap();
-            let output_level = asm.find("_ob_level").unwrap();
-            let print_r_mode = asm.find("_print_r_mode").unwrap();
-            let print_r_ptr = asm.find("_print_r_ptr").unwrap();
-            let print_r_cap = asm.find("_print_r_cap").unwrap();
-            let stream_context = asm.find("_stream_context_options").unwrap();
-            let final_output_level = asm.rfind("_ob_level").unwrap();
-            let final_print_r_mode = asm.rfind("_print_r_mode").unwrap();
-            let final_print_r_ptr = asm.rfind("_print_r_ptr").unwrap();
-            let final_print_r_cap = asm.rfind("_print_r_cap").unwrap();
-            let final_stream_context = asm.rfind("_stream_context_options").unwrap();
-            let inventory = asm.find("__rt_resource_inventory_reset").unwrap();
-            let registrations = asm.find("__rt_stream_registry_cleanup").unwrap();
-            let wrapper_table = asm.find("_user_wrappers").unwrap();
-            let heap = asm.find("_heap_off").unwrap();
-            for symbol in ["__rt_core_error_handler_pop", "__rt_core_exception_handler_pop", "_php_error_reporting"] {
-                assert!(asm.find(symbol).unwrap() < inventory, "{target:?}: {symbol}");
+            let steps = reset_steps(&emitter.output());
+            for step in ["early-transient-clears", "final-transient-clears"] {
+                let text = &steps[step_index(&steps, step)].1;
+                for symbol in [
+                    "_ob_level", "_ob_in_handler", "_print_r_mode", "_print_r_ptr", "_print_r_cap",
+                    "_stream_context_options", "_exc_value", "_unser_active", "_unser_context",
+                    "_unser_temporaries", "_unser_allowed_list", "_unser_allowed_list_mixed",
+                    "_unser_depth", "_vd_indent", "_vd_seen_n",
+                ] {
+                    let cleared = text.lines().any(|line| line.contains(symbol)
+                        && !line.contains(&format!("{symbol}_")));
+                    assert!(cleared, "{name}: {step} must clear {symbol}");
+                }
             }
-            assert!(borrowed_refs < inventory, "{target:?}: stale borrow state must clear first");
-            assert!(validation_pins < inventory, "{target:?}: stale validation records must clear first");
-            assert!(
-                magic_set_guards < inventory,
-                "{target:?}: stale magic-set guard state must clear first"
-            );
-            assert!(
-                saved_magic_set_guards < inventory,
-                "{target:?}: saved main magic-set guard state must clear first"
-            );
-            for (label, position) in [
-                ("_ob_level", output_level),
-                ("_print_r_mode", print_r_mode),
-                ("_print_r_ptr", print_r_ptr),
-                ("_print_r_cap", print_r_cap),
-                ("_stream_context_options", stream_context),
-            ] {
-                assert!(
-                    position < inventory,
-                    "{target:?}: {label} must clear before cleanup can run destructors"
-                );
+            let tables = &steps[step_index(&steps, "request-tables")].1;
+            for (symbol, _) in crate::codegen_support::runtime::data::WEB_RESET_FIXED_TABLES {
+                let at = tables.find(symbol).unwrap_or_else(|| panic!("{name}: {symbol} not cleared"));
+                assert!(tables[at..].contains("memset"), "{name}: {symbol} is cleared with memset");
             }
-            assert!(
-                inventory < registrations && registrations < wrapper_table && wrapper_table < heap,
-                "{target:?}: fd-keyed tables must clear after inventory cleanup and before the heap reset"
-            );
-            for (label, position) in [
-                ("_ob_level", final_output_level),
-                ("_print_r_mode", final_print_r_mode),
-                ("_print_r_ptr", final_print_r_ptr),
-                ("_print_r_cap", final_print_r_cap),
-                ("_stream_context_options", final_stream_context),
-            ] {
-                assert!(
-                    inventory < position && position < heap,
-                    "{target:?}: {label} must clear again after cleanup and before the heap reset"
-                );
-            }
-            assert!(
-                asm.matches("memset").count() >= 3,
-                "{target:?}: fixed request-scoped tables must be cleared with memset"
-            );
             let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
                 .iter()
                 .filter(|table| table.exists_on(target))
                 .count();
-            assert_eq!(
-                asm.matches("__rt_fd_table_clear").count(),
-                fd_tables,
-                "{target:?}: the request reset must clear every growable per-fd table on this target"
-            );
-            let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
-            assert!(
-                inventory < first_fd_clear && first_fd_clear < heap,
-                "{target:?}: per-fd tables must clear after inventory cleanup and before the heap reset"
-            );
-            assert!(inventory < heap, "{target:?}: handlers need the live request heap");
+            assert_eq!(tables.matches("__rt_fd_table_clear").count(), fd_tables,
+                "{name}: the request reset must clear every growable per-fd table on this target");
+            let early = &steps[step_index(&steps, "early-transient-clears")].1;
+            for symbol in ["_rt_unmanaged_ref_borrow_top", "_magic_set_guard_head"] {
+                assert!(!early.contains(symbol), "{name}: {symbol} clears in the registry prelude");
+            }
+            let discard = &steps[step_index(&steps, "discard-output")].1;
+            for symbol in [
+                "_rt_unmanaged_ref_borrow_top", "_rt_reference_validation_pins_top",
+                "_magic_set_guard_head", "_fiber_main_saved_magic_set_guard",
+            ] {
+                assert!(discard.contains(symbol), "{name}: {symbol} clears before any destructor");
+            }
+            let handlers = &steps[step_index(&steps, "core-handlers")].1;
+            for symbol in ["__rt_core_error_handler_pop", "__rt_core_exception_handler_pop", "_php_error_reporting"] {
+                assert!(handlers.contains(symbol), "{name}: {symbol} runs before the inventory cleanup");
+            }
+            assert!(steps[step_index(&steps, "heap-arena")].1.contains("_heap_off"), "{name}");
+        }
+    }
+
+    /// Output a reset-time destructor prints is discarded: the reset raises the web discard flag
+    /// first and lowers it only after the heap arena reset, once no PHP code can run. It never
+    /// touches the fatal-report route, whose discard would also defeat `ob_*` and `print_r`
+    /// capture (the route is checked before the capture branches; the web flag after them).
+    #[test]
+    fn web_reset_discards_output_while_destructors_can_run() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
+            let asm = emitter.output();
+            assert!(!asm.contains("_rt_fatal_route"), "{name}: the reset must not borrow the fatal route");
+            let steps = reset_steps(&asm);
+            assert!(steps[step_index(&steps, "discard-output")].1.contains(WEB_OUTPUT_DISCARD), "{name}");
+            assert!(steps[step_index(&steps, "restore-output")].1.contains(WEB_OUTPUT_DISCARD), "{name}");
+            for (step, text) in &steps {
+                if step != "discard-output" && step != "restore-output" {
+                    assert!(!text.contains(WEB_OUTPUT_DISCARD), "{name}: {step} must not touch the flag");
+                }
+            }
+        }
+    }
+
+    /// Before releasing anything, the reset uninstalls the `fclose()` closer (a user wrapper's
+    /// `stream_close()` would run with no handler armed, and a throw would end the worker) and
+    /// clears the collector's in-flight flags (an exit() that abandoned a collection outside the
+    /// epilogue would make the backstop return at once). It turns destruction back on only in
+    /// its last step, so an exit() in a request-end destructor keeps every later destructor of
+    /// that request's teardown from running, the reset's own releases included.
+    #[test]
+    fn web_reset_closes_bare_clears_the_collector_and_restores_destruction_last() {
+        let slot = crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT;
+        let off = crate::codegen_support::runtime::data::DESTRUCTORS_OFF;
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
+            let steps = reset_steps(&emitter.output());
+            let first = &steps[step_index(&steps, "discard-output")].1;
+            assert!(first.contains(slot), "{name}: the closer is uninstalled before any release");
+            for flag in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+                assert!(first.contains(flag), "{name}: {flag} clears before the backstop collection");
+            }
+            assert!(step_index(&steps, "discard-output") < step_index(&steps, "cycle-collection"), "{name}");
+            assert!(steps[step_index(&steps, "restore-output")].1.contains(off), "{name}");
+            for (step, text) in &steps {
+                if step != "restore-output" {
+                    assert!(!text.contains(off), "{name}: {step} must not turn destruction back on");
+                }
+            }
+        }
+    }
+
+    /// A cycle destructor's `exit()` lands in the collection routine's protected call (the
+    /// oldest record before `_web_exit_handler`), never at the handler's exit landing: after the
+    /// call the routine asks the bridge whether an exit is unwinding and, if so, clears the
+    /// collector's in-flight flags, turns destruction off and answers the exit, on every target.
+    #[test]
+    fn web_collect_cycles_answers_an_exit_that_lands_in_its_protected_call() {
+        let off = crate::codegen_support::runtime::data::DESTRUCTORS_OFF;
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
+            let asm = emitter.output();
+            let routine = asm.split_once(&format!("{WEB_COLLECT_CYCLES_LABEL}:")).unwrap().1
+                .split_once("__rt_web_reset:").unwrap().0;
+            let call = routine.find("__rt_cleanup_call").expect("protected collection");
+            let pending = routine.find("elephc_web_exit_pending").unwrap_or_else(|| panic!("{name}: exit check"));
+            let answered = routine.find("elephc_web_handle_uncaught_exception").unwrap_or_else(|| panic!("{name}: exit answer"));
+            let disabled = routine.find(off).unwrap_or_else(|| panic!("{name}: destruction off"));
+            assert!(call < pending && pending < disabled && disabled < answered, "{name}");
+            let exit_path = &routine[pending..answered];
+            for flag in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+                assert!(exit_path.contains(flag), "{name}: the exit path clears {flag}");
+            }
+        }
+    }
+
+    /// The release routine repeats its pass while a pass found a live slot (a destructor may
+    /// republish into a slot already released), bounded; the forget routine releases nothing.
+    #[test]
+    fn web_release_roots_repeats_until_a_pass_releases_nothing() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.data.global_names.push("probe".into());
+            let mut data = DataSection::new();
+            data.add_comm(ir_global_symbol("probe"), 8);
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &module, &data);
+            let asm = emitter.output();
+            let release = asm.split_once("__rt_web_release_roots:").unwrap().1
+                .split_once("__rt_web_forget_roots:").unwrap().0;
+            let pass = release.lines().find(|line| line.trim_start().starts_with("__rt_web_reset_roots_pass_"))
+                .expect("pass label").trim().trim_end_matches(':').to_string();
+            let back_edge = release.lines().filter(|line| line.contains(&pass)).count();
+            assert_eq!(back_edge, 2, "{name}: the pass label and one branch back to it");
+            assert!(release.contains(&format!("#{ROOTS_MAX_PASSES}")) || release.contains(&format!(", {ROOTS_MAX_PASSES}")),
+                "{name}: the passes are bounded");
+            let forget = asm.split_once("__rt_web_forget_roots:").unwrap().1
+                .split_once(&format!("{WEB_COLLECT_CYCLES_LABEL}:")).unwrap().0;
+            assert!(!forget.contains("__rt_decref"), "{name}: forgetting releases nothing");
+            assert!(!forget.contains("roots_pass"), "{name}: forgetting runs one pass");
+        }
+    }
+
+    /// Every program collects cycles at the request end and again in the reset: a stream only a
+    /// cycle keeps alive must be closed like `fclose()` closes it even when no class declares a
+    /// destructor. The collection is protected and drops a destructor throw.
+    #[test]
+    fn web_cycle_collection_runs_for_every_program_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
+            let asm = emitter.output();
+            let routine = asm.split_once(&format!("{WEB_COLLECT_CYCLES_LABEL}:")).unwrap().1
+                .split_once("__rt_web_reset:").unwrap().0;
+            assert!(routine.contains("__rt_cleanup_call"), "{name}: the collection is protected");
+            assert!(routine.contains("__rt_decref_any"), "{name}: a destructor throw is dropped");
+            let steps = reset_steps(&asm);
+            assert!(steps[step_index(&steps, "cycle-collection")].1.contains(WEB_COLLECT_CYCLES_LABEL), "{name}");
         }
     }
 
@@ -742,12 +1040,18 @@ fn emit_static_local_reset(
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
     if !forget {
-        emit_release_symbol_value(emitter, &record.symbol, &ty);
+        emit_mark_root_released(emitter);
+        emit_take_symbol_owner(emitter, &record.symbol, &ty);
     }
-    // Zero the 16-byte value slot and the init marker so the initializer re-runs.
+    // Zero the 16-byte value slot and the init marker so the initializer re-runs. This happens
+    // before the release below: a destructor that stores into this same static then publishes a
+    // fresh owner the next pass releases, instead of one this reset would wipe.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 8);
     abi::emit_store_zero_to_symbol(emitter, &record.init_symbol, 0);
+    if !forget {
+        emit_release_taken_owner(emitter, &ty);
+    }
 
     emitter.label(&skip_label);
 }
@@ -819,10 +1123,46 @@ fn emit_ordinary_global_reset(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
     if !forget {
-        emit_release_symbol_value(emitter, symbol, &ty);
+        emit_mark_root_released(emitter);
+        emit_take_symbol_owner(emitter, symbol, &ty);
     }
+    // Empty the slot before its old owner dies: a destructor that assigns this same global again
+    // publishes a fresh owner the next pass releases.
     abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    if !forget {
+        emit_release_taken_owner(emitter, &ty);
+    }
     emitter.label(&skip_label);
+}
+
+/// Moves the owner word of the refcounted value stored at `symbol` (offset 0) into the roots
+/// routine's frame, so the caller can empty the slot before the owner is released.
+fn emit_take_symbol_owner(emitter: &mut Emitter, symbol: &str, ty: &PhpType) {
+    if !owner_needs_release(ty) {
+        return;
+    }
+    let owner = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, owner, symbol, 0);
+    abi::store_at_offset(emitter, owner, ROOTS_TAKEN_OWNER_SLOT);
+}
+
+/// Releases the owner [`emit_take_symbol_owner`] moved into the frame, with the release shape
+/// [`emit_release_symbol_value`] uses for the same type.
+fn emit_release_taken_owner(emitter: &mut Emitter, ty: &PhpType) {
+    if !owner_needs_release(ty) {
+        return;
+    }
+    abi::load_at_offset(emitter, abi::int_result_reg(emitter), ROOTS_TAKEN_OWNER_SLOT);
+    match ty {
+        PhpType::Str => abi::emit_call_label(emitter, "__rt_heap_free_safe"),
+        other => abi::emit_decref_if_refcounted(emitter, other),
+    }
+}
+
+/// Returns whether a slot of this type owns a heap value a release must drop: a string payload,
+/// a callable descriptor, or another refcounted kind.
+fn owner_needs_release(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted()
 }
 
 /// Releases the owned refcounted value currently stored at `symbol` (offset 0).

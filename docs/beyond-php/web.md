@@ -315,10 +315,39 @@ request N+1 sees the same PHP environment request N did:
   reclaimed request memory.
 - **Request-scoped extension state** — stream context options and notification
   callbacks, user wrapper/filter registrations and instances, per-descriptor
-  stream tables, and abandoned JSON/serialize/exception parser state are cleared
+  stream tables, and abandoned JSON/serialize/unserialize/`var_dump()`/exception
+  parser state are cleared
   before the request heap is reclaimed. The clears are repeated after the
   cleanup destructors run, so a destructor cannot republish request memory into
   the next request.
+- **Request-end destruction** — as in PHP's request shutdown, the request's own
+  epilogue releases function statics and globals, collects the objects only a
+  reference cycle keeps alive (even after `gc_disable()`), and closes a stream whose
+  last owner it releases the way `fclose()` does (a zlib/bzip2/iconv filter writes its final
+  block, a TLS session is closed, a user filter's `onClose()` and a user wrapper's
+  `stream_close()` run), so their destructor output belongs to that request's
+  response. The cycle collection runs after the eval context is released and before
+  the output buffers are flushed. A destructor that stores a new value into a static
+  or a global (the one it is released from included) gets it released too, in a
+  further pass. A destructor that throws at that point is dropped (PHP reports it as
+  an uncaught fatal error instead); one that calls `exit()` ends destruction, and no
+  further destructor of that request runs, at its end or in the next request's reset,
+  as in PHP. The statics and globals are still released, and their streams closed the
+  way `fclose()` closes them, in that request. This holds for an eval-declared
+  destructor too, including one run when the eval context is released (every eval
+  context is still released). An eval-declared destructor's `exit()` raised while
+  eval code runs (an `unset()` inside `eval()`) unwinds the eval code first, like
+  its own `exit`, then ends the request.
+- **Late destructors** — anything still released at the next request's reset (an
+  object held by a static class property, a value a destructor republished past
+  the bounded passes) runs with its terminal output discarded, so it never reaches
+  the next request's response (`ob_start()`/`ob_get_clean()` and `print_r($x, true)`
+  inside it still capture), and the slots it wrote are forgotten before the heap is
+  reclaimed. A stream released there is closed without its user wrapper's
+  `stream_close()` or filter's `onClose()`, which could otherwise throw with no
+  request left to report it.
+- **Default timezone** — a `date_default_timezone_set()` lasts for its request only;
+  the next request starts from the default (`UTC`) again.
 - **`include_path` and `max_execution_time`** — returned to their startup values.
   The CPU-time limit of `max_execution_time` (`set_time_limit()`) is armed when a
   request starts and disarmed when it ends, so it counts only the time requests

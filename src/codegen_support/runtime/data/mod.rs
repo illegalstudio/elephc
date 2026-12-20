@@ -37,7 +37,34 @@ pub(crate) const HEAP_FATAL_CLOSE: &str = " bytes)";
 /// allocator was re-entered while reporting): no location is known there.
 pub(crate) const HEAP_FATAL_SUFFIX: &str = " bytes) in Unknown on line 0\n";
 
-/// Optional native stream closer installed only by an application worker after its startup reset.
+/// Bytes of `_user_wrappers`: 64 scheme-to-class registrations of 32 bytes each.
+pub(crate) const USER_WRAPPERS_BYTES: usize = 2_048;
+/// Bytes of `_user_wrapper_handles`: 256 wrapper-object slots of 8 bytes each.
+pub(crate) const USER_WRAPPER_HANDLES_BYTES: usize = 2_048;
+/// Bytes of `_user_filter_registry`: 128 filter-to-class registrations of 32 bytes each.
+pub(crate) const USER_FILTER_REGISTRY_BYTES: usize = 4_096;
+/// Fixed-size request tables `--web`'s reset zero-fills; `fixed.rs` declares each with the
+/// same size, so a table that grows there is still cleared whole.
+pub(crate) const WEB_RESET_FIXED_TABLES: [(&str, usize); 3] = [
+    ("_user_wrappers", USER_WRAPPERS_BYTES),
+    ("_user_wrapper_handles", USER_WRAPPER_HANDLES_BYTES),
+    ("_user_filter_registry", USER_FILTER_REGISTRY_BYTES),
+];
+
+/// Flag `__rt_web_reset` sets while it can run destructors between two responses: the terminal
+/// step of `__rt_stdout_write` drops what they print, after the capture branches still ran.
+pub(crate) const WEB_OUTPUT_DISCARD: &str = "_web_output_discard";
+/// Flag that makes `__rt_call_object_destructor` skip every destructor, as php's
+/// `zend_objects_store_mark_destructed()` does once a destructor's `exit()` ends shutdown
+/// destruction. The `--web` exit landing sets it for an exit raised by a request-end destructor;
+/// `__rt_web_reset` clears it once the previous request's owners are all gone.
+pub(crate) const DESTRUCTORS_OFF: &str = "_rt_destructors_off";
+/// Request-ending unwind `__rt_call_object_destructor` jumps to when an eval destructor
+/// reports `exit()` (eval status three, only under `--web`). The `--web` handler's prologue
+/// installs its exit stub here; zero elsewhere, where the helper turns destruction off instead.
+pub(crate) const EVAL_DESTRUCTOR_EXIT_FN: &str = "_rt_eval_destructor_exit_fn";
+/// Native stream closer slot: installed by every `--web` handler after its reset, so a stream
+/// whose last owner dies runs the full `fclose()` teardown (filters, TLS, user wrappers).
 pub(crate) const WEB_STREAM_CLOSE_SLOT: &str = "_web_application_stream_close";
 /// `elephc_proc_release`'s address, published by every `proc_open()` resource boxing so the
 /// shared runtime's kind-11 destructor can reap a dropped process without naming the bridge.
