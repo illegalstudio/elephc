@@ -9,6 +9,7 @@ eval_builtin! {
     values: NetworkEnv,
 }
 
+/// Rejects arguments before evaluating the host's current load averages.
 pub(in crate::interpreter) fn eval_builtin_sys_getloadavg(
     args: &[EvalExpr],
     values: &mut impl RuntimeValueOps,
@@ -19,6 +20,18 @@ pub(in crate::interpreter) fn eval_builtin_sys_getloadavg(
     eval_sys_getloadavg_result(values)
 }
 
+/// Checks the evaluated call's arity before reading the host load averages.
+pub(in crate::interpreter) fn eval_sys_getloadavg_declared_values_result(
+    evaluated_args: &[RuntimeCellHandle],
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !evaluated_args.is_empty() {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    eval_sys_getloadavg_result(values)
+}
+
+/// Returns up to three floating-point load averages, or PHP false when libc fails.
 pub(in crate::interpreter) fn eval_sys_getloadavg_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {

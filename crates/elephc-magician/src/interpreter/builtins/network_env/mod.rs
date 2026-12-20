@@ -124,12 +124,7 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             [mode] => eval_php_uname_result(Some(*mode), values),
             _ => Err(EvalStatus::RuntimeFatal),
         },
-        "sys_getloadavg" => {
-            if !evaluated_args.is_empty() {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            eval_sys_getloadavg_result(values)
-        },
+        "sys_getloadavg" => eval_sys_getloadavg_declared_values_result(evaluated_args, values),
         "gethostbyaddr" => {
             let [ip] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);

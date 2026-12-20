@@ -14,6 +14,7 @@ pub fn emit_sys_getloadavg(emitter: &mut Emitter) {
     }
 }
 
+/// Emits the AArch64 helper, retaining the boxed array while releasing its raw hash owner.
 fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #80");                                     // reserve load samples and aligned scratch space
     emitter.instruction("stp x29, x30, [sp, #64]");                             // preserve frame pointer and return address
@@ -75,6 +76,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the boxed result
 }
 
+/// Emits the x86_64 helper with the same libc failure and array ownership behavior.
 fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller's frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the local frame
