@@ -27,6 +27,10 @@
 //!   exception activation chain points `__rt_php_filter_unwind` at it, which then releases
 //!   both. Each owner slot is cleared before its normal release or hand-off, so a throw never
 //!   releases anything twice; bytes passed to a `FLAG_APPLY` call belong to that call.
+//! - Whether the resource is a phar stream (`_include_open_phar`, set by an include-style open
+//!   through a `phar://` `include_path` entry) is kept in the frame once it opens and put back
+//!   on the open-only return, so PHP code run while the filters are created cannot change the
+//!   answer the caller's cast check reads.
 //! - The resource opens with `FLAG_KEEP_OPEN`: a plain file or `php://` descriptor stays open,
 //!   unread, until every layer has created its filters, as php reads its filter stream only
 //!   then. A nested layer hands that open marker on; the outermost layer reads the descriptor
@@ -34,6 +38,7 @@
 //!   URL with `FLAG_APPLY`, which skips the open and the creation warnings. A resource read at
 //!   open (`data:`, a compress wrapper, a user wrapper) applies each layer's chain as it returns.
 
+use super::include_open::INCLUDE_PHAR_WORD;
 use super::stream_url_contents::{
     emit_ci_prefix_test, emit_diag, emit_prefix_test, text_len, DiagPart, FLAG_APPLY,
     FLAG_INCLUDE, FLAG_KEEP_OPEN, FLAG_MUST_SEEK, FLAG_OPEN_ONLY, FLAG_QUIET,
@@ -107,6 +112,10 @@ const P_CHUNK_POS: usize = 184;
 const P_CHUNK_LEN: usize = 192;
 const P_RES: usize = 200;
 const P_RES_LEN: usize = 208;
+/// `_include_open_phar` as the resource open left it: a warning or a user filter's
+/// `onCreate()` runs PHP code while the filters are created, and a nested include-style open
+/// or compress read there rewrites the shared word, so the open-only return puts this back.
+const P_PHAR: usize = 216;
 /// The frame's cleanup record in the exception activation chain: previous activation, cleanup
 /// callback (`__rt_php_filter_unwind`), its data (this frame's base), two unused words and the
 /// GC owner visitor, null because the record publishes no owner slot.
@@ -527,6 +536,8 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x1, __rt_pfc_fail");                               // the resource did not open
     emitter.instruction(&format!("stp x1, x2, [sp, #{P_DATA}]"));               // save the resource bytes or open marker
     emitter.instruction(&format!("str x0, [sp, #{P_CREATED}]"));                // a nested php://filter's filters are on this stream too
+    abi::emit_load_symbol_to_reg(emitter, "x9", INCLUDE_PHAR_WORD, 0);
+    emitter.instruction(&format!("str x9, [sp, #{P_PHAR}]"));                   // keep whether the resource is a phar stream
     emitter.label("__rt_pfc_scratch");
     emitter.instruction(&format!("ldp x9, x10, [sp, #{P_REG_START}]"));         // filter list bounds
     emitter.instruction("sub x0, x10, x9");                                     // the longest decoded name
@@ -793,6 +804,8 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{P_CREATED}]"));                // created filters
     emitter.instruction("cmp x0, #0");                                          // was any created?
     emitter.instruction("cset x0, ne");                                         // then php cannot cast this stream
+    emitter.instruction(&format!("ldr x9, [sp, #{P_PHAR}]"));                   // whether the resource is a phar stream
+    abi::emit_store_reg_to_symbol(emitter, "x9", INCLUDE_PHAR_WORD, 0);
     emitter.instruction(&format!("ldp x1, x2, [sp, #{P_DATA}]"));               // return what the resource open returned
     emitter.instruction("b __rt_pfc_return");                                   // return the probe result
     emitter.label("__rt_pfc_second_pass");
@@ -945,6 +958,8 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA}], rax"));       // save the resource bytes or open marker
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_DATA_LEN}], rdx"));   // save their length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {P_CREATED}], rcx"));    // a nested php://filter's filters are on this stream too
+    abi::emit_load_symbol_to_reg(emitter, "r8", INCLUDE_PHAR_WORD, 0);
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {P_PHAR}], r8"));        // keep whether the resource is a phar stream
     emitter.label("__rt_pfc_scratch_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_REG_END}]"));    // end of the filter list
     emitter.instruction(&format!("sub rax, QWORD PTR [rsp + {P_REG_START}]"));  // the longest decoded name
@@ -1214,6 +1229,8 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor ecx, ecx");                                        // assume no filter
     emitter.instruction(&format!("cmp QWORD PTR [rsp + {P_CREATED}], 0"));      // was any created?
     emitter.instruction("setne cl");                                            // then php cannot cast this stream
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {P_PHAR}]"));        // whether the resource is a phar stream
+    abi::emit_store_reg_to_symbol(emitter, "r8", INCLUDE_PHAR_WORD, 0);
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {P_DATA}]"));       // return what the resource open returned
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {P_DATA_LEN}]"));   // and its length
     emitter.instruction("jmp __rt_pfc_return_x86");                             // return the probe result

@@ -893,3 +893,64 @@ echo json_encode($parse("phar://" . dirname(__DIR__) . "/p.tar/a.ini")), "\n";
         "ABC\n{\"a\":\"1\"}\n[2] parse_ini_file(phar://D/p.tar/a.ini): Failed to open stream: operation failed\nfalse\n"
     );
 }
+
+/// Whether the resource of a `compress.zlib://php://filter/...` name is a phar stream stays the
+/// resource's own answer while its filters are created, though a warning there runs the error
+/// handler and PHP code in it opens other streams. A nested `compress.zlib://` read cleared the
+/// shared marker, so a resource found in a `phar://` `include_path` entry was read where PHP
+/// refuses to cast it, and a nested `parse_ini_file()` through that entry set it, so a local
+/// resource was refused. The first case and the calls without a nested open match the PHP
+/// 8.5.10 output. In the other, PHP 8.5.10 crashes (its ini scanner is not reentrant: the
+/// nested parse runs inside the outer one's open); elephc answers as without the nested call.
+#[test]
+fn test_parse_ini_file_keeps_its_phar_stream_check_across_nested_opens() {
+    let archive = tar_archive(&[("b.ini", "b=from_phar\n")]);
+    let out = run_fixture(
+        r##"class Nested { public static string $mode = ""; }
+set_include_path("phar://conf.tar" . PATH_SEPARATOR . ".");
+set_error_handler(function ($level, $message) {
+    echo "[$level] ", clean($message), "\n";
+    if (Nested::$mode === "phar") {
+        echo "   nested: ", json_encode(parse_ini_file("b.ini")), "\n";
+    } elseif (Nested::$mode === "compress") {
+        echo "   nested: ", json_encode(file_get_contents("compress.zlib://local.ini")), "\n";
+    }
+    return true;
+});
+Nested::$mode = "compress";
+show("compress.zlib://php://filter/read=bogus/resource=b.ini");
+Nested::$mode = "";
+show("compress.zlib://php://filter/read=bogus/resource=local.ini");
+show("compress.zlib://php://filter/read=bogus/resource=b.ini");
+Nested::$mode = "phar";
+show("compress.zlib://php://filter/read=bogus/resource=local.ini");
+"##,
+        &[("conf.tar", archive.as_str()), ("local.ini", "l=1\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- compress.zlib://php://filter/read=bogus/resource=b.ini: [2] parse_ini_file(): Unable to locate filter "bogus"
+   nested: "l=1\n"
+[2] parse_ini_file(): Unable to create filter (bogus)
+   nested: "l=1\n"
+[2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+   nested: "l=1\n"
+[2] parse_ini_file(compress.zlib://php://filter/read=bogus/resource=b.ini): Failed to open stream: operation failed
+   nested: "l=1\n"
+false
+-- compress.zlib://php://filter/read=bogus/resource=local.ini: [2] parse_ini_file(): Unable to locate filter "bogus"
+[2] parse_ini_file(): Unable to create filter (bogus)
+{"l":"1"}
+-- compress.zlib://php://filter/read=bogus/resource=b.ini: [2] parse_ini_file(): Unable to locate filter "bogus"
+[2] parse_ini_file(): Unable to create filter (bogus)
+[2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(compress.zlib://php://filter/read=bogus/resource=b.ini): Failed to open stream: operation failed
+false
+-- compress.zlib://php://filter/read=bogus/resource=local.ini: [2] parse_ini_file(): Unable to locate filter "bogus"
+   nested: {"b":"from_phar"}
+[2] parse_ini_file(): Unable to create filter (bogus)
+   nested: {"b":"from_phar"}
+{"l":"1"}
+"##
+    );
+}
