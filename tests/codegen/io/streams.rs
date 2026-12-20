@@ -2710,6 +2710,69 @@ unset a<NUL>b => ValueError:Phar::offsetUnset(): Argument #1 ($localName) must n
     assert_eq!(out, expected);
 }
 
+/// `new PharData()` refuses what php 8.5.10's loader refuses, with the generic message where
+/// php names the loader's error (#2942): a tar whose first checksum fails, named `.tar` or
+/// `.tar.gz` (php's `phar_is_tar()` takes it for a tar by its name, then fails it), the same
+/// bytes named `.bin` (a native PHAR with a truncated manifest), a later checksum failure and
+/// an empty ZIP. A sound data tar opens.
+#[test]
+fn test_phar_data_constructor_refuses_archives_php_refuses() {
+    let stub = tar_record(".phar/stub.php", b"<?php __HALT_COMPILER(); ?>\n", b'0', "");
+    let ini = tar_record("a.ini", b"a=1\n", b'0', "");
+    let corrupt = |record: &[u8]| {
+        let mut record = record.to_vec();
+        record[150] = if record[150] == b'7' { b'6' } else { record[150] + 1 };
+        record
+    };
+    let tar = |records: &[&[u8]]| {
+        let mut out = records.concat();
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    };
+    let first_bad = tar(&[&corrupt(&stub), &ini]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, &first_bad).unwrap();
+    let mut empty_zip = b"PK\x05\x06".to_vec();
+    empty_zip.resize(22, 0);
+    let dir = std::env::temp_dir().join(format!("elephc_phar_data_refusals_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in [
+        ("broken.tar", first_bad.clone()),
+        ("broken.tar.gz", gzip.finish().unwrap()),
+        ("broken.bin", first_bad),
+        ("second.tar", tar(&[&stub, &corrupt(&ini)])),
+        ("empty.zip", empty_zip),
+        ("good.tar", tar(&[&ini])),
+    ] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let source = r#"<?php
+function probe(string $dir, string $n): void {
+    try {
+        $p = new PharData($dir . "/" . $n);
+        echo "$n: opened, count ", count($p), "\n";
+    } catch (Throwable $e) {
+        echo "$n: ", get_class($e), ": ", str_replace($dir, "D", $e->getMessage()), "\n";
+    }
+}
+foreach (["broken.tar", "broken.tar.gz", "broken.bin", "second.tar", "empty.zip", "good.tar"] as $n) {
+    probe("@DIR@", $n);
+}
+"#
+    .replace("@DIR@", &dir.to_string_lossy());
+    let out = compile_and_run(&source);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out,
+        "broken.tar: UnexpectedValueException: phar \"D/broken.tar\" is not a valid phar archive\n\
+         broken.tar.gz: UnexpectedValueException: phar \"D/broken.tar.gz\" is not a valid phar archive\n\
+         broken.bin: UnexpectedValueException: phar \"D/broken.bin\" is not a valid phar archive\n\
+         second.tar: UnexpectedValueException: phar \"D/second.tar\" is not a valid phar archive\n\
+         empty.zip: UnexpectedValueException: phar \"D/empty.zip\" is not a valid phar archive\n\
+         good.tar: opened, count 1\n"
+    );
+}
+
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime
 /// writer as ArrayAccess assignment for native PHAR and tar containers.
 #[test]

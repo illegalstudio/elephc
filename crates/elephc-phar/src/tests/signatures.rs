@@ -379,7 +379,7 @@ pub(super) fn check_tar_zip_openssl_signature(ext: &str) {
     assert_eq!(sig.len(), 128, "1024-bit RSA signature is 128 bytes");
     assert_eq!(signature_type_name(pb.as_bytes()).as_deref(), Some(&b"OpenSSL"[..]));
     // The signature verifies against the public key over the signed range.
-    let arch = parse_archive_with_public_key(&data, Some(&test_rsa_public_key()), true, true).unwrap();
+    let arch = parse_archive_with_public_key(&data, b"", Some(&test_rsa_public_key()), true, true).unwrap();
     let key = RsaPrivateKey::from_pkcs8_pem(TEST_RSA_KEY_PEM).unwrap();
     let pubkey = RsaPublicKey::from(&key);
     let hashed = Sha1::digest(tar_zip_signed_range(&arch));
@@ -440,7 +440,7 @@ pub(super) fn openssl_sha256_and_sha512_signatures_round_trip_all_families() {
                 strip_signature_trailer(&data).to_vec()
             } else {
                 let archive =
-                    parse_archive_with_public_key(&data, Some(&pubkey), true, true).unwrap();
+                    parse_archive_with_public_key(&data, b"", Some(&pubkey), true, true).unwrap();
                 tar_zip_signed_range(&archive)
             };
             match flag {

@@ -187,7 +187,7 @@ fn php_loader_container<'d>(
 /// `.phar/` files stay in, as php's stream wrapper reaches them, but for the ZIP signature
 /// record, which php's loader does not keep. A ZIP or native name loses the trailing `/` that
 /// makes it a directory; a tar record is a directory by its type.
-fn archive_manifest_names(
+pub(super) fn archive_manifest_names(
     archive: &[u8],
     archive_name: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -272,6 +272,14 @@ pub fn archive_validation_error(archive_path: &[u8], is_data: bool) -> Option<St
         Ok(raw) => raw,
         Err(_) => return Some(generic()),
     };
+    // An archive php's loader refuses whatever the signature policy is (a corrupted tar,
+    // a truncated manifest, a broken digest) gets the generic text: php names the loader's
+    // error there, which the bridge does not report (#2942). Only an archive that loads once
+    // the policy is relaxed was refused for its signature, which the messages below name.
+    let public_key = read_archive_public_key(path);
+    if archive_manifest_names(&raw, archive_path, public_key.as_ref(), false, false).is_none() {
+        return Some(generic());
+    }
     let data = match uncompressed_archive_bytes(&raw) {
         Some(data) => data,
         None => return Some(generic()),

@@ -15,10 +15,11 @@ use super::*;
 /// phars embed a `.phar/stub.php` containing `__HALT_COMPILER();`, so a native-first
 /// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04` (or
 /// `PK\x05\x06` when empty); TAR is a first header whose checksum php's `phar_is_tar()`
-/// accepts; everything else (a `<?php` stub) is a native PHAR.
+/// accepts; everything else (a `<?php` stub) is a native PHAR. With no archive name, a
+/// tar whose first checksum fails is searched as a native PHAR.
 #[cfg(test)]
 pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
-    parse_archive_with_public_key(data, None, false, false)
+    parse_archive_with_public_key(data, b"", None, false, false)
 }
 
 /// Parses archive bytes while authenticating an OpenSSL signature with `public_key`.
@@ -27,8 +28,14 @@ pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
 /// `.tar.bz2` archive authenticates the inner PHAR before exposing entries.
 /// `openssl_expected` reports an adjacent `<archive>.pubkey` sidecar: when set,
 /// a keyless hash signature is rejected instead of trusted (CVE-2026-128090).
+///
+/// `archive_name` is the archive's path: as in php's `phar_open_from_fp()`, a first tar
+/// header whose checksum fails still makes a tar archive (which then fails to load) when
+/// the base name holds `.tar` followed by its end or a `.`, also under a whole-archive
+/// gzip or bzip2 layer, which keeps the original name.
 pub(super) fn parse_archive_with_public_key(
     data: &[u8],
+    archive_name: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
@@ -38,6 +45,7 @@ pub(super) fn parse_archive_with_public_key(
     if data.starts_with(b"\x1f\x8b") {
         return parse_archive_with_public_key(
             &decompress_gzip_stream(data)?,
+            archive_name,
             public_key,
             openssl_expected,
             require_hash,
@@ -46,6 +54,7 @@ pub(super) fn parse_archive_with_public_key(
     if data.starts_with(b"BZh") {
         return parse_archive_with_public_key(
             &decompress_bzip2_stream(data)?,
+            archive_name,
             public_key,
             openssl_expected,
             require_hash,
@@ -53,7 +62,7 @@ pub(super) fn parse_archive_with_public_key(
     }
     if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
         parse_zip_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else if php_is_tar(data, b"") {
+    } else if php_is_tar(data, archive_name) {
         parse_tar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
     } else {
         parse_native_phar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
@@ -88,6 +97,7 @@ pub(super) fn read_verified_archive_with_policy(
     let public_key = read_archive_public_key(path);
     let archive = parse_archive_with_public_key(
         &data,
+        path.as_os_str().as_encoded_bytes(),
         public_key.as_ref(),
         openssl_expected,
         require_hash,
@@ -95,13 +105,15 @@ pub(super) fn read_verified_archive_with_policy(
     Some((data, archive))
 }
 
-/// Checks whether an existing archive satisfies the signature policy without
-/// decoding its entries.
+/// Checks whether an existing archive loads as php's `phar_open_from_fp()` loads it, under
+/// the signature policy, without decoding its entries.
 ///
-/// The OOP constructor must fail an unauthenticated archive like php-src, but it
-/// must still open archives whose payloads are not decodable yet (ZipCrypto
-/// entries, which `setZipPassword()` decrypts later). This walk verifies only the
-/// signature trailer. `is_data` mirrors `PharData`, which PHP keeps unsigned.
+/// The OOP constructor must fail an archive php refuses (an unauthenticated one, or one
+/// whose container or manifest php's loader rejects, such as a `.tar` whose first checksum
+/// fails or a native PHAR with a truncated manifest), but it must still open archives whose
+/// payloads are not decodable yet (ZipCrypto entries, which `setZipPassword()` decrypts
+/// later). The loader walk ([`archive_manifest_names`]) authenticates and validates every
+/// record without decoding a payload. `is_data` mirrors `PharData`, which PHP keeps unsigned.
 pub(super) fn archive_signature_is_valid(path: &std::path::Path, is_data: bool) -> bool {
     let Ok(data) = std::fs::read(path) else {
         return false;
@@ -109,43 +121,14 @@ pub(super) fn archive_signature_is_valid(path: &std::path::Path, is_data: bool) 
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
     let require_hash = require_hash() && !is_data;
-    let decompressed;
-    let data: &[u8] = if data.starts_with(b"\x1f\x8b") || data.starts_with(b"BZh") {
-        decompressed = match uncompressed_archive_bytes(&data) {
-            Some(bytes) => bytes,
-            None => return false,
-        };
-        &decompressed
-    } else {
-        &data
-    };
-    match signing_format(data) {
-        Some(ArchiveFormat::Zip) => {
-            verify_zip_phar_signature(data, public_key.as_ref(), openssl_expected, require_hash)
-                .is_some()
-        }
-        Some(ArchiveFormat::Tar) => {
-            verify_tar_phar_signature(data, public_key.as_ref(), openssl_expected, require_hash)
-                .is_some()
-        }
-        Some(ArchiveFormat::NativePhar) => {
-            let Some(manifest_start) = native_manifest_start(data) else {
-                return false;
-            };
-            let Some(global_flags) = le32(data, manifest_start + 10) else {
-                return false;
-            };
-            verify_native_phar_signature(
-                data,
-                global_flags & PHAR_HDR_SIGNATURE != 0,
-                public_key.as_ref(),
-                openssl_expected,
-                require_hash,
-            )
-            .is_some()
-        }
-        None => false,
-    }
+    archive_manifest_names(
+        &data,
+        path.as_os_str().as_encoded_bytes(),
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash,
+    )
+    .is_some()
 }
 
 /// Decompresses a whole gzip (`.gz`) stream into its plain bytes.

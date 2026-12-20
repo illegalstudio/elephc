@@ -273,15 +273,15 @@ pub(super) fn signature_bin_payload(flag: u32, sig: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Detects the archive family of `data` for signature operations: zip (PK magic), tar (a
-/// first header php's `phar_is_tar()` accepts by its checksum), or native PHAR (default).
-/// Returns `None` for a gzip/bzip2-wrapped archive, where signature rewriting is not
-/// supported.
-pub(super) fn signing_format(data: &[u8]) -> Option<ArchiveFormat> {
+/// first header php's `phar_is_tar()` accepts by its checksum, or by the `.tar` in
+/// `archive_name`'s base name), or native PHAR (default). Returns `None` for a
+/// gzip/bzip2-wrapped archive, where signature rewriting is not supported.
+pub(super) fn signing_format(data: &[u8], archive_name: &[u8]) -> Option<ArchiveFormat> {
     if data.starts_with(&[0x50, 0x4b, 0x03, 0x04]) || data.starts_with(&[0x50, 0x4b, 0x05, 0x06]) {
         Some(ArchiveFormat::Zip)
     } else if data.starts_with(&[0x1f, 0x8b]) || data.starts_with(b"BZh") {
         None
-    } else if php_is_tar(data, b"") {
+    } else if php_is_tar(data, archive_name) {
         Some(ArchiveFormat::Tar)
     } else {
         Some(ArchiveFormat::NativePhar)
@@ -314,7 +314,7 @@ pub(super) fn sign_archive_openssl_with_algorithm(
     let verification_key = sidecar_public_key
         .as_ref()
         .unwrap_or(&signing_public_key);
-    match signing_format(&data)? {
+    match signing_format(&data, path)? {
         ArchiveFormat::Zip => {
             let archive = parse_zip_archive_with_public_key(&data, Some(verification_key), false, false)?;
             let signed = sign_zip_archive(
@@ -361,7 +361,7 @@ pub(super) fn sign_archive_openssl_with_algorithm(
 pub(super) fn sign_archive_hash(path: &[u8], algo: u32) -> Option<()> {
     let fs_path = std::path::Path::new(std::str::from_utf8(path).ok()?);
     let (data, archive) = read_verified_archive_with_policy(fs_path, false)?;
-    match signing_format(&data)? {
+    match signing_format(&data, path)? {
         ArchiveFormat::Zip => {
             let signed = sign_zip_archive(
                 &archive.entries,
@@ -466,21 +466,6 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
             .checked_add(comment_len)?;
     }
     None
-}
-
-/// Authenticates a tar PHAR signature before any entry is exposed, loading the archive as
-/// php does ([`load_tar_manifest`]): the signature covers every byte before its record's
-/// header. OpenSSL signatures require the archive's external public key. `openssl_expected`
-/// mirrors the adjacent `<archive>.pubkey` sidecar: when it exists, an OpenSSL signature must
-/// be present and only that signature type is accepted (CVE-2026-128090). `require_hash`
-/// mirrors `phar.require_hash`: an unsigned archive holding `.phar/stub.php` is rejected.
-pub(super) fn verify_tar_phar_signature(
-    data: &[u8],
-    public_key: Option<&rsa::RsaPublicKey>,
-    openssl_expected: bool,
-    require_hash: bool,
-) -> Option<()> {
-    load_tar_manifest(data, public_key, openssl_expected, require_hash).map(|_| ())
 }
 
 /// Authenticates a ZIP PHAR signature before any entry is exposed.
@@ -611,7 +596,7 @@ pub(super) fn verify_zip_phar_signature(
 pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
     let fs_path = std::path::Path::new(std::str::from_utf8(path).ok()?);
     let (data, _) = read_verified_archive(fs_path)?;
-    match signing_format(&data)? {
+    match signing_format(&data, path)? {
         ArchiveFormat::Zip => parse_signature_bin(&read_zip_signature(&data)?),
         ArchiveFormat::Tar => tar_signature_parts(&read_tar_signature(&data)?),
         ArchiveFormat::NativePhar => {
@@ -676,7 +661,7 @@ pub(super) fn signature_rejection_message(
     is_data: bool,
 ) -> String {
     let generic = format!("phar \"{path}\" is not a valid phar archive");
-    let Some(format) = signing_format(data) else {
+    let Some(format) = signing_format(data, path.as_bytes()) else {
         return generic;
     };
     let (flag, missing) = match format {

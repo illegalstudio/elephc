@@ -261,6 +261,14 @@ written SHA-256-signed by default, and an
 archive with an adjacent `<archive>.pubkey` requires an OpenSSL signature even
 under the relaxed policy.
 
+`new Phar(...)` and `new PharData(...)` also throw `UnexpectedValueException` for an
+existing archive that PHP's loader refuses whatever its signature: a tar with a corrupted
+header (a file whose base name holds `.tar` followed by its end or a `.` is loaded as a
+tar even when its first header's checksum fails, as in PHP, also under a whole-archive
+gzip or bzip2 layer), a native PHAR with a truncated manifest, an empty ZIP. The message
+is then the generic `phar "<path>" is not a valid phar archive`, where PHP names the
+loader's error ([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
+
 Because the byte-level reader cannot know whether the caller used `Phar` or
 `PharData`, elephc uses the presence of `.phar/stub.php` as the executable/data
 discriminator for tar/zip. PHP instead distinguishes by the construction class and

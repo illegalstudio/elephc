@@ -176,6 +176,60 @@ pub(super) fn archive_validation_error_reports_unreadable_archives() {
     remove_signed_fixture(&path);
 }
 
+/// The constructor's validity probe loads an archive as php 8.5.10's `phar_open_from_fp()`
+/// does, so `PharData` refuses what php's loader refuses: a tar whose first checksum fails is
+/// still a tar when its base name holds `.tar` (also under a whole-archive gzip layer) and
+/// fails there; the same bytes under another name are a native PHAR whose manifest is
+/// truncated after the stub's `__HALT_COMPILER();`; a later checksum failure, and an empty ZIP
+/// (php's loader takes only `PK\x03\x04` for one), fail too. Each gets the generic text: php
+/// names its loader's error (#2942), never the missing signature a `PharData` does not need.
+#[test]
+pub(super) fn archives_php_refuses_at_load_fail_the_constructor() {
+    use super::tar_loader::{record, seal, ustar_header};
+    use std::io::Write as _;
+    let stub = b"<?php __HALT_COMPILER(); ?>\n";
+    let sealed_stub = record(seal(ustar_header(b".phar/stub.php", b'0', stub.len())), stub);
+    let broken_stub = record(ustar_header(b".phar/stub.php", b'0', stub.len()), stub);
+    let sealed_ini = record(seal(ustar_header(b"a.ini", b'0', 4)), b"a=1\n");
+    let broken_ini = record(ustar_header(b"a.ini", b'0', 4), b"a=1\n");
+    let tar = |records: &[&Vec<u8>]| {
+        let mut out: Vec<u8> = records.iter().flat_map(|record| record.iter().copied()).collect();
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    };
+    let first_bad = tar(&[&broken_stub, &sealed_ini]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&first_bad).unwrap();
+    let first_bad_gz = gzip.finish().unwrap();
+    let mut empty_zip = b"PK\x05\x06".to_vec();
+    empty_zip.resize(22, 0);
+    let refused: [(&str, &str, Vec<u8>); 5] = [
+        ("first_bad", "tar", first_bad.clone()),
+        ("first_bad_gz", "tar.gz", first_bad_gz),
+        ("first_bad_bin", "bin", first_bad),
+        ("second_bad", "tar", tar(&[&sealed_stub, &broken_ini])),
+        ("empty_zip", "zip", empty_zip),
+    ];
+    for (stem, extension, bytes) in refused {
+        let path = temp_path(stem, extension);
+        std::fs::write(&path, &bytes).unwrap();
+        let path_bytes = path.to_string_lossy();
+        assert!(!archive_is_valid(path_bytes.as_bytes(), true), "{stem}.{extension} must be refused");
+        assert_eq!(
+            archive_validation_error(path_bytes.as_bytes(), true).as_deref(),
+            Some(format!("phar \"{}\" is not a valid phar archive", path.display()).as_str()),
+            "{stem}.{extension}"
+        );
+        remove_signed_fixture(&path);
+    }
+    let path = temp_path("sealed", "tar");
+    std::fs::write(&path, tar(&[&sealed_stub, &sealed_ini])).unwrap();
+    let path_bytes = path.to_string_lossy();
+    assert!(archive_is_valid(path_bytes.as_bytes(), true));
+    assert!(archive_validation_error(path_bytes.as_bytes(), true).is_none());
+    remove_signed_fixture(&path);
+}
+
 /// A non-UTF-8 path is rejected by the validity probe and must also produce a
 /// rejection message, otherwise the OOP constructor reads `None` as "valid".
 #[test]
