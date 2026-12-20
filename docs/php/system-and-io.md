@@ -314,10 +314,10 @@ does not open warns `operation failed` instead of PHP's `phar error: ...` text
 ([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
 (`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
 stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
-known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`) reads the
-`phar://`, `compress.zlib://` and `compress.bzip2://` names only when the program links their
-readers, as it does once it calls `parse_ini_file()` with a name that can reach them; in any
-other program such a name fails to open.
+known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
+`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
+when the program links their readers, as it does once it calls `parse_ini_file()` with a
+name that can reach them; in any other program such a name fails to open.
 
 ## PHP version surface
 
