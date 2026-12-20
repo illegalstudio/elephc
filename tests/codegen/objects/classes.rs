@@ -1974,6 +1974,20 @@ echo get_class($map), ":", count($map), "\n";
     assert_eq!(out, "WeakMap:0\n");
 }
 
+/// DOMNodeList's compiler-only prelude constructor does not expose a PHP arity bound:
+/// `new $c(1, ...)` ignores surplus arguments as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_dom_node_list_are_ignored() {
+    let out = compile_and_run(
+        r#"<?php
+function make_list(string $c) { return new $c(1, "ignored"); }
+$list = make_list("DOMNodeList");
+echo get_class($list), ":", count($list), "\n";
+"#,
+    );
+    assert_eq!(out, "DOMNodeList:0\n");
+}
+
 /// A descendant `__call` does not intercept an inherited method that actually exists.
 #[test]
 fn test_inherited_method_ignores_descendant_call() {

@@ -217,6 +217,8 @@ pub(super) fn dynamic_new_mixed_refusals(
         let Some(constructor) = constructor_class_info.methods.get(&constructor_key) else {
             continue;
         };
+        let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+            .map_or(constructor_class_name, String::as_str);
         // SAME DEFINITION THE CHECKER USES for a static call — `checker::functions::
         // call_validation` — reusing its `regular_param_count` rather than restating it. Two
         // details make a hand-rolled count wrong, and both would REFUSE A CALL PHP ACCEPTS:
@@ -243,6 +245,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                     required == regular && constructor.variadic.is_none(),
                 ),
                 kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
         }
@@ -254,13 +257,12 @@ pub(super) fn dynamic_new_mixed_refusals(
             constructor,
             arg_count,
         ) {
-            let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
-                .map_or(constructor_class_name, String::as_str);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
                 message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
                 kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
         }
@@ -275,6 +277,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                 class_id: class_info.class_id,
                 message: cannot_coerce_message(constructor_class_name, regular + 1, &element),
                 kind: DynamicNewRefusalKind::TypeError,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
         }
     }
@@ -323,6 +326,7 @@ pub(super) fn constructor_visibility_refusal(
         class_id: class_info.class_id,
         message: format!("Call to {label} {owner_name}::__construct() {scope}"),
         kind: DynamicNewRefusalKind::Error,
+        resets_intl_error: false,
     })
 }
 
@@ -359,6 +363,7 @@ pub(super) fn reflection_constructor_visibility_refusal(
                 class_name.trim_start_matches('\\')
             ),
             kind: DynamicNewRefusalKind::Error,
+            resets_intl_error: false,
         });
     }
     Some(DynamicNewRefusal {
@@ -369,6 +374,7 @@ pub(super) fn reflection_constructor_visibility_refusal(
             class_name.trim_start_matches('\\')
         ),
         kind: DynamicNewRefusalKind::Reflection,
+        resets_intl_error: false,
     })
 }
 
@@ -418,6 +424,7 @@ pub(super) struct DynamicNewRefusal {
     pub(super) class_id: u64,
     pub(super) message: String,
     pub(super) kind: DynamicNewRefusalKind,
+    pub(super) resets_intl_error: bool,
 }
 
 /// The throwable a dynamic-new refusal raises.
@@ -463,8 +470,39 @@ fn too_few_arguments_message(
 
 /// Returns true when the constructor is a compiler-only adapter with no PHP-visible arity.
 fn constructor_is_compiler_only(declaring: &str) -> bool {
-    // WeakMap's prelude constructor only roots the native retirement callback; PHP has no constructor.
-    php_symbol_key(declaring.trim_start_matches('\\')) == "weakmap"
+    // WeakMap and DOMNodeList prelude constructors root internal storage; PHP exposes no constructor.
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "weakmap" | "domnodelist"
+    )
+}
+
+/// Returns true when the constructor belongs to an Intl class whose prologue resets the global error.
+fn constructor_resets_intl_error(declaring: &str) -> bool {
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "intlchar"
+            | "locale"
+            | "normalizer"
+            | "intldateformatter"
+            | "transliterator"
+            | "intldatepatterngenerator"
+            | "intllistformatter"
+            | "uconverter"
+            | "spoofchecker"
+            | "intltimezone"
+            | "intliterator"
+            | "intlbreakiterator"
+            | "intlrulebasedbreakiterator"
+            | "intlcodepointbreakiterator"
+            | "intlpartsiterator"
+            | "intlcalendar"
+            | "intlgregoriancalendar"
+            | "collator"
+            | "numberformatter"
+            | "messageformatter"
+            | "resourcebundle"
+    )
 }
 
 /// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from

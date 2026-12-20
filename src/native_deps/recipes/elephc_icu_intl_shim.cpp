@@ -6562,6 +6562,12 @@ extern "C" void elephc_icu_intl_request_reset(void) {
     intl_pending_payload.clear();
 }
 
+extern "C" void elephc_icu_intl_reset_error(void) {
+    global_error_code = 0;
+    global_error_message = "U_ZERO_ERROR";
+    global_error_context.clear();
+}
+
 extern "C" int64_t elephc_icu_intl_live_count(void) {
     std::lock_guard<std::mutex> lock(registry_mutex());
     return int64_t(registry().size());

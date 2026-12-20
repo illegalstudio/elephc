@@ -267,6 +267,9 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     for (refusal, label) in refusals.iter().zip(refusal_labels.iter()) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
+        if refusal.resets_intl_error {
+            ctx.emitter.bl_c("elephc_intl_reset_error");
+        }
         match refusal.kind {
             DynamicNewRefusalKind::ArgumentCount => {
                 super::super::exceptions::emit_argument_count_error(

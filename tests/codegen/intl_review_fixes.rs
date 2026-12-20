@@ -275,7 +275,7 @@ try { $format($formatter); } catch (ArgumentCountError $e) { echo $e->getMessage
 }
 
 /// Verifies a prelude-provided Intl builtin constructor refuses surplus arguments from
-/// `new $c(...)` with php's `ArgumentCountError`.
+/// `new $c(...)` with php's `ArgumentCountError`, and resets the global Intl error first.
 #[test]
 fn test_review_dynamic_new_surplus_number_formatter_throws() {
     if skip_without_intl("test_review_dynamic_new_surplus_number_formatter_throws") { return; }
@@ -285,12 +285,15 @@ function f(string $c) {
     try { $o = new $c("en_US", NumberFormatter::DECIMAL, null, "extra"); echo get_class($o), " ok\n"; }
     catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 }
+numfmt_create("en_US", -1);
+echo intl_get_error_code() === 0 ? "before=zero\n" : "before=error\n";
 f("NumberFormatter");
+echo "after=", intl_get_error_code(), "\n";
 "#,
     );
     assert_eq!(
         out,
-        "ArgumentCountError: NumberFormatter::__construct() expects at most 3 arguments, 4 given\n"
+        "before=error\nArgumentCountError: NumberFormatter::__construct() expects at most 3 arguments, 4 given\nafter=0\n"
     );
 }
 
