@@ -350,13 +350,6 @@ pub(crate) fn emit_runtime_data_fixed(
     // byte count; _print_r_ptr owns raw growable storage finalized by
     // __rt_pr_finish into an owned heap string. Only non-zero during an active
     // print_r rendering, so ordinary output is unaffected.
-    // Last failed raw descriptor write (errno, attempted byte count, fd), recorded by
-    // __rt_fwrite and read by __rt_stream_write_notice for PHP's write-failure notice.
-    out.push_str(&comm_directive("_rt_stream_write_errno", 8, target));
-    out.push_str(&comm_directive("_rt_stream_write_len", 8, target));
-    out.push_str(&comm_directive("_rt_stream_write_fd", 8, target));
-    // __rt_fd_write's own failure record (latest real errno, requested byte total),
-    // consumed by fputcsv(), which writes one record as several segments.
     out.push_str(&comm_directive("_print_r_mode", 8, target));
     out.push_str(&comm_directive("_print_r_off", 8, target));
     out.push_str(&comm_directive("_print_r_ptr", 8, target));
@@ -748,10 +741,6 @@ pub(crate) fn emit_runtime_data_fixed(
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
     // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
-    // _rt_stdout_aborted: set once a stdout write fails for good (php-cli's aborted
-    // connection). The checked write then drops every later byte, as php-src disables output,
-    // so the shutdown functions the abort runs cannot fail a second time.
-    out.push_str(".globl _rt_stdout_aborted\n_rt_stdout_aborted:\n    .quad 0\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to

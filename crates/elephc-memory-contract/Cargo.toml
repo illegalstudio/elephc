@@ -1,10 +1,11 @@
 [package]
 name = "elephc-memory-contract"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Charges bridge-crate allocations against the compiled program's memory_limit"
-publish = false
 
 [lib]
 crate-type = ["rlib"]

@@ -15,16 +15,16 @@ use crate::codegen_support::runtime::exceptions::deep_cleanup::Scope;
 const SCOPE: Scope = Scope { arm: 48, x86: 16 };
 
 /// Emits completion and its two protected request adapters for the selected architecture.
-pub(super) fn emit(emitter: &mut Emitter) {
+pub(super) fn emit(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_ob_process_and_write");
-    if emitter.target.arch == Arch::AArch64 { aarch64(emitter); }
-    else { x86_64(emitter); }
+    if emitter.target.arch == Arch::AArch64 { aarch64(emitter, web); }
+    else { x86_64(emitter, web); }
     apply_request(emitter);
     write_request(emitter);
 }
 
 /// Restores AArch64 output state, truncates or retires the slot, and then propagates any failure.
-fn aarch64(emitter: &mut Emitter) {
+fn aarch64(emitter: &mut Emitter, web: bool) {
     // Frame: slot, phase, write, replaced, pointer, length, pending, incoming handler guard.
     emitter.instruction("sub sp, sp, #80");                                     // reserve the operation record and linkage
     emitter.instruction("stp x29, x30, [sp, #64]");                             // preserve the native caller
@@ -60,6 +60,16 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x12, [x11, x10, lsl #3]");                         // publish actual handler state
     emitter.instruction("ldr x9, [sp, #16]");                                   // inspect whether this operation forwards surviving bytes
     emitter.instruction("cbz x9, __rt_ob_process_release");                     // clean operations discard the contents
+    if web {
+        emitter.instruction("ldr x9, [sp, #48]");                               // did the handler raise an exception?
+        emitter.instruction("cbz x9, __rt_ob_process_write");                   // no failure: forward the bytes as usual
+        abi::emit_load_symbol_to_reg(emitter, "x9", "_ob_flushing", 0);
+        emitter.instruction("cbz x9, __rt_ob_process_write");                   // not the request-end drain: failed handlers pass their bytes through
+        emitter.bl_c("elephc_web_exit_pending");
+        emitter.instruction("cbnz x0, __rt_ob_process_release");                // exit() in a final-drain callback: php drops the buffer's bytes
+        emitter.label("__rt_ob_process_write");
+        emitter.instruction("ldr x10, [sp]");                                   // reload the slot the bridge call may have clobbered
+    }
     abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_level", 0);
     emitter.instruction("mov x0, sp");                                          // pass raw or replacement bytes through the protected parent write
     SCOPE.call_local(emitter, "__rt_ob_write_request", true);
@@ -90,7 +100,7 @@ fn aarch64(emitter: &mut Emitter) {
 }
 
 /// Provides the same operation completion order and independent pending state under SysV.
-fn x86_64(emitter: &mut Emitter) {
+fn x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("push rbp");                                            // preserve linkage and align subsequent calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable protected-operation frame
     emitter.instruction("sub rsp, 64");                                         // reserve the shared eight-word operation record
@@ -129,6 +139,18 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r11 + r10*8], rdx");                    // publish final handler status
     emitter.instruction("cmp QWORD PTR [rsp + 16], 0");                         // inspect the requested output action
     emitter.instruction("je __rt_ob_process_release");                          // cleaning discards every surviving byte
+    if web {
+        emitter.instruction("cmp QWORD PTR [rsp + 48], 0");                     // did the handler raise an exception?
+        emitter.instruction("je __rt_ob_process_write");                        // no failure: forward the bytes as usual
+        abi::emit_load_symbol_to_reg(emitter, "r9", "_ob_flushing", 0);
+        emitter.instruction("test r9, r9");                                     // is this the request-end drain?
+        emitter.instruction("jz __rt_ob_process_write");                        // no: failed handlers pass their bytes through
+        emitter.bl_c("elephc_web_exit_pending");
+        emitter.instruction("test rax, rax");                                   // was the failure an exit()?
+        emitter.instruction("jnz __rt_ob_process_release");                     // yes: php drops the buffer's bytes
+        emitter.label("__rt_ob_process_write");
+        emitter.instruction("mov r10, QWORD PTR [rsp]");                        // reload the slot the bridge call may have clobbered
+    }
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_level", 0);
     emitter.instruction("mov rdi, rsp");                                        // pass the chosen bytes to the protected parent sink
     SCOPE.call_local(emitter, "__rt_ob_write_request", true);

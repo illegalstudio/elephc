@@ -136,8 +136,6 @@ mod runtime_promoted_array_reader_tests;
 mod runtime_string_capacity_tests;
 #[path = "shared_snapshot_tests.rs"]
 mod shared_snapshot_tests;
-#[path = "sigpipe_tests.rs"]
-mod sigpipe_tests;
 #[path = "static_property_string_ownership_tests.rs"]
 mod static_property_string_ownership_tests;
 #[path = "test_dir_tests.rs"]

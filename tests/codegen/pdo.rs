@@ -34,6 +34,53 @@ echo $row["id"] . ":" . $row["name"];
     assert_eq!(out, "1:Ada");
 }
 
+/// Statement text holding bytes that are not valid UTF-8 (an SJIS/Latin-1 literal) is passed
+/// to SQLite unchanged by `exec()`, `query()` and `prepare()`, as in php: the stored value
+/// reads back byte for byte and no call fails.
+#[test]
+fn test_pdo_statement_text_may_be_non_utf8() {
+    let out = compile_and_run(
+        r#"<?php
+$db = new PDO("sqlite::memory:");
+$db->exec("CREATE TABLE b (v BLOB)");
+$db->exec("INSERT INTO b VALUES (CAST('a\xff\x83\x5c' AS BLOB))");
+echo bin2hex((string) $db->query("SELECT v FROM b WHERE v = CAST('a\xff\x83\x5c' AS BLOB)")->fetchColumn()), "|";
+$stmt = $db->prepare("SELECT v FROM b WHERE v = CAST('a\xff\x83\x5c' AS BLOB) AND ? = 1");
+$stmt->execute([1]);
+echo bin2hex((string) $stmt->fetchColumn());
+"#,
+    );
+    assert_eq!(out, "61ff835c|61ff835c");
+}
+
+/// A NUL byte inside a SQLite statement ends the statement there, as in php 8.5
+/// (measured with `php -n`): `exec("SELECT 1\0, 2")` runs `SELECT 1`, `query()` returns the
+/// one-column row, and a NUL inside a quoted literal leaves it unterminated, which php
+/// reports as a `HY000` "unrecognized token" error rather than storing a truncated value.
+#[test]
+fn test_pdo_sqlite_statement_stops_at_nul_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+$db = new PDO("sqlite::memory:");
+$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+var_dump($db->exec("SELECT 1\0, 2"));
+echo json_encode($db->query("SELECT 1\0, 2")->fetchAll(PDO::FETCH_NUM)), "|";
+echo json_encode($db->prepare("SELECT 1\0, 2")->execute()), "|";
+$db->exec("CREATE TABLE t (v TEXT)");
+try {
+    $db->exec("INSERT INTO t VALUES ('a\0b')");
+    echo "no error";
+} catch (PDOException $e) {
+    echo $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(0)\n[[1]]|true|SQLSTATE[HY000]: General error: 1 unrecognized token: \"'a\""
+    );
+}
+
 /// A prepared statement with a positional `?` placeholder binds through
 /// `execute([...])` and selects the matching row.
 #[test]

@@ -265,9 +265,14 @@ fn subject_and_rest(der: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((subject, rest))
 }
 
-/// Reports whether the certificate carries a subjectAltName with a dNSName or
-/// iPAddress entry. Malformed input counts as "yes" so no fallback is granted.
-fn has_san_dns_or_ip(der: &[u8]) -> bool {
+/// DER body of the SRVName otherName type identifier (1.3.6.1.5.5.7.8.7).
+const SRV_NAME_OID: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x08, 0x07];
+
+/// Reports whether the certificate carries a subjectAltName with a service identifier:
+/// a dNSName, URI or SRVName entry (php-src's `has_service_id`). An iPAddress-only SAN is
+/// not one, so php still reads the CN then. Malformed input counts as "yes" so no fallback
+/// is granted.
+fn has_san_service_id(der: &[u8]) -> bool {
     let Some((_, rest)) = subject_and_rest(der) else {
         return true;
     };
@@ -312,8 +317,17 @@ fn has_san_dns_or_ip(der: &[u8]) -> bool {
             let Some((tag, _, after)) = read_tlv(names) else {
                 return true;
             };
-            if tag == 0x82 || tag == 0x87 {
-                return true;
+            if tag == 0x82 || tag == 0x86 {
+                return true; // dNSName or uniformResourceIdentifier
+            }
+            if tag == 0xa0 {
+                // otherName: an SRVName (RFC 4985) is a service identifier too.
+                let Some((_, other, _)) = read_tlv(names) else {
+                    return true;
+                };
+                if matches!(read_tlv(other), Some((0x06, SRV_NAME_OID, _))) {
+                    return true;
+                }
             }
             names = after;
         }
@@ -363,10 +377,10 @@ fn cn_matches(pattern: &str, host: &str) -> bool {
 }
 
 /// php accepts a certificate whose subject commonName names the host when the
-/// certificate lists no subjectAltName dNSName/iPAddress at all. Returns whether
+/// certificate lists no subjectAltName dNSName, URI or SRVName. Returns whether
 /// that legacy fallback applies to `server_name` for the certificate `der`.
 pub(crate) fn common_name_fallback_matches(der: &[u8], server_name: &ServerName<'_>) -> bool {
-    if has_san_dns_or_ip(der) {
+    if has_san_service_id(der) {
         return false;
     }
     let Some(cn) = subject_common_name(der) else {
@@ -539,9 +553,76 @@ lR3tqxwWZFyYAiEA99GgPIrbeawELgmcyFl49r9aBX01LZyWHGKslW/guws=
         let mut reader: &[u8] = CN_AND_OTHER_SAN_PEM.as_bytes();
         let mixed: CertificateDer<'static> =
             rustls_pemfile::certs(&mut reader).next().unwrap().unwrap();
-        assert!(has_san_dns_or_ip(mixed.as_ref()));
+        assert!(has_san_service_id(mixed.as_ref()));
         assert!(!common_name_fallback_matches(mixed.as_ref(), &host("localhost")));
         assert_eq!(subject_common_name(mixed.as_ref()).as_deref(), Some("localhost"));
+    }
+
+    /// `CN=localhost` with `subjectAltName=IP:10.1.2.3` only.
+    const CN_AND_IP_SAN_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBbzCCARWgAwIBAgIUI7Hdr0F8zOVLf0KfmvXIsKk8JXswCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxMjE5MjQzOFoYDzIxMjYxMTE4
+MTkyNDM4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAATlRKTdH2soKQM6V4x1okS/psAEdEVB5gq6/1SYykkJ41yf3lcg6pSz
+Dr+bCs5q36tYpjRBwASuXH+XJf9oGJceo0MwQTAdBgNVHQ4EFgQUVhXN6XBXlL6r
+7XUUKKREJ5YEnzQwDwYDVR0RBAgwBocECgECAzAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIE6XkVd1HOwNGaxEKDzzOYMDQjtP2GZggtHhYdXsDrC8
+AiEAqwBp63SrForUwXf+7HwMfr37oV/uiEhgNGZc0N2CE8U=
+-----END CERTIFICATE-----
+";
+
+    /// `CN=localhost` with `subjectAltName=URI:https://other.example/x` only.
+    const CN_AND_URI_SAN_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBgjCCASigAwIBAgIULABS08hdfOJIOpK90vPX0cRftYIwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxMjE5MjQzOFoYDzIxMjYxMTE4
+MTkyNDM4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAATEhdJwdn5QqyBcOrggLhfBL5BgvHOWu9M0eDlYqjVsgdSmhR/OQlJ/
+9wpKWZoYzIFt9RezOBHRqBf9Jg6M3D0Ro1YwVDAdBgNVHQ4EFgQU6Uk4Xa9pZQIT
+8ExbUYL0FiRz6VowIgYDVR0RBBswGYYXaHR0cHM6Ly9vdGhlci5leGFtcGxlL3gw
+DwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEAry/5MMeo1eqVIWpa
+R912VdjSSpDHlzFcRdRMKGIX8BACIEDpCcMMkSUGROvpU2+ZINMYd3O340OyL2Kn
+1kSzYaAE
+-----END CERTIFICATE-----
+";
+
+    /// `CN=localhost` with an SRVName otherName (`_xmpp.other.example`) only.
+    const CN_AND_SRV_SAN_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBizCCATKgAwIBAgIUIlkqICz+rYCVmTUO5j7pbqi7uzIwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxMjE5MjQzOFoYDzIxMjYxMTE4
+MTkyNDM4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAARMfR2b2o8FQzNOznaVORsEgpaWVQG5GOxmjbhbKR3GSOTsUdL74lyo
+Y6aKqcGnYypb1buMAjiIc6enW8dGg+0zo2AwXjAdBgNVHQ4EFgQUuGXPPSvUzrh7
+K83zrV1pqEuCOR4wLAYDVR0RBCUwI6AhBggrBgEFBQcIB6AVDBNfeG1wcC5vdGhl
+ci5leGFtcGxlMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgPl1F
+ZaZR8baqmwkVlskAXMjAuQ+jUmx5pMG7GgkmCJ4CID+1X58QvUyksGVf6cWw8Dxk
+IDSalHtgEP31si2CXo/0
+-----END CERTIFICATE-----
+";
+
+    /// Decodes the single certificate of a test PEM.
+    fn der_of(pem: &str) -> CertificateDer<'static> {
+        let mut reader: &[u8] = pem.as_bytes();
+        let der = rustls_pemfile::certs(&mut reader).next().unwrap().unwrap();
+        der
+    }
+
+    /// php-src's `has_service_id` rule: an iPAddress-only SAN leaves the CN usable (php
+    /// 8.5.10 accepts it), while a URI-only or SRVName-only SAN revokes it. One case each.
+    #[test]
+    fn common_name_fallback_follows_php_service_id_rule() {
+        let host = ServerName::try_from("localhost".to_string()).unwrap();
+        let ip = der_of(CN_AND_IP_SAN_PEM);
+        assert!(!has_san_service_id(ip.as_ref()));
+        assert!(common_name_fallback_matches(ip.as_ref(), &host), "IP-only SAN keeps the CN");
+        let uri = der_of(CN_AND_URI_SAN_PEM);
+        assert!(has_san_service_id(uri.as_ref()));
+        assert!(!common_name_fallback_matches(uri.as_ref(), &host), "URI SAN revokes the CN");
+        let srv = der_of(CN_AND_SRV_SAN_PEM);
+        assert!(has_san_service_id(srv.as_ref()));
+        assert!(!common_name_fallback_matches(srv.as_ref(), &host), "SRV SAN revokes the CN");
     }
 
     /// The CN matcher is case-insensitive and lets `*.` cover exactly one leftmost label.

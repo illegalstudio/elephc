@@ -170,6 +170,15 @@ namespace {
                 elephc_web_application_request_end();
             } catch (\Throwable) {
                 elephc_web_handle_uncaught_exception();
+                // An exit() raised by an output callback or a destructor unwinds straight to this
+                // catch, past the end-of-request steps that had not run yet. Run them again: the
+                // drain's re-entry guard is still set, so the second pass does not call the
+                // callback that exited, and the buffers it left are dropped by the reset.
+                try {
+                    elephc_web_application_request_end();
+                } catch (\Throwable) {
+                    elephc_web_handle_uncaught_exception();
+                }
             }
         }
     }

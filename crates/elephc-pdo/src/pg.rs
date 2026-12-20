@@ -37,8 +37,10 @@ use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio_postgres::types::{to_sql_checked, IsNull, Kind, ToSql, Type};
 use tokio_postgres::{
     AsyncMessage, Client as AsyncClient, Config, Connection, Error as PgError, NoTls, Row,
-    SimpleQueryMessage, Statement,
+    SimpleQueryMessage, SimpleQueryRow, Statement,
 };
+
+use crate::sqlbytes::{lossy, wire_str};
 
 /// One materialized column value, already decoded to a PHP-friendly scalar.
 pub enum Cell {
@@ -46,6 +48,9 @@ pub enum Cell {
     Int(i64),
     Float(f64),
     Text(String),
+    /// Text whose bytes are not valid UTF-8 (a non-UTF-8 `client_encoding`): reported
+    /// as a text column, carried as the server's exact bytes.
+    RawText(Vec<u8>),
     Bytes(Vec<u8>),
 }
 
@@ -56,7 +61,9 @@ pub enum Bind {
     Null,
     Int(i64),
     Float(f64),
-    Text(String),
+    /// Text bytes exactly as PHP supplied them; they need not be valid UTF-8 (a
+    /// string in a non-UTF-8 `client_encoding`).
+    Text(Vec<u8>),
     /// Raw bytes, bound directly (bypassing the text re-encoding `Param::to_sql`
     /// otherwise does) so a BLOB-style parameter round-trips embedded NUL bytes
     /// and arbitrary binary content unchanged.
@@ -106,7 +113,7 @@ pub struct PgStmt {
     pub query_string: String,
     pub statement: Option<Statement>,
     /// SQL with PDO placeholders translated to PostgreSQL `$N` markers.
-    emulated_sql: Option<String>,
+    emulated_sql: Option<Vec<u8>>,
     /// Generated marker byte ranges and their 1-based bind indexes.
     emulated_markers: Vec<(usize, usize, usize)>,
     /// Most recent client-rendered SQL, exposed by `debugDumpParams()`.
@@ -343,13 +350,40 @@ impl ToSql for Param {
         // form and re-encode it for the parameter type the prepared statement
         // inferred. A value that cannot parse into the target type surfaces as a
         // query error (an unparseable timestamp, etc.).
-        let s = match &self.bind {
-            Bind::Int(v) => v.to_string(),
-            Bind::Float(v) => v.to_string(),
+        let raw: Vec<u8> = match &self.bind {
+            Bind::Int(v) => v.to_string().into_bytes(),
+            Bind::Float(v) => v.to_string().into_bytes(),
             Bind::Text(t) => t.clone(),
             Bind::Bytes(_) => unreachable!("handled above"),
             Bind::Null => unreachable!(),
         };
+        let typed = matches!(
+            *ty,
+            Type::BOOL
+                | Type::INT2
+                | Type::INT4
+                | Type::INT8
+                | Type::OID
+                | Type::FLOAT4
+                | Type::FLOAT8
+                | Type::NUMERIC
+                | Type::DATE
+                | Type::TIME
+                | Type::TIMESTAMP
+                | Type::TIMESTAMPTZ
+                | Type::UUID
+                | Type::JSON
+                | Type::JSONB
+        );
+        if !typed {
+            // Text family and anything else: send the bytes untouched and let the
+            // server parse them in the session's client_encoding (the `accepts`
+            // override below allows the unknown type).
+            return raw.as_slice().to_sql(ty, out);
+        }
+        // The typed parsers below need text; bytes that are not UTF-8 cannot be a
+        // valid number, date or JSON value, so they surface as a query error.
+        let s = std::str::from_utf8(&raw)?;
         let st = s.trim();
         match *ty {
             Type::BOOL => matches!(st, "1" | "t" | "true" | "TRUE" | "on").to_sql(ty, out),
@@ -1420,6 +1454,68 @@ fn utf8_len(b: u8) -> usize {
     }
 }
 
+/// Byte length of the character starting at `bytes[0]` in a PostgreSQL client encoding,
+/// following libpq's `pg_encoding_mblen` for the multibyte client encodings (single-byte
+/// encodings and ASCII are one byte). `bytes` is never empty.
+fn pg_char_len(encoding: &str, bytes: &[u8]) -> usize {
+    let lead = bytes[0];
+    if lead < 0x80 {
+        return 1;
+    }
+    match encoding.to_ascii_uppercase().as_str() {
+        "UTF8" | "UNICODE" => utf8_len(lead),
+        "SJIS" | "SHIFT_JIS_2004" if matches!(lead, 0x81..=0x9f | 0xe0..=0xfc) => 2,
+        "SJIS" | "SHIFT_JIS_2004" => 1,
+        "BIG5" | "GBK" | "UHC" | "JOHAB" | "EUC_CN" | "EUC_KR" => 2,
+        "EUC_JP" | "EUC_JIS_2004" => match lead {
+            0x8f => 3,
+            _ => 2,
+        },
+        "EUC_TW" => match lead {
+            0x8e => 4,
+            _ => 2,
+        },
+        "GB18030" => match bytes.get(1) {
+            Some(0x30..=0x39) => 4,
+            _ => 2,
+        },
+        _ => 1,
+    }
+}
+
+/// Escapes `input` for a single-quoted literal the way `PQescapeStringConn` does: doubles
+/// `'`, doubles `\` unless `standard_conforming` strings are on, and copies each multibyte
+/// character of the connection's client encoding whole so a trailing `0x5c` byte is never
+/// treated as a backslash. `None` for a truncated or NUL-containing multibyte character,
+/// where libpq reports an error.
+pub(crate) fn pg_escape_string(
+    input: &[u8],
+    encoding: &str,
+    standard_conforming: bool,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() + 2);
+    let mut i = 0;
+    while i < input.len() {
+        let byte = input[i];
+        if byte == b'\'' || (byte == b'\\' && !standard_conforming) {
+            out.push(byte);
+            out.push(byte);
+            i += 1;
+        } else if byte < 0x80 {
+            out.push(byte);
+            i += 1;
+        } else {
+            let length = pg_char_len(encoding, &input[i..]);
+            if i + length > input.len() || input[i + 1..i + length].contains(&0) {
+                return None;
+            }
+            out.extend_from_slice(&input[i..i + length]);
+            i += length;
+        }
+    }
+    Some(out)
+}
+
 /// Scans a PostgreSQL single-quoted string or double-quoted identifier and returns
 /// the exclusive end after its closing delimiter. `backslash_escapes` is enabled
 /// only for a standalone `E'...'` prefix. `None` preserves php-src's scanner
@@ -1484,17 +1580,21 @@ fn scan_pg_quoted_region(
 /// placeholder (matching php-src's `pdo_sql_parser.re`, which skips the same
 /// way), most importantly so an array slice like `data[1:5]` is left
 /// untouched instead of misreading `:5` as a bind parameter.
+///
+/// The scanner works on bytes end to end, so a statement containing bytes that are
+/// not valid UTF-8 (a literal in a non-UTF-8 `client_encoding`) is translated
+/// without being refused, re-encoded or sliced by character.
 pub(crate) fn translate_placeholders_with_markers(
-    sql: &str,
+    sql: &[u8],
 ) -> (
-    String,
+    Vec<u8>,
     HashMap<String, i64>,
     bool,
     Vec<(usize, usize, usize)>,
 ) {
-    let bytes = sql.as_bytes();
+    let bytes = sql;
     let len = bytes.len();
-    let mut out = String::with_capacity(sql.len() + 8);
+    let mut out: Vec<u8> = Vec::with_capacity(sql.len() + 8);
     let mut named: HashMap<String, i64> = HashMap::new();
     let mut next_index: i64 = 1;
     let mut i = 0;
@@ -1512,7 +1612,7 @@ pub(crate) fn translate_placeholders_with_markers(
                 while j < len && bytes[j] != b'\n' {
                     j += 1;
                 }
-                out.push_str(&sql[start..j]);
+                out.extend_from_slice(&bytes[start..j]);
                 i = j;
             }
             b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
@@ -1526,19 +1626,19 @@ pub(crate) fn translate_placeholders_with_markers(
                 }
                 if j + 1 < len {
                     let end = j + 2;
-                    out.push_str(&sql[start..end]);
+                    out.extend_from_slice(&bytes[start..end]);
                     i = end;
                 } else {
-                    out.push('/');
+                    out.push(b'/');
                     i += 1;
                 }
             }
             b'"' => {
                 if let Some(end) = scan_pg_quoted_region(bytes, i, b'"', false) {
-                    out.push_str(&sql[i..end]);
+                    out.extend_from_slice(&bytes[i..end]);
                     i = end;
                 } else {
-                    out.push('"');
+                    out.push(b'"');
                     i += 1;
                 }
             }
@@ -1549,10 +1649,10 @@ pub(crate) fn translate_placeholders_with_markers(
                     && (bytes[i - 1] == b'E' || bytes[i - 1] == b'e')
                     && (i < 2 || !is_ident_byte(bytes[i - 2]));
                 if let Some(end) = scan_pg_quoted_region(bytes, i, b'\'', is_e_prefixed) {
-                    out.push_str(&sql[i..end]);
+                    out.extend_from_slice(&bytes[i..end]);
                     i = end;
                 } else {
-                    out.push('\'');
+                    out.push(b'\'');
                     i += 1;
                 }
             }
@@ -1560,7 +1660,7 @@ pub(crate) fn translate_placeholders_with_markers(
                 // A `$` immediately followed by a digit can never open a
                 // dollar-quote tag; emit it verbatim (e.g. a literal `$1`).
                 if i + 1 < len && bytes[i + 1].is_ascii_digit() {
-                    out.push('$');
+                    out.push(b'$');
                     i += 1;
                     continue;
                 }
@@ -1574,25 +1674,24 @@ pub(crate) fn translate_placeholders_with_markers(
                 if j < len && bytes[j] == b'$' {
                     // `bytes[i+1..j]` is the (possibly empty) tag; the opening
                     // delimiter closes at `j` (its own `$`).
-                    let tag = &sql[i + 1..j];
-                    let delim = format!("${}$", tag);
+                    let delim = &bytes[i..=j];
                     let open_end = j + 1;
-                    match sql[open_end..].find(&delim) {
+                    match crate::sqlbytes::find_subslice(&bytes[open_end..], delim) {
                         Some(rel) => {
                             let close_end = open_end + rel + delim.len();
-                            out.push_str(&sql[i..close_end]);
+                            out.extend_from_slice(&bytes[i..close_end]);
                             i = close_end;
                         }
                         None => {
                             // Unterminated dollar-quote: backtrack the opener and
                             // keep scanning its body for placeholders like php-src.
-                            out.push('$');
+                            out.push(b'$');
                             i += 1;
                         }
                     }
                 } else {
                     // Not a valid tag-open (e.g. a bare `$`); emit verbatim.
-                    out.push('$');
+                    out.push(b'$');
                     i += 1;
                 }
             }
@@ -1600,13 +1699,13 @@ pub(crate) fn translate_placeholders_with_markers(
                 // `??` is the jsonb operator escape: a single literal `?`, no
                 // placeholder slot allocated.
                 if i + 1 < len && bytes[i + 1] == b'?' {
-                    out.push('?');
+                    out.push(b'?');
                     i += 2;
                     continue;
                 }
                 let marker_start = out.len();
-                out.push('$');
-                out.push_str(&next_index.to_string());
+                out.push(b'$');
+                out.extend_from_slice(next_index.to_string().as_bytes());
                 markers.push((marker_start, out.len(), next_index as usize));
                 next_index += 1;
                 saw_positional = true;
@@ -1625,7 +1724,7 @@ pub(crate) fn translate_placeholders_with_markers(
                     run_end += 1;
                 }
                 if run_end - i >= 2 {
-                    out.push_str(&sql[i..run_end]);
+                    out.extend_from_slice(&bytes[i..run_end]);
                     i = run_end;
                     continue;
                 }
@@ -1637,7 +1736,7 @@ pub(crate) fn translate_placeholders_with_markers(
                 }
                 if j == start {
                     // A bare colon (not a named placeholder); emit verbatim.
-                    out.push(':');
+                    out.push(b':');
                     i += 1;
                     continue;
                 }
@@ -1648,31 +1747,30 @@ pub(crate) fn translate_placeholders_with_markers(
                 // colon verbatim; the identifier bytes are then re-scanned as
                 // ordinary text by the default arm on the next iterations.
                 if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
-                    out.push(':');
+                    out.push(b':');
                     i += 1;
                     continue;
                 }
-                let name = &sql[start..j];
-                let index = *named.entry(name.to_string()).or_insert_with(|| {
+                // Placeholder names are `[A-Za-z0-9_]` runs, so always valid UTF-8.
+                let name = String::from_utf8_lossy(&bytes[start..j]).into_owned();
+                let index = *named.entry(name).or_insert_with(|| {
                     let idx = next_index;
                     next_index += 1;
                     idx
                 });
                 let marker_start = out.len();
-                out.push('$');
-                out.push_str(&index.to_string());
+                out.push(b'$');
+                out.extend_from_slice(index.to_string().as_bytes());
                 markers.push((marker_start, out.len(), index as usize));
                 saw_named = true;
                 i = j;
             }
             _ => {
-                // Copy the whole codepoint via a slice (BUG 1): `c as char`
-                // would corrupt any multi-byte UTF-8 character (e.g. an
-                // embedded `'café'`/`'Zürich'` byte outside a recognized
-                // quoted region — the ordinary/unquoted path).
-                let n = utf8_len(c).min(len - i);
-                out.push_str(&sql[i..i + n]);
-                i += n;
+                // Every other byte is copied through unchanged, whatever the
+                // client encoding makes of it (UTF-8 sequences, SJIS/GBK trail
+                // bytes, invalid sequences): no byte is ever re-encoded.
+                out.push(c);
+                i += 1;
             }
         }
     }
@@ -1683,25 +1781,42 @@ pub(crate) fn translate_placeholders_with_markers(
 /// Translates PDO placeholders to PostgreSQL `$N` markers for native prepares.
 #[cfg(test)]
 pub fn translate_placeholders(sql: &str) -> (String, HashMap<String, i64>, bool) {
-    let (translated, named, mixed, _) = translate_placeholders_with_markers(sql);
-    (translated, named, mixed)
+    let (translated, named, mixed, _) = translate_placeholders_with_markers(sql.as_bytes());
+    (
+        String::from_utf8(translated).expect("valid UTF-8 in, valid UTF-8 out"),
+        named,
+        mixed,
+    )
 }
 
 /// Renders a PostgreSQL literal for one emulated-prepare bind without allowing
 /// value bytes to alter the surrounding SQL syntax.
-fn emulated_bind_literal(bind: &Bind) -> String {
+fn emulated_bind_literal(bind: &Bind) -> Vec<u8> {
     match bind {
-        Bind::Null => "NULL".to_string(),
-        Bind::Int(value) => value.to_string(),
-        Bind::Float(value) if value.is_finite() => value.to_string(),
-        Bind::Float(value) => format!("'{}'", value),
-        Bind::Text(value) => format!("'{}'", value.replace('\'', "''")),
+        Bind::Null => b"NULL".to_vec(),
+        Bind::Int(value) => value.to_string().into_bytes(),
+        Bind::Float(value) if value.is_finite() => value.to_string().into_bytes(),
+        Bind::Float(value) => format!("'{}'", value).into_bytes(),
+        Bind::Text(value) => {
+            // Only the quote is doubled, byte by byte: under SJIS/GBK a trail byte
+            // 0x5c is part of a character and must stay untouched.
+            let mut literal = Vec::with_capacity(value.len() + 2);
+            literal.push(b'\'');
+            for &byte in value {
+                if byte == b'\'' {
+                    literal.push(b'\'');
+                }
+                literal.push(byte);
+            }
+            literal.push(b'\'');
+            literal
+        }
         Bind::Bytes(value) => {
             let hex = value
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
-            format!("decode('{hex}', 'hex')")
+            format!("decode('{hex}', 'hex')").into_bytes()
         }
     }
 }
@@ -1709,22 +1824,22 @@ fn emulated_bind_literal(bind: &Bind) -> String {
 /// Substitutes only markers generated by the PDO scanner, leaving any source
 /// `$1` token untouched even when the same statement also contains PDO binds.
 pub(crate) fn interpolate_emulated_sql(
-    sql: &str,
+    sql: &[u8],
     markers: &[(usize, usize, usize)],
     binds: &[Bind],
-) -> Result<String, String> {
-    let mut out = String::with_capacity(sql.len() + binds.len() * 8);
+) -> Result<Vec<u8>, String> {
+    let mut out: Vec<u8> = Vec::with_capacity(sql.len() + binds.len() * 8);
     let mut cursor = 0usize;
     for &(start, end, bind_index) in markers {
         let bind = binds.get(bind_index.saturating_sub(1)).ok_or_else(|| {
             "Invalid parameter number: number of bound variables does not match number of tokens"
                 .to_string()
         })?;
-        out.push_str(&sql[cursor..start]);
-        out.push_str(&emulated_bind_literal(bind));
+        out.extend_from_slice(&sql[cursor..start]);
+        out.extend_from_slice(&emulated_bind_literal(bind));
         cursor = end;
     }
-    out.push_str(&sql[cursor..]);
+    out.extend_from_slice(&sql[cursor..]);
     Ok(out)
 }
 
@@ -1803,7 +1918,7 @@ fn run_pg_stream_worker(
 /// caller request, preserving row-description and command-completion framing.
 fn run_pg_simple_stream_worker(
     client: Client,
-    sql: String,
+    sql: Vec<u8>,
     commands: mpsc::Receiver<PgStreamCommand>,
     responses: mpsc::Sender<PgStreamResponse>,
 ) {
@@ -1812,14 +1927,14 @@ fn run_pg_simple_stream_worker(
         inner,
         notifications,
     } = client;
-    let result: Result<i64, PgError> = (|| {
+    let result: Result<i64, SimpleFail> = (|| {
         // php-src returns from execute() as soon as PQsendQuery has accepted the
         // request; it does not wait for PostgreSQL's first protocol message. Let
         // the owner return before polling the async request for the same timing.
         if responses.send(PgStreamResponse::Started).is_err() {
             return Ok(0);
         }
-        let stream = runtime.block_on(inner.simple_query_raw(&sql))?;
+        let stream = runtime.block_on(inner.simple_query_raw(wire_str(&sql)))?;
         pin_mut!(stream);
         let mut columns = Vec::new();
         let mut changes = 0i64;
@@ -1835,12 +1950,7 @@ fn run_pg_simple_stream_worker(
                                 .collect();
                         }
                         Some(SimpleQueryMessage::Row(row)) => {
-                            let cells = (0..row.len())
-                                .map(|index| match row.get(index) {
-                                    Some(value) => Cell::Text(value.to_string()),
-                                    None => Cell::Null,
-                                })
-                                .collect();
+                            let cells = simple_row_cells(&row)?;
                             if responses
                                 .send(PgStreamResponse::Row(columns.clone(), cells))
                                 .is_err()
@@ -1869,9 +1979,7 @@ fn run_pg_simple_stream_worker(
         Ok(changes) => {
             let _ = responses.send(PgStreamResponse::Finished(client, changes));
         }
-        Err(error) => {
-            let sqlstate = pg_sqlstate(&error);
-            let message = error.to_string();
+        Err(SimpleFail(sqlstate, message)) => {
             let _ = responses.send(PgStreamResponse::Failed(client, sqlstate, message));
         }
     }
@@ -2048,7 +2156,7 @@ impl PgConn {
     }
 
     /// Starts a demand-driven simple-protocol worker for PHP 8.5+ emulated queries.
-    fn start_simple_stream(&mut self, sql: String) -> Result<u64, i64> {
+    fn start_simple_stream(&mut self, sql: Vec<u8>) -> Result<u64, i64> {
         self.finish_active_stream();
         let Some(client) = self.client.0.take() else {
             self.errcode = PG_NATIVE_ERRCODE;
@@ -2210,8 +2318,10 @@ impl PgConn {
 
     /// Runs a statement with no result rows (`PDO::exec`), returning the affected
     /// row count or `-1`.
-    pub fn exec(&mut self, sql: &str) -> i64 {
+    pub fn exec(&mut self, sql: &[u8]) -> i64 {
         self.begin_query();
+        let text = lossy(sql);
+        let sql = wire_str(sql);
         // execute() runs a single command; fall back to a multi-statement path for
         // scripts execute() rejects (it only accepts exactly one command).
         match self.client.execute(sql, &[]) {
@@ -2219,7 +2329,7 @@ impl PgConn {
                 self.changes = n as i64;
                 self.errcode = 0;
                 self.sqlstate = "00000".to_string();
-                self.note_transaction_sql(sql);
+                self.note_transaction_sql(&text);
                 n as i64
             }
             // P2-j: `simple_query` (not `batch_execute`) runs the whole script over
@@ -2241,7 +2351,7 @@ impl PgConn {
                     self.changes = rows as i64;
                     self.errcode = 0;
                     self.sqlstate = "00000".to_string();
-                    self.note_transaction_sql(sql);
+                    self.note_transaction_sql(&text);
                     rows as i64
                 }
                 Err(e) => self.fail(e),
@@ -2345,6 +2455,24 @@ impl PgConn {
             .as_ref()
             .map(Client::is_closed)
             .unwrap_or(false)
+    }
+
+    /// Escapes `input` for a `'...'` literal like `PQescapeStringConn`: reads the session's
+    /// live `client_encoding` and `standard_conforming_strings`, so a multibyte character whose
+    /// trailing byte is `\` (SJIS, GBK, BIG5, ...) is copied whole instead of being split.
+    /// `None` when the settings cannot be read or `input` is not valid in the encoding.
+    pub fn escape_string(&mut self, input: &[u8]) -> Option<Vec<u8>> {
+        self.begin_query();
+        let row = self
+            .client
+            .query_one(
+                "SELECT current_setting('client_encoding'), current_setting('standard_conforming_strings')",
+                &[],
+            )
+            .ok()?;
+        let encoding = row.try_get::<_, String>(0).ok()?;
+        let standard_conforming = row.try_get::<_, String>(1).ok()? == "on";
+        pg_escape_string(input, &encoding, standard_conforming)
     }
 
     /// Builds php-src's PostgreSQL server-information string from live backend
@@ -2601,9 +2729,10 @@ impl PgConn {
     /// with `HY093` before ever asking the server to prepare it — PDO forbids
     /// combining the two styles in one statement, and the server has no notion
     /// of "named" placeholders to catch this itself.
-    pub fn prepare(&mut self, sql: &str, emulated: bool) -> Result<PgStmt, String> {
+    pub fn prepare(&mut self, sql: &[u8], emulated: bool) -> Result<PgStmt, String> {
         self.begin_query();
         let (translated, named_map, mixed, markers) = translate_placeholders_with_markers(sql);
+        let query_string = lossy(sql).into_owned();
         if mixed {
             return Err(self.fail_local(
                 "HY093",
@@ -2620,7 +2749,7 @@ impl PgConn {
             self.sqlstate = "00000".to_string();
             return Ok(PgStmt {
                 conn_id: 0,
-                query_string: sql.to_string(),
+                query_string,
                 statement: None,
                 emulated_sql: Some(translated),
                 emulated_markers: markers,
@@ -2639,7 +2768,7 @@ impl PgConn {
                 simple_streaming: false,
             });
         }
-        match self.client.prepare(&translated) {
+        match self.client.prepare(wire_str(&translated)) {
             Ok(statement) => {
                 let col_names = statement
                     .columns()
@@ -2669,7 +2798,7 @@ impl PgConn {
                 self.sqlstate = "00000".to_string();
                 Ok(PgStmt {
                     conn_id: 0,
-                    query_string: sql.to_string(),
+                    query_string,
                     statement: Some(statement),
                     emulated_sql: None,
                     emulated_markers: Vec::new(),
@@ -2868,7 +2997,7 @@ impl PgStmt {
                 return Err(-1);
             }
         };
-        self.sent_sql = sql.clone();
+        self.sent_sql = lossy(&sql).into_owned();
         if !self.buffered && self.simple_streaming {
             let stream_id = conn.start_simple_stream(sql)?;
             self.rows.clear();
@@ -2881,7 +3010,7 @@ impl PgStmt {
             conn.note_transaction_sql(&self.query_string);
             return Ok(());
         }
-        match conn.client.simple_query(&sql) {
+        match conn.client.simple_query(wire_str(&sql)) {
             Ok(messages) => {
                 self.rows.clear();
                 self.col_names.clear();
@@ -2897,12 +3026,14 @@ impl PgStmt {
                             self.col_tables = vec![String::new(); columns.len()];
                         }
                         SimpleQueryMessage::Row(row) => {
-                            let cells = (0..row.len())
-                                .map(|index| match row.get(index) {
-                                    Some(value) => Cell::Text(value.to_string()),
-                                    None => Cell::Null,
-                                })
-                                .collect();
+                            let cells = match simple_row_cells(&row) {
+                                Ok(cells) => cells,
+                                Err(SimpleFail(sqlstate, message)) => {
+                                    self.rows.clear();
+                                    conn.fail_local(&sqlstate, &message);
+                                    return Err(-1);
+                                }
+                            };
                             self.rows.push(cells);
                         }
                         SimpleQueryMessage::CommandComplete(count) => {
@@ -3051,7 +3182,7 @@ impl PgStmt {
         match self.cell(i) {
             Some(Cell::Int(_)) => 1,
             Some(Cell::Float(_)) => 2,
-            Some(Cell::Text(_)) => 3,
+            Some(Cell::Text(_) | Cell::RawText(_)) => 3,
             Some(Cell::Bytes(_)) => 4,
             _ => 5,
         }
@@ -3078,7 +3209,7 @@ impl PgStmt {
             for cell in row {
                 bytes = bytes.saturating_add(match cell {
                     Cell::Text(value) => value.capacity(),
-                    Cell::Bytes(value) => value.capacity(),
+                    Cell::Bytes(value) | Cell::RawText(value) => value.capacity(),
                     Cell::Null | Cell::Int(_) | Cell::Float(_) => 0,
                 });
             }
@@ -3228,7 +3359,7 @@ impl PgStmt {
             Some(Cell::Int(v)) => *v,
             Some(Cell::Float(v)) => *v as i64,
             Some(Cell::Text(s)) => s.trim().parse().unwrap_or(0),
-            Some(Cell::Bytes(b)) => String::from_utf8_lossy(b).trim().parse().unwrap_or(0),
+            Some(Cell::Bytes(b) | Cell::RawText(b)) => String::from_utf8_lossy(b).trim().parse().unwrap_or(0),
             _ => 0,
         }
     }
@@ -3239,7 +3370,7 @@ impl PgStmt {
             Some(Cell::Float(v)) => *v,
             Some(Cell::Int(v)) => *v as f64,
             Some(Cell::Text(s)) => s.trim().parse().unwrap_or(0.0),
-            Some(Cell::Bytes(b)) => String::from_utf8_lossy(b).trim().parse().unwrap_or(0.0),
+            Some(Cell::Bytes(b) | Cell::RawText(b)) => String::from_utf8_lossy(b).trim().parse().unwrap_or(0.0),
             _ => 0.0,
         }
     }
@@ -3247,7 +3378,7 @@ impl PgStmt {
     /// Current row's column `i` as byte-counted PDO data.
     pub fn column_data(&self, i: i64) -> Vec<u8> {
         match self.cell(i) {
-            Some(Cell::Bytes(b)) => b.clone(),
+            Some(Cell::Bytes(b) | Cell::RawText(b)) => b.clone(),
             Some(Cell::Text(s)) => s.as_bytes().to_vec(),
             Some(Cell::Int(v)) => v.to_string().into_bytes(),
             Some(Cell::Float(v)) => v.to_string().into_bytes(),
@@ -3355,6 +3486,73 @@ fn type_len(ty: &Type) -> i64 {
     }
 }
 
+/// One text-format column value read as the server's exact bytes. Under a
+/// non-UTF-8 `client_encoding` a text column is not valid UTF-8, which the typed
+/// `String` decoder rejects (`Row::get` then panics); this accepts every type and
+/// never inspects the bytes.
+struct RawText(Vec<u8>);
+
+impl<'a> tokio_postgres::types::FromSql<'a> for RawText {
+    /// Copies the column's wire bytes verbatim.
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(RawText(raw.to_vec()))
+    }
+
+    /// Accepts any column type: only text-like types are routed here.
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+/// Reads a text-like column as `Cell::Text` when valid UTF-8, else as the exact
+/// bytes in `Cell::RawText`; NULL and undecodable values become `Cell::Null`.
+fn text_cell(row: &Row, index: usize) -> Cell {
+    match row.try_get::<_, Option<RawText>>(index) {
+        Ok(Some(RawText(bytes))) => match String::from_utf8(bytes) {
+            Ok(text) => Cell::Text(text),
+            Err(error) => Cell::RawText(error.into_bytes()),
+        },
+        _ => Cell::Null,
+    }
+}
+
+/// A failure of this driver while reading simple-protocol rows: SQLSTATE and message.
+pub(crate) struct SimpleFail(pub String, pub String);
+
+impl From<PgError> for SimpleFail {
+    /// Keeps the server's own SQLSTATE and message.
+    fn from(error: PgError) -> Self {
+        SimpleFail(pg_sqlstate(&error), error.to_string())
+    }
+}
+
+/// Reads every value of one simple-protocol row.
+///
+/// The client exposes these values only as `&str` (`SimpleQueryRow` keeps its buffer
+/// private, and the extended protocol returns binary formats), so a value that is
+/// not valid UTF-8 (text in a non-UTF-8 `client_encoding`) cannot be read byte for
+/// byte. It is never turned into NULL or altered: the statement fails with
+/// SQLSTATE `22021` (PostgreSQL's "invalid byte sequence for encoding") and a message.
+/// Native prepares, which read raw bytes, are the byte-exact route.
+fn simple_row_cells(row: &SimpleQueryRow) -> Result<Vec<Cell>, SimpleFail> {
+    (0..row.len())
+        .map(|index| match row.try_get(index) {
+            Ok(Some(value)) => Ok(Cell::Text(value.to_string())),
+            Ok(None) => Ok(Cell::Null),
+            Err(_) => Err(SimpleFail(
+                "22021".to_string(),
+                format!(
+                    "column {index} holds text that is not valid UTF-8 (non-UTF-8 client_encoding); \
+                     this driver reads emulated-prepare results only as UTF-8, use a native prepare"
+                ),
+            )),
+        })
+        .collect()
+}
+
 /// Decodes a result row's columns into PHP-friendly `Cell` scalars, mapping each
 /// PostgreSQL type to int/float/text and NULLs to `Cell::Null`. Types without a
 /// direct scalar decoding (e.g. arrays) fall back to a text attempt, then null.
@@ -3396,10 +3594,7 @@ fn decode_row(row: &Row) -> Vec<Cell> {
                 | Type::BPCHAR
                 | Type::NAME
                 | Type::CHAR
-                | Type::UNKNOWN => row
-                    .get::<_, Option<String>>(i)
-                    .map(Cell::Text)
-                    .unwrap_or(Cell::Null),
+                | Type::UNKNOWN => text_cell(row, i),
                 Type::BYTEA => row
                     .get::<_, Option<Vec<u8>>>(i)
                     .map(Cell::Bytes)
@@ -3442,6 +3637,7 @@ fn decode_row(row: &Row) -> Vec<Cell> {
                     Ok(Some(s)) => Cell::Text(s),
                     _ => Cell::Null,
                 },
+
             }
         })
         .collect()
@@ -3451,23 +3647,105 @@ fn decode_row(row: &Row) -> Vec<Cell> {
 mod tests {
     use super::*;
 
+    /// A multibyte character ending in `0x5c` is copied whole under SJIS/GBK/BIG5, so the
+    /// quote after it is doubled and no backslash is ever created or doubled inside it; a
+    /// byte-wise escape (the old E'...' form) turned `83 5c '` into `83 5c 5c ' '`, whose
+    /// second `5c` backslash-escapes the first quote and ends the literal early.
+    #[test]
+    fn pg_escape_keeps_multibyte_trail_backslash_whole() {
+        let input = [0x83, 0x5c, b'\'', b' ', b'x'];
+        for encoding in ["SJIS", "GBK", "BIG5", "UHC", "GB18030", "EUC_JP"] {
+            let escaped = pg_escape_string(&input, encoding, false).unwrap();
+            assert_eq!(escaped, vec![0x83, 0x5c, b'\'', b'\'', b' ', b'x'], "{encoding}");
+        }
+        // UTF-8 and single-byte encodings treat 0x83 on its own: the backslash is a backslash.
+        assert_eq!(pg_escape_string(&[0x83, 0x5c], "LATIN1", false).unwrap(), vec![0x83, 0x5c, 0x5c]);
+        assert_eq!(pg_escape_string(&[0x5c], "UTF8", true).unwrap(), vec![0x5c]);
+        assert_eq!(pg_escape_string(&[0x5c, b'\''], "UTF8", false).unwrap(), b"\\\\''".to_vec());
+    }
+
+    /// A truncated multibyte character or an embedded NUL in a trail byte is an error, as
+    /// in `PQescapeStringConn`.
+    #[test]
+    fn pg_escape_rejects_incomplete_multibyte_characters() {
+        assert!(pg_escape_string(&[b'a', 0xe3, 0x81], "UTF8", true).is_none());
+        assert!(pg_escape_string(&[0x83], "SJIS", true).is_none());
+        assert!(pg_escape_string(&[0x83, 0x00], "SJIS", true).is_none());
+        assert_eq!(pg_escape_string("é".as_bytes(), "UTF8", true).unwrap(), "é".as_bytes());
+    }
+
     /// Emulated interpolation replaces only scanner-generated markers, quotes
     /// text and bytes, and preserves a source `$1` token byte-for-byte.
     #[test]
     fn emulated_interpolation_uses_scanner_marker_ranges() {
         let (sql, _, mixed, markers) =
-            translate_placeholders_with_markers("SELECT '$1', $1, :first, :name");
+            translate_placeholders_with_markers(b"SELECT '$1', $1, :first, :name");
         assert!(!mixed);
         let rendered = interpolate_emulated_sql(
             &sql,
             &markers,
-            &[Bind::Text("O'Reilly".to_string()), Bind::Bytes(vec![0, 255])],
+            &[Bind::Text(b"O'Reilly".to_vec()), Bind::Bytes(vec![0, 255])],
         )
         .expect("emulated SQL renders");
         assert_eq!(
             rendered,
-            "SELECT '$1', $1, 'O''Reilly', decode('00ff', 'hex')"
+            b"SELECT '$1', $1, 'O''Reilly', decode('00ff', 'hex')".to_vec()
         );
+    }
+
+    /// A statement holding SJIS bytes that are not valid UTF-8 (`83 5c` then a quote)
+    /// goes through the placeholder scanner unchanged: no refusal, no re-encoding, and
+    /// the quote after the trail byte still closes the literal so the `?` after it is a
+    /// real placeholder while the `?` inside it is not.
+    #[test]
+    fn translate_placeholders_keeps_non_utf8_bytes_exact() {
+        let sql: &[u8] = b"SELECT '\x83\x5c' || '?', ?, :named";
+        assert!(String::from_utf8(sql.to_vec()).is_err());
+        let (out, named, mixed, markers) = translate_placeholders_with_markers(sql);
+        assert!(mixed, "a `?` and a `:named` in one statement still mix");
+        assert_eq!(out, b"SELECT '\x83\x5c' || '?', $1, $2".to_vec());
+        assert!(named.contains_key("named"));
+        assert_eq!(markers.len(), 2);
+        let (out, _, mixed, _) = translate_placeholders_with_markers(b"SELECT '\x83\x5c\xff', ?");
+        assert!(!mixed);
+        assert_eq!(out, b"SELECT '\x83\x5c\xff', $1".to_vec());
+    }
+
+    /// Dollar-quoted bodies with non-UTF-8 bytes are copied whole, and the byte-exact
+    /// closing-tag search finds the delimiter after them.
+    #[test]
+    fn translate_placeholders_scans_dollar_quote_over_non_utf8_bytes() {
+        let sql: &[u8] = b"SELECT $t$\x83\x5c ? $t$, ?";
+        let (out, _, mixed, markers) = translate_placeholders_with_markers(sql);
+        assert!(!mixed);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(out, b"SELECT $t$\x83\x5c ? $t$, $1".to_vec());
+    }
+
+    /// A text bind holding SJIS bytes is spliced into an emulated statement byte for byte
+    /// (only the quote is doubled), and a native text-family parameter sends the same bytes.
+    #[test]
+    fn text_binds_keep_non_utf8_bytes() {
+        let value = b"\x83\x5c' x\xff".to_vec();
+        let (sql, _, _, markers) = translate_placeholders_with_markers(b"SELECT ?");
+        let rendered =
+            interpolate_emulated_sql(&sql, &markers, &[Bind::Text(value.clone())]).expect("renders");
+        assert_eq!(rendered, b"SELECT '\x83\x5c'' x\xff'".to_vec());
+        let param = Param { bind: Bind::Text(value.clone()), ty: Type::TEXT };
+        let mut out = tokio_postgres::types::private::BytesMut::new();
+        param.to_sql(&Type::TEXT, &mut out).expect("text bytes bind");
+        assert_eq!(&out[..], &value[..]);
+        let mut out = tokio_postgres::types::private::BytesMut::new();
+        assert!(Param { bind: Bind::Text(value), ty: Type::INT4 }.to_sql(&Type::INT4, &mut out).is_err());
+    }
+
+    /// Emulated interpolation keeps the surrounding non-UTF-8 statement bytes intact.
+    #[test]
+    fn emulated_interpolation_keeps_non_utf8_statement_bytes() {
+        let (sql, _, _, markers) = translate_placeholders_with_markers(b"SELECT '\x83\x5c', ?");
+        let rendered =
+            interpolate_emulated_sql(&sql, &markers, &[Bind::Int(7)]).expect("renders");
+        assert_eq!(rendered, b"SELECT '\x83\x5c', 7".to_vec());
     }
 
     /// The TLS keys are consumed by `parse_tls`, not forwarded into the libpq

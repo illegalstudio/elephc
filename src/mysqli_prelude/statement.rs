@@ -139,7 +139,7 @@ class mysqli_stmt {
         // Like mysqlnd's prepared statements, the result set stays on the server
         // (rows streamed on demand) until store_result()/get_result()/fetch().
         elephc_pdo_set_buffered_query($this->conn, 0);
-        $_handle = elephc_pdo_prepare($this->conn, $query, 0);
+        $_handle = elephc_pdo_prepare_n($this->conn, $query, strlen($query), 0);
         elephc_pdo_set_buffered_query($this->conn, 1);
         if ($_handle < 0) {
             $_link = $this->link;

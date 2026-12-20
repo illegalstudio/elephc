@@ -29,6 +29,9 @@ workspace `Cargo.toml`, with these additions in `src/conn/mod.rs` (marked `eleph
 - `Conn::send_query(query)` / `Conn::read_query_result()`: the two halves of `query_iter`
   (write `COM_QUERY`, then read its response), so mysqli's `MYSQLI_ASYNC` send reports a
   write failure at once and the worker only reads.
+- `Conn::send_query_bytes` / `Conn::query_iter_bytes` / `Conn::prep_bytes`: the `&[u8]` forms
+  of `send_query` / `query_iter` / `prep`, so a statement that is not valid UTF-8 (a
+  `SET NAMES sjis` session) reaches the server byte for byte without ever being a `&str`.
 - `Conn::stmt_send_long_data(stmt_id, param_index, data)`: one `COM_STMT_SEND_LONG_DATA`
   chunk sent immediately (mysqli's `mysqli_stmt::send_long_data()`); the connection remembers
   the parameters per statement (`ConnInner::long_data_params`, cleared by execution, reset and

@@ -29,6 +29,7 @@ pub(super) fn parse_tar_archive_with_public_key(
     // them and attach once the full entry list is known.
     let mut file_metadata: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut first_header = true;
+    let mut budget = ExpansionBudget::new()?;
     while p.checked_add(512)? <= data.len() {
         let header = &data[p..p + 512];
         if header.iter().all(|&b| b == 0) {
@@ -50,6 +51,7 @@ pub(super) fn parse_tar_archive_with_public_key(
         let payload = data.get(payload_start..payload_end)?;
         let typeflag = header[156];
         if typeflag == 0 || typeflag == b'0' {
+            budget.spend(size)?;
             let name = tar_entry_name(header)?;
             if name == PHAR_STUB_ENTRY {
                 stub = payload.to_vec();

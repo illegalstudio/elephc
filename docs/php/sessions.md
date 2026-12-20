@@ -335,7 +335,14 @@ seeded before the worker/broker/handler process tree is created from the
 is enabled, matching PHP 8.5.13. Configuration needed
 before the body drain can also be supplied through `ELEPHC_SESSION_NAME`,
 `ELEPHC_SESSION_SAVE_PATH`, `ELEPHC_SESSION_SERIALIZE_HANDLER`, and
-`ELEPHC_SESSION_USE_ONLY_COOKIES`. These deployment values seed both the
+`ELEPHC_SESSION_USE_ONLY_COOKIES`. `session.use_strict_mode` (default off, like php) is
+seeded from the generic ini runtime override `ELEPHC_INI_session__use_strict_mode`
+(`1`/`on`/`yes`/`true`), not a dedicated variable: `ini_get()`, `session_start()` and the
+tracker all read that one value, because the tracker runs before any PHP code and so only a
+startup value can reach it (a later `ini_set()` is too late, as in php). When on and the
+client's id has no session, the tracker mints a fresh id like php: it writes the progress
+into `sess_<fresh id>`, creates no file for the client's id, and answers with
+`Set-Cookie: <name>=<fresh id>; path=/`. These deployment values seed both the
 pre-handler upload tracker and the request's later `session_start()`, so the
 cookie name, file path, serializer, and transport policy cannot diverge between
 the two phases.
@@ -417,14 +424,21 @@ Behavior:
 - The tags/attributes rewritten come from `session.trans_sid_tags` (default
   `"a=href,area=href,frame=src,form="`). An entry with an empty attribute
   (`form=`) injects the hidden SID field instead of rewriting an attribute.
-- Only **same-origin** URLs are rewritten: relative URLs, protocol-relative URLs
-  matching the request host, and absolute URLs whose host is the request host or
-  is listed in `session.trans_sid_hosts` (comma-separated). Off-host URLs are
-  never rewritten, so the id cannot leak to third-party hosts.
+- Relative URLs are rewritten. Absolute (`scheme://host/…`) and protocol-relative
+  (`//host/…`) URLs are rewritten only when their host (port ignored,
+  case-insensitive) is listed in `session.trans_sid_hosts` (comma-separated); the
+  request host is **not** implicitly allowed, exactly as in php 8.5 (verified with
+  `php -S`). A `<form>` whose `action` is an absolute or protocol-relative URL to an
+  unlisted host gets no hidden field. Userinfo before the last `@`
+  (`http://example.com:x@evil.com/` goes to `evil.com`), an empty authority
+  (`http:///evil.com/`) and a malformed port never match a listed host.
+- A URL that starts with a backslash (`\evil.com`, `/\evil.com`) is rewritten as the
+  relative path php takes it for (`\evil.com?PHPSESSID=<id>`), although browsers read
+  both as `//evil.com`; elephc reproduces php 8.5 here on purpose.
 - `mailto:`, `javascript:`, fragment-only (`#…`) links, and URLs that already
   carry the session name are left untouched. The SID is inserted before any
   `#fragment`, using `?` when the URL has no query or `&` otherwise.
-- A same-origin `Location:` redirect header is rewritten the same way.
+- A `Location:` redirect header is never rewritten (php leaves it alone).
 - The `SID` constant intentionally stays empty in elephc; with automatic URL
   rewriting there is no need to append `SID` manually.
 
@@ -438,8 +452,8 @@ Three runnable `--web` examples live under `examples/`:
   upload form whose progress bar is driven by a concurrent `/progress` poll
   reading the live entry the server writes into the session file.
 - **`examples/web-session-trans-sid`** — cookieless `session.use_trans_sid` URL
-  rewriting: same-origin links, forms, and a `Location:` redirect gain the
-  session id while off-host and `mailto:` URLs are left untouched.
+  rewriting: relative links and forms gain the session id while absolute
+  off-host and `mailto:` URLs are left untouched.
 
 Each compiles with `cargo run -- build --web examples/<name>/main.php` and runs as a
 standalone server binary.

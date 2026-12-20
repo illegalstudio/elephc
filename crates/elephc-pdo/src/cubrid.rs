@@ -845,6 +845,15 @@ impl CubridConn {
     pub fn errmsg(&self) -> &str {
         &self.error.message
     }
+
+    /// Records a bridge-generated error on the connection for PDO diagnostics.
+    pub fn set_error(&mut self, sqlstate: &str, code: i64, message: String) {
+        self.error = ErrorState {
+            sqlstate: sqlstate.to_string(),
+            code,
+            message,
+        };
+    }
 }
 
 #[derive(Clone)]

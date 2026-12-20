@@ -813,6 +813,9 @@ dependencies = [
 [[package]]
 name = "elephc-bcmath"
 version = "0.1.0"
+dependencies = [
+ "elephc-memory-contract",
+]
 
 [[package]]
 name = "elephc-builtin-contract"
@@ -912,6 +915,9 @@ dependencies = [
 [[package]]
 name = "elephc-gmp"
 version = "0.1.0"
+dependencies = [
+ "elephc-memory-contract",
+]
 
 [[package]]
 name = "elephc-iconv"
@@ -976,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-memory-contract"
-version = "0.1.0"
+version = "0.27.12"
 
 [[package]]
 name = "elephc-monitoring-contract"
@@ -1045,6 +1051,7 @@ version = "0.27.12"
 dependencies = [
  "bzip2",
  "bzip2-rs",
+ "elephc-memory-contract",
  "flate2",
  "md-5 0.10.6",
  "rsa",
@@ -1169,6 +1176,7 @@ dependencies = [
 name = "elephc-zip"
 version = "0.1.0"
 dependencies = [
+ "elephc-memory-contract",
  "regex",
  "serde_json",
 ]

@@ -150,6 +150,7 @@ mod pg_native;
 mod pg;
 #[cfg(not(feature = "libpq-gss"))]
 use pg_native as pg;
+mod sqlbytes;
 mod sqlite;
 
 use std::cell::{Cell, RefCell};
@@ -692,6 +693,35 @@ unsafe fn cstr_arg<'a>(p: *const c_char) -> Option<&'a str> {
     CStr::from_ptr(p).to_str().ok()
 }
 
+/// Diagnostic recorded when a driver whose client library only takes UTF-8 text
+/// (CUBRID, DBLIB, Firebird, ODBC family, OCI) is given a statement that is not valid
+/// UTF-8, so the resulting `PDOException` is never empty.
+#[cfg(any(
+    feature = "cubrid",
+    feature = "dblib",
+    feature = "firebird",
+    feature = "odbc",
+    feature = "informix",
+    feature = "ibm",
+    feature = "sqlsrv",
+    feature = "oci"
+))]
+const NON_UTF8_STATEMENT: &str = "statement text is not valid UTF-8, and this driver's client library only accepts UTF-8 statement text";
+
+/// Reads a null-terminated C string argument as raw bytes, without requiring valid
+/// UTF-8: statement text may legitimately hold bytes of a non-UTF-8 client
+/// encoding (SJIS, GBK, Latin-1), which php passes to the server unchanged.
+/// Returns `None` only for a null pointer.
+///
+/// # Safety
+/// `p`, when non-null, must point to a NUL-terminated string valid for the call.
+unsafe fn cstr_bytes<'a>(p: *const c_char) -> Option<&'a [u8]> {
+    if p.is_null() {
+        return None;
+    }
+    Some(CStr::from_ptr(p).to_bytes())
+}
+
 /// Reads a raw byte-buffer argument (the shape elephc's `extern …` pointer +
 /// length parameters marshal to) into an owned `Vec<u8>`. Returns an empty vector
 /// for a null pointer or a non-positive length; unlike `cstr_arg` this preserves
@@ -1039,12 +1069,15 @@ fn open_persistent_dsn(
 /// v57 adds Microsoft PDO_SQLSRV 5.13.1 through Microsoft ODBC Driver 17/18,
 /// including its statement attributes, connection information, datetime flag,
 /// and sensitivity-classification metadata accessors.
+/// v58 adds `elephc_pdo_exec_n` and `elephc_pdo_prepare_n`, the length-carrying
+/// forms of exec/prepare, so a MySQL statement holding a NUL byte reaches the server
+/// whole as in php instead of being cut at the C-string terminator.
 #[no_mangle]
 pub extern "C" fn elephc_pdo_version() -> i32 {
     // Guarded like every other extern purely for uniformity — "every `#[no_mangle]`
     // body opens with `ffi_guard`" is a grep-checkable invariant, and a constant
     // body simply never reaches the fallback.
-    ffi_guard(57, || 57)
+    ffi_guard(58, || 58)
 }
 
 /// Returns a pointer to the lowercase PDO driver name for a connection
@@ -1388,33 +1421,48 @@ pub unsafe extern "C" fn elephc_pdo_exec(conn_id: i64, sql: *const c_char) -> i6
             #[cfg(feature = "cubrid")]
             Some(Conn::Cubrid(c)) => match cstr_arg(sql) {
                 Some(sql) => c.exec(sql).unwrap_or(-1),
-                None => -1,
+                None => {
+                    c.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                    -1
+                }
             },
             #[cfg(feature = "dblib")]
             Some(Conn::Dblib(c)) => match cstr_arg(sql) {
                 Some(sql) => c.execute(sql).map_or(-1, |_| c.changes),
-                None => -1,
+                None => {
+                    c.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                    -1
+                }
             },
             #[cfg(feature = "firebird")]
             Some(Conn::Firebird(c)) => match cstr_arg(sql) {
                 Some(sql) => c.execute(sql, Vec::new()).map_or(-1, |_| c.changes),
-                None => -1,
+                None => {
+                    c.set_error("HY000", NON_UTF8_STATEMENT.to_string());
+                    -1
+                }
             },
             #[cfg(any(feature = "odbc", feature = "informix", feature = "ibm", feature = "sqlsrv"))]
             Some(Conn::Odbc(c)) => match cstr_arg(sql) {
                 Some(sql) => c.exec(sql),
-                None => -1,
+                None => {
+                    c.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                    -1
+                }
             },
             #[cfg(feature = "oci")]
             Some(Conn::Oci(c)) => match cstr_arg(sql) {
                 Some(sql) => c.exec(sql),
-                None => -1,
+                None => {
+                    c.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                    -1
+                }
             },
-            Some(Conn::Postgres(c)) => match cstr_arg(sql) {
+            Some(Conn::Postgres(c)) => match cstr_bytes(sql) {
                 Some(s) => c.exec(s),
                 None => -1,
             },
-            Some(Conn::Mysql(c)) => match cstr_arg(sql) {
+            Some(Conn::Mysql(c)) => match cstr_bytes(sql) {
                 Some(s) => c.exec(s),
                 None => -1,
             },
@@ -1422,6 +1470,70 @@ pub unsafe extern "C" fn elephc_pdo_exec(conn_id: i64, sql: *const c_char) -> i6
         }
         })
     })
+}
+
+/// Length-carrying `PDO::exec` (v58). A MySQL statement keeps every byte, NULs included,
+/// like php's `mysql_real_query(sql, len)`; the other drivers reach their client through
+/// a C string in php (`sqlite3_exec`, `PQexec`) and so stop at the first NUL, which is
+/// what truncating here reproduces.
+///
+/// # Safety
+/// `sql` must point to at least `len` readable bytes valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_pdo_exec_n(conn_id: i64, sql: *const c_char, len: i64) -> i64 {
+    let bytes = bytes_arg(sql, len);
+    let nul = bytes.iter().position(|&b| b == 0);
+    if nul.is_some() && matches!(lock_recover(conns()).get(&conn_id), Some(Conn::Mysql(_))) {
+        instr_io::note();
+        return ffi_guard(-1, || {
+            let mut guard = lock_recover(conns());
+            instr_io::timed(|| match guard.get_mut(&conn_id) {
+                Some(Conn::Mysql(c)) => c.exec(&bytes),
+                _ => -1,
+            })
+        });
+    }
+    let text = CString::new(&bytes[..nul.unwrap_or(bytes.len())]).unwrap_or_default();
+    elephc_pdo_exec(conn_id, text.as_ptr())
+}
+
+/// Length-carrying `PDO::prepare` (v58); same NUL rule as [`elephc_pdo_exec_n`].
+///
+/// # Safety
+/// `sql` must point to at least `len` readable bytes valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_pdo_prepare_n(
+    conn_id: i64,
+    sql: *const c_char,
+    len: i64,
+    emulated: i64,
+) -> i64 {
+    let bytes = bytes_arg(sql, len);
+    let nul = bytes.iter().position(|&b| b == 0);
+    if nul.is_some() && matches!(lock_recover(conns()).get(&conn_id), Some(Conn::Mysql(_))) {
+        return ffi_guard(-1, || {
+            let mut guard = lock_recover(conns());
+            let Some(Conn::Mysql(c)) = guard.get_mut(&conn_id) else {
+                return -1;
+            };
+            let prepared = if emulated == 2 {
+                c.prepare_text(&bytes)
+            } else {
+                c.prepare(&bytes, emulated != 0)
+            };
+            match prepared {
+                Ok(mut st) => {
+                    st.conn_id = conn_id;
+                    let id = next_id();
+                    lock_recover(stmts()).insert(id, Stmt::Mysql(st));
+                    id
+                }
+                Err(_) => -1,
+            }
+        });
+    }
+    let text = CString::new(&bytes[..nul.unwrap_or(bytes.len())]).unwrap_or_default();
+    elephc_pdo_prepare(conn_id, text.as_ptr(), emulated)
 }
 
 /// Returns the id of the most recent INSERT: the SQLite rowid, or for PostgreSQL
@@ -2983,7 +3095,7 @@ pub unsafe extern "C" fn elephc_pdo_mysql_async_send(
         }
     }
     ffi_guard(-1, || {
-        let Some(sql) = cstr_arg(sql) else {
+        let Some(sql) = cstr_bytes(sql) else {
             return -1;
         };
         let mut guard = lock_recover(conns());
@@ -3223,7 +3335,9 @@ pub unsafe extern "C" fn elephc_pdo_sql_has_multiple_statements(
 /// the GBK/Big5 trailing-byte breakout that pure byte substitution leaves open,
 /// and honoring the connection's `NO_BACKSLASH_ESCAPES`. Writes the escaped
 /// bytes into the per-thread blob cell (read via `elephc_pdo_blob_data_ptr`) and
-/// returns their length; `-1` for a non-MySQL or unknown handle.
+/// returns their length. A `pgsql:` handle escapes with `PQescapeStringConn` semantics from
+/// the session's live `client_encoding` / `standard_conforming_strings`; `-1` for any other
+/// driver, an unknown handle, or input that is invalid in the client encoding.
 ///
 /// # Safety
 /// `data` must expose at least `len` readable bytes and may only be null when
@@ -3236,11 +3350,16 @@ pub unsafe extern "C" fn elephc_pdo_real_escape_string(
 ) -> i64 {
     ffi_guard(-1, || {
         let input = bytes_arg(data, len);
-        let guard = lock_recover(conns());
-        let Some(Conn::Mysql(c)) = guard.get(&conn_id) else {
-            return -1;
+        let mut guard = lock_recover(conns());
+        let output = match guard.get_mut(&conn_id) {
+            Some(Conn::Mysql(c)) => my::my_real_escape(&input, c.charset(), c.no_backslash_escape()),
+            // PostgreSQL: `PQescapeStringConn` semantics from the session's own encoding.
+            Some(Conn::Postgres(c)) => match c.escape_string(&input) {
+                Some(output) => output,
+                None => return -1,
+            },
+            _ => return -1,
         };
-        let output = my::my_real_escape(&input, c.charset(), c.no_backslash_escape());
         let length = output.len() as i64;
         blob_cell().with(|slot| *slot.borrow_mut() = output);
         length
@@ -3765,7 +3884,10 @@ pub unsafe extern "C" fn elephc_pdo_prepare(
                     Some(sql) => cubrid::CubridStmt::new(connection, conn_id, sql)
                         .map(Stmt::Cubrid)
                         .map_err(|_| ()),
-                    None => Err(()),
+                    None => {
+                        connection.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                        Err(())
+                    }
                 },
                 #[cfg(feature = "dblib")]
                 Some(Conn::Dblib(connection)) => match cstr_arg(sql) {
@@ -3776,7 +3898,10 @@ pub unsafe extern "C" fn elephc_pdo_prepare(
                             Err(())
                         }
                     },
-                    None => Err(()),
+                    None => {
+                        connection.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                        Err(())
+                    }
                 },
                 #[cfg(feature = "firebird")]
                 Some(Conn::Firebird(connection)) => match cstr_arg(sql) {
@@ -3787,23 +3912,32 @@ pub unsafe extern "C" fn elephc_pdo_prepare(
                             Err(())
                         }
                     },
-                    None => Err(()),
+                    None => {
+                        connection.set_error("HY000", NON_UTF8_STATEMENT.to_string());
+                        Err(())
+                    }
                 },
                 #[cfg(any(feature = "odbc", feature = "informix", feature = "ibm", feature = "sqlsrv"))]
                 Some(Conn::Odbc(connection)) => match cstr_arg(sql) {
                     Some(sql) => odbc::OdbcStmt::new(connection, conn_id, sql, emulated)
                         .map(Stmt::Odbc)
                         .map_err(|_| ()),
-                    None => Err(()),
+                    None => {
+                        connection.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                        Err(())
+                    }
                 },
                 #[cfg(feature = "oci")]
                 Some(Conn::Oci(connection)) => match cstr_arg(sql) {
                     Some(sql) => oci::OciStmt::new(connection, conn_id, sql)
                         .map(Stmt::Oci)
                         .map_err(|_| ()),
-                    None => Err(()),
+                    None => {
+                        connection.set_error("HY000", 0, NON_UTF8_STATEMENT.to_string());
+                        Err(())
+                    }
                 },
-                Some(Conn::Postgres(c)) => match cstr_arg(sql) {
+                Some(Conn::Postgres(c)) => match cstr_bytes(sql) {
                     Some(s) => match c.prepare(s, emulated != 0) {
                         Ok(mut st) => {
                             st.conn_id = conn_id;
@@ -3813,7 +3947,7 @@ pub unsafe extern "C" fn elephc_pdo_prepare(
                     },
                     None => Err(()),
                 },
-                Some(Conn::Mysql(c)) => match cstr_arg(sql) {
+                Some(Conn::Mysql(c)) => match cstr_bytes(sql) {
                     // `emulated == 2`: mysqli's raw text query, sent without placeholder parsing.
                     Some(s) => match if emulated == 2 { c.prepare_text(s) } else { c.prepare(s, emulated != 0) } {
                         Ok(mut st) => {
@@ -3984,7 +4118,7 @@ pub unsafe extern "C" fn elephc_pdo_bind_text(
                 let bind = if val.is_null() {
                     pg::Bind::Null
                 } else {
-                    pg::Bind::Text(String::from_utf8_lossy(&bytes_arg(val, len)).into_owned())
+                    pg::Bind::Text(bytes_arg(val, len))
                 };
                 s.bind(idx, bind)
             }
@@ -3992,7 +4126,7 @@ pub unsafe extern "C" fn elephc_pdo_bind_text(
                 let bind = if val.is_null() {
                     my::Bind::Null
                 } else {
-                    my::Bind::Text(String::from_utf8_lossy(&bytes_arg(val, len)).into_owned())
+                    my::Bind::Text(bytes_arg(val, len))
                 };
                 s.bind(idx, bind)
             }
@@ -4063,7 +4197,7 @@ pub unsafe extern "C" fn elephc_pdo_bind_text_national(
                 let bind = if val.is_null() {
                     pg::Bind::Null
                 } else {
-                    pg::Bind::Text(String::from_utf8_lossy(&bytes_arg(val, len)).into_owned())
+                    pg::Bind::Text(bytes_arg(val, len))
                 };
                 s.bind(idx, bind)
             }
@@ -4071,9 +4205,7 @@ pub unsafe extern "C" fn elephc_pdo_bind_text_national(
                 let bind = if val.is_null() {
                     my::Bind::Null
                 } else {
-                    my::Bind::NationalText(
-                        String::from_utf8_lossy(&bytes_arg(val, len)).into_owned(),
-                    )
+                    my::Bind::NationalText(bytes_arg(val, len))
                 };
                 s.bind(idx, bind)
             }
@@ -4131,7 +4263,7 @@ pub extern "C" fn elephc_pdo_bind_bool(stmt_id: i64, idx: i64, val: i64) -> i64 
             Some(Stmt::Sqlite(s)) => s.bind_int(idx, truthy),
             Some(Stmt::Postgres(s)) => {
                 let text = if truthy != 0 { "t" } else { "f" };
-                s.bind(idx, pg::Bind::Text(text.to_string()))
+                s.bind(idx, pg::Bind::Text(text.as_bytes().to_vec()))
             }
             Some(Stmt::Mysql(s)) => s.bind(idx, my::Bind::Int(truthy)),
             None => 0,
@@ -6228,11 +6360,31 @@ mod tests {
     }
 
     /// The ABI version constant tracks the current bridge surface; the per-version
-    /// history is enumerated on `elephc_pdo_version`'s own docblock. v57 exposes
-    /// PDO_SQLSRV and its driver-specific statement/configuration surface on top of v56.
+    /// history is enumerated on `elephc_pdo_version`'s own docblock. v58 adds the
+    /// length-carrying exec/prepare entry points on top of v57.
     #[test]
-    fn version_is_v57() {
-        assert_eq!(elephc_pdo_version(), 57);
+    fn version_is_v58() {
+        assert_eq!(elephc_pdo_version(), 58);
+    }
+
+    /// The length-carrying entry points cut a statement at the first NUL for the C-string
+    /// drivers, as php's `sqlite3_exec`/`sqlite3_prepare` path does, and carry the whole
+    /// text otherwise.
+    #[test]
+    fn length_carrying_exec_and_prepare_stop_at_nul_for_sqlite() {
+        let conn = unsafe { elephc_pdo_open(cs("sqlite::memory:").as_ptr()) };
+        assert!(conn > 0, "open failed");
+        let ddl = b"CREATE TABLE t (v INTEGER)\0 junk";
+        assert_eq!(unsafe { elephc_pdo_exec_n(conn, ddl.as_ptr().cast(), ddl.len() as i64) }, 0);
+        let ins = b"INSERT INTO t VALUES (1)\0, (bad";
+        assert_eq!(unsafe { elephc_pdo_exec_n(conn, ins.as_ptr().cast(), ins.len() as i64) }, 1);
+        let sel = b"SELECT v FROM t\0 garbage";
+        let stmt = unsafe { elephc_pdo_prepare_n(conn, sel.as_ptr().cast(), sel.len() as i64, 0) };
+        assert!(stmt > 0, "prepare_n failed");
+        assert_eq!(elephc_pdo_step(stmt), 1);
+        assert_eq!(elephc_pdo_column_int(stmt, 0), 1);
+        assert_eq!(elephc_pdo_finalize(stmt), 1);
+        elephc_pdo_close(conn);
     }
 
     /// Connection-information accessors return empty strings for unknown handles.
@@ -6540,6 +6692,29 @@ mod tests {
         assert_eq!(elephc_pdo_column_double(stmt, 2), 9.5);
         assert_eq!(elephc_pdo_step(stmt), 0);
 
+        assert_eq!(elephc_pdo_finalize(stmt), 1);
+        elephc_pdo_close(conn);
+    }
+
+    /// `exec()` and `prepare()` accept statement text that is not valid UTF-8 (php hands
+    /// the bytes to SQLite unchanged): a literal holding `0xFF 0x83 0x5C` is stored and read
+    /// back byte for byte through both entry points, and `cstr_bytes` keeps the bytes.
+    #[test]
+    fn sqlite_statement_text_may_hold_non_utf8_bytes() {
+        let conn = unsafe { elephc_pdo_open(cs("sqlite::memory:").as_ptr()) };
+        assert!(conn > 0, "open failed");
+        assert_eq!(unsafe { elephc_pdo_exec(conn, cs("CREATE TABLE t (v BLOB)").as_ptr()) }, 0);
+        let insert = CString::new(&b"INSERT INTO t VALUES (CAST('a\xff\x83\x5c' AS BLOB))"[..]).unwrap();
+        assert_eq!(unsafe { cstr_bytes(insert.as_ptr()) }, Some(insert.as_bytes()));
+        assert!(unsafe { cstr_arg(insert.as_ptr()) }.is_none(), "the &str reader refuses it");
+        assert_eq!(unsafe { elephc_pdo_exec(conn, insert.as_ptr()) }, 1);
+        let select = CString::new(&b"SELECT v FROM t WHERE v = CAST('a\xff\x83\x5c' AS BLOB)"[..]).unwrap();
+        let stmt = unsafe { elephc_pdo_prepare(conn, select.as_ptr(), 0) };
+        assert!(stmt > 0, "prepare of a non-UTF-8 statement failed");
+        assert_eq!(elephc_pdo_step(stmt), 1);
+        let len = elephc_pdo_column_data_len(stmt, 0);
+        let ptr = elephc_pdo_column_data_ptr(stmt, 0);
+        assert_eq!(unsafe { read_bytes(ptr, len) }, b"a\xff\x83\x5c");
         assert_eq!(elephc_pdo_finalize(stmt), 1);
         elephc_pdo_close(conn);
     }

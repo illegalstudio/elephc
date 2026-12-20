@@ -28,6 +28,10 @@
 //!   (normal end, `exit`, an uncaught exception all return through the handler) and again
 //!   before the next request is installed. A file the script renamed away is simply gone
 //!   from the spooled path, so the unlink is a no-op for it.
+//! - A part larger than `upload_max_filesize` (`--upload-max-filesize`, php's 2M default) is
+//!   refused with error 1 before it is written; it takes precedence over `MAX_FILE_SIZE`.
+//! - Spooled files are named after the writing process, so the master removes
+//!   (`sweep_orphans`) what a killed or timed-out handler left behind.
 
 use std::ffi::CString;
 use std::io::Write;
@@ -43,6 +47,8 @@ pub(crate) const DEFAULT_MAX_FILE_UPLOADS: usize = 20;
 
 /// `UPLOAD_ERR_OK`.
 const UPLOAD_ERR_OK: u8 = 0;
+/// `UPLOAD_ERR_INI_SIZE`: the part exceeded `upload_max_filesize`.
+const UPLOAD_ERR_INI_SIZE: u8 = 1;
 /// `UPLOAD_ERR_FORM_SIZE`: the part exceeded the form's `MAX_FILE_SIZE`.
 const UPLOAD_ERR_FORM_SIZE: u8 = 2;
 /// `UPLOAD_ERR_NO_FILE`: the file input was submitted empty.
@@ -64,6 +70,24 @@ pub(crate) fn set_max_file_uploads(limit: usize) {
 /// Returns the configured number of non-empty file parts a request may carry.
 pub(crate) fn max_file_uploads() -> usize {
     MAX_FILE_UPLOADS.load(Ordering::Relaxed)
+}
+
+/// php's default `upload_max_filesize` (2M).
+pub(crate) const DEFAULT_UPLOAD_MAX_FILESIZE: i64 = 2 * 1024 * 1024;
+
+/// Runtime `upload_max_filesize` in bytes (`<= 0` = unlimited), set once by the server
+/// before it forks, like [`MAX_FILE_UPLOADS`].
+static UPLOAD_MAX_FILESIZE: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(DEFAULT_UPLOAD_MAX_FILESIZE);
+
+/// Sets the largest file a request may upload (`--upload-max-filesize`).
+pub(crate) fn set_upload_max_filesize(bytes: i64) {
+    UPLOAD_MAX_FILESIZE.store(bytes, Ordering::Relaxed);
+}
+
+/// Returns the configured `upload_max_filesize` in bytes (`<= 0` = unlimited).
+pub(crate) fn upload_max_filesize() -> i64 {
+    UPLOAD_MAX_FILESIZE.load(Ordering::Relaxed)
 }
 
 /// Returns php's `max_multipart_body_parts` for a given upload limit: every part, empty
@@ -103,6 +127,7 @@ pub(crate) fn process(
     body: &[u8],
     content_type: &str,
     max_uploads: usize,
+    max_filesize: i64,
     spool: &mut dyn FnMut(&[u8]) -> Result<CString, u8>,
 ) -> Processed {
     let max_parts = max_body_parts(max_uploads);
@@ -151,7 +176,11 @@ pub(crate) fn process(
             ("", "")
         } else {
             remaining -= 1;
-            if max_file_size != 0 && (part.content.len() as i64) > max_file_size {
+            // php checks `upload_max_filesize` first (error 1), then the form's MAX_FILE_SIZE
+            // (error 2); a limit of zero or less is unlimited.
+            if max_filesize > 0 && (part.content.len() as i64) > max_filesize {
+                error = UPLOAD_ERR_INI_SIZE;
+            } else if max_file_size != 0 && (part.content.len() as i64) > max_file_size {
                 error = UPLOAD_ERR_FORM_SIZE;
             } else {
                 match spool(part.content) {
@@ -276,11 +305,48 @@ pub(crate) fn files_key(form_name: &str, attribute: &str) -> String {
     }
 }
 
-/// Writes `content` to a fresh `0600` file in the system temporary directory and returns
-/// its path, or the `UPLOAD_ERR_*` code for the failure.
+/// File-name prefix of a spooled upload: `elephc_up_p<pid>_XXXXXX`, named after the process
+/// that wrote it so the master can remove the files of handlers that were killed (timeout,
+/// crash, SIGKILL) before they could clean up.
+const SPOOL_PREFIX: &str = "elephc_up_p";
+
+/// Returns whether process `pid` no longer exists.
+fn process_is_gone(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only probes for existence.
+    unsafe {
+        libc::kill(pid, 0) != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// Unlinks the spooled uploads in `dir` whose writer process no longer exists, so the temp
+/// files of a killed handler do not accumulate. A file of a live process is never touched,
+/// nor is any file that does not follow the spool naming.
+pub(crate) fn sweep_orphans(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(SPOOL_PREFIX))
+            .and_then(|n| n.split('_').next())
+            .and_then(|n| n.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        if process_is_gone(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes `content` to a fresh `0600` file in the system temporary directory, named after
+/// this process (see [`SPOOL_PREFIX`]), and returns its path, or the `UPLOAD_ERR_*` code.
 pub(crate) fn spool_to_temp_file(content: &[u8]) -> Result<CString, u8> {
     let mut template = std::env::temp_dir().as_os_str().as_bytes().to_vec();
-    template.extend_from_slice(b"/elephc_upXXXXXX\0");
+    template.extend_from_slice(format!("/{SPOOL_PREFIX}{}_XXXXXX\0", std::process::id()).as_bytes());
     // SAFETY: `template` is a writable NUL-terminated buffer, as mkstemp requires.
     let fd = unsafe { libc::mkstemp(template.as_mut_ptr().cast()) };
     if fd < 0 {
@@ -375,9 +441,45 @@ mod tests {
             body.as_bytes(),
             "multipart/form-data; boundary=B",
             limit,
+            0,
             &mut fake_spool(&mut store),
         );
         (processed, store)
+    }
+
+    /// `upload_max_filesize` refuses an over-limit file with error 1 (before MAX_FILE_SIZE's
+    /// error 2), keeps a file of exactly the limit, never spools a refused file, and a limit
+    /// of zero is unlimited. Verified against php 8.5 `-d upload_max_filesize=10`.
+    #[test]
+    fn upload_max_filesize_refuses_with_error_one() {
+        let body = format!(
+            "{}{}{}--B--\r\n",
+            part("MAX_FILE_SIZE", None, None, "5"),
+            part("big", Some("b.txt"), None, "12345678901"),
+            part("edge", Some("e.txt"), None, "1234567890"),
+        );
+        let mut store = Vec::new();
+        let processed = process(
+            body.as_bytes(),
+            "multipart/form-data; boundary=B",
+            20,
+            10,
+            &mut fake_spool(&mut store),
+        );
+        let json = files(&processed);
+        assert!(json.contains("\"big\":{\"name\":\"b.txt\",\"full_path\":\"b.txt\",\"type\":\"\",\"tmp_name\":\"\",\"error\":1,\"size\":0}"), "{json}");
+        // the exactly-at-limit file still trips the form's MAX_FILE_SIZE=5, not the ini limit
+        assert!(json.contains("\"error\":2"), "{json}");
+        assert!(store.is_empty(), "refused files must never be written");
+        let mut store = Vec::new();
+        let unlimited = process(
+            body.as_bytes(),
+            "multipart/form-data; boundary=B",
+            20,
+            0,
+            &mut fake_spool(&mut store),
+        );
+        assert!(!files(&unlimited).contains("\"error\":1"), "{}", files(&unlimited));
     }
 
     /// The upload name is the basename across both separators, and an empty or dotted
@@ -506,6 +608,7 @@ mod tests {
             body.as_bytes(),
             "multipart/form-data; boundary=B",
             20,
+            0,
             &mut |_| Err(UPLOAD_ERR_NO_TMP_DIR),
         );
         assert!(processed.spooled.is_empty());
@@ -516,6 +619,28 @@ mod tests {
     #[test]
     fn nul_ends_the_file_name() {
         assert_eq!(cut_at_nul("x\0y.txt"), "x");
+    }
+
+    /// The sweeper removes the spooled files of a process that no longer exists and keeps
+    /// those of a live one (this test process).
+    #[test]
+    fn sweep_orphans_removes_only_dead_writers_files() {
+        let dir = std::env::temp_dir().join(format!("elephc_sweep_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let orphan = dir.join(format!("{SPOOL_PREFIX}{dead}_abcdef"));
+        let live = dir.join(format!("{SPOOL_PREFIX}{}_abcdef", std::process::id()));
+        let foreign = dir.join("unrelated");
+        for path in [&orphan, &live, &foreign] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        sweep_orphans(&dir);
+        assert!(!orphan.exists(), "a dead handler's file must be removed");
+        assert!(live.exists(), "a live process's file must stay");
+        assert!(foreign.exists(), "files that are not spool files must stay");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Real spooling creates a private file that `remove_files` deletes, and a path the

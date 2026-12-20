@@ -26,7 +26,7 @@
 
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 
-use crate::{ffi_guard, lock_recover, blend_over, fbuf, images, insert_image, unpack_color, unpack_pair, ImageObj};
+use crate::{can_allocate_pixels, ffi_guard, lock_recover, blend_over, fbuf, images, insert_image, try_new_rgba, unpack_color, unpack_pair, ImageObj};
 
 /// GD interpolation code for nearest-neighbour sampling (`IMG_NEAREST_NEIGHBOUR`);
 /// any other stored interpolation selects a linear filter for scaling.
@@ -51,9 +51,11 @@ fn put_blend(dst: &mut RgbaImage, blending: bool, x: i64, y: i64, src: Rgba<u8>)
 /// Clones the `sw`×`sh` source region anchored at `(sx, sy)` into a fresh buffer,
 /// reading out-of-bounds source pixels as transparent. Cloning first lets a copy
 /// target the same image it reads from without aliasing the handle table.
-fn clone_region(src: &RgbaImage, sx: i64, sy: i64, sw: i64, sh: i64) -> RgbaImage {
+/// Returns `None` when the region's buffer cannot be allocated (a size past php's
+/// `INT_MAX` pixel ceiling or an allocator refusal), which callers report as failure.
+fn clone_region(src: &RgbaImage, sx: i64, sy: i64, sw: i64, sh: i64) -> Option<RgbaImage> {
     let (sw, sh) = (sw.max(0) as u32, sh.max(0) as u32);
-    let mut region = RgbaImage::from_pixel(sw.max(1), sh.max(1), Rgba([0, 0, 0, 0]));
+    let mut region = try_new_rgba(i64::from(sw.max(1)), i64::from(sh.max(1)), Rgba([0, 0, 0, 0]))?;
     for j in 0..sh {
         for i in 0..sw {
             let (xx, yy) = (sx + i as i64, sy + j as i64);
@@ -62,7 +64,29 @@ fn clone_region(src: &RgbaImage, sx: i64, sy: i64, sw: i64, sh: i64) -> RgbaImag
             }
         }
     }
-    region
+    Some(region)
+}
+
+/// Shrinks a `imagecopy`-style copy to the part that can land inside a `dst_w`×`dst_h`
+/// destination: pixels mapped outside it are dropped by the writers anyway, so a huge
+/// requested source size must not size the staging buffer. Returns the adjusted
+/// `(dx, dy, sx, sy, sw, sh)`, or `None` when nothing lands inside the destination.
+fn clip_copy_to_dst(
+    dst_w: u32,
+    dst_h: u32,
+    (dx, dy): (i64, i64),
+    (sx, sy): (i64, i64),
+    (sw, sh): (i64, i64),
+) -> Option<(i64, i64, i64, i64, i64, i64)> {
+    let skip_x = (-dx).max(0);
+    let skip_y = (-dy).max(0);
+    let (dx, dy) = (dx.max(0), dy.max(0));
+    let sw = sw.saturating_sub(skip_x).min(i64::from(dst_w) - dx);
+    let sh = sh.saturating_sub(skip_y).min(i64::from(dst_h) - dy);
+    if sw <= 0 || sh <= 0 {
+        return None;
+    }
+    Some((dx, dy, sx.saturating_add(skip_x), sy.saturating_add(skip_y), sw, sh))
 }
 
 /// Copies a source region into the destination at `(dx, dy)`. Backs `imagecopy`.
@@ -77,7 +101,17 @@ pub extern "C" fn elephc_img_copy(dst_h: i64, src_h: i64, dxy: i64, sxy: i64, sw
         let Some(src) = guard.get(&src_h) else {
             return -1;
         };
-        let region = clone_region(&src.img, sx, sy, sw, sh);
+        let Some(dst) = guard.get(&dst_h) else {
+            return -1;
+        };
+        let Some((dx, dy, sx, sy, sw, sh)) =
+            clip_copy_to_dst(dst.img.width(), dst.img.height(), (dx, dy), (sx, sy), (sw, sh))
+        else {
+            return 0;
+        };
+        let Some(region) = clone_region(&src.img, sx, sy, sw, sh) else {
+            return -1;
+        };
         let Some(dst) = guard.get_mut(&dst_h) else {
             return -1;
         };
@@ -144,7 +178,17 @@ fn copy_merge_impl(
     let Some(src) = guard.get(&src_h) else {
         return -1;
     };
-    let region = clone_region(&src.img, sx, sy, sw, sh);
+    let Some(dst) = guard.get(&dst_h) else {
+        return -1;
+    };
+    let Some((dx, dy, sx, sy, sw, sh)) =
+        clip_copy_to_dst(dst.img.width(), dst.img.height(), (dx, dy), (sx, sy), (sw, sh))
+    else {
+        return 0;
+    };
+    let Some(region) = clone_region(&src.img, sx, sy, sw, sh) else {
+        return -1;
+    };
     let Some(dst) = guard.get_mut(&dst_h) else {
         return -1;
     };
@@ -199,7 +243,13 @@ fn copy_scaled(
     let Some(src) = guard.get(&src_h) else {
         return -1;
     };
-    let region = clone_region(&src.img, sx, sy, sw, sh);
+    // The resampler sizes its output buffer from the requested destination size.
+    if !can_allocate_pixels(dw, dh) {
+        return -1;
+    }
+    let Some(region) = clone_region(&src.img, sx, sy, sw, sh) else {
+        return -1;
+    };
     let filter = if resample { FilterType::Triangle } else { FilterType::Nearest };
     let scaled = imageops::resize(&region, dw as u32, dh as u32, filter);
     let Some(dst) = guard.get_mut(&dst_h) else {
@@ -265,6 +315,9 @@ pub extern "C" fn elephc_img_scale(src_h: i64, new_w: i64, new_h: i64, mode: i64
         } else {
             new_h as u32
         };
+        if !can_allocate_pixels(new_w, i64::from(nh)) {
+            return -1;
+        }
         let filter = if mode == IMG_NEAREST_NEIGHBOUR { FilterType::Nearest } else { FilterType::Triangle };
         let scaled = imageops::resize(&src.img, new_w as u32, nh, filter);
         let truecolor = src.truecolor;
@@ -286,7 +339,9 @@ pub extern "C" fn elephc_img_crop(src_h: i64, x: i64, y: i64, w: i64, h: i64) ->
         let Some(src) = guard.get(&src_h) else {
             return -1;
         };
-        let cropped = clone_region(&src.img, x, y, w, h);
+        let Some(cropped) = clone_region(&src.img, x, y, w, h) else {
+            return -1;
+        };
         let truecolor = src.truecolor;
         drop(guard);
         insert_image(ImageObj::new(cropped, truecolor))
@@ -356,13 +411,15 @@ pub extern "C" fn elephc_img_crop_auto(
         if !found {
             return -1;
         }
-        let cropped = clone_region(
+        let Some(cropped) = clone_region(
             img,
             min_x as i64,
             min_y as i64,
             (max_x - min_x + 1) as i64,
             (max_y - min_y + 1) as i64,
-        );
+        ) else {
+            return -1;
+        };
         let truecolor = src.truecolor;
         drop(guard);
         insert_image(ImageObj::new(cropped, truecolor))
@@ -414,7 +471,10 @@ pub extern "C" fn elephc_img_rotate(src_h: i64, angle_mdeg: i64, bgcolor: i64) -
         } else if (deg - 270.0).abs() < 1e-6 {
             imageops::rotate90(&src.img)
         } else {
-            rotate_arbitrary(&src.img, deg, unpack_color(bgcolor))
+            match rotate_arbitrary(&src.img, deg, unpack_color(bgcolor)) {
+                Some(out) => out,
+                None => return -1,
+            }
         };
         drop(guard);
         insert_image(ImageObj::new(out, truecolor))
@@ -424,13 +484,14 @@ pub extern "C" fn elephc_img_rotate(src_h: i64, angle_mdeg: i64, bgcolor: i64) -
 /// Rotates `img` counter-clockwise by `deg` degrees about its center into a buffer
 /// sized to the rotated bounding box, sampling nearest-neighbour and filling
 /// uncovered pixels with `bg`.
-fn rotate_arbitrary(img: &RgbaImage, deg: f64, bg: Rgba<u8>) -> RgbaImage {
+/// Returns `None` when the enlarged buffer cannot be allocated.
+fn rotate_arbitrary(img: &RgbaImage, deg: f64, bg: Rgba<u8>) -> Option<RgbaImage> {
     let (w, h) = (img.width() as f64, img.height() as f64);
     let rad = deg.to_radians();
     let (c, s) = (rad.cos(), rad.sin());
     let new_w = (w * c.abs() + h * s.abs()).ceil().max(1.0);
     let new_h = (w * s.abs() + h * c.abs()).ceil().max(1.0);
-    let mut out = RgbaImage::from_pixel(new_w as u32, new_h as u32, bg);
+    let mut out = try_new_rgba(new_w as i64, new_h as i64, bg)?;
     let (cx0, cy0) = (w / 2.0, h / 2.0);
     let (cx1, cy1) = (new_w / 2.0, new_h / 2.0);
     for dy in 0..out.height() {
@@ -446,7 +507,7 @@ fn rotate_arbitrary(img: &RgbaImage, deg: f64, bg: Rgba<u8>) -> RgbaImage {
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Applies the affine matrix pushed via [`fbuf`] to an image, returning a new
@@ -491,7 +552,10 @@ pub extern "C" fn elephc_img_affine(src_h: i64) -> i64 {
         let new_h = (max_y - min_y).ceil().max(1.0);
         // Inverse 2×2 for mapping output pixels back to source coordinates.
         let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
-        let mut out = RgbaImage::from_pixel(new_w as u32, new_h as u32, Rgba([0, 0, 0, 0]));
+        // A matrix with huge scale terms sizes the output buffer; refuse what cannot be held.
+        let Some(mut out) = try_new_rgba(new_w as i64, new_h as i64, Rgba([0, 0, 0, 0])) else {
+            return -1;
+        };
         for dy in 0..out.height() {
             for dx in 0..out.width() {
                 let wx = dx as f64 + 0.5 + min_x;

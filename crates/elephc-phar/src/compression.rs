@@ -170,7 +170,15 @@ fn read_bounded_archive_stream(reader: &mut impl Read, compressed_len: usize) ->
         .take(u64::try_from(ceiling.checked_add(1)?).ok()?)
         .read_to_end(&mut out)
         .ok()?;
-    (out.len() <= ceiling).then_some(out)
+    if out.len() > ceiling {
+        return None;
+    }
+    // PHP opens one compression layer around an archive; a wrapper inside the wrapper is
+    // not an archive, so refuse it instead of recursing once per nested layer.
+    if out.starts_with(b"\x1f\x8b") || out.starts_with(b"BZh") {
+        return None;
+    }
+    Some(out)
 }
 
 /// Returns the plain (uncompressed) archive bytes, stripping a whole-archive gzip or
@@ -241,6 +249,30 @@ mod tests {
             read_bounded_archive_stream(&mut hostile, 1).is_none(),
             "whole-archive readers must reject output beyond compressed_len * ratio"
         );
+    }
+
+    /// A gzip stream wrapping another gzip stream is refused after one layer, so a hostile
+    /// archive cannot drive the unwrap recursion to an arbitrary depth.
+    #[test]
+    fn nested_whole_archive_wrappers_are_refused() {
+        let mut layer = vec![b'x'; 64];
+        let gz = |inner: &[u8]| {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            Write::write_all(&mut encoder, inner).unwrap();
+            encoder.finish().unwrap()
+        };
+        let once = gz(&layer);
+        assert!(decompress_gzip_stream(&once).is_some());
+        layer = once;
+        let twice = gz(&layer);
+        assert!(decompress_gzip_stream(&twice).is_none());
+        assert!(parse_archive(&twice).is_none());
+        let mut deep = twice;
+        for _ in 0..200 {
+            deep = gz(&deep);
+        }
+        assert!(parse_archive(&deep).is_none());
     }
 }
 

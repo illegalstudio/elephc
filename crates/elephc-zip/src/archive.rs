@@ -309,6 +309,12 @@ impl Archive {
         }
         self.read_opened.set(true);
         let mut data = Vec::new();
+        // Bytes libzip inflates are charged against `memory_limit` as they arrive, so a
+        // decompression bomb stops at PHP's memory fatal instead of exhausting the host.
+        let Some(mut charge) = elephc_memory_contract::Charge::new(0) else {
+            let _ = unsafe { ffi::zip_fclose(file) };
+            return Err(ZipError::Memory);
+        };
         let mut crc_error = false;
         let mut remaining = limit;
         loop {
@@ -333,7 +339,10 @@ impl Archive {
             let wanted = remaining.map_or(chunk.len(), |left| left.min(chunk.len()));
             let read = unsafe { ffi::zip_fread(file, chunk.as_mut_ptr().cast::<c_void>(), wanted as u64) };
             if read > 0 {
-                data.extend_from_slice(&chunk[..read as usize]);
+                if append_charged(&mut data, &mut charge, &chunk[..read as usize]).is_err() {
+                    let _ = unsafe { ffi::zip_fclose(file) };
+                    return Err(ZipError::Memory);
+                }
                 if let Some(left) = remaining.as_mut() {
                     *left = left.saturating_sub(read as usize);
                 }
@@ -669,6 +678,50 @@ fn absolute_path(path: &str) -> String {
         .unwrap_or_else(|_| PathBuf::from(path))
         .to_string_lossy()
         .into_owned()
+}
+
+/// Appends one inflated chunk to `data`, charging its bytes first so an entry that expands
+/// past `memory_limit` is refused before the allocation. A failed reservation also maps to
+/// an error instead of aborting the process.
+fn append_charged(
+    data: &mut Vec<u8>,
+    charge: &mut elephc_memory_contract::Charge,
+    chunk: &[u8],
+) -> Result<(), ZipError> {
+    if !charge.grow(chunk.len()) {
+        return Err(ZipError::Memory);
+    }
+    data.try_reserve(chunk.len()).map_err(|_| ZipError::Memory)?;
+    data.extend_from_slice(chunk);
+    Ok(())
+}
+
+#[cfg(test)]
+mod charge_tests {
+    use super::*;
+
+    /// An entry that inflates past the memory limit is refused chunk by chunk, keeping the
+    /// bytes already accepted charged and leaving the refused chunk out of the buffer.
+    #[test]
+    fn inflated_chunks_are_charged_and_refused_past_the_limit() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(3 * 65_536);
+        let mut charge = elephc_memory_contract::Charge::new(0).unwrap();
+        let mut data = Vec::new();
+        let chunk = [7u8; 65_536];
+        for _ in 0..3 {
+            assert!(append_charged(&mut data, &mut charge, &chunk).is_ok());
+        }
+        assert!(matches!(
+            append_charged(&mut data, &mut charge, &chunk),
+            Err(ZipError::Memory)
+        ));
+        assert_eq!(data.len(), 3 * 65_536);
+        assert_eq!(elephc_memory_contract::fake::live(), 3 * 65_536);
+        drop(charge);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        elephc_memory_contract::fake::reset();
+    }
 }
 
 /// Validates PHP's `addFile`/`replaceFile` start/length pair against the file size.

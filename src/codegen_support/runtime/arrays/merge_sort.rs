@@ -21,14 +21,34 @@
 //!   comparator that throws therefore leaves the array holding every element exactly once, in
 //!   its original order, as in PHP, and a comparator that answers inconsistently can only
 //!   produce some permutation of the slots, never a duplicated, lost or out-of-bounds one.
-//!   The scratch allocation is `malloc`ed outside the PHP heap and is lost when a comparator
-//!   throws through this frame.
+//! - The scratch is `malloc`ed outside the PHP heap, so it is charged against `memory_limit`
+//!   through the bridge accounting (`elephc_memory_charge` / `elephc_memory_release`, see
+//!   `bridge_memory.rs`) BEFORE it is allocated: an over-limit sort dies with PHP's "Allowed
+//!   memory size" fatal, and `memory_get_usage()` counts the live buffers, also from inside a
+//!   user comparator. The sort runs under an exception boundary (the same try handler a
+//!   hash user sort installs), so a throwing comparator frees the buffers and releases the
+//!   charge before the exception is chained and rethrown. `exit()` ends the process, and the
+//!   `--web` request reset zeroes the bridge charge.
 //! - Slots are copied as plain words, so string payload ownership stays with the array and no
 //!   refcount traffic happens. Every piece of loop state lives in the frame because the thunk
 //!   is free to clobber all caller-saved registers.
 
 use super::float_sort::asm::{Asm, Cond};
+use super::bridge_memory::{CHARGE_SYMBOL, RELEASE_SYMBOL};
+use crate::codegen_support::platform::Arch;
+use crate::codegen_support::try_handlers::{
+    TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
+};
 use crate::codegen_support::{abi, emit::Emitter};
+
+/// Frame size: the sorter's private slots below the try handler it installs around the passes.
+const FRAME: usize = TRY_HANDLER_SLOT_SIZE + 192;
+/// Frame offset of the try handler.
+const HANDLER: usize = FRAME - 16;
+/// Frame offset of the exception that was active when the sort began.
+const PREVIOUS: usize = 152;
+/// Frame offset of the exception a comparator threw.
+const PENDING: usize = 160;
 
 const BASE: usize = 8;
 const NBYTES: usize = 16;
@@ -52,7 +72,9 @@ const OUT: usize = 144;
 /// Emits `__rt_merge_sort` for the active target.
 pub fn emit_merge_sort(emitter: &mut Emitter) {
     let mut a = Asm { emitter };
-    a.begin("__rt_merge_sort");
+    a.emitter.blank();
+    a.emitter.label_global("__rt_merge_sort");
+    abi::emit_frame_prologue(a.emitter, FRAME);
     // -- keep every argument in the frame: the thunk clobbers the caller-saved registers --
     a.save(BASE, 0);
     a.save(NBYTES, 1);
@@ -61,6 +83,13 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.save(USERFN, 4);
     a.save(ENV, 5);
     a.cmp(1, 2, Cond::Le, "__rt_merge_sort_done");
+    // -- charge the two scratch buffers against memory_limit before allocating them --
+    a.load(0, NBYTES);
+    a.shift(0, 1, true);
+    a.emitter.bl_c(CHARGE_SYMBOL);                                              // over the limit this dies with PHP's "Allowed memory size" fatal
+    a.cmp_result(Cond::Ne, "__rt_merge_sort_charged");
+    a.jump("__rt_heap_allocation_failed");
+    a.label("__rt_merge_sort_charged");
     // -- two scratch buffers of the payload size, so the array itself stays untouched --
     a.load(0, NBYTES);
     a.shift(0, 1, true);
@@ -69,6 +98,7 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.cmp_result(Cond::Ne, "__rt_merge_sort_allocated");
     a.jump("__rt_heap_allocation_failed");
     a.label("__rt_merge_sort_allocated");
+    emit_boundary_enter(&mut a);
     a.load(0, ALLOC);
     a.save(TMP1, 0);
     a.load(1, NBYTES);
@@ -82,10 +112,80 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.save(WIDTH, 0);
     emit_passes(&mut a);
     emit_copy_back(&mut a);
-    a.load(0, ALLOC);
-    a.emitter.bl_c("free");                                                     // release the scratch buffers once the result is back in the array
+    // -- normal exit: leave the boundary, free the scratch and give its charge back --
+    a.load(0, PREVIOUS);
+    abi::emit_store_reg_to_symbol(a.emitter, a.reg(0), "_exc_value", 0);
+    restore_boundary(&mut a);
+    emit_release_scratch(&mut a);
     a.label("__rt_merge_sort_done");
-    a.ret();
+    abi::emit_frame_restore(a.emitter, FRAME);
+    abi::emit_return(a.emitter);
+
+    // -- a comparator threw: release the scratch, chain the exception and rethrow it --
+    a.label("__rt_merge_sort_caught");
+    let result = abi::int_result_reg(a.emitter);
+    abi::emit_load_symbol_to_reg(a.emitter, result, "_exc_value", 0);
+    abi::store_at_offset(a.emitter, result, PENDING);
+    abi::emit_store_zero_to_symbol(a.emitter, "_exc_value", 0);
+    emit_release_scratch(&mut a);
+    let result = abi::int_result_reg(a.emitter);
+    let older = match a.emitter.target.arch {
+        Arch::X86_64 => "rdi",
+        Arch::AArch64 => "x1",
+    };
+    abi::load_at_offset(a.emitter, result, PENDING);
+    abi::load_at_offset(a.emitter, older, PREVIOUS);
+    abi::emit_call_label(a.emitter, "__rt_exception_chain");
+    abi::load_at_offset(a.emitter, result, PENDING);
+    abi::emit_store_reg_to_symbol(a.emitter, result, "_exc_value", 0);
+    restore_boundary(&mut a);
+    abi::emit_frame_restore(a.emitter, FRAME);
+    abi::emit_jump(a.emitter, "__rt_throw_current");
+}
+
+/// Frees the scratch buffers and releases their memory-limit charge (`2 * nbytes`).
+fn emit_release_scratch(a: &mut Asm<'_>) {
+    a.load(0, ALLOC);
+    a.emitter.bl_c("free");                                                     // release the scratch buffers
+    a.load(0, NBYTES);
+    a.shift(0, 1, true);
+    a.emitter.bl_c(RELEASE_SYMBOL);                                             // give the charged bytes back to the PHP heap budget
+}
+
+/// Installs the exception boundary around the passes: a throwing comparator resumes at
+/// `__rt_merge_sort_caught` with a nonzero setjmp result. Mirrors the hash user sorts' entry.
+fn emit_boundary_enter(a: &mut Asm<'_>) {
+    let result = abi::int_result_reg(a.emitter);
+    let table = a.reg(0);
+    abi::emit_load_int_immediate(a.emitter, result, 0);
+    abi::store_at_offset(a.emitter, result, PENDING);
+    for (symbol, offset) in [
+        ("_exc_value", PREVIOUS),
+        ("_exc_handler_top", HANDLER),
+        ("_exc_call_frame_top", HANDLER - 8),
+        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
+    ] {
+        abi::emit_load_symbol_to_reg(a.emitter, result, symbol, 0);
+        abi::store_at_offset(a.emitter, result, offset);
+    }
+    abi::emit_store_zero_to_symbol(a.emitter, "_exc_value", 0);
+    abi::emit_frame_slot_address(a.emitter, result, HANDLER);
+    abi::emit_store_reg_to_symbol(a.emitter, result, "_exc_handler_top", 0);
+    abi::emit_frame_slot_address(a.emitter, table, HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
+    a.emitter.save_exception_handler();                                         // a throwing comparator resumes here with a nonzero result
+    abi::emit_branch_if_int_result_nonzero(a.emitter, "__rt_merge_sort_caught");
+}
+
+/// Restores the enclosing try handler and warning-suppression depth saved on entry.
+fn restore_boundary(a: &mut Asm<'_>) {
+    let result = abi::int_result_reg(a.emitter);
+    for (symbol, offset) in [
+        ("_exc_handler_top", HANDLER),
+        ("_rt_diag_suppression", HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET),
+    ] {
+        abi::load_at_offset(a.emitter, result, offset);
+        abi::emit_store_reg_to_symbol(a.emitter, result, symbol, 0);
+    }
 }
 
 /// Emits the pass loop: every pass merges adjacent runs of `width` bytes from `src` into `dst`.
@@ -254,6 +354,34 @@ fn emit_copy_back(a: &mut Asm<'_>) {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
+
+    /// On every target the scratch is charged before `malloc`, and both the normal exit and the
+    /// exception exit free it and release the charge before returning or rethrowing.
+    #[test]
+    fn merge_sort_charges_the_scratch_and_releases_it_on_every_exit() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_merge_sort(&mut emitter);
+            let asm = emitter.output();
+            let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+            let pos = |needle: &str, from: usize| {
+                from + lines[from..].iter().position(|l| l.ends_with(needle)).unwrap_or_else(|| panic!("{name}: missing {needle}"))
+            };
+            let charge = target.extern_symbol(CHARGE_SYMBOL);
+            let release = target.extern_symbol(RELEASE_SYMBOL);
+            let c = pos(&format!(" {charge}"), 0);
+            let m = pos(&format!(" {}", target.extern_symbol("malloc")), 0);
+            assert!(c < m, "{name}: charge before malloc");
+            let caught = pos("__rt_merge_sort_caught:", 0);
+            let normal_release = pos(&format!(" {release}"), m);
+            assert!(normal_release < caught, "{name}: the normal exit releases the charge");
+            let caught_release = pos(&format!(" {release}"), caught);
+            let chain = pos(" __rt_exception_chain", caught);
+            let rethrow = pos(" __rt_throw_current", caught);
+            assert!(caught_release < chain && chain < rethrow, "{name}: release before chaining and rethrowing");
+        }
+    }
 
     /// The sorter and every entry stub assemble for each supported target, allocate and release
     /// their scratch space, never call themselves (the runtime stack is bounded), and every

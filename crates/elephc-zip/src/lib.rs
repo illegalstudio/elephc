@@ -24,6 +24,11 @@ mod error;
 mod extract;
 mod ffi;
 
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// the payload reader charges through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+
 #[cfg(all(test, elephc_zip_native))]
 mod tests;
 

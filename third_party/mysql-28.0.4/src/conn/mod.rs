@@ -1950,6 +1950,38 @@ impl Conn {
         self.write_command(Command::COM_QUERY, query.as_bytes())
     }
 
+    /// elephc patch: [`Conn::send_query`] for statement text that is not valid UTF-8 (php
+    /// sends the bytes of a `SET NAMES sjis` statement unchanged); `query` goes to the wire
+    /// as is, with no `str` involved.
+    pub fn send_query_bytes(&mut self, query: &[u8]) -> Result<()> {
+        self.write_command(Command::COM_QUERY, query)
+    }
+
+    /// elephc patch: [`Queryable::query_iter`] over raw statement bytes (`COM_QUERY` writes
+    /// them unchanged), so non-UTF-8 text never has to pass as a `&str`.
+    pub fn query_iter_bytes(&mut self, query: &[u8]) -> Result<QueryResult<'_, '_, '_, Text>> {
+        self.write_command(Command::COM_QUERY, query)?;
+        let info = self.handle_result_set()?;
+        let meta = info.into_query_meta();
+        Ok(QueryResult::new(ConnMut::Mut(self), meta))
+    }
+
+    /// elephc patch: [`Queryable::prep`] over raw statement bytes. The named-parameter
+    /// parser and the statement cache both work on `&[u8]` upstream already; only the
+    /// `AsRef<str>` entry point forced a `str`.
+    pub fn prep_bytes(&mut self, query: &[u8]) -> Result<Statement> {
+        let parsed = ParsedNamedParams::parse(query)?;
+        let named_params: Vec<Vec<u8>> =
+            parsed.params().iter().map(|param| param.to_vec()).collect();
+        let named_params = if named_params.is_empty() {
+            None
+        } else {
+            Some(named_params)
+        };
+        self._prepare(parsed.borrow().query())
+            .map(|inner| Statement::new(inner, named_params))
+    }
+
     /// elephc patch: reads the response of a query sent with [`Conn::send_query`].
     pub fn read_query_result(&mut self) -> Result<QueryResult<'_, '_, '_, Text>> {
         let info = self.handle_result_set()?;

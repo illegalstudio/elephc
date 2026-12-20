@@ -168,6 +168,7 @@ extern "elephc_pdo" {
     // are released, including when the native handle remains in the persistent pool.
     function elephc_pdo_clear_callbacks(int $conn): int;
     function elephc_pdo_exec(int $conn, string $sql): int;
+    function elephc_pdo_exec_n(int $conn, string $sql, int $len): int;
     function elephc_pdo_last_insert_id(int $conn, string $name): int;
     function elephc_pdo_changes(int $conn): int;
     function elephc_pdo_begin(int $conn): int;
@@ -176,6 +177,7 @@ extern "elephc_pdo" {
     function elephc_pdo_errcode(int $conn): int;
     function elephc_pdo_errmsg(int $conn): string;
     function elephc_pdo_prepare(int $conn, string $sql, int $emulated): int;
+    function elephc_pdo_prepare_n(int $conn, string $sql, int $len, int $emulated): int;
     function elephc_pdo_bind_parameter_index(int $stmt, string $name): int;
     function elephc_pdo_bind_int(int $stmt, int $idx, int $val): int;
     function elephc_pdo_bind_double(int $stmt, int $idx, float $val): int;
@@ -2758,7 +2760,7 @@ class PDO {
             throw new ValueError("PDO::exec(): Argument #1 (\$statement) must not be empty");
         }
         $this->hasOperation = true;
-        $_affected = elephc_pdo_exec($this->conn, $statement);
+        $_affected = elephc_pdo_exec_n($this->conn, $statement, strlen($statement));
         if ($_affected < 0) {
             $this->throwAuthorizerError("PDO::exec");
             $this->fail(elephc_pdo_errmsg($this->conn));
@@ -2847,7 +2849,7 @@ class PDO {
             }
         }
         $this->hasOperation = true;
-        $_handle = elephc_pdo_prepare($this->conn, $query, $_simple);
+        $_handle = elephc_pdo_prepare_n($this->conn, $query, strlen($query), $_simple);
         if ($_handle < 0) {
             $this->throwAuthorizerError($_operation);
             $this->fail(elephc_pdo_errmsg($this->conn));
@@ -3419,14 +3421,19 @@ class PDO {
                 // escape path below — mirrors php-src's PQescapeByteaConn call.
                 return "'\\x" . bin2hex($string) . "'";
             }
-            // PostgreSQL: double single quotes; if a backslash is present, use the
-            // E'...' escape-string form so backslashes are taken literally
-            // regardless of standard_conforming_strings.
-            $_doubled = str_replace("'", "''", $string);
-            if (strpos($string, "\\") !== false) {
-                return "E'" . str_replace("\\", "\\\\", $_doubled) . "'";
+            // PQescapeStringConn semantics from the session's live client_encoding and
+            // standard_conforming_strings: a multibyte character ending in 0x5c is
+            // copied whole, never split into a backslash that eats the next quote.
+            $_len = elephc_pdo_real_escape_string($this->conn, $string, strlen($string));
+            if ($_len < 0) {
+                $this->fail("PostgreSQL failed to quote the string");
+                return false;
             }
-            return "'" . $_doubled . "'";
+            $_s = "";
+            if ($_len > 0) {
+                $_s = __elephc_ptr_read_string(elephc_pdo_blob_data_ptr(), $_len);
+            }
+            return "'" . $_s . "'";
         }
         if ($_driver === "dblib") {
             $_stringFlags = $type & 0x60000000;

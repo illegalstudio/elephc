@@ -303,6 +303,11 @@ pub extern "C" fn elephc_gmp_random_bits(bits: i64) -> *const c_char {
         if bits <= 0 {
             return value_error("must be between 1 and 2147483647");
         }
+        // The result holds `bits` random bits; charge it before libgmp allocates.
+        let _charge = match ops::reserve(bits as f64) {
+            Ok(charge) => charge,
+            Err(packet) => return packet,
+        };
         with_random_state(|state| {
             let mut result = Mpz::new();
             unsafe {

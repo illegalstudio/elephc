@@ -2102,10 +2102,10 @@ class mysqli {
         // Mode 2: the query text reaches the server exactly as written, like mysqlnd
         // (no PDO placeholder parsing of `?` / `:name`).
         if (!$unbuffered) {
-            return elephc_pdo_prepare($this->conn, $query, 2);
+            return elephc_pdo_prepare_n($this->conn, $query, strlen($query), 2);
         }
         elephc_pdo_set_buffered_query($this->conn, 0);
-        $_stmt = elephc_pdo_prepare($this->conn, $query, 2);
+        $_stmt = elephc_pdo_prepare_n($this->conn, $query, strlen($query), 2);
         elephc_pdo_set_buffered_query($this->conn, 1);
         return $_stmt;
     }

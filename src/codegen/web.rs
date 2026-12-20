@@ -103,11 +103,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // The static locals and ordinary globals are released first, as the request's epilogue
     // already did; this call only reaches what a first request or an application worker left.
     abi::emit_call_label(emitter, "__rt_web_release_roots");
-    let (static_properties, hosting_tables) = static_properties_hosting_last(module);
-    for (symbol, php_type) in static_properties {
-        emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
-            module.required_runtime_features.native_reference_validation);
-    }
+    // Static class properties were released by the roots routine above (their destructors run in
+    // the request's tail, where an `exit()` still reaches the request-end steps).
+    let (_, hosting_tables) = static_properties_hosting_last(module);
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
     // so stale request arrays are gone before the next prelude builds replacements.
@@ -123,7 +121,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     for (symbol, php_type) in hosting_tables {
         emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
-            module.required_runtime_features.native_reference_validation);
+            module.required_runtime_features.native_reference_validation, StaticPropertyMode::Reset);
     }
     // Last owner teardown, as in the main epilogue: a destructor above, or an engine object a
     // hosting table released, may still reach C code that calls a saved callback.
@@ -237,6 +235,12 @@ fn emit_web_roots_routine(
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
     for record in data.static_locals() {
         emit_static_local_reset(emitter, record, labels, forget);
+    }
+    let (static_properties, _) = static_properties_hosting_last(module);
+    for (symbol, php_type) in static_properties {
+        let mode = if forget { StaticPropertyMode::Forget } else { StaticPropertyMode::Release };
+        emit_static_property_release(emitter, &symbol, &php_type, labels,
+            module.required_runtime_features.native_reference_validation, mode);
     }
     for name in &module.data.global_names {
         if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
@@ -752,6 +756,18 @@ fn emit_static_local_reset(
     emitter.label(&skip_label);
 }
 
+/// How one static class property is torn down.
+#[derive(Clone, Copy, PartialEq)]
+enum StaticPropertyMode {
+    /// The request-start reset: release and leave the slot for the initializer to overwrite.
+    Reset,
+    /// The request epilogue: release, then restore the uninitialized sentinel so the reset's
+    /// own pass skips the slot instead of releasing it twice.
+    Release,
+    /// After an `exit()` in a destructor: restore the sentinel without running any destructor.
+    Forget,
+}
+
 /// Releases the previous value of one refcounted static class property without
 /// zeroing it: the handler body's re-run initializer overwrites both the value
 /// and the typed-property sentinel after this reset, so only the old owner needs
@@ -764,9 +780,13 @@ fn emit_static_property_release(
     php_type: &PhpType,
     labels: &mut LabelGen,
     native_validation: bool,
+    mode: StaticPropertyMode,
 ) {
     let ty = php_type.codegen_repr();
     if native_validation && ty == PhpType::Mixed {
+        if mode == StaticPropertyMode::Forget {
+            return;
+        }
         abi::emit_symbol_address(emitter, abi::int_arg_reg_name(emitter.target, 0), symbol);
         abi::emit_call_label(emitter, "__rt_reference_static_mixed_release");
         return;
@@ -778,7 +798,14 @@ fn emit_static_property_release(
     // owned heap pointer, so skip the release entirely.
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 8);
     emit_branch_if_equals_sentinel(emitter, &skip_label);
-    emit_release_symbol_value(emitter, symbol, &ty);
+    if mode != StaticPropertyMode::Forget {
+        emit_release_symbol_value(emitter, symbol, &ty);
+    }
+    if mode != StaticPropertyMode::Reset {
+        let scratch = abi::temp_int_reg(emitter.target);
+        abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+        abi::emit_store_reg_to_symbol(emitter, scratch, symbol, 8);
+    }
     emitter.label(&skip_label);
 }
 
