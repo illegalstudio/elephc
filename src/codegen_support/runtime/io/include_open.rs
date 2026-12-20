@@ -187,7 +187,9 @@ pub(crate) const STARTUP_INCLUDE_PATH_WORDS: [&str; 2] = ["_include_path_startup
 
 /// Set to 1 when an open resolved through a `phar://` `include_path` entry, so the stream
 /// layer, which clears it before opening a compress wrapper's inner stream, refuses to cast
-/// what php would hold as a phar stream.
+/// what php would hold as a phar stream. Every other include-style open that ends in a plain
+/// file or a wrapper writes 0, so a nested open run by a warning of this one (through the
+/// error handler) cannot leave its own answer behind.
 pub(crate) const INCLUDE_PHAR_WORD: &str = "_include_open_phar";
 
 /// Returns php's `MAXPATHLEN` on the target: Linux's `PATH_MAX`, or Darwin's.
@@ -946,6 +948,7 @@ fn locate_for_open(a: &mut Asm<'_>) {
     ci_prefix(a, t0, "filter/", &not_filter, [t1, t3, t4]);
     a.li(t2, W_FILTER);
     a.label("wrapper");
+    not_a_phar_stream(a);
     a.load(t0, OUT);
     a.store_word(t2, t0, 16);
     a.li(t0, INCLUDE_WRAPPER);
@@ -1060,12 +1063,24 @@ fn expand(a: &mut Asm<'_>) {
     a.store(t3, OPEN);
 }
 
+/// Records that this open did not read a `phar://` `include_path` entry. A warning earlier in
+/// the same open (an unknown wrapper, say) runs the error handler, whose PHP code may have run
+/// a nested include-style open that set `_include_open_phar`; only the open that ends here
+/// decides what the caller's cast check reads. Clobbers `t0` and `t1`.
+fn not_a_phar_stream(a: &mut Asm<'_>) {
+    let [t0, t1, ..] = a.t;
+    a.symbol(t0, INCLUDE_PHAR_WORD);
+    a.li(t1, 0);
+    a.store_word(t1, t0, 0);
+}
+
 /// Opens `OPEN` read-only and keeps it only when it is a regular file, as php's plain-files
 /// opener does for an include, then answers with the descriptor and its size.
 fn plain_open(a: &mut Asm<'_>) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
     a.label("open");
+    not_a_phar_stream(a);
     let (path, flags) = (a.arg(0), a.arg(1));
     a.load(path, OPEN);
     a.li(flags, 0);

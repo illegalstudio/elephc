@@ -24,8 +24,9 @@
 //!   A castable stream opened that way (the resource of a `php://filter` probe) is read from the
 //!   descriptor that open kept, never by opening its path again after the filter warnings. Under
 //!   `FLAG_INCLUDE` a relative path that resolved through a `phar://` `include_path` entry is a
-//!   phar stream too: `__rt_stream_include_open` sets `_include_open_phar`, which this layer
-//!   clears before the inner open and reads at the cast.
+//!   phar stream too: `__rt_stream_include_open` sets `_include_open_phar` (and every other
+//!   ending of that open clears it), which this layer clears before the inner open and reads
+//!   at the cast.
 //! - The zlib wrapper opens its inner stream with `STREAM_MUST_SEEK` (`FLAG_MUST_SEEK`), which
 //!   reaches the resource of `php://filter` layers: a `compress.bzip2://` stream is read whole
 //!   into php's seekable copy, which casts, and `php://output` cannot be copied and fails

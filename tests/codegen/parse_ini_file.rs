@@ -894,13 +894,14 @@ echo json_encode($parse("phar://" . dirname(__DIR__) . "/p.tar/a.ini")), "\n";
     );
 }
 
-/// Whether the resource of a `compress.zlib://php://filter/...` name is a phar stream stays the
-/// resource's own answer while its filters are created, though a warning there runs the error
-/// handler and PHP code in it opens other streams. A nested `compress.zlib://` read cleared the
+/// Whether a compress wrapper's inner stream is a phar stream stays the answer of its own
+/// include-style open, though warnings run the error handler and PHP code in it opens other
+/// streams: while a `php://filter` resource's filters are created, and during the inner open
+/// itself (an unknown wrapper, tried as a path). A nested `compress.zlib://` read cleared the
 /// shared marker, so a resource found in a `phar://` `include_path` entry was read where PHP
 /// refuses to cast it, and a nested `parse_ini_file()` through that entry set it, so a local
 /// resource was refused. The first case and the calls without a nested open match the PHP
-/// 8.5.10 output. In the other, PHP 8.5.10 crashes (its ini scanner is not reentrant: the
+/// 8.5.10 output. In the others, PHP 8.5.10 crashes (its ini scanner is not reentrant: the
 /// nested parse runs inside the outer one's open); elephc answers as without the nested call.
 #[test]
 fn test_parse_ini_file_keeps_its_phar_stream_check_across_nested_opens() {
@@ -924,8 +925,13 @@ show("compress.zlib://php://filter/read=bogus/resource=local.ini");
 show("compress.zlib://php://filter/read=bogus/resource=b.ini");
 Nested::$mode = "phar";
 show("compress.zlib://php://filter/read=bogus/resource=local.ini");
+foreach (["", "phar"] as $mode) {
+    Nested::$mode = $mode;
+    show("compress.zlib://foo://local.ini");
+    show("compress.zlib://php://filter/read=/resource=foo://local.ini");
+}
 "##,
-        &[("conf.tar", archive.as_str()), ("local.ini", "l=1\n")],
+        &[("conf.tar", archive.as_str()), ("local.ini", "l=1\n"), ("foo:/local.ini", "l=2\n")],
     );
     assert_eq!(
         out,
@@ -951,6 +957,16 @@ false
 [2] parse_ini_file(): Unable to create filter (bogus)
    nested: {"b":"from_phar"}
 {"l":"1"}
+-- compress.zlib://foo://local.ini: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+{"l":"2"}
+-- compress.zlib://php://filter/read=/resource=foo://local.ini: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+{"l":"2"}
+-- compress.zlib://foo://local.ini: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+   nested: {"b":"from_phar"}
+{"l":"2"}
+-- compress.zlib://php://filter/read=/resource=foo://local.ini: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
+   nested: {"b":"from_phar"}
+{"l":"2"}
 "##
     );
 }
