@@ -1960,6 +1960,20 @@ t(fn() => d3("MyDate"));
     );
 }
 
+/// WeakMap's compiler-only prelude constructor does not expose a PHP arity bound:
+/// `new $c(1, ...)` ignores surplus arguments as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_weak_map_are_ignored() {
+    let out = compile_and_run(
+        r#"<?php
+function make_map(string $c) { return new $c(1, "extra"); }
+$map = make_map("WeakMap");
+echo get_class($map), ":", count($map), "\n";
+"#,
+    );
+    assert_eq!(out, "WeakMap:0\n");
+}
+
 /// A descendant `__call` does not intercept an inherited method that actually exists.
 #[test]
 fn test_inherited_method_ignores_descendant_call() {

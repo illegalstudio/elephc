@@ -127,6 +127,28 @@ pub(super) fn dynamic_new_uncastable_collector(
     }
 }
 
+/// Returns true when `constructor` declares a real PHP variadic tail that accepts surplus args.
+///
+/// A hidden compiler collector is not a PHP variadic: it still declares a fixed upper bound.
+fn constructor_accepts_surplus_arguments(constructor: &crate::types::FunctionSig) -> bool {
+    constructor.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(constructor)
+}
+
+/// Returns true when a builtin constructor must refuse this site's surplus arguments.
+pub(super) fn constructor_rejects_surplus_arguments(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    owner: &str,
+    constructor: &crate::types::FunctionSig,
+    arg_count: usize,
+) -> bool {
+    if constructor_accepts_surplus_arguments(constructor) {
+        return false;
+    }
+    arg_count > crate::types::call_args::regular_param_count(constructor)
+        && constructor_is_builtin(classes, owner)
+}
+
 /// Classes a `new $c(...)` can NAME but cannot CONSTRUCT at this site's arity, with php's message.
 ///
 /// A static `new C()` that passes too few arguments is a COMPILE error — the checker reports
@@ -225,14 +247,13 @@ pub(super) fn dynamic_new_mixed_refusals(
             continue;
         }
         // A builtin constructor counts its arguments like any internal function and refuses
-        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`). A hidden
-        // compiler collector is not a PHP variadic tail: it still declares a fixed upper bound.
-        let accepts_surplus = constructor.variadic.is_some()
-            && !crate::func_args::sig_collects_surplus_args(constructor);
-        if !accepts_surplus
-            && arg_count > regular
-            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
-        {
+        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
+        if constructor_rejects_surplus_arguments(
+            &ctx.module.class_infos,
+            constructor_class_name,
+            constructor,
+            arg_count,
+        ) {
             let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
                 .map_or(constructor_class_name, String::as_str);
             refusals.push(DynamicNewRefusal {
@@ -440,6 +461,12 @@ fn too_few_arguments_message(
     )
 }
 
+/// Returns true when the constructor is a compiler-only adapter with no PHP-visible arity.
+fn constructor_is_compiler_only(declaring: &str) -> bool {
+    // WeakMap's prelude constructor only roots the native retirement callback; PHP has no constructor.
+    php_symbol_key(declaring.trim_start_matches('\\')) == "weakmap"
+}
+
 /// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from
 /// one by a user subclass that does not redeclare it).
 pub(super) fn constructor_is_builtin(
@@ -449,6 +476,9 @@ pub(super) fn constructor_is_builtin(
     let declaring = classes.get(owner)
         .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
         .map_or(owner, String::as_str);
+    if constructor_is_compiler_only(declaring) {
+        return false;
+    }
     known_dynamic_new_builtin_class_names().contains(&declaring)
         || classes.get(declaring).is_some_and(|info| info.is_internal)
 }
