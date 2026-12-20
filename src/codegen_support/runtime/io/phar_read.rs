@@ -76,6 +76,8 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
+    super::stream_url_contents::emit_fopen_url_hook(emitter);
     // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
     emitter.instruction("cmp x2, #6");                                          // filename at least "php://" long?
     emitter.instruction("b.lt __rt_fopen_maybe_phar_scheme");                   // too short for php:// — try phar://
@@ -291,6 +293,8 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
+    super::stream_url_contents::emit_fopen_url_hook(emitter);
     // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
     emitter.instruction("cmp rdx, 6");                                          // filename at least "php://" long?
     emitter.instruction("jl __rt_fopen_maybe_phar_scheme_x86");                 // too short for php:// — try phar://

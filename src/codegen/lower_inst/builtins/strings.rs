@@ -103,9 +103,9 @@ pub(crate) use strip_tags::{lower_strip_tags, lower_strip_tags_len};
 pub(crate) use split::{lower_explode, lower_implode, lower_sscanf, lower_str_split, lower_str_split_count};
 
 #[allow(unused_imports)]
-pub(super) use common::{
-    load_single_string_arg, load_string_arg_to_regs, load_value_as_string_to_regs,
-    materialize_truthy_flag,
+pub(super) use common::{load_single_string_arg, load_string_arg_to_regs, materialize_truthy_flag};
+pub(in crate::codegen::lower_inst) use common::{
+    emit_mixed_borrowed_string_to_regs, load_value_as_string_to_regs,
 };
 #[allow(unused_imports)]
 pub(super) use printf::{

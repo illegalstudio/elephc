@@ -11,18 +11,17 @@
 //! - Inside an enclosed field an enclosure byte is doubled unless the escape byte directly
 //!   precedes it; the escape byte itself is written verbatim.
 //! - The record (fields, separators, and the caller's `$eol`) is assembled in one heap block
-//!   sized for the worst case, written through `__rt_fd_write` (wrapper-aware) in one call,
-//!   and freed. The written byte count is returned.
-//! - A real failure of the raw write (recorded by `__rt_fd_write`) returns -1 after
-//!   publishing errno, the record's requested length, and the descriptor for
-//!   `__rt_stream_write_notice`, so `fputcsv()` reports PHP's notice and `false`.
-//!   Otherwise the published errno is cleared, so a negative user-wrapper total still
-//!   becomes `false` but never reuses an earlier `fwrite()` failure's notice.
+//!   sized for the worst case, written through `__rt_fd_write` in one call, and freed. The
+//!   written byte count is returned. `__rt_fd_write` takes the `fwrite()` dispatch: userspace
+//!   wrappers, write filters, TLS, and the logical position of filtered read-ahead.
+//! - A real failure of the raw write (recorded by `__rt_fwrite` with the record's length and
+//!   the descriptor) returns -1, so `fputcsv()` reports PHP's notice and `false`. `__rt_fwrite`
+//!   clears that record on entry and after a user-wrapper call, so a negative user-wrapper
+//!   total still becomes `false` but never reuses an earlier `fwrite()` failure's notice.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-use super::fd_write::{FD_WRITE_ERRNO_SYMBOL, FD_WRITE_LEN_SYMBOL};
-use super::fwrite::{WRITE_ERRNO_SYMBOL, WRITE_FD_SYMBOL, WRITE_LEN_SYMBOL};
+use super::fwrite::WRITE_ERRNO_SYMBOL;
 
 /// Emits `__rt_fputcsv` for the current target.
 ///
@@ -54,8 +53,6 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("mov x22, x3");                                         // keep the eol pointer
     emitter.instruction("mov x23, x4");                                         // keep the eol length
     emitter.instruction("ldr x27, [x20]");                                      // field count from the array header
-    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_ERRNO_SYMBOL, 0);
-    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_LEN_SYMBOL, 0);
 
     // -- worst case: every field doubled plus two enclosures and a separator --
     emitter.instruction("add x9, x23, #1");                                     // eol bytes plus one spare byte
@@ -173,19 +170,10 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("mov x26, x0");                                         // keep the written byte count
     emitter.instruction("mov x0, x24");                                         // record block
     emitter.instruction("bl __rt_heap_free");                                   // release the record block
-    // -- a failed raw write turns the record into PHP's notice + false --
-    abi::emit_load_symbol_to_reg(emitter, "x10", FD_WRITE_ERRNO_SYMBOL, 0);
-    emitter.instruction("cbz x10, __rt_fputcsv_ok");                            // the record reached the descriptor
-    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_ERRNO_SYMBOL, 0);
-    abi::emit_load_symbol_to_reg(emitter, "x10", FD_WRITE_LEN_SYMBOL, 0);
-    abi::emit_store_reg_to_symbol(emitter, "x10", WRITE_LEN_SYMBOL, 0);
-    abi::emit_store_reg_to_symbol(emitter, "x19", WRITE_FD_SYMBOL, 0);
+    // -- a failed raw write (recorded by __rt_fwrite) turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "x10", WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("cbz x10, __rt_fputcsv_return");                        // no recorded failure: return the write result as is
     emitter.instruction("mov x26, #-1");                                        // negative result: the lowering emits the notice and boxes false
-    emitter.instruction("b __rt_fputcsv_return");                               // keep the published failure record
-    emitter.label("__rt_fputcsv_ok");
-    // -- the raw write did not fail: drop any errno a wrapper's nested fwrite() left behind,
-    //    so a negative wrapper total is reported as plain false without a stale notice --
-    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
     emitter.label("__rt_fputcsv_return");
     emitter.instruction("mov x0, x26");                                         // return the written byte count (or -1)
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
@@ -222,8 +210,6 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // keep the eol pointer
     emitter.instruction("mov QWORD PTR [rbp - 64], r8");                        // keep the eol length
     emitter.instruction("mov r15, QWORD PTR [rbx]");                            // field count from the array header
-    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_ERRNO_SYMBOL, 0);
-    abi::emit_store_zero_to_symbol(emitter, FD_WRITE_LEN_SYMBOL, 0);
 
     // -- worst case: every field doubled plus two enclosures and a separator --
     emitter.instruction("lea rax, [r8 + 1]");                                   // eol bytes plus one spare byte
@@ -353,21 +339,11 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r15, rax");                                        // keep the written byte count
     emitter.instruction("mov rax, r13");                                        // record block
     emitter.instruction("call __rt_heap_free");                                 // release the record block
-    // -- a failed raw write turns the record into PHP's notice + false --
-    abi::emit_load_symbol_to_reg(emitter, "r10", FD_WRITE_ERRNO_SYMBOL, 0);
+    // -- a failed raw write (recorded by __rt_fwrite) turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
     emitter.instruction("test r10, r10");                                       // did the raw write fail for real?
-    emitter.instruction("jz __rt_fputcsv_ok_x86");                              // the record reached the descriptor
-    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", FD_WRITE_LEN_SYMBOL, 0);
-    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_LEN_SYMBOL, 0);
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // descriptor the record targeted
-    abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_FD_SYMBOL, 0);
+    emitter.instruction("jz __rt_fputcsv_return_x86");                          // no recorded failure: return the write result as is
     emitter.instruction("mov r15, -1");                                         // negative result: the lowering emits the notice and boxes false
-    emitter.instruction("jmp __rt_fputcsv_return_x86");                         // keep the published failure record
-    emitter.label("__rt_fputcsv_ok_x86");
-    // -- the raw write did not fail: drop any errno a wrapper's nested fwrite() left behind,
-    //    so a negative wrapper total is reported as plain false without a stale notice --
-    abi::emit_store_zero_to_symbol(emitter, WRITE_ERRNO_SYMBOL, 0);
     emitter.label("__rt_fputcsv_return_x86");
     emitter.instruction("mov rax, r15");                                        // return the written byte count (or -1)
     emitter.instruction("add rsp, 24");                                         // release the fd/eol slots

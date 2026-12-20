@@ -148,6 +148,12 @@ jobs:
   # `prepare`, `release` and `publish-crates` run only for a tag, and the dry run skips signing
   # and attestation. Jobs a dry run reaches name assets after `name`, never `GITHUB_REF_NAME`,
   # which is then a branch.
+  #
+  # Those jobs start their `if:` with `!cancelled() && !failure()`. Without a status function,
+  # GitHub adds an implicit `success()`, which is false once any job up the `needs:` chain was
+  # skipped, not only a direct one: in a dry run `prepare` is skipped, so the builds would be
+  # skipped too even after `source` succeeds. The two functions still stop a job when anything
+  # before it failed or the run was cancelled.
   source:
     name: Resolve the release source
     permissions:
@@ -194,7 +200,7 @@ jobs:
     name: Build ${{ matrix.target }}
     permissions:
       contents: read
-    if: needs.source.outputs.sha != ''
+    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}
     runs-on: ${{ matrix.runner }}
     needs:
       - source
@@ -368,7 +374,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: needs.source.outputs.sha != ''
+    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}
     needs:
       - source
     uses: ./.github/workflows/ci-build-ios.yml
@@ -383,7 +389,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: needs.source.outputs.sha != ''
+    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}
     runs-on: macos-15
     timeout-minutes: 20
     needs:
@@ -460,7 +466,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    if: needs.source.outputs.sha != ''
+    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}
     runs-on: ubuntu-22.04
     needs:
       - source
@@ -525,7 +531,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    if: needs.source.outputs.sha != ''
+    if: ${{ !cancelled() && !failure() && needs.source.outputs.sha != '' }}
     runs-on: ${{ matrix.runner }}
     needs:
       - source

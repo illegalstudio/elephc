@@ -148997,6 +148997,156 @@
   },
   {
     "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "ini_string",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": false,
+          "name": "process_sections",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": {
+            "constant": "INI_SCANNER_NORMAL"
+          },
+          "name": "scanner_mode",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Web",
+    "canonical_name": "parse_ini_string",
+    "description": "Parses an ini configuration string with PHP's scanner and grammar: sections, constants, ${name} references, bitwise expressions and the raw and typed scanner modes.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.parse_ini_string` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/parse_ini_string.rs"
+    },
+    "module": "standard",
+    "name": "parse_ini_string",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "parse_ini_string"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "parse_ini_string"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "parse_ini_string"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "ini_string",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "false",
+          "name": "process_sections",
+          "optional": true,
+          "type": "bool"
+        },
+        {
+          "by_ref": false,
+          "default": "INI_SCANNER_NORMAL",
+          "name": "scanner_mode",
+          "optional": true,
+          "type": "int"
+        }
+      ],
+      "return_type": "array|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "parse_ini_string",
+    "sub_area": "Web"
+  },
+  {
+    "aot": {
       "kind": "prelude",
       "params": [
         {

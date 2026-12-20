@@ -14,6 +14,9 @@
 //! - `__rt_fgets_max` is the bounded entry `fgetcsv()` uses (x1/rsi = byte budget, 0 =
 //!   unbounded); `__rt_fgets` branches to it with a zero budget. It must branch, not fall
 //!   through: each global label is its own atom on Mach-O and its own section on Linux.
+//! - A stream with a read filter (or unread filtered bytes) takes each byte from the shared
+//!   read-ahead buffer (`__rt_ra_read_into`), so `fgets`/`fgetcsv`/`fscanf` see filtered data
+//!   and stay consistent with `fread` on the same handle; plain streams keep the direct loop.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -60,9 +63,9 @@ pub fn emit_fgets(emitter: &mut Emitter) {
 
     // -- set up stack frame --
     emitter.label("__rt_fgets_fd_ok");
-    emitter.instruction("sub sp, sp, #64");                                     // allocate 64 bytes on the stack
-    emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #48");                                    // establish new frame pointer
+    emitter.instruction("sub sp, sp, #80");                                     // allocate 80 bytes on the stack
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish new frame pointer
 
     // -- save fd and reserve an initial line window --
     emitter.instruction("str x0, [sp, #0]");                                    // save file descriptor on stack
@@ -83,6 +86,8 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction("lsl w9, w9, #16");                                     // form 0x40000000 in w9
     emitter.instruction("cmp x0, x9");                                          // is this a synthetic user-wrapper fd?
     emitter.instruction("b.ge __rt_fgets_wrapper_entry");                       // wrappers read via the feof-gated stream_read loop below
+    emitter.instruction("bl __rt_ra_active");                                   // x0 = 1 when a read filter or buffered filtered bytes apply
+    emitter.instruction("str x0, [sp, #48]");                                   // remember whether this line reads through the read-ahead buffer
 
     // -- read loop: one byte at a time until \n or EOF --
     emitter.label("__rt_fgets_loop");
@@ -113,6 +118,8 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #16]");                                   // line buffer base pointer
     emitter.instruction("ldr x10, [sp, #8]");                                   // current line length
     emitter.instruction("add x1, x1, x10");                                     // buf pointer for read syscall
+    emitter.instruction("ldr x9, [sp, #48]");                                   // does this line read through the read-ahead buffer?
+    emitter.instruction("cbnz x9, __rt_fgets_read_ahead");                      // filtered stream: take the byte from the filtered buffer
 
     // -- read 1 byte via syscall --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload fd for read syscall
@@ -130,6 +137,7 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     }
 
     // -- count the byte just appended to the line --
+    emitter.label("__rt_fgets_got_byte");
     emitter.instruction("ldr x11, [sp, #16]");                                  // line buffer base pointer
     emitter.instruction("ldr x13, [sp, #8]");                                   // offset of byte just read
     emitter.instruction("ldrb w14, [x11, x13]");                                // load the byte we just read
@@ -140,6 +148,14 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction("cmp w14, #0x0A");                                      // compare with newline character
     emitter.instruction("b.eq __rt_fgets_done");                                // if newline, line is complete
     emitter.instruction("b __rt_fgets_loop");                                   // otherwise continue reading
+
+    // -- filtered stream: one byte from the shared read-ahead buffer (x1 = destination) --
+    emitter.label("__rt_fgets_read_ahead");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the fd
+    emitter.instruction("mov x2, #1");                                          // one filtered byte, so the line still stops at its newline
+    emitter.instruction("bl __rt_ra_read_into");                                // x0 = 1, or 0 once the filtered stream is exhausted
+    emitter.instruction("cbnz x0, __rt_fgets_got_byte");                        // count the byte and test it for a newline
+    emitter.instruction("b __rt_fgets_done");                                   // EOF was already recorded by the refill's raw read
 
     // -- user-wrapper line read: feof-gated stream_read, one byte at a time.
     //    feof is checked BEFORE each read so the loop never makes the EOF read
@@ -185,8 +201,8 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.label("__rt_fgets_wrapper_done");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_user_wrapper_drain_buf"); // line pointer
     emitter.instruction("ldr x2, [sp, #8]");                                    // line length
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // deallocate stack frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return the wrapper line (ptr/len)
 
     // -- nonblocking read miss: return accumulated bytes without EOF --
@@ -212,8 +228,8 @@ pub fn emit_fgets(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_concat_publish");                              // shrink the claimed window down to the bytes actually read
 
     // -- restore frame and return --
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // deallocate stack frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -257,6 +273,9 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9d, 0x40000000");                                 // USER_WRAPPER_FD_BASE
     emitter.instruction("cmp rax, r9");                                         // is this a synthetic user-wrapper fd?
     emitter.instruction("jge __rt_fgets_wrapper_entry_x86");                    // wrappers read via the feof-gated stream_read loop below
+    emitter.instruction("mov rdi, rax");                                        // pass the fd to the read-ahead probe
+    emitter.instruction("call __rt_ra_active");                                 // rax = 1 when a read filter or buffered filtered bytes apply
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // remember whether this line reads through the read-ahead buffer
 
     emitter.label("__rt_fgets_loop_x86");
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // reload the byte budget
@@ -287,6 +306,8 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsi, QWORD PTR [rbp - 16]");                       // compute the address where libc read() should append the next byte
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the tracked file descriptor as the first libc read() argument
     emitter.instruction("mov edx, 1");                                          // request exactly one byte so fgets() can stop on the first newline
+    emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // does this line read through the read-ahead buffer?
+    emitter.instruction("jne __rt_fgets_read_ahead_x86");                       // filtered stream: take the byte from the filtered buffer
     emitter.instruction("call read");                                           // read one byte from the stream through libc read() into the concat buffer
     emitter.instruction("cmp rax, 0");                                          // classify libc read() as a byte, EOF, or failure
     emitter.instruction("jg __rt_fgets_read_ok_x86");                           // positive byte count: publish the appended byte
@@ -372,4 +393,11 @@ fn emit_fgets_linux_x86_64(emitter: &mut Emitter) {
     fd_tables::emit_fd_slot_grow_address(emitter, FdTable::EofFlags, "r10", "r11");
     emitter.instruction("mov BYTE PTR [r11], 1");                               // mark the current file descriptor as EOF-reached after the zero-byte or failed read
     emitter.instruction("jmp __rt_fgets_done_x86");                             // return the possibly empty borrowed slice accumulated before EOF or read failure
+
+    // -- filtered stream: one byte from the shared read-ahead buffer (rdi/rsi/rdx staged) --
+    emitter.label("__rt_fgets_read_ahead_x86");
+    emitter.instruction("call __rt_ra_read_into");                              // rax = 1, or 0 once the filtered stream is exhausted
+    emitter.instruction("test rax, rax");                                       // did the filtered stream produce a byte?
+    emitter.instruction("jnz __rt_fgets_read_ok_x86");                          // count the byte and test it for a newline
+    emitter.instruction("jmp __rt_fgets_done_x86");                             // EOF was already recorded by the refill's raw read
 }

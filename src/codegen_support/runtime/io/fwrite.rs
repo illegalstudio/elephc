@@ -20,6 +20,8 @@
 //!   syscall path records: user-wrapper, phar, TLS, and the zlib/bzip2/iconv
 //!   filter helpers return their own results, and the wrapper call clears any
 //!   errno a nested `fwrite()` recorded.
+//! - A seekable descriptor holding unread read-ahead bytes is first moved back to the
+//!   logical position and its buffer dropped (`__rt_ra_before_write`), like PHP.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
@@ -93,6 +95,10 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the payload pointer
     emitter.instruction("str x2, [sp, #16]");                                   // save the payload length
     emitter.instruction("str xzr, [sp, #24]");                                  // no independent filtered output is owned yet
+    emitter.instruction("bl __rt_ra_before_write");                             // rewind past unread filtered read-ahead bytes, as PHP does
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the file descriptor
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the payload pointer
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload the payload length
 
     // -- look up the write filter for this descriptor --
     fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "x0", "x9", "x10");
@@ -264,6 +270,10 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the payload pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the payload length
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // no independent filtered output is owned yet
+    emitter.instruction("call __rt_ra_before_write");                           // rewind past unread filtered read-ahead bytes, as PHP does
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the file descriptor
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the payload pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the payload length
 
     // -- look up the write filter for this descriptor --
     fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "rdi", "r9", "rcx");

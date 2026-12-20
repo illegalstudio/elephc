@@ -362,3 +362,5 @@ mod closure_factory_storage;
 mod deep_release;
 #[path = "runtime_gc/property_receiver_arguments.rs"]
 mod property_receiver_arguments;
+#[path = "runtime_gc/consuming_reference_cow.rs"]
+mod consuming_reference_cow;

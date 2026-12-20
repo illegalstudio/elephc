@@ -17,6 +17,10 @@ impl Checker {
     /// Records a value contract and reports whether every authoritative visit proves an integer.
     pub(crate) fn record_local_value_read(&mut self, name: &str, span: Span, ty: &PhpType, env: &TypeEnv) -> bool {
         if !span.identifies_a_node() { return false; }
+        // Feed the loop read log: a `?int &$v` binding inside a loop refuses a local read earlier
+        // in that loop, because the read is lowered with the pre-call type yet runs again after
+        // the callee's write-back (`loop_flow::loop_read_precedes_call`).
+        self.record_loop_read(name, span);
         if self.member_receiver_analysis_scopes.iter().any(|(function, scope)| {
             function == &self.current_function
                 && crate::types::loop_storage_scope_is_within(&self.current_loop_storage_scope, scope)

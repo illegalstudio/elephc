@@ -56,6 +56,9 @@ impl Checker {
                 if let Ok(obj_ty) = self.infer_type(object, env) {
                     self.record_member_receiver_type(expr.span, &obj_ty);
                 }
+                if receiver_type_is_nullable(narrowed) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
                 return Ok(narrowed.clone());
             }
         }
@@ -95,6 +98,7 @@ impl Checker {
             {
                 let property_ty = self.infer_property_on_class_type(&class_name, property, expr)?;
                 return if nullable {
+                    self.nullable_property_read_sites.insert(expr.span);
                     Ok(self.normalize_union_type(vec![property_ty, PhpType::Void]))
                 } else {
                     Ok(property_ty)
@@ -108,6 +112,9 @@ impl Checker {
             // class id and the result is the union of each member's property type.
             let object_classes = self.union_object_classes(&obj_ty);
             if object_classes.len() >= 2 {
+                if receiver_type_is_nullable(&obj_ty) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
                 let mut property_types = Vec::with_capacity(object_classes.len());
                 for class_name in &object_classes {
                     property_types.push(self.infer_property_on_class_type(class_name, property, expr)?);
@@ -250,7 +257,13 @@ impl Checker {
         }
 
         match obj_ty {
-            PhpType::Object(_) | PhpType::Union(_) | PhpType::Mixed => Ok(PhpType::Mixed),
+            PhpType::Object(_) | PhpType::Mixed => Ok(PhpType::Mixed),
+            PhpType::Union(_) => {
+                if receiver_type_is_nullable(&obj_ty) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
+                Ok(PhpType::Mixed)
+            }
             _ if self.null_probe_depth > 0 && !nullsafe => Ok(PhpType::Void),
             _ if nullsafe => {
                 self.nullsafe_object_receiver(&obj_ty, expr, "property access")?;
@@ -667,5 +680,16 @@ impl Checker {
                 )
             })?;
         Ok(PhpType::Pointer(Some(normalized)))
+    }
+}
+
+
+/// Whether a property receiver includes PHP null: exactly `Void`, or a union with a `Void`
+/// member. Used to record nullable property reads for the post-typecheck tail-sinking veto.
+fn receiver_type_is_nullable(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Void => true,
+        PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Void)),
+        _ => false,
     }
 }

@@ -42,11 +42,15 @@ mod modify;
 mod nul_byte_paths;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
+#[path = "io/stream_runtime_wrappers.rs"]
+mod stream_runtime_wrappers;
 #[path = "io/high_fds.rs"]
 mod high_fds;
 #[path = "io/feof_short_read.rs"]
 mod feof_short_read;
 #[path = "io/tls_verify_options.rs"]
 mod tls_verify_options;
+#[path = "io/filtered_line_readers.rs"]
+mod filtered_line_readers;
 #[path = "io/symlinks.rs"]
 mod symlinks;

@@ -10,6 +10,7 @@
 //!   programs that do not use those filters do not link unused bridge symbols.
 
 pub(crate) mod bzip2;
+pub(crate) mod catalog;
 pub(crate) mod compress_bzip2_stream;
 pub(crate) mod iconv;
 pub(crate) mod iconv_write;

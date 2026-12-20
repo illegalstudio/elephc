@@ -1746,6 +1746,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`ini_get_all()`](./builtins/web/ini_get_all.md) | `(?string $extension = null, bool $details = true): array|false` | `array|false` | ✓ | - |
 | [`ini_parse_quantity()`](./builtins/web/ini_parse_quantity.md) | `(string $shorthand): int` | `int` | ✓ | ✓ |
 | [`ini_set()`](./builtins/web/ini_set.md) | `(string $option, string|int|float|bool|null $value): string|false` | `string|false` | ✓ | - |
+| [`parse_ini_string()`](./builtins/web/parse_ini_string.md) | `(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false` | `array|false` | ✓ | ✓ |
 | [`php_ini_loaded_file()`](./builtins/web/php_ini_loaded_file.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`php_ini_scanned_files()`](./builtins/web/php_ini_scanned_files.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`session_abort()`](./builtins/web/session_abort.md) | `(): bool` | `bool` | ✓ | - |

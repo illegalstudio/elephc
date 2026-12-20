@@ -71,6 +71,82 @@ unlink("resource.txt");
     assert!(out.starts_with("resource|Resource id #"), "unexpected output: {out}");
 }
 
+/// Exclusive read/write creation must refuse a second open without truncating the file.
+#[test]
+fn test_fopen_exclusive_creation_preserves_contents() {
+    let out = compile_and_run(
+        r#"<?php
+$file = fopen("exclusive.txt", "x+");
+fwrite($file, "original");
+rewind($file);
+echo fread($file, 8), "|";
+fclose($file);
+echo @fopen("exclusive.txt", "x") === false ? "refused" : "replaced";
+echo "|", file_get_contents("exclusive.txt");
+unlink("exclusive.txt");
+"#,
+    );
+    assert_eq!(out, "original|refused|original");
+}
+
+/// A plus anywhere among the mode modifiers enables reading back the written bytes.
+#[test]
+fn test_fopen_binary_update_modes_round_trip() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["xb+", "x+b", "xbe+", "wb+", "ab+"] as $mode) {
+    $file = fopen("binary.txt", $mode);
+    fwrite($file, "ok");
+    rewind($file);
+    echo $mode, "=", fread($file, 2), "|";
+    fclose($file);
+    unlink("binary.txt");
+}
+"#,
+    );
+    assert_eq!(out, "xb+=ok|x+b=ok|xbe+=ok|wb+=ok|ab+=ok|");
+}
+
+/// Check the O_CREAT and O_EXCL bits in the native open flags for each target.
+#[test]
+fn test_fopen_exclusive_creation_target_flags() {
+    for (name, flags) in [
+        ("linux-x86_64", "mov esi, 0xC1"),
+        ("linux-aarch64", "mov x1, #0xC1"),
+        ("macos-aarch64", "mov x1, #0xA01"),
+        ("ios-arm64", "mov x1, #0xA01"),
+        ("ios-sim-arm64", "mov x1, #0xA01"),
+    ] {
+        let runtime = elephc::codegen::generate_runtime(8_388_608, Target::parse(name).unwrap());
+        let (_, exclusive) = runtime.split_once("__rt_fopen_check_x").expect("exclusive mode");
+        let (body, _) = exclusive.split_once("__rt_fopen_do_open").expect("open path");
+        assert!(body.contains(flags), "{name} missing {flags}");
+    }
+}
+
+/// Keeps an inferred resource return typed when storing it in an object property.
+#[test]
+fn test_inferred_resource_return_stores_in_property() {
+    let out = compile_and_run(
+        r#"<?php
+class StreamHolder { public $stream; }
+function openStream() {
+    $stream = fopen('php://memory', 'w+');
+    if (!is_resource($stream)) {
+        throw new Exception('could not open stream');
+    }
+    return $stream;
+}
+$holder = new StreamHolder;
+$holder->stream = openStream();
+var_dump(is_resource($holder->stream));
+echo get_resource_type($holder->stream), "\n";
+var_dump(fclose($holder->stream));
+"#,
+    );
+    assert_eq!(out, "bool(true)\nstream\nbool(true)\n");
+}
+
 /// Verifies fopen() returns false with a warning when opening a non-existent file for reading.
 #[test]
 fn test_fopen_missing_returns_false_and_warns() {
@@ -514,6 +590,38 @@ fn test_is_resource_true_for_stream() {
     assert_eq!(out, "bool(true)\n");
 }
 
+/// A catch can see null, an open stream or false. Only the live stream needs cleanup.
+#[test]
+fn test_is_resource_narrows_fopen_in_catch() {
+    let out = compile_and_run(
+        r#"<?php
+function cleanup(bool $open): void {
+    $file = null;
+    try {
+        if (!$open) {
+            throw new RuntimeException("before open");
+        }
+        $file = @fopen("catch.txt", "x");
+        throw new RuntimeException("after open");
+    } catch (\Throwable $error) {
+        if (is_resource($file)) {
+            echo fclose($file) ? "closed" : "failed";
+        } else {
+            echo $file === null ? "null" : "refused";
+        }
+    }
+}
+cleanup(false);
+echo "|";
+cleanup(true);
+echo "|";
+cleanup(true);
+unlink("catch.txt");
+"#,
+    );
+    assert_eq!(out, "null|closed|refused");
+}
+
 /// Verifies compiled PHP output for is resource false for non resource.
 #[test]
 fn test_is_resource_false_for_non_resource() {
@@ -828,24 +936,28 @@ echo (strlen($packed) > 0 && strlen($packed) < strlen($data)) ? "compressed" : "
     assert_eq!(out, "compressed");
 }
 
-/// Verifies compiled PHP output for compress zlib wrapper round trips through deflate.
+/// Verifies compiled PHP output for compress zlib wrapper reads gzip and passes raw deflate through.
 #[test]
-fn test_compress_zlib_wrapper_round_trips_through_deflate() {
-    // compress.zlib:// opens a file and attaches the zlib.inflate read filter
-    // so subsequent reads see decompressed bytes. Pairs with zlib.deflate
-    // write to round-trip a payload through the filesystem.
+fn test_compress_zlib_wrapper_reads_gzip_and_passes_raw_deflate_through() {
+    // compress.zlib:// reads through gzread(): a gzip file decodes, while the raw deflate
+    // stream the zlib.deflate filter writes has no gzip header and reads back unchanged,
+    // as in PHP.
     let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
-$w = fopen("czlib_rt.bin", "w");
-stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
-fwrite($w, "elephc compress.zlib round-trip payload");
-fclose($w);
-$r = fopen("compress.zlib://czlib_rt.bin", "r");
+$payload = "elephc compress.zlib round-trip payload";
+$gzip = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . gzdeflate($payload) . pack("V", crc32($payload)) . pack("V", strlen($payload));
+file_put_contents("czlib_rt.gz", $gzip);
+$r = fopen("compress.zlib://czlib_rt.gz", "r");
 echo stream_get_contents($r);
 fclose($r);
+$w = fopen("czlib_raw.bin", "w");
+stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
+fwrite($w, $payload);
+fclose($w);
+echo "|", file_get_contents("compress.zlib://czlib_raw.bin") === file_get_contents("czlib_raw.bin") ? "raw" : "decoded";
 "#,
     );
-    assert_eq!(out, "elephc compress.zlib round-trip payload");
+    assert_eq!(out, "elephc compress.zlib round-trip payload|raw");
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper decompresses file.
@@ -908,7 +1020,8 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, 9);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("compress.zlib://zp.bin", "r");
+$zr = fopen("zp.bin", "r");
+stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 
@@ -943,7 +1056,8 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, ['level' => 9]);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("compress.zlib://zp.bin", "r");
+$zr = fopen("zp.bin", "r");
+stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 
@@ -1891,7 +2005,7 @@ fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
 }
 
 /// Convenience over [`build_phar`] for plain uncompressed entries (mode 0644).
-fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let raw: Vec<TestPharEntry> = entries
         .iter()
         .map(|(name, content)| TestPharEntry {
@@ -1908,7 +2022,7 @@ fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// PHP-created phar carries. The default `phar.require_hash=1` policy rejects an
 /// unsigned native phar, so prebuilt byte fixtures must be signed before a
 /// `phar://` read.
-fn write_signed_phar_fixture(path: &std::path::Path, bytes: &[u8]) {
+pub(crate) fn write_signed_phar_fixture(path: &std::path::Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     let path_bytes = path.to_string_lossy();
     let signed = unsafe {
@@ -4712,7 +4826,7 @@ pub(crate) const TEST_HTTPS_KEY_PEM: &str = include_str!("../../fixtures/tls/ele
 
 /// Minimal one-shot HTTPS server for deterministic `https://` wrapper tests.
 /// Binds an ephemeral port and returns it alongside the handle.
-fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
+pub(crate) fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     use std::sync::Arc;
 

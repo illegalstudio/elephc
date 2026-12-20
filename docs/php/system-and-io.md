@@ -32,6 +32,7 @@ sidebar:
 | `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value: a no-op except for `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and the `assert.*` directives, see below |
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
+| `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -229,6 +230,42 @@ arguments.
 
 `$rest_index` must be a plain variable, as for `similar_text()`'s `$percent`: an array
 element or a property is a compile error. `getopt()` is not yet available inside `eval()`.
+
+### `parse_ini_string()`
+
+`parse_ini_string()` runs php-src's ini scanner and grammar, so a text parses, and fails, as it
+does in PHP:
+
+```php
+const APP = "inventory";
+$ini = <<<'INI'
+[app]
+name = APP
+level = E_ALL & ~E_DEPRECATED
+home = ${HOME}
+INI;
+$config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
+// ["app" => ["name" => "inventory", "level" => 22527, "home" => "/home/me"]]
+```
+
+- `INI_SCANNER_NORMAL` turns `true`, `on` and `yes` into `"1"` and `false`, `off`, `no`,
+  `none` and `null` into `""`. `INI_SCANNER_TYPED` turns the same words into `true`, `false`
+  and (for `null`) `null`, and an unquoted plain number (`42`, `-3`, `012`, `1.5`) into an int
+  or a float; `1e3`, `0x1A` and an integer past `PHP_INT_MAX` stay strings, as in PHP.
+  `INI_SCANNER_RAW` keeps every value as written. Any other mode warns `Invalid scanner mode`
+  and answers `false`.
+- A constant reads as its value: the program's own constants and PHP's predefined ones, a
+  float at `precision` 14, an array as `Array` after the `Array to string conversion`
+  warning. A name the compilation does not know stays as text.
+- `${NAME}` reads the `get_cfg_var()` configuration first, then the environment, then the
+  `:-` fallback, as in PHP.
+- A syntax error warns `syntax error, unexpected …, expecting … in Unknown on line N` and
+  answers `false`, as does nesting deeper than bison's stack (`memory exhausted`).
+- The text ends at its first NUL byte, as in PHP.
+
+**Known incompatibility:** the constants are the ones the compilation knows, so a constant
+`define()` gives a value only at run time reads as its name, and a constant defined after the
+call is already known before it.
 
 ## PHP version surface
 

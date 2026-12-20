@@ -1005,6 +1005,9 @@ pub enum RuntimeFnId {
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
+    /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
+    /// array it builds, or `false`.
+    ParseIniString,
     PhpIniLoadedFile,
     PhpIniScannedFiles,
     SetIncludePath,
@@ -1559,6 +1562,18 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
+            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds its three
+            // arguments itself, left to right and by the caller's `strict_types`, as
+            // `set_time_limit()`'s does below.
+            RuntimeFnId::ParseIniString => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1, 2] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1598,7 +1613,20 @@ impl RuntimeFnId {
     /// like PHP, while a callback an internal function such as `array_map()` invokes stays
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
-        matches!(self, RuntimeFnId::SetTimeLimit)
+        matches!(self, RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString)
+    }
+
+    /// Returns whether this target's lowering binds every argument itself, left to right by
+    /// PHP's parameter rules at run time, from the caller's values
+    /// (`BuiltinArgumentLowering::PreserveValues`).
+    ///
+    /// A static callable's compile-time type guard leaves such a call to that binding, so the
+    /// first argument PHP refuses is the one named, after the conversions before it ran. That
+    /// binding reads an object (its `Stringable` test, `__toString()`, its runtime class name)
+    /// from a boxed value, so an object argument reaches it boxed even when its class is known
+    /// statically.
+    pub const fn binds_arguments_at_runtime(self) -> bool {
+        matches!(self, RuntimeFnId::ParseIniString)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -2267,7 +2295,14 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
-            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::WRITES_PROCESS,
+            // C `sleep()`/`usleep()` take unsigned parameters, so the lowering screens a
+            // negative duration and raises reference PHP's catchable `ValueError` before the
+            // C call. Like the other ValueError-raising builtins, the call must keep its
+            // throwing effects: dead-code elimination would otherwise drop the diagnostic,
+            // and try/catch pruning would remove the `try` that must catch it.
+            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_PROCESS.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // `intval($value, $base)` only inspects the subject's bytes: the string parser
             // allocates nothing, and the boxed-`Mixed` entry point reads the cell before
             // handing a non-string payload to the ordinary integer cast.
@@ -2352,8 +2387,11 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             // The fallback notice can run a user error handler that writes globals, and so can
-            // the "Invalid quantity" warning of `ini_parse_quantity()`.
-            RuntimeFnId::Tempnam | RuntimeFnId::IniParseQuantity => crate::ir::Effects::from_bits_retain(
+            // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
+            // "Array to string conversion" warnings of `parse_ini_string()`.
+            RuntimeFnId::Tempnam
+            | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::ParseIniString => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -3018,6 +3056,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCfgVar
                 | RuntimeFnId::GetIncludePath
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::ParseIniString
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3099,9 +3138,10 @@ impl RuntimeFnId {
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
-            // so a dynamically selected source of any type fits.
-            RuntimeFnId::SetTimeLimit => true,
+            // These wrappers take their arguments as `mixed` and bind them by php's parameter
+            // rules (`set_time_limit()`'s `int`, `parse_ini_string()`'s `string`, `bool` and
+            // `int`), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
@@ -3706,6 +3746,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorGetLast
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
+                // `parse_ini_string()` boxes a newly built hash of persisted values, or `false`.
+                | RuntimeFnId::ParseIniString
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -4671,6 +4713,7 @@ impl RuntimeFnId {
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",
