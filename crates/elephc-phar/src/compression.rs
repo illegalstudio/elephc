@@ -41,8 +41,9 @@ pub(super) fn parse_archive_with_public_key(
     require_hash: bool,
 ) -> Option<Archive> {
     // A whole-archive gzip/bzip2 wrapper (e.g. `.tar.gz` / `.tar.bz2`) is decoded
-    // transparently, then the inner archive is parsed normally.
-    if data.starts_with(b"\x1f\x8b") {
+    // transparently, then the inner archive is parsed normally. As php's
+    // `phar_open_from_fp()` does, only `1f 8b 08` (deflate) is gzip: a stub may start `1f 8b`.
+    if data.starts_with(b"\x1f\x8b\x08") {
         return parse_archive_with_public_key(
             &decompress_gzip_stream(data)?,
             archive_name,
@@ -159,7 +160,7 @@ fn read_bounded_archive_stream(reader: &mut impl Read, compressed_len: usize) ->
 /// Returns the plain (uncompressed) archive bytes, stripping a whole-archive gzip or
 /// bzip2 wrapper when present so a recompress operates on the canonical archive.
 pub(super) fn uncompressed_archive_bytes(raw: &[u8]) -> Option<Vec<u8>> {
-    if raw.starts_with(b"\x1f\x8b") {
+    if raw.starts_with(b"\x1f\x8b\x08") {
         decompress_gzip_stream(raw)
     } else if raw.starts_with(b"BZh") {
         decompress_bzip2_stream(raw)

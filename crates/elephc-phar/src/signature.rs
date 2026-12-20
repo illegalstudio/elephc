@@ -275,11 +275,12 @@ pub(super) fn signature_bin_payload(flag: u32, sig: &[u8]) -> Option<Vec<u8>> {
 /// Detects the archive family of `data` for signature operations: zip (PK magic), tar (a
 /// first header php's `phar_is_tar()` accepts by its checksum, or by the `.tar` in
 /// `archive_name`'s base name), or native PHAR (default). Returns `None` for a
-/// gzip/bzip2-wrapped archive, where signature rewriting is not supported.
+/// gzip/bzip2-wrapped archive (`1f 8b 08` or `BZh`, as php's loader detects them), where
+/// signature rewriting is not supported.
 pub(super) fn signing_format(data: &[u8], archive_name: &[u8]) -> Option<ArchiveFormat> {
     if data.starts_with(&[0x50, 0x4b, 0x03, 0x04]) || data.starts_with(&[0x50, 0x4b, 0x05, 0x06]) {
         Some(ArchiveFormat::Zip)
-    } else if data.starts_with(&[0x1f, 0x8b]) || data.starts_with(b"BZh") {
+    } else if data.starts_with(&[0x1f, 0x8b, 0x08]) || data.starts_with(b"BZh") {
         None
     } else if php_is_tar(data, archive_name) {
         Some(ArchiveFormat::Tar)

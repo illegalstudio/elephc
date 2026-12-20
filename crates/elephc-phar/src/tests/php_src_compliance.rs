@@ -503,3 +503,29 @@ pub(super) fn php_src_openssl_sha1_signatures_round_trip() {
         remove_signed_fixture(&path);
     }
 }
+
+/// php 8.5.10's `phar_open_from_fp()` takes only `1f 8b 08` for a gzip layer, so a signed
+/// native phar whose stub starts `1f 8b 00` loads as itself (php: `count()` 1, `getStub()`
+/// starting `1f 8b 00`, `a.ini` read through the object and `phar://`). The constructor's
+/// probe, the whole-archive parse that lists and rewrites it, signing and recompression all
+/// take it as native, where they used to try to inflate it.
+#[test]
+pub(super) fn a_stub_starting_with_the_gzip_magic_is_not_a_gzip_layer() {
+    let mut archive = [&b"\x1f\x8b\x00"[..], &build_native_phar(&[("a.ini", b"a=1\n")])].concat();
+    let manifest_start = find_subslice(&archive, b"__HALT_COMPILER(); ?>\r\n").unwrap() + 23;
+    archive[manifest_start + 10..manifest_start + 14].copy_from_slice(&PHAR_HDR_SIGNATURE.to_le_bytes());
+    append_sha1_signature(&mut archive);
+    let path = temp_path("gzip_magic_stub", "phar");
+    std::fs::write(&path, &archive).unwrap();
+    let path_bytes = path.to_string_lossy();
+    assert!(archive_is_valid(path_bytes.as_bytes(), false));
+    let parsed = parse_archive_path(&path).expect("the whole-archive parse must load it");
+    let names: Vec<&[u8]> = parsed.entries.iter().map(|entry| entry.name.as_slice()).collect();
+    assert_eq!(names, [b"a.ini".as_slice()]);
+    assert!(parsed.stub.starts_with(b"\x1f\x8b\x00<?php"));
+    let url = format!("phar://{}/a.ini", path.display());
+    assert_eq!(extract_url_bytes(url.as_bytes()).as_deref(), Some(b"a=1\n".as_slice()));
+    assert!(matches!(signing_format(&archive, path_bytes.as_bytes()), Some(ArchiveFormat::NativePhar)));
+    assert_eq!(uncompressed_archive_bytes(&archive).as_deref(), Some(archive.as_slice()));
+    remove_signed_fixture(&path);
+}
