@@ -3732,6 +3732,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::StreamGetContents
                 // Writes box a fresh count or false and only borrow the input bytes.
                 | RuntimeFnId::Fwrite
+                | RuntimeFnId::Fputcsv
                 // Filter attachment boxes a fresh resource or false; names are only compared.
                 | RuntimeFnId::StreamFilterAppend
                 | RuntimeFnId::StreamFilterPrepend
@@ -4841,6 +4842,7 @@ mod tests {
             RuntimeFnId::GraphemeStrrev,
             RuntimeFnId::StripTags,
             RuntimeFnId::Fwrite,
+            RuntimeFnId::Fputcsv,
             RuntimeFnId::StreamFilterAppend,
             RuntimeFnId::StreamFilterPrepend,
         ] {
