@@ -2390,15 +2390,13 @@ impl RuntimeFnId {
             // The fallback notice can run a user error handler that writes globals, and so can
             // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
             // "Array to string conversion" warnings of `parse_ini_string()`.
-            // `parse_ini_file()` also reads a file, or a stream a user wrapper serves.
-            RuntimeFnId::ParseIniFile => crate::ir::Effects::from_bits_retain(
-                crate::ir::Effects::all().bits()
-                    & !crate::ir::Effects::REFCOUNT_OP.bits()
-                    & !crate::ir::Effects::NETWORK_IO.bits(),
-            ),
+            // `parse_ini_file()` also reads a file, which the process-state bits cover as they
+            // do `file_get_contents()`'s: an include-style open never reaches the network, and
+            // `BLOCKING_IO` is the monitored wait of the network and database operations.
             RuntimeFnId::Tempnam
             | RuntimeFnId::IniParseQuantity
-            | RuntimeFnId::ParseIniString => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
