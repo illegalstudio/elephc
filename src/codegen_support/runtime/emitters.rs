@@ -252,6 +252,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);
+    system::emit_sys_getloadavg(emitter);
     system::emit_mktime(emitter);
     system::emit_strtotime(emitter);
     system::emit_pcntl_rusage_array(emitter);

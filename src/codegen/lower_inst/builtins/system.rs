@@ -191,6 +191,16 @@ pub(crate) fn lower_getdate(
     store_if_result(ctx, inst)
 }
 
+/// Reads the libc load averages and forwards the freshly boxed array or `false`.
+pub(crate) fn lower_sys_getloadavg(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "sys_getloadavg", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_sys_getloadavg");
+    store_if_result(ctx, inst)
+}
+
 /// Boxes the raw associative-array hash pointer in the integer result register into a `Mixed` cell
 /// (runtime tag 5), the representation `getdate`/`localtime` results use — mirroring `stat`.
 ///

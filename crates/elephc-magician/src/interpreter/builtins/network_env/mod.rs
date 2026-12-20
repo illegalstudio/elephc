@@ -39,6 +39,7 @@ mod phpinfo;
 mod phpversion;
 mod putenv;
 mod shell_exec;
+mod sys_getloadavg;
 mod system;
 
 pub(in crate::interpreter) use exec::*;
@@ -68,6 +69,7 @@ pub(in crate::interpreter) use phpinfo::*;
 pub(in crate::interpreter) use phpversion::*;
 pub(in crate::interpreter) use putenv::*;
 pub(in crate::interpreter) use shell_exec::*;
+pub(in crate::interpreter) use sys_getloadavg::*;
 pub(in crate::interpreter) use system::*;
 
 /// Dispatches direct expression-level calls for network/env builtins.
@@ -101,6 +103,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
         "ip2long" => eval_builtin_ip2long(args, context, scope, values),
         "long2ip" => eval_builtin_long2ip(args, context, scope, values),
         "php_uname" => eval_builtin_php_uname(args, context, scope, values),
+        "sys_getloadavg" => eval_builtin_sys_getloadavg(args, values),
         "phpversion" => eval_builtin_phpversion(args, context, scope, values),
         "phpinfo" => eval_builtin_phpinfo(args, context, scope, values),
         "putenv" => eval_builtin_putenv(args, context, scope, values),
@@ -120,6 +123,12 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             [] => eval_php_uname_result(None, values),
             [mode] => eval_php_uname_result(Some(*mode), values),
             _ => Err(EvalStatus::RuntimeFatal),
+        },
+        "sys_getloadavg" => {
+            if !evaluated_args.is_empty() {
+                return Err(EvalStatus::RuntimeFatal);
+            }
+            eval_sys_getloadavg_result(values)
         },
         "gethostbyaddr" => {
             let [ip] = evaluated_args else {

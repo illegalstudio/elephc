@@ -181,6 +181,9 @@ pub(super) fn lower(
         RuntimeFnId::PhpUname => Some({
             crate::codegen::lower_inst::builtins::system::lower_php_uname(ctx, inst)
         }),
+        RuntimeFnId::SysGetloadavg => Some({
+            crate::codegen::lower_inst::builtins::system::lower_sys_getloadavg(ctx, inst)
+        }),
         RuntimeFnId::Phpversion => Some({
             crate::codegen::lower_inst::builtins::lower_phpversion(ctx, inst)
         }),

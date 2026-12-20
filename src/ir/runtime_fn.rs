@@ -387,6 +387,7 @@ pub enum RuntimeFnId {
     StreamWrapperUnregister,
     Symlink,
     SysGetTempDir,
+    SysGetloadavg,
     Tempnam,
     Tmpfile,
     Touch,
@@ -2249,7 +2250,7 @@ impl RuntimeFnId {
             ),
             // `getmypid()` is not a constant: a `pcntl_fork()` child reads its own id.
             RuntimeFnId::Time | RuntimeFnId::Getmypid => crate::ir::Effects::READS_PROCESS,
-            RuntimeFnId::Microtime | RuntimeFnId::Hrtime => {
+            RuntimeFnId::Microtime | RuntimeFnId::Hrtime | RuntimeFnId::SysGetloadavg => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_PROCESS.bits()
                         | crate::ir::Effects::ALLOC_HEAP.bits(),
@@ -3058,6 +3059,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::AssertOptions
                 | RuntimeFnId::Flush
                 | RuntimeFnId::Getmypid
+                | RuntimeFnId::SysGetloadavg
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3113,6 +3115,7 @@ impl RuntimeFnId {
                 )
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
+            | RuntimeFnId::SysGetloadavg
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -3734,6 +3737,7 @@ impl RuntimeFnId {
                 // boxes both its string and false paths. None can alias an argument.
                 | RuntimeFnId::Getdate
                 | RuntimeFnId::Hrtime
+                | RuntimeFnId::SysGetloadavg
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
@@ -4236,6 +4240,7 @@ impl RuntimeFnId {
             RuntimeFnId::StreamWrapperUnregister => "stream_wrapper_unregister",
             RuntimeFnId::Symlink => "symlink",
             RuntimeFnId::SysGetTempDir => "sys_get_temp_dir",
+            RuntimeFnId::SysGetloadavg => "sys_getloadavg",
             RuntimeFnId::Tempnam => "tempnam",
             RuntimeFnId::Tmpfile => "tmpfile",
             RuntimeFnId::Touch => "touch",

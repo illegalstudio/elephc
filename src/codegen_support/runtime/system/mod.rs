@@ -23,6 +23,7 @@ mod time_limit;
 mod shutdown_functions;
 mod tick_functions;
 mod hrtime;
+mod sys_getloadavg;
 mod localtime;
 mod getenv;
 mod getenv_all;
@@ -102,6 +103,7 @@ pub(crate) use time_limit::{
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
 pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};
 pub(crate) use hrtime::emit_hrtime;
+pub(crate) use sys_getloadavg::emit_sys_getloadavg;
 pub(crate) use localtime::emit_localtime;
 pub(crate) use date_default_timezone::emit_date_default_timezone;
 pub(crate) use getenv::emit_getenv;

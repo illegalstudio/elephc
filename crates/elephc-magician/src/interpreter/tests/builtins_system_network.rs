@@ -10,6 +10,26 @@
 use super::super::*;
 use super::support::*;
 
+/// Exercises the interpreter's direct and evaluated-value `sys_getloadavg` hooks.
+#[test]
+fn execute_program_dispatches_sys_getloadavg() {
+    let program = parse_fragment(
+        br#"$loads = sys_getloadavg();
+echo count($loads), ':';
+echo is_float($loads[0]) ? '1' : '0';
+echo is_float($loads[1]) ? '1' : '0';
+echo is_float($loads[2]) ? '1' : '0';
+$via_callable = call_user_func('sys_getloadavg');
+return count($via_callable);"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    assert_eq!(values.output, "3:111");
+    assert_eq!(values.get(result), FakeValue::Int(3));
+}
+
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {
