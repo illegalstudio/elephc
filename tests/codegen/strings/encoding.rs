@@ -647,6 +647,18 @@ catch (ValueError $e) { echo "|negative"; }
     assert_eq!(out, "decoded|bounded|limit|invalid|callable|case|checksum|negative");
 }
 
+/// Stops expanding highly compressible input once the requested output bound is exceeded.
+#[test]
+fn test_gzdecode_large_payload_small_limit() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+$gzip = hex2bin('1f8b0800000000000003edc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000');
+echo gzdecode($gzip, 16) === false ? "bounded\n" : "bad\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bounded\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Repeated direct and callable decoding must release each owned result.
 #[test]
 fn test_gzdecode_repeated_calls_release_output() {

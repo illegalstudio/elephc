@@ -648,6 +648,22 @@ fn test_error_gzinflate_wrong_args() {
     expect_error("<?php gzinflate();", "gzinflate() takes 1 or 2 arguments");
 }
 
+/// Rejects calls to `gzdecode()` outside its one or two argument contract.
+#[test]
+fn test_error_gzdecode_wrong_arity() {
+    expect_error("<?php gzdecode();", "gzdecode() takes 1 or 2 arguments");
+    expect_error("<?php gzdecode('data', 0, 1);", "gzdecode() takes 1 or 2 arguments");
+}
+
+/// Rejects an array where `gzdecode()` requires compressed string data.
+#[test]
+fn test_error_gzdecode_wrong_type() {
+    expect_error(
+        "<?php gzdecode([1]);",
+        "gzdecode(): Argument #1 ($data) must be of type string, array given",
+    );
+}
+
 /// Verifies the invalid-call diagnostic for error vsprintf wrong args.
 #[test]
 fn test_error_vsprintf_wrong_args() {

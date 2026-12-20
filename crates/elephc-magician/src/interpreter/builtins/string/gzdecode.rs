@@ -16,6 +16,7 @@ eval_builtin! {
 
 use super::super::super::*;
 use flate2::read::GzDecoder;
+use std::io::Read;
 
 /// Evaluates PHP `gzdecode(...)` over eval expressions.
 pub(in crate::interpreter) fn eval_builtin_gzdecode(
@@ -54,10 +55,15 @@ pub(in crate::interpreter) fn eval_gzdecode_result(
             values,
         );
     }
-    match super::gzcompress::eval_gz_read(GzDecoder::new(data.as_slice())) {
-        Ok(decoded) if max_length == 0 || decoded.len() <= max_length as usize => {
-            values.string_bytes_value(&decoded)
-        }
+    let decoded = if max_length == 0 {
+        super::gzcompress::eval_gz_read(GzDecoder::new(data.as_slice()))
+    } else {
+        let mut decoded = Vec::new();
+        let mut reader = GzDecoder::new(data.as_slice()).take(max_length as u64 + 1);
+        reader.read_to_end(&mut decoded).map(|_| decoded)
+    };
+    match decoded {
+        Ok(decoded) if max_length == 0 || decoded.len() <= max_length as usize => values.string_bytes_value(&decoded),
         _ => values.bool_value(false),
     }
 }
