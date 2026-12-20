@@ -85,7 +85,7 @@ fn built_in_recipe(package: &str, revision: u32) -> Option<BuiltInRecipe> {
         ("xz", 1) => Some(BuiltInRecipe::Xz),
         ("libpq", 2) => Some(BuiltInRecipe::Libpq),
         ("libzip", 1) => Some(BuiltInRecipe::Libzip),
-        ("icu", 51) => Some(BuiltInRecipe::Icu),
+        ("icu", 52) => Some(BuiltInRecipe::Icu),
         _ => None,
     }
 }
@@ -243,5 +243,12 @@ mod tests {
     fn previous_curl_dependency_recipe_revisions_are_not_dispatched() {
         assert!(built_in_recipe("nghttp2", 1).is_none());
         assert!(built_in_recipe("libssh2", 1).is_none());
+    }
+
+    /// Verifies the ICU shim ABI revision is not reused under its previous identity.
+    #[test]
+    fn icu_recipe_revision_has_dispatcher() {
+        assert!(matches!(built_in_recipe("icu", 52), Some(BuiltInRecipe::Icu)));
+        assert!(built_in_recipe("icu", 51).is_none());
     }
 }

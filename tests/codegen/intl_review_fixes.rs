@@ -297,6 +297,27 @@ echo "after=", intl_get_error_code(), "\n";
     );
 }
 
+/// Verifies an IntlListFormatter arity refusal preserves the preceding Intl error state.
+#[test]
+fn test_review_dynamic_new_intl_list_formatter_preserves_error_state() {
+    if skip_without_intl("test_review_dynamic_new_intl_list_formatter_preserves_error_state") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), "\n"; }
+}
+numfmt_create("en_US", -1);
+$before = intl_get_error_code();
+echo $before === 0 ? "before=zero\n" : "before=error\n";
+f("IntlListFormatter");
+$after = intl_get_error_code();
+echo $after === $before ? "after=unchanged\n" : "after=changed:$before:$after\n";
+"#,
+    );
+    assert_eq!(out, "before=error\nArgumentCountError\nafter=unchanged\n");
+}
+
 /// Verifies a non-finite `NumberFormatter::parse()` result survives the bridge.
 ///
 /// The shim prints doubles with printf's lowercase `nan`, and PHP's `(float)"nan"`

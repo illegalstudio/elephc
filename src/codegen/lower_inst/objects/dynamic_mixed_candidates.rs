@@ -487,7 +487,6 @@ fn constructor_resets_intl_error(declaring: &str) -> bool {
             | "intldateformatter"
             | "transliterator"
             | "intldatepatterngenerator"
-            | "intllistformatter"
             | "uconverter"
             | "spoofchecker"
             | "intltimezone"
