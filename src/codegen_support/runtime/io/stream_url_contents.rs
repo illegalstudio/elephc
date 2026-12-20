@@ -26,7 +26,9 @@
 //!   `FLAG_INCLUDE` a relative path that resolved through a `phar://` `include_path` entry is a
 //!   phar stream too: `__rt_stream_include_open` sets `_include_open_phar` (and every other
 //!   ending of that open clears it), which this layer clears before the inner open and reads
-//!   at the cast.
+//!   at the cast. `__rt_stream_inner_read` keeps its include-style open's answer in its frame
+//!   and writes it back on return, over whatever PHP code its readers ran (a user wrapper's
+//!   `stream_open`, a warning's error handler) left there.
 //! - The zlib wrapper opens its inner stream with `STREAM_MUST_SEEK` (`FLAG_MUST_SEEK`), which
 //!   reaches the resource of `php://filter` layers: a `compress.bzip2://` stream is read whole
 //!   into php's seekable copy, which casts, and `php://output` cannot be copied and fails
@@ -1055,7 +1057,15 @@ const I_FN_LEN: usize = 24;
 const I_FLAGS: usize = 32;
 /// The out record of `__rt_stream_include_open`: descriptor, size, wrapper.
 const I_OUT: usize = 40;
-const I_FRAME: usize = 80;
+/// `_include_open_phar` as this reader's own open left it: 0 unless its include-style open
+/// read a `phar://` `include_path` entry, or a nested `php://filter`'s resource did. Every
+/// return writes it back, because a reader below (a user wrapper's `stream_open`, say) may run
+/// PHP code that opens other streams.
+const I_PHAR: usize = 64;
+/// The wrapper kind of a nested wrapper path: a nested `php://filter` passes on its
+/// resource's answer, which it restores before returning.
+const I_KIND: usize = 72;
+const I_FRAME: usize = 96;
 
 /// Emits the AArch64 `__rt_stream_inner_read`: `x1`/`x2` = inner path, `x3`/`x4` = calling
 /// function name, `x5` = `FLAG_OPEN_ONLY` / `FLAG_MUST_SEEK`; returns `x1`/`x2` = bytes (or the
@@ -1065,7 +1075,8 @@ const I_FRAME: usize = 80;
 /// wrapper of this layer opens as an include opens it first (`__rt_stream_include_open`), and
 /// only a wrapper with an opener of its own goes on to the readers below, but for `phar://`,
 /// whose entry reads there through `__rt_phar_read_entry` (php's phar wrapper matches its
-/// scheme in any letter case, the readers below only in lowercase: #2919).
+/// scheme in any letter case, the readers below only in lowercase: #2919). On return
+/// `_include_open_phar` holds this open's own answer (`I_PHAR`), whatever PHP code the read ran.
 fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     let record = I_FRAME - 16;
     emitter.blank();
@@ -1077,8 +1088,10 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("stp x1, x2, [sp, #{I_PATH}]"));               // save the inner path
     emitter.instruction(&format!("stp x3, x4, [sp, #{I_FN}]"));                 // save the calling function name
     emitter.instruction(&format!("str x5, [sp, #{I_FLAGS}]"));                  // save the open flags
+    emitter.instruction(&format!("str xzr, [sp, #{I_PHAR}]"));                  // not a phar include_path entry unless the include-style open says so
     emitter.instruction("bl __rt_stream_url_kind");                             // x0 = wrapper kind of the inner path
     emitter.instruction("cbz x0, __rt_sir_other");                              // not a wrapper of this layer
+    emitter.instruction(&format!("str x0, [sp, #{I_KIND}]"));                   // keep the nested wrapper kind
     emitter.instruction(&format!("ldr x5, [sp, #{I_FLAGS}]"));                  // the open flags pass on
     emitter.instruction("cmp x0, #2");                                          // a nested bzip2 stream?
     emitter.instruction("b.ne __rt_sir_nested");                                // no
@@ -1091,6 +1104,11 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldp x1, x2, [sp, #{I_PATH}]"));               // inner URL
     emitter.instruction(&format!("ldp x3, x4, [sp, #{I_FN}]"));                 // calling function name
     emitter.instruction("bl __rt_stream_url_contents");                         // read the nested wrapper
+    emitter.instruction(&format!("ldr x9, [sp, #{I_KIND}]"));                   // the nested wrapper kind
+    emitter.instruction("cmp x9, #3");                                          // a nested php://filter stream?
+    emitter.instruction("b.ne __rt_sir_return_kept");                           // no: a compress stream is no phar stream
+    abi::emit_load_symbol_to_reg(emitter, "x9", INCLUDE_PHAR_WORD, 0);          // whether its resource is a phar stream
+    emitter.instruction(&format!("str x9, [sp, #{I_PHAR}]"));                   // it is this stream's answer too
     emitter.instruction("b __rt_sir_return_kept");                              // return its bytes and filter flag
 
     emitter.label("__rt_sir_other");
@@ -1102,6 +1120,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x4, #0");                                          // php's inner open reports nothing
     emitter.instruction(&format!("add x5, sp, #{I_OUT}"));                      // the out record
     emitter.instruction(&format!("bl {INCLUDE_OPEN}"));                         // x0 = what the include-style open did
+    abi::emit_load_symbol_to_reg(emitter, "x9", INCLUDE_PHAR_WORD, 0);          // did it read a phar include_path entry?
+    emitter.instruction(&format!("str x9, [sp, #{I_PHAR}]"));                   // keep its answer for the return
     emitter.instruction("cbz x0, __rt_sir_fail");                               // refused, or nothing to open
     emitter.instruction(&format!("cmp x0, #{INCLUDE_WRAPPER}"));                // a wrapper with its own opener?
     emitter.instruction("b.ne __rt_sir_descriptor");                            // no: a regular file opened
@@ -1206,6 +1226,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_return");
     emitter.instruction("mov x0, #0");                                          // no filter to report
     emitter.label("__rt_sir_return_kept");
+    emitter.instruction(&format!("ldr x9, [sp, #{I_PHAR}]"));                   // this open's own answer
+    abi::emit_store_reg_to_symbol(emitter, "x9", INCLUDE_PHAR_WORD, 0);         // put it back over what PHP code run by the read left
     emitter.instruction(&format!("ldp x29, x30, [sp, #{record}]"));             // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{I_FRAME}"));                    // release the inner reader frame
     emitter.instruction("ret");                                                 // return the inner bytes
@@ -1213,7 +1235,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
 
 /// Emits the x86_64 `__rt_stream_inner_read`: `rax`/`rdx` = inner path, `rdi`/`rsi` =
 /// calling function name, `rcx` = open flags; returns `rax`/`rdx` = bytes, the open marker or
-/// `rax` = 0, and `rcx` = 1 when an open-only `php://filter` resource created a filter.
+/// `rax` = 0, and `rcx` = 1 when an open-only `php://filter` resource created a filter. On
+/// return `_include_open_phar` holds this open's own answer (`I_PHAR`).
 fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     let locals = I_FRAME - 16;
     emitter.blank();
@@ -1227,9 +1250,11 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FN}], rdi"));         // save the calling function name pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FN_LEN}], rsi"));     // save the calling function name length
     emitter.instruction(&format!("mov QWORD PTR [rsp + {I_FLAGS}], rcx"));      // save the open flags
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_PHAR}], 0"));         // not a phar include_path entry unless the include-style open says so
     emitter.instruction("call __rt_stream_url_kind");                           // r8 = wrapper kind of the inner path
     emitter.instruction("test r8, r8");                                         // a wrapper of this layer?
     emitter.instruction("jz __rt_sir_other_x86");                               // no: other inner streams
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_KIND}], r8"));        // keep the nested wrapper kind
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {I_FLAGS}]"));      // the open flags pass on
     emitter.instruction("cmp r8, 2");                                           // a nested bzip2 stream?
     emitter.instruction("jne __rt_sir_nested_x86");                             // no
@@ -1239,6 +1264,10 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_nested_x86");
     emitter.instruction(&format!("or ecx, {FLAG_QUIET}"));                      // an inner open fails silently
     emitter.instruction("call __rt_stream_url_contents");                       // read the nested wrapper (rax/rdx/rdi/rsi intact)
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + {I_KIND}], 3"));         // a nested php://filter stream?
+    emitter.instruction("jne __rt_sir_return_kept_x86");                        // no: a compress stream is no phar stream
+    abi::emit_load_symbol_to_reg(emitter, "r8", INCLUDE_PHAR_WORD, 0);          // whether its resource is a phar stream
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_PHAR}], r8"));        // it is this stream's answer too
     emitter.instruction("jmp __rt_sir_return_kept_x86");                        // return its bytes and filter flag
 
     emitter.label("__rt_sir_other_x86");
@@ -1251,6 +1280,8 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r8d, r8d");                                        // php's inner open reports nothing
     emitter.instruction(&format!("lea r9, [rsp + {I_OUT}]"));                   // the out record
     emitter.instruction(&format!("call {INCLUDE_OPEN}"));                       // rax = what the include-style open did
+    abi::emit_load_symbol_to_reg(emitter, "r8", INCLUDE_PHAR_WORD, 0);          // did it read a phar include_path entry?
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {I_PHAR}], r8"));        // keep its answer for the return
     emitter.instruction("test rax, rax");                                       // refused, or nothing to open?
     emitter.instruction("jz __rt_sir_fail_x86");                                // yes: the inner stream does not open
     emitter.instruction(&format!("cmp rax, {INCLUDE_WRAPPER}"));                // a wrapper with its own opener?
@@ -1352,6 +1383,8 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_return_x86");
     emitter.instruction("xor ecx, ecx");                                        // no filter to report
     emitter.label("__rt_sir_return_kept_x86");
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {I_PHAR}]"));        // this open's own answer
+    abi::emit_store_reg_to_symbol(emitter, "r8", INCLUDE_PHAR_WORD, 0);         // put it back over what PHP code run by the read left
     emitter.instruction(&format!("add rsp, {locals}"));                         // release the inner reader frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the inner bytes

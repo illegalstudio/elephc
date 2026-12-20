@@ -897,11 +897,11 @@ echo json_encode($parse("phar://" . dirname(__DIR__) . "/p.tar/a.ini")), "\n";
 /// Whether a compress wrapper's inner stream is a phar stream stays the answer of its own
 /// include-style open, though warnings run the error handler and PHP code in it opens other
 /// streams: while a `php://filter` resource's filters are created, and during the inner open
-/// itself (an unknown wrapper, tried as a path). A nested `compress.zlib://` read cleared the
-/// shared marker, so a resource found in a `phar://` `include_path` entry was read where PHP
-/// refuses to cast it, and a nested `parse_ini_file()` through that entry set it, so a local
-/// resource was refused. The first case and the calls without a nested open match the PHP
-/// 8.5.10 output. In the others, PHP 8.5.10 crashes (its ini scanner is not reentrant: the
+/// itself (an unknown wrapper, tried as a path). A `php://filter` nested in another passes its
+/// resource's answer on. A nested `compress.zlib://` read cleared the shared marker, so a
+/// resource found in a `phar://` `include_path` entry was read where PHP refuses to cast it,
+/// and a nested `parse_ini_file()` through that entry set it, so a local resource was refused.
+/// The first case and the calls without a nested open match the PHP 8.5.10 output. In the others, PHP 8.5.10 crashes (its ini scanner is not reentrant: the
 /// nested parse runs inside the outer one's open); elephc answers as without the nested call.
 #[test]
 fn test_parse_ini_file_keeps_its_phar_stream_check_across_nested_opens() {
@@ -930,6 +930,9 @@ foreach (["", "phar"] as $mode) {
     show("compress.zlib://foo://local.ini");
     show("compress.zlib://php://filter/read=/resource=foo://local.ini");
 }
+Nested::$mode = "";
+show("compress.zlib://php://filter/read=/resource=php://filter/read=/resource=b.ini");
+show("compress.zlib://php://filter/read=/resource=php://filter/read=/resource=local.ini");
 "##,
         &[("conf.tar", archive.as_str()), ("local.ini", "l=1\n"), ("foo:/local.ini", "l=2\n")],
     );
@@ -967,6 +970,52 @@ false
 -- compress.zlib://php://filter/read=/resource=foo://local.ini: [2] parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP?
    nested: {"b":"from_phar"}
 {"l":"2"}
+-- compress.zlib://php://filter/read=/resource=php://filter/read=/resource=b.ini: [2] parse_ini_file(): Cannot represent a stream of type phar stream as a File Descriptor
+[2] parse_ini_file(compress.zlib://php://filter/read=/resource=php://filter/read=/resource=b.ini): Failed to open stream: operation failed
+false
+-- compress.zlib://php://filter/read=/resource=php://filter/read=/resource=local.ini: {"l":"1"}
 "##
+    );
+}
+
+/// A user wrapper read as a compress wrapper's inner stream (directly, or as the resource of a
+/// `php://filter` layer) runs PHP code in its `stream_open`, and a `parse_ini_file()` there that
+/// reads a `phar://` `include_path` entry set the shared phar-stream marker, so the cast that
+/// follows refused the wrapper's stream as a phar stream. `file_get_contents()` and `fopen()`
+/// share that reader; the output is identical to PHP 8.5.10's. The wrapper answers
+/// `stream_cast()` too, which PHP's zlib wrapper uses where elephc reads `stream_read()`.
+#[test]
+fn test_parse_ini_file_nested_in_a_user_wrapper_keeps_its_stream_castable() {
+    let archive = tar_archive(&[("b.ini", "b=from_phar\n")]);
+    let out = run_fixture(
+        r##"class Mine {
+    public $context;
+    private $h;
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        echo "open ", $path, ": ", json_encode(parse_ini_file("b.ini")), "\n";
+        $this->h = fopen("payload.txt", "r");
+        return true;
+    }
+    public function stream_read(int $count): string|false { return fread($this->h, $count); }
+    public function stream_eof(): bool { return feof($this->h); }
+    public function stream_stat(): array|false { return []; }
+    public function stream_cast(int $as) { return $this->h; }
+    public function stream_close(): void { fclose($this->h); }
+}
+set_include_path("phar://conf.tar");
+set_error_handler(function ($level, $message) { echo "[$level] ", clean($message), "\n"; return true; });
+stream_wrapper_register("mine", "Mine");
+var_dump(file_get_contents("compress.zlib://mine://payload"));
+$h = fopen("compress.zlib://mine://payload", "r");
+var_dump($h === false ? false : fread($h, 100));
+var_dump(file_get_contents("compress.zlib://php://filter/read=/resource=mine://payload"));
+"##,
+        &[("conf.tar", archive.as_str()), ("payload.txt", "a=1\n")],
+    );
+    assert_eq!(
+        out,
+        "open mine://payload: {\"b\":\"from_phar\"}\nstring(4) \"a=1\n\"\n\
+open mine://payload: {\"b\":\"from_phar\"}\nstring(4) \"a=1\n\"\n\
+open mine://payload: {\"b\":\"from_phar\"}\nstring(4) \"a=1\n\"\n"
     );
 }
