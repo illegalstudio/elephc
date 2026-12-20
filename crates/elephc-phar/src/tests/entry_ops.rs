@@ -181,7 +181,11 @@ fn zip_behind(prefix: &[u8], zip: &[u8]) -> Vec<u8> {
 /// loader: an unsigned zip holding `.phar/stub.php` (under the default `phar.require_hash`), a
 /// zip with an LZMA entry and a zip behind a prefix with its offsets moved all find `empty/`,
 /// while a zip behind a prefix with its offsets unmoved, a gzip-wrapped zip, a tar and a native
-/// phar holding that record, and a missing file find nothing.
+/// phar holding that record, and a missing file find nothing. A central directory libzip finds
+/// inconsistent (`ZipArchive::open()` answers 21 or 35) finds nothing either: a record whose
+/// extra field or comment runs past the directory or the file, a directory size that ends
+/// before the record or past the end record, or one that leaves bytes after the last record;
+/// a well-formed extra field and a gap between the directory and the end record do not matter.
 #[test]
 pub(super) fn record_lookup_finds_exact_records_as_php_zip_wrapper_does() {
     let dir = std::env::temp_dir().join(format!("elephc_phar_record_lookup_{}", std::process::id()));
@@ -206,6 +210,21 @@ pub(super) fn record_lookup_finds_exact_records_as_php_zip_wrapper_does() {
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut gzip, &dirs).unwrap();
     let file = |name: &[u8], payload: &[u8]| record(seal(ustar_header(name, b'0', payload.len())), payload);
+    // One `empty/` record, its central record and end record then bent as libzip refuses them.
+    let single = build_zip(&entries[..1]);
+    let central = single.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    let eocd = single.len() - 22;
+    let directory_size = (eocd - central) as u32;
+    let bent = |at: usize, value: u32, width: usize| {
+        let mut out = single.clone();
+        out[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        out
+    };
+    let gap = |size: u32| {
+        let mut out = [&single[..eocd], &[b'G'; 8][..], &single[eocd..]].concat();
+        out[eocd + 8 + 12..eocd + 8 + 16].copy_from_slice(&size.to_le_bytes());
+        out
+    };
     let archives: Vec<(&str, Vec<u8>)> = vec![
         ("dirs.zip", dirs.clone()),
         ("stub.zip", build_zip(&stub_entries)),
@@ -215,12 +234,20 @@ pub(super) fn record_lookup_finds_exact_records_as_php_zip_wrapper_does() {
         ("dirs.zip.gz", gzip.finish().unwrap()),
         ("dirs.tar", tar(&[file(b"a.ini", b"a=1\n"), record(seal(ustar_header(b"empty/", b'5', 0)), b"")])),
         ("dirs.phar", build_native_phar(&[("empty/", b""), ("a.ini", b"a=1\n")])),
+        ("extra.zip", build_zip_with_extras(&[("empty/", b"", false, &[0xca, 0xfe, 0, 0])])),
+        ("extra_unwritten.zip", bent(central + 30, 4, 2)),
+        ("extra_past_eof.zip", bent(central + 30, 1000, 2)),
+        ("comment_past_eof.zip", bent(central + 32, 1000, 2)),
+        ("short_directory.zip", bent(eocd + 12, 10, 4)),
+        ("long_directory.zip", bent(eocd + 12, directory_size + 8, 4)),
+        ("gap.zip", gap(directory_size)),
+        ("gap_covered.zip", gap(directory_size + 8)),
     ];
     for (name, bytes) in &archives {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    let cases: [(&str, &[u8], bool); 15] = [
+    let cases: [(&str, &[u8], bool); 23] = [
         ("dirs.zip", b"empty/", true),
         ("dirs.zip", b"empty", false),
         ("dirs.zip", b"a.ini", true),
@@ -236,6 +263,14 @@ pub(super) fn record_lookup_finds_exact_records_as_php_zip_wrapper_does() {
         ("dirs.phar", b"empty/", false),
         ("dirs.phar", b"a.ini", false),
         ("missing.zip", b"empty/", false),
+        ("extra.zip", b"empty/", true),
+        ("extra_unwritten.zip", b"empty/", false),
+        ("extra_past_eof.zip", b"empty/", false),
+        ("comment_past_eof.zip", b"empty/", false),
+        ("short_directory.zip", b"empty/", false),
+        ("long_directory.zip", b"empty/", false),
+        ("gap.zip", b"empty/", true),
+        ("gap_covered.zip", b"empty/", false),
     ];
     for (archive, name, found) in cases {
         let expected: &[u8] = if found { b"." } else { b"" };

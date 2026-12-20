@@ -323,24 +323,51 @@ pub(super) fn zip_compression_from_method(method: u16) -> Option<PharCompression
 /// The names of the central-directory records of `data`, read as libzip reads them for php's
 /// `zip://` wrapper: from the end record, at the offsets it gives, whatever the entries'
 /// methods or a phar signature policy. `None` when there is no end record, it names another
-/// disk or two entry counts, or a record is not where the directory says (a zip moved behind
-/// a prefix without its offsets, a tar, a native phar, a gzip or bzip2 wrapper).
+/// disk or two entry counts, a record is not where the directory says (a zip moved behind a
+/// prefix without its offsets, a tar, a native phar, a gzip or bzip2 wrapper), or the records
+/// do not fill the directory exactly: one whose name, extra field or comment runs past the
+/// directory's end, a directory that ends past the end record, or bytes left after the last
+/// record (libzip's `ZIP_ER_INCONS`).
 pub(super) fn zip_central_names(data: &[u8]) -> Option<Vec<&[u8]>> {
-    let (entry_count, mut p) = zip_eocd_info(data)?;
+    let (entry_count, mut p, end) = zip_central_directory(data)?;
     let mut names = Vec::new();
     for _ in 0..entry_count {
-        if le32(data, p)? != 0x0201_4b50 {
+        let name_start = p.checked_add(46)?;
+        if name_start > end || le32(data, p)? != 0x0201_4b50 {
             return None;
         }
         let name_len = le16(data, p + 28)? as usize;
         let extra_len = le16(data, p + 30)? as usize;
         let comment_len = le16(data, p + 32)? as usize;
-        let name_start = p.checked_add(46)?;
         let name_end = name_start.checked_add(name_len)?;
+        let record_end = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
+        if record_end > end {
+            return None;
+        }
         names.push(data.get(name_start..name_end)?);
-        p = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
+        p = record_end;
     }
-    Some(names)
+    (p == end).then_some(names)
+}
+
+/// The central directory of `data` as libzip bounds it: `(entry count, start, end)`, with the
+/// size from the ZIP64 end record when the regular one defers to it, as [`zip_eocd_info`] takes
+/// the count and the offset. `None` when the directory ends past the end record it is read
+/// from (the ZIP64 one, when used), so every record that fits it lies in the file.
+fn zip_central_directory(data: &[u8]) -> Option<(usize, usize, usize)> {
+    let (entry_count, start) = zip_eocd_info(data)?;
+    let eocd = find_zip_eocd(data)?;
+    let mut size = le32(data, eocd + 12)? as usize;
+    let mut limit = eocd;
+    let deferred = le16(data, eocd + 10)? == ZIP16_SENTINEL
+        || size as u32 == ZIP32_SENTINEL
+        || le32(data, eocd + 16)? == ZIP32_SENTINEL;
+    if let Some(eocd64) = deferred.then(|| zip64_eocd_offset(data, eocd)).flatten() {
+        size = le64(data, eocd64 + 40)? as usize;
+        limit = eocd64;
+    }
+    let end = start.checked_add(size)?;
+    (end <= limit).then_some((entry_count, start, end))
 }
 
 /// Finds the ZIP end-of-central-directory record as php's `phar_find_eocd()` does: the last
@@ -387,17 +414,21 @@ pub(super) fn zip_eocd_info(data: &[u8]) -> Option<(usize, usize)> {
 /// locator immediately before the regular EOCD), returning its 64-bit total entry
 /// count and central-directory offset.
 pub(super) fn read_zip64_eocd(data: &[u8], eocd: usize) -> Option<(usize, usize)> {
+    let eocd64 = zip64_eocd_offset(data, eocd)?;
+    let total_entries = le64(data, eocd64 + 32)? as usize;
+    let cd_offset = le64(data, eocd64 + 48)? as usize;
+    Some((total_entries, cd_offset))
+}
+
+/// The offset of the ZIP64 end-of-central-directory record the 20-byte locator just before the
+/// regular end record at `eocd` points to, when both signatures are where they should be.
+fn zip64_eocd_offset(data: &[u8], eocd: usize) -> Option<usize> {
     let locator = eocd.checked_sub(20)?;
     if le32(data, locator)? != 0x0706_4b50 {
         return None;
     }
     let eocd64 = le64(data, locator + 8)? as usize;
-    if le32(data, eocd64)? != 0x0606_4b50 {
-        return None;
-    }
-    let total_entries = le64(data, eocd64 + 32)? as usize;
-    let cd_offset = le64(data, eocd64 + 48)? as usize;
-    Some((total_entries, cd_offset))
+    (le32(data, eocd64)? == 0x0606_4b50).then_some(eocd64)
 }
 
 /// Overrides any sentinel (`0xFFFFFFFF`) compressed size, uncompressed size, or
