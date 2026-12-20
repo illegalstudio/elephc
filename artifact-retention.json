@@ -12,67 +12,67 @@
     50550899176
   ],
   "latest": {
-    "sha": "2e5348777ce1da929e70e5aed97a910cc6004c18",
-    "run_id": 50524509504,
+    "sha": "38d93b680ec3b7192a9bf78b5ab793f88adb0257",
+    "run_id": 50557180344,
     "artifacts": {
-      "macos-aarch64": {
-        "id": 17325555504,
-        "node_id": "MDg6QXJ0aWZhY3QxNzMyNTU1NTUwNA==",
-        "name": "elephc-dev-macos-aarch64-2e5348777ce1da929e70e5aed97a910cc6004c18-1",
-        "size_in_bytes": 431761397,
-        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17325555504",
-        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17325555504/zip",
+      "linux-x86_64": {
+        "id": 17338525345,
+        "node_id": "MDg6QXJ0aWZhY3QxNzMzODUyNTM0NQ==",
+        "name": "elephc-dev-linux-x86_64-38d93b680ec3b7192a9bf78b5ab793f88adb0257-1",
+        "size_in_bytes": 480832284,
+        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338525345",
+        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338525345/zip",
         "expired": false,
-        "digest": "sha256:439bd0cc60b727dff5948c261584d96116d3745582fe538ae9ccbf79e213b898",
-        "created_at": "2026-12-19T18:51:43Z",
-        "updated_at": "2026-12-19T18:51:43Z",
-        "expires_at": "2027-03-19T18:36:08Z",
+        "digest": "sha256:5c0add98a7d25a74c9b270fbd7d3a93d83cf459ee16f39ad5376dad9a3671700",
+        "created_at": "2026-12-20T00:21:06Z",
+        "updated_at": "2026-12-20T00:21:06Z",
+        "expires_at": "2027-03-20T00:04:03Z",
         "workflow_run": {
-          "id": 50524509504,
+          "id": 50557180344,
           "repository_id": 1187949566,
           "head_repository_id": 1187949566,
           "head_branch": "main",
-          "head_sha": "2e5348777ce1da929e70e5aed97a910cc6004c18"
+          "head_sha": "38d93b680ec3b7192a9bf78b5ab793f88adb0257"
+        }
+      },
+      "macos-aarch64": {
+        "id": 17338440588,
+        "node_id": "MDg6QXJ0aWZhY3QxNzMzODQ0MDU4OA==",
+        "name": "elephc-dev-macos-aarch64-38d93b680ec3b7192a9bf78b5ab793f88adb0257-1",
+        "size_in_bytes": 431807167,
+        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338440588",
+        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338440588/zip",
+        "expired": false,
+        "digest": "sha256:afde28703d3d47313081d2c870ee3166a6021413ba52ab6cacb0547ee9a4fc9f",
+        "created_at": "2026-12-20T00:21:22Z",
+        "updated_at": "2026-12-20T00:21:22Z",
+        "expires_at": "2027-03-20T00:04:03Z",
+        "workflow_run": {
+          "id": 50557180344,
+          "repository_id": 1187949566,
+          "head_repository_id": 1187949566,
+          "head_branch": "main",
+          "head_sha": "38d93b680ec3b7192a9bf78b5ab793f88adb0257"
         }
       },
       "linux-aarch64": {
-        "id": 17325546265,
-        "node_id": "MDg6QXJ0aWZhY3QxNzMyNTU0NjI2NQ==",
-        "name": "elephc-dev-linux-aarch64-2e5348777ce1da929e70e5aed97a910cc6004c18-1",
-        "size_in_bytes": 473205455,
-        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17325546265",
-        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17325546265/zip",
+        "id": 17338082617,
+        "node_id": "MDg6QXJ0aWZhY3QxNzMzODA4MjYxNw==",
+        "name": "elephc-dev-linux-aarch64-38d93b680ec3b7192a9bf78b5ab793f88adb0257-1",
+        "size_in_bytes": 473165697,
+        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338082617",
+        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17338082617/zip",
         "expired": false,
-        "digest": "sha256:915cd65e18c0e8756d5c6d5577b158bf968c1eeef80c28a3c4e529bf91580ca7",
-        "created_at": "2026-12-19T18:51:51Z",
-        "updated_at": "2026-12-19T18:51:51Z",
-        "expires_at": "2027-03-19T18:36:08Z",
+        "digest": "sha256:c3bc160a32c3a97d2a384ee76e682dcf528478da382861f4406c50094fd56a7b",
+        "created_at": "2026-12-20T00:20:56Z",
+        "updated_at": "2026-12-20T00:20:56Z",
+        "expires_at": "2027-03-20T00:04:03Z",
         "workflow_run": {
-          "id": 50524509504,
+          "id": 50557180344,
           "repository_id": 1187949566,
           "head_repository_id": 1187949566,
           "head_branch": "main",
-          "head_sha": "2e5348777ce1da929e70e5aed97a910cc6004c18"
-        }
-      },
-      "linux-x86_64": {
-        "id": 17324534948,
-        "node_id": "MDg6QXJ0aWZhY3QxNzMyNDUzNDk0OA==",
-        "name": "elephc-dev-linux-x86_64-2e5348777ce1da929e70e5aed97a910cc6004c18-1",
-        "size_in_bytes": 480837997,
-        "url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17324534948",
-        "archive_download_url": "https://api.github.com/repos/illegalstudio/elephc/actions/artifacts/17324534948/zip",
-        "expired": false,
-        "digest": "sha256:fea9c0d1585a00a19d3ebef46c7802117f5c27613e050e3aa4a4bb2fc67f25c9",
-        "created_at": "2026-12-19T18:52:15Z",
-        "updated_at": "2026-12-19T18:52:15Z",
-        "expires_at": "2027-03-19T18:36:08Z",
-        "workflow_run": {
-          "id": 50524509504,
-          "repository_id": 1187949566,
-          "head_repository_id": 1187949566,
-          "head_branch": "main",
-          "head_sha": "2e5348777ce1da929e70e5aed97a910cc6004c18"
+          "head_sha": "38d93b680ec3b7192a9bf78b5ab793f88adb0257"
         }
       }
     }
