@@ -151,3 +151,44 @@ pub(super) fn entry_ops_take_names_as_php_does() {
     assert_eq!(names, ["./w.ini", "./z.ini", ".pharx", "b.ini", "q", "q.ini", "sub"]);
     assert_eq!(stub, Some(0));
 }
+
+/// The record lookup behind the fileinfo prelude's `zip://archive#name` answers as php's zip
+/// wrapper (libzip) finds a name: `empty/` names the directory record, while `empty` (no `/`),
+/// the virtual directory `sub/`, `a.ini/` and a missing name find nothing; a file record is
+/// found by its exact name; an archive that does not load finds nothing.
+#[test]
+pub(super) fn record_lookup_finds_exact_records_as_php_zip_wrapper_does() {
+    let _policy = RequireHashGuard::relaxed();
+    let dir = std::env::temp_dir().join(format!("elephc_phar_record_lookup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("records.tar");
+    let file = |name: &[u8], payload: &[u8]| record(seal(ustar_header(name, b'0', payload.len())), payload);
+    let records = [
+        file(b"a.ini", b"a=1\n"),
+        file(b"sub/d.ini", b"d=1\n"),
+        record(seal(ustar_header(b"empty/", b'5', 0)), b""),
+    ];
+    std::fs::write(&path, tar(&records)).unwrap();
+    let archive = path.to_str().unwrap();
+    for (name, found) in [
+        (b"empty/".as_slice(), true),
+        (b"empty", false),
+        (b"a.ini", true),
+        (b"a.ini/", false),
+        (b"sub/", false),
+        (b"sub/d.ini", true),
+        (b"nope/", false),
+        (b"/", false),
+    ] {
+        let expected: &[u8] = if found { b"." } else { b"" };
+        assert_eq!(
+            entry_op(&request(b'r', archive, name, None)),
+            expected,
+            "record {}",
+            String::from_utf8_lossy(name)
+        );
+    }
+    let missing = dir.join("missing.tar");
+    assert!(entry_op(&request(b'r', missing.to_str().unwrap(), b"empty/", None)).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

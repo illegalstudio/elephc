@@ -3,11 +3,13 @@
 //! which take a name as written, never folded as a `phar://` URL is: `offsetGet()`'s
 //! `phar_get_entry_info_dir()` check and its `PharFileInfo`, `offsetSet()` and
 //! `addFromString()` through `phar_get_or_create_entry_data()`, and the exact manifest key that
-//! `offsetUnset()` and `delete()` remove.
+//! `offsetUnset()` and `delete()` remove; and the exact record lookup of php's `zip://`
+//! wrapper, which the fileinfo prelude's `zip://archive#dir/` emulation asks.
 //!
 //! Called from:
 //! - `crate::ffi_archive::elephc_phar_entry_op()`, behind the synthetic `offsetGet()`,
-//!   `offsetSet()`, `addFromString()`, `offsetUnset()` and `delete()` bodies.
+//!   `offsetSet()`, `addFromString()`, `offsetUnset()` and `delete()` bodies, and the
+//!   fileinfo prelude's `zip://` reader.
 //!
 //! Key details:
 //! - A request is one op byte, the archive path, a NUL, the name and, for a write, a NUL and
@@ -46,8 +48,8 @@ fn message(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
 
-/// Runs one ArrayAccess or `delete()` request (see the module notes for its layout) and returns
-/// its answer.
+/// Runs one ArrayAccess, `delete()` or record lookup request (see the module notes for its
+/// layout) and returns its answer.
 pub fn entry_op(request: &[u8]) -> Vec<u8> {
     let Some((&op, rest)) = request.split_first() else {
         return Vec::new();
@@ -62,8 +64,25 @@ pub fn entry_op(request: &[u8]) -> Vec<u8> {
         b'a' => add_file(archive, name, contents),
         b'u' => offset_unset(archive, name),
         b'd' => delete(archive, name),
+        b'r' => holds_record(archive, name),
         _ => Vec::new(),
     }
+}
+
+/// Answers `.` when the archive holds a record named exactly `name` as its container stores
+/// it, the lookup php's `zip://` wrapper (libzip) makes for `zip://archive#name`: a name that
+/// ends in `/` is a directory record (php's loaders key it without that `/`), any other name
+/// a file record, and a virtual directory, which no record names, is not found. Empty
+/// otherwise, an archive that does not load included.
+fn holds_record(archive: &[u8], name: &[u8]) -> Vec<u8> {
+    let (key, directory) = match name.strip_suffix(b"/") {
+        Some(key) => (key, true),
+        None => (name, false),
+    };
+    let found = manifest_names(archive)
+        .iter()
+        .any(|(entry, is_dir)| entry.as_slice() == key && *is_dir == directory);
+    if found { b".".to_vec() } else { Vec::new() }
 }
 
 /// The archive's name in php's messages and `PharFileInfo` URLs: its path made absolute
