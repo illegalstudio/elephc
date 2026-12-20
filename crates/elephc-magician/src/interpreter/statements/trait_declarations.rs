@@ -42,6 +42,7 @@ pub(in crate::interpreter) fn execute_interface_decl_stmt(
             return Err(EvalStatus::RuntimeFatal);
         }
     }
+    validate_eval_interface_list_is_unique(interface.parents(), None, context, values)?;
     validate_eval_interface_attribute_targets(interface)?;
     validate_eval_interface_to_string(interface)?;
     validate_eval_interface_override_attributes(interface, context, values)?;
