@@ -896,3 +896,32 @@ run("wrong", new NeedObject(), new NeedObject());
         "unionFirst(): Argument #1 ($a) must be of type ?array, string given|objectFirst(): Argument #1 ($b) must be of type NeedObject, stdClass given\n",
     );
 }
+
+/// A concrete int local bound to `?int &$v` takes the parameter's inline tagged cell in place:
+/// the slot owns no heap payload, repeated calls (including a callee write of `null`) leave the
+/// frame clean, and the value read back matches php.
+#[test]
+fn test_nullable_int_reference_promotion_leaves_no_heap_block() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function bump(?int &$v, bool $to_null): void {
+    if ($to_null) { $v = null; } else { $v = 3; }
+}
+function run(): void {
+    for ($i = 0; $i < 3; $i++) {
+        $count = 1;
+        bump($count, false);
+        bump($count, false);
+        bump($count, true);
+        $other = 5;
+        bump($other, false);
+        bump($other, true);
+        bump($other, false);
+        if ($i == 2) { var_dump($count); echo $other, "\n"; }
+    }
+}
+run();
+"#,
+    );
+    assert_clean(out, "NULL\n3\n");
+}

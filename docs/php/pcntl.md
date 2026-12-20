@@ -99,6 +99,8 @@ The ext/posix helpers below are served by the same bridge, on the same targets:
   PHP's `TypeError`.
 - `posix_geteuid(): int` and `posix_getpgrp(): int` return the effective user
   id and the process group id of the calling process.
+- `posix_getpid(): int` returns the process id of the calling process. The id
+  is read on every call, so a `pcntl_fork()` child reports its own pid.
 - `posix_get_last_error(): int` (alias `posix_errno()`) returns the errno of the
   most recent failing `posix_*` call, and `posix_strerror(int $error_code):
   string` returns its system message.
@@ -113,6 +115,7 @@ echo posix_isatty(STDOUT) ? "terminal\n" : "redirected\n";
 if (!posix_kill(2147483647, 0)) {
     echo posix_strerror(posix_get_last_error()), "\n"; // No such process
 }
+echo posix_getpid(), "\n";
 ```
 
 Elephc also provides `pcntl_daemon(bool $no_chdir = false, bool $no_close =

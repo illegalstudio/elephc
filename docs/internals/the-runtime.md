@@ -1763,7 +1763,6 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_stream_select` | `stream_select()` over descriptor arrays via `poll()`/`select()` |
 | `__rt_stream_set_blocking` / `__rt_stream_set_timeout` | Per-descriptor blocking mode and read timeout |
 | `__rt_stream_get_contents` / `__rt_stream_get_contents_bounded` / `__rt_stream_get_line` | Bulk and line-delimited stream reads |
-| `__rt_stream_copy_to_stream` | Copy bytes between two descriptors |
 | `__rt_stream_get_meta_data` | Build the `stream_get_meta_data()` associative array in php-src key order; `_glob_handles` / `_dir_handles` entries take the directory shape and a `_stream_origin` stamp the `php://memory` / `php://temp` shape |
 | `__rt_stream_context_set_option_4` | Store context options consumed by the open/transfer helpers |
 | `__rt_stream_isatty` | TTY detection for descriptors |

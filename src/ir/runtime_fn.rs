@@ -2296,7 +2296,14 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
-            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::WRITES_PROCESS,
+            // C `sleep()`/`usleep()` take unsigned parameters, so the lowering screens a
+            // negative duration and raises reference PHP's catchable `ValueError` before the
+            // C call. Like the other ValueError-raising builtins, the call must keep its
+            // throwing effects: dead-code elimination would otherwise drop the diagnostic,
+            // and try/catch pruning would remove the `try` that must catch it.
+            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_PROCESS.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // `intval($value, $base)` only inspects the subject's bytes: the string parser
             // allocates nothing, and the boxed-`Mixed` entry point reads the cell before
             // handing a non-string payload to the ordinary integer cast.
