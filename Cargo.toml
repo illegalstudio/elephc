@@ -346,6 +346,7 @@ registered = [
     "elephc-builtin-contract",
     "elephc-chopper",
     "elephc-generics",
+    "elephc-memoir",
     "elephc-monitoring-contract",
     "elephc-pcntl",
     "elephc-phar",
