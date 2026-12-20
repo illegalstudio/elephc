@@ -317,7 +317,10 @@ stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call thro
 known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
 `eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
 when the program links their readers, as it does once it calls `parse_ini_file()` with a
-name that can reach them; in any other program such a name fails to open.
+name that can reach them; in any other program such a name fails to open. Like
+`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
+compile-time `open_basedir`, where PHP refuses a file outside it
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
 
 ## PHP version surface
 
