@@ -84,7 +84,7 @@ pub(super) fn lower_object_prop_get_with_null_guard(
 
     ctx.emitter.label(&null_label);
     if inst.op != Op::NullsafePropGet {
-        emit_property_on_null_warning(ctx, property);
+        emit_property_on_null_warning(ctx, inst, property);
     }
     // Property reads keep the legacy zero-float miss shape: their null result is never
     // re-tested for null the way a silent `??` element read is.
