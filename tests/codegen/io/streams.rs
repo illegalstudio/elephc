@@ -2105,12 +2105,16 @@ fn build_tar_phar_symlink_fixture() -> Vec<u8> {
     out
 }
 
-/// Builds a ZIP archive with ordinary store/deflate entries and a central directory.
+/// Builds a ZIP archive with ordinary store/deflate entries and a central directory. Both
+/// records carry each entry's CRC-32, which php (and the reader) checks when the entry opens.
 fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, content, deflate) in entries {
         let local_offset = out.len() as u32;
+        let mut crc = flate2::Crc::new();
+        crc.update(content);
+        let crc = crc.sum();
         let stored = if *deflate {
             let mut encoder =
                 flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
@@ -2126,7 +2130,7 @@ fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         out.extend_from_slice(&method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         out.extend_from_slice(&(content.len() as u32).to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -2141,7 +2145,7 @@ fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         central.extend_from_slice(&method.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
         central.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         central.extend_from_slice(&(content.len() as u32).to_le_bytes());
         central.extend_from_slice(&(name.len() as u16).to_le_bytes());
