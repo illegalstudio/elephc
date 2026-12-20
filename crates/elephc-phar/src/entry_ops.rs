@@ -69,19 +69,18 @@ pub fn entry_op(request: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Answers `.` when the archive holds a record named exactly `name` as its container stores
-/// it, the lookup php's `zip://` wrapper (libzip) makes for `zip://archive#name`: a name that
-/// ends in `/` is a directory record (php's loaders key it without that `/`), any other name
-/// a file record, and a virtual directory, which no record names, is not found. Empty
-/// otherwise, an archive that does not load included.
+/// Answers `.` when the file at `archive` opens as a zip and its central directory holds a
+/// record named exactly `name`, the lookup php 8.5.10's `zip://` wrapper makes for
+/// `zip://archive#name` (libzip's `zip_open()`, then `zip_fopen()` without flags): `dir/` names
+/// a directory record, and a virtual directory, a file named with a `/` or a directory named
+/// without one are not found. libzip is not php's phar loader: a stub entry, an entry in any
+/// compression method and `phar.require_hash` do not matter, and a tar, a native phar or a
+/// gzip or bzip2 wrapper does not open. Empty otherwise.
 fn holds_record(archive: &[u8], name: &[u8]) -> Vec<u8> {
-    let (key, directory) = match name.strip_suffix(b"/") {
-        Some(key) => (key, true),
-        None => (name, false),
+    let Some(data) = std::str::from_utf8(archive).ok().and_then(|path| std::fs::read(path).ok()) else {
+        return Vec::new();
     };
-    let found = manifest_names(archive)
-        .iter()
-        .any(|(entry, is_dir)| entry.as_slice() == key && *is_dir == directory);
+    let found = zip_central_names(&data).is_some_and(|names| names.contains(&name));
     if found { b".".to_vec() } else { Vec::new() }
 }
 

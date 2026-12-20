@@ -320,6 +320,29 @@ pub(super) fn zip_compression_from_method(method: u16) -> Option<PharCompression
     }
 }
 
+/// The names of the central-directory records of `data`, read as libzip reads them for php's
+/// `zip://` wrapper: from the end record, at the offsets it gives, whatever the entries'
+/// methods or a phar signature policy. `None` when there is no end record, it names another
+/// disk or two entry counts, or a record is not where the directory says (a zip moved behind
+/// a prefix without its offsets, a tar, a native phar, a gzip or bzip2 wrapper).
+pub(super) fn zip_central_names(data: &[u8]) -> Option<Vec<&[u8]>> {
+    let (entry_count, mut p) = zip_eocd_info(data)?;
+    let mut names = Vec::new();
+    for _ in 0..entry_count {
+        if le32(data, p)? != 0x0201_4b50 {
+            return None;
+        }
+        let name_len = le16(data, p + 28)? as usize;
+        let extra_len = le16(data, p + 30)? as usize;
+        let comment_len = le16(data, p + 32)? as usize;
+        let name_start = p.checked_add(46)?;
+        let name_end = name_start.checked_add(name_len)?;
+        names.push(data.get(name_start..name_end)?);
+        p = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
+    }
+    Some(names)
+}
+
 /// Finds the ZIP end-of-central-directory record as php's `phar_find_eocd()` does: the last
 /// `PK\x05\x06` signature in the final 65558 bytes whose archive comment ends exactly at the
 /// end of the data.
