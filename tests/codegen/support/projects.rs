@@ -37,6 +37,7 @@ fn generate_project_asm(
         .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
         .map(|path| path.display().to_string())
         .collect();
+    seed_fixture_stream_readers(&check_result.required_libraries, ir_module.required_runtime_features);
     let exported_functions = HashMap::new();
     let regalloc_linear = !matches!(std::env::var("ELEPHC_REGALLOC").as_deref(), Ok("stack"));
     let generated_user_asm = elephc::codegen::generate_user_asm_from_ir_with_options_and_features(
