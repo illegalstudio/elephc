@@ -10,6 +10,7 @@ echo $interactive
 
 echo 'Effective user id: ' . posix_geteuid() . "\n";
 echo 'Process group id: ' . posix_getpgrp() . "\n";
+echo 'Process id: ' . posix_getpid() . "\n";
 
 $worker = pcntl_fork();
 if ($worker === -1) {

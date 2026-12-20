@@ -1,6 +1,6 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_get_last_error`,
+//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
 //! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
 //!
 //! Called from:
@@ -171,6 +171,24 @@ fn test_posix_geteuid_and_getpgrp_report_process_identity() {
         pcntl_waitpid($child, $status);"#,
     );
     assert_eq!(out, "euid|pgrp|leader");
+}
+
+/// Reads the process id through direct, case-insensitive and eval calls, including after fork.
+#[test]
+fn test_posix_getpid_matches_current_process_after_fork() {
+    let out = compile_and_run(
+        r#"<?php
+        echo \PoSiX_GeTpId() === getmypid() ? 'parent' : 'parent-mismatch';
+        echo '|', eval('return posix_getpid();') === getmypid() ? 'eval' : 'eval-mismatch';
+        echo '|', function_exists('posix_getpid') && call_user_func('posix_getpid') === getmypid() ? 'callable' : 'missing';
+        $child = pcntl_fork();
+        if ($child === 0) {
+            echo '|', posix_getpid() === getmypid() ? 'child' : 'child-mismatch';
+            exit(0);
+        }
+        pcntl_waitpid($child, $status);"#,
+    );
+    assert_eq!(out, "parent|eval|callable|child");
 }
 
 /// Returns libc's error text for known and unknown errno values.

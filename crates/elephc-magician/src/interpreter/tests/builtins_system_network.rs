@@ -10,6 +10,26 @@
 use super::super::*;
 use super::support::*;
 
+/// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
+#[test]
+fn execute_program_dispatches_posix_getpid() {
+    let program = parse_fragment(
+        br#"echo posix_getpid(); echo ":";
+echo \PoSiX_GeTpId(); echo ":";
+echo call_user_func("posix_getpid");
+return function_exists("posix_getpid");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    let pid = std::process::id();
+    assert_eq!(values.output, format!("{pid}:{pid}:{pid}"));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {
