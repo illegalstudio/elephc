@@ -746,7 +746,8 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _rt_display_errors\n_rt_display_errors:\n    .quad 1\n");
     // _rt_fatal_route: how __rt_stdout_write treats a runtime fatal report's bytes, derived
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
-    // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
+    // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr), 3 raw
+    // stderr whose next write drops the report's leading newline (then 2).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
     // _rt_stdout_aborted: set once a stdout write fails for good (php-cli's aborted
     // connection). The checked write then drops every later byte, as php-src disables output,
