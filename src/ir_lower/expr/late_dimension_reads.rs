@@ -4,9 +4,12 @@
 //!
 //! Called from:
 //! - `crate::ir_lower::expr::array_access::lower_array_access_with_missing_warning()`.
+//! - `crate::ir_lower::expr::native_isset::lower_native_isset_offset_probe()` and
+//!   `crate::ir_lower::expr::lazy_isset::lower_lazy_empty_without_native()`.
 //!
 //! Key details:
-//! - PHP compiles a read of `$m[k1][k2]`, `$o->p[k]` or `C::$p[k]` with a delayed fetch: every
+//! - PHP compiles a read of `$m[k1][k2]`, `$o->p[k]`, `$o->a->b[k]` or `C::$p[k]` with a delayed
+//!   fetch (checked against `php`, including nested dimensions and property chains): every
 //!   subscript is evaluated first, in source order, and the receiver chain is fetched after the
 //!   last one. elephc lowers the receiver first, so a subscript that writes the receiver (a
 //!   by-reference call, an assignment, a method that sets the property) left the read on the old
@@ -18,9 +21,10 @@
 //!   throw before that leaves them to the frame's unwind cleanup.
 //! - The rule for a local root is the element-write one
 //!   (`stmt::element_write_operands_may_write_receiver`), so reads and writes agree on when the
-//!   receiver is late. A property or static-property root is late as soon as a subscript may run
-//!   user code or write any variable. Every other subscript keeps the early fetch and pays
-//!   nothing.
+//!   receiver is late. A property root reached through named properties from a variable or
+//!   `$this`, or a static-property root, is late as soon as a subscript may run user code or
+//!   write any variable. A call, `new` or other computed root is evaluated before the subscripts
+//!   in PHP too, and keeps the early fetch, as does any read whose subscripts are all stable.
 
 use super::*;
 
@@ -59,9 +63,7 @@ pub(super) fn stage_late_receiver_read(
         ExprKind::Variable(name) if name != "GLOBALS" && name != "this" => {
             crate::ir_lower::stmt::element_write_operands_may_write_receiver(ctx, name, &indices)
         }
-        ExprKind::PropertyAccess { object, .. }
-            if matches!(object.kind, ExprKind::Variable(_) | ExprKind::This) =>
-        {
+        ExprKind::PropertyAccess { object, .. } if property_chain_is_fetched_late(object) => {
             crate::ir_lower::stmt::operands_may_run_code_or_write(&indices)
         }
         ExprKind::StaticPropertyAccess { .. } => {
@@ -124,6 +126,20 @@ pub(super) fn release_staged_subscripts(
             Op::ReleaseLocalSlot.default_effects(),
             Some(span),
         );
+    }
+}
+
+/// Returns whether a property receiver's object chain is fetched only after the subscripts.
+///
+/// PHP delays the whole fetch of `$o->a->b[...]` and `$this->a->b[...]`, so a chain of named
+/// property reads down to a variable or `$this` qualifies. A chain with its own subscript,
+/// dynamic name or call keeps the early fetch: those operands run before the outer subscripts
+/// in PHP, and staging the outer ones first would reorder them.
+fn property_chain_is_fetched_late(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::Variable(_) | ExprKind::This => true,
+        ExprKind::PropertyAccess { object, .. } => property_chain_is_fetched_late(object),
+        _ => false,
     }
 }
 

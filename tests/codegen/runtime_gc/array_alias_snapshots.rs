@@ -280,3 +280,31 @@ captured();
         "{\"1\":2,\"0\":4,\"3\":6,\"2\":8}{\"1\":2,\"0\":4,\"3\":6,\"2\":8}|[2,4,6,8][80,60,40,20]",
     );
 }
+
+/// PHP fetches a property chain (`$o->a->b[...]`) and a nested dimension of a static property
+/// only after the subscripts, while a call receiver is evaluated before them (#2776).
+#[test]
+fn test_dimension_read_fetches_property_chain_after_subscript_but_call_before() {
+    assert_clean(
+        r#"<?php
+class ChainIn { public $b = ["k" => "OLD"]; }
+class ChainOut { public $a; function __construct() { $this->a = new ChainIn(); } }
+function chainReplaceObject(ChainOut $o): string { $o->a = new ChainIn(); $o->a->b = ["k" => "NEW"]; return "k"; }
+function chainReplaceProperty(ChainOut $o): string { $o->a->b = ["k" => "NEW"]; return "k"; }
+class ChainStatic { public static $s = [0 => ["k" => "OLD"]]; }
+function chainStatic(): string { ChainStatic::$s = [0 => ["k" => "NEW"]]; return "k"; }
+function chainSource(): array { global $chainGlobal; return $chainGlobal; }
+function chainGlobalWrite(): string { global $chainGlobal; $chainGlobal = ["k" => "NEW"]; return "k"; }
+$chainGlobal = ["k" => "OLD"];
+function chains(): void {
+    $o = new ChainOut();
+    echo $o->a->b[chainReplaceObject($o)], "|";
+    $o = new ChainOut();
+    echo $o->a->b[chainReplaceProperty($o)], "|", isset($o->a->b[chainReplaceProperty($o)]) ? "set" : "unset", "|";
+    echo ChainStatic::$s[0][chainStatic()], "|", chainSource()[chainGlobalWrite()];
+}
+chains();
+"#,
+        "NEW|NEW|set|NEW|OLD",
+    );
+}
