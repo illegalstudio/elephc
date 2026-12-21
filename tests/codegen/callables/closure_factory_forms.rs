@@ -149,6 +149,46 @@ echo "containers "; var_dump(in_array(f(...), [$a]), [$o->m(...)] == [$o->m(...)
     ));
 }
 
+/// A `static::m(...)` closure compares by the class it was called on, like PHP: one site
+/// called on two classes makes two targets, and it equals the same method named on its class.
+#[test]
+fn test_closure_loose_equality_of_late_static_method_closures() {
+    assert_factory_output(r#"<?php
+class Base {
+    public static function s() {} public static function t() {}
+    public static function make() { return static::s(...); }
+    public static function makeT() { return static::t(...); }
+}
+class Child extends Base {}
+echo "scopes "; var_dump(Base::make() == Child::make(), Base::make() == Base::make(), Child::make() == Child::make());
+echo "named "; var_dump(Base::make() == Base::s(...), Child::make() == Child::s(...), Child::make() == Base::s(...), Base::s(...) == Child::make());
+echo "methods "; var_dump(Base::make() == Base::makeT(), Closure::fromCallable('Child::s') == Child::make(), Closure::fromCallable('Base::s') == Child::make());
+"#, concat!(
+        "scopes bool(false)\nbool(true)\nbool(true)\n",
+        "named bool(true)\nbool(true)\nbool(false)\nbool(false)\n",
+        "methods bool(false)\nbool(true)\nbool(false)\n",
+    ));
+}
+
+/// An invokable object kept as a callable descriptor, as a declared `callable` or a prelude
+/// callback is, still makes a Closure equal to `$o->__invoke(...)` and
+/// `Closure::fromCallable($o)` on the same object.
+#[test]
+fn test_closure_loose_equality_of_kept_invokable_object() {
+    assert_factory_output(r#"<?php
+class K { public function __invoke() {} }
+$o = new K(); $p = new K();
+$m = mt_rand(0, 0) ? 'strlen' : $o;
+$kept = __elephc_normalize_callable($m);
+$c = Closure::fromCallable($kept);
+echo "same "; var_dump($c == Closure::fromCallable($o), $c == $o->__invoke(...), $o->__invoke(...) == $c, $c == Closure::fromCallable($kept));
+echo "other "; var_dump($c == Closure::fromCallable($p), $c == $p->__invoke(...));
+"#, concat!(
+        "same bool(true)\nbool(true)\nbool(true)\nbool(true)\n",
+        "other bool(false)\nbool(false)\n",
+    ));
+}
+
 /// Every conversion of a name, a method string or a static callable array creates a new
 /// closure, like PHP, while converting an existing closure keeps returning that closure.
 #[test]

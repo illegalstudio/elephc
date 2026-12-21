@@ -82,7 +82,11 @@ const RELEASE_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: RELEASE_FRAME 
 
 const S_LEFT: usize = 8;
 const S_RIGHT: usize = 16;
-const SAME_FRAME: usize = 32;
+/// `__rt_closure_loose_eq` only: the left kind after normalization, then both invocation records.
+const S_KIND: usize = 24;
+const S_LEFT_INVOCATION: usize = 32;
+const S_RIGHT_INVOCATION: usize = 40;
+const SAME_FRAME: usize = 48;
 
 /// Words of a descriptor's invocation record: the shape, the receiver class name and its length,
 /// then the method name and its length.
@@ -96,6 +100,10 @@ const INVOKE_NAME: &[u8; 8] = b"__invoke";
 
 /// The receiver of a receiver-bound descriptor, in its first runtime capture slot.
 const RECEIVER_OFFSET: usize = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
+/// The called class id a `static::m(...)` descriptor keeps in the same first capture slot.
+const CALLED_CLASS_OFFSET: usize = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
+/// The receiver name of a `static::m(...)` invocation record, read as four and two bytes.
+const LATE_STATIC_RECEIVER: &[u8; 6] = b"static";
 
 /// Emits `__rt_tick_count`, `__rt_tick_register`, `__rt_tick_run`, `__rt_tick_call`,
 /// `__rt_tick_unregister`, `__rt_callable_same_target` and `__rt_tick_release`.
@@ -346,7 +354,8 @@ fn emit_release_owners(a: &mut Asm<'_>, scope: CleanupScope, arguments: usize, d
 /// `__rt_closure_loose_eq` takes the opposite side: only Closure objects made from a callable
 /// (`Closure::fromCallable()`, `f(...)`), php-src's fake closures, compare by that target, while
 /// a closure literal and an eval callback adapter equal only themselves, and an implicit string
-/// or array callable keeps its identity comparison.
+/// or array callable keeps its identity comparison. Every receiver-bound method kind compares
+/// as one, and a static method compares by its called class and method name.
 fn emit_same_target(emitter: &mut Emitter, loose: bool) {
     let symbol = if loose { "__rt_closure_loose_eq" } else { "__rt_callable_same_target" };
     emitter.blank();
@@ -393,12 +402,17 @@ fn emit_same_target(emitter: &mut Emitter, loose: bool) {
     a.keep_low(kind, 8);
     a.load_word(other, right_copy, 0);
     a.keep_low(other, 8);
-    a.br(Cond::Ne, kind, other, "different");
-    a.load_word(word, left_copy, CALLABLE_DESC_ENTRY_OFFSET);
-    a.load_word(other_word, right_copy, CALLABLE_DESC_ENTRY_OFFSET);
     if loose {
+        emit_loose_instance_kind(&mut a, kind, left_copy, word, "left");
+        emit_loose_instance_kind(&mut a, other, right_copy, word, "right");
+    }
+    a.br(Cond::Ne, kind, other, "different");
+    if loose {
+        a.store(kind, S_KIND);
         emit_loose_scope_check(&mut a);
     } else {
+        a.load_word(word, left_copy, CALLABLE_DESC_ENTRY_OFFSET);
+        a.load_word(other_word, right_copy, CALLABLE_DESC_ENTRY_OFFSET);
         a.br(Cond::Ne, word, other_word, "different");
     }
     a.note("-- the same method entry on two objects is two targets --");
@@ -427,28 +441,95 @@ fn emit_same_target(emitter: &mut Emitter, loose: bool) {
     abi::emit_return(a.e);
 }
 
-/// Continues `__rt_closure_loose_eq` past the entry words in `word` and `other_word`.
+/// Rewrites the kind in `kind` of the descriptor in `descriptor` to `InstanceMethod` when it
+/// calls a method on a bound receiver: an invokable object converted to a callable
+/// (`ObjectInvoke`), and a first-class callable whose invocation record is an instance method.
+///
+/// `__rt_callable_closure_copy` turns an `ObjectInvoke` into an `InstanceMethod` kind, while
+/// `$o->__invoke(...)` and `Closure::fromCallable($o)` keep `FirstClass`. php-src compares the
+/// function and the bound object, so all three name one target. Clobbers `word`.
+fn emit_loose_instance_kind(a: &mut Asm<'_>, kind: &str, descriptor: &str, word: &str, tag: &str) {
+    let (bound, done) = (format!("{tag}_bound"), format!("{tag}_kind_done"));
+    a.bri(Cond::Eq, kind, CALLABLE_DESC_KIND_OBJECT_INVOKE as i64, &bound);
+    a.bri(Cond::Ne, kind, CALLABLE_DESC_KIND_FIRST_CLASS as i64, &done);
+    a.load_word(word, descriptor, CALLABLE_DESC_INVOCATION_OFFSET);
+    a.bri(Cond::Eq, word, 0, &done);
+    a.load_word(word, word, INVOCATION_SHAPE);
+    a.bri(Cond::Ne, word, CallableDescriptorShape::InstanceMethod as i64, &done);
+    a.label(&bound);
+    a.li(kind, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64);
+    a.label(&done);
+}
+
+/// Continues `__rt_closure_loose_eq` once both normalized kinds, the left one in `S_KIND`, match.
 ///
 /// Each `f(...)` or `C::m(...)` site wraps the target in its own entry, so different entries
-/// still name one target, and the names compared next tell them apart. Only the called class
-/// of a static method is not in its `Impl::method` name: it is compared from the invocation
-/// records. Reloads the descriptor copies.
+/// still name one target, and the names compared next tell them apart. A static method is
+/// compared here instead, as php-src does, by its called class and method name: one
+/// `static::m(...)` site serves every called class, which it keeps in its first capture, and
+/// its descriptor name spells `static::m`. Reloads the descriptor copies and the left kind.
 fn emit_loose_scope_check(a: &mut Asm<'_>) {
-    let [_, _, word, other_word, left_copy, right_copy] = a.t;
-    a.br(Cond::Eq, word, other_word, "scope_done");
-    a.load_word(left_copy, left_copy, CALLABLE_DESC_INVOCATION_OFFSET);
-    a.load_word(right_copy, right_copy, CALLABLE_DESC_INVOCATION_OFFSET);
-    a.bri(Cond::Eq, left_copy, 0, "scope_done");
-    a.bri(Cond::Eq, right_copy, 0, "scope_done");
-    a.load_word(word, left_copy, INVOCATION_SHAPE);
-    a.load_word(other_word, right_copy, INVOCATION_SHAPE);
-    a.br(Cond::Ne, word, other_word, "different");
-    a.bri(Cond::Ne, word, CallableDescriptorShape::StaticMethod as i64, "scope_done");
+    let [kind, other, word, other_word, left_copy, right_copy] = a.t;
+    a.load_word(word, left_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    a.load_word(other_word, right_copy, CALLABLE_DESC_INVOCATION_OFFSET);
+    a.bri(Cond::Eq, word, 0, "scope_done");
+    a.bri(Cond::Eq, other_word, 0, "scope_done");
+    a.load_word(kind, word, INVOCATION_SHAPE);
+    a.load_word(other, other_word, INVOCATION_SHAPE);
+    a.br(Cond::Ne, kind, other, "different");
+    a.bri(Cond::Ne, kind, CallableDescriptorShape::StaticMethod as i64, "scope_done");
     a.note("-- the same static method called on two classes is two targets --");
-    emit_folded_names_equal(a, INVOCATION_RECEIVER, INVOCATION_RECEIVER_LENGTH, "scope");
+    a.store(word, S_LEFT_INVOCATION);
+    a.store(other_word, S_RIGHT_INVOCATION);
+    emit_called_class_row(a, word, left_copy, S_LEFT, "left");
+    emit_called_class_row(a, other_word, right_copy, S_RIGHT, "right");
+    emit_folded_names_equal(a, 0, 8, "scope");
+    a.load(left_copy, S_LEFT_INVOCATION);
+    a.load(right_copy, S_RIGHT_INVOCATION);
+    emit_folded_names_equal(a, INVOCATION_METHOD, INVOCATION_METHOD_LENGTH, "method");
+    a.jmp("equal");
     a.label("scope_done");
     a.load(left_copy, S_LEFT);
     a.load(right_copy, S_RIGHT);
+    a.load(kind, S_KIND);
+}
+
+/// Points `row` at the called class name of the static-method invocation record in
+/// `invocation`, as a name/length word pair: the record's own receiver, or, for a
+/// `static::m(...)` record, the `_class_identity_name_entries` row of the class id the descriptor
+/// in frame slot `descriptor` captured. Compiled class names are what the records spell.
+/// Clobbers the first two scratch registers and the result register.
+fn emit_called_class_row(
+    a: &mut Asm<'_>,
+    invocation: &str,
+    row: &str,
+    descriptor: usize,
+    tag: &str,
+) {
+    let [name, value] = [a.t[0], a.t[1]];
+    let constant = a.ret;
+    let done = format!("{tag}_called_done");
+    a.mov(row, invocation);
+    a.addi(row, INVOCATION_RECEIVER as u32);
+    a.load_word(value, invocation, INVOCATION_RECEIVER_LENGTH);
+    a.bri(Cond::Ne, value, LATE_STATIC_RECEIVER.len() as i64, &done);
+    a.load_word(name, invocation, INVOCATION_RECEIVER);
+    a.li(value, 0);
+    a.load_le(value, name, value, 4);
+    let [s0, s1, s2, s3, s4, s5] = *LATE_STATIC_RECEIVER;
+    a.li(constant, i64::from(u32::from_le_bytes([s0, s1, s2, s3])));
+    a.br(Cond::Ne, value, constant, &done);
+    a.li(value, 4);
+    a.load_le(value, name, value, 2);
+    a.li(constant, i64::from(u16::from_le_bytes([s4, s5])));
+    a.br(Cond::Ne, value, constant, &done);
+    a.note("-- a late-bound record names the class the descriptor captured --");
+    a.load(value, descriptor);
+    a.load_word(value, value, CALLED_CLASS_OFFSET);
+    a.shl(value, 4);
+    a.symbol(row, "_class_identity_name_entries");
+    a.add(row, value);
+    a.label(&done);
 }
 
 /// Falls through when the strings at `name`/`length` of the records in the left and right copy
