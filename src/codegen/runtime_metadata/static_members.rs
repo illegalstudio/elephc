@@ -262,7 +262,9 @@ pub(in crate::codegen) fn runtime_dispatched_static_method_class_names(module: &
                     .map_or(class_name.as_str(), String::as_str);
                 emitted.contains(&(impl_class.to_string(), key, true))
             });
-            if selectable && class_metadata_supported_for_dynamic_instanceof(class_name, module, &emitted) {
+            // Registering a class name needs none of its method symbols (a static call registers
+            // its class the same way), so a class whose unused methods were pruned still counts.
+            if selectable {
                 names.insert(class_name.clone());
             }
         }

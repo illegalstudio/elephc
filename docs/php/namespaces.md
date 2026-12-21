@@ -83,7 +83,8 @@ elephc follows PHP's symbol case rules:
 - Built-in constant names such as `PHP_OS`, `INF`, and `STDOUT` remain case-sensitive
 
 ## Namespaces and callbacks
-String-literal callback names follow the same resolution rules as function calls.
+String-literal callback names follow the same resolution rules as function calls,
+whether the callback is passed positionally or as a named `callback:` argument.
 
 `function_exists()` is introspection rather than invocation: its string argument
 is checked as a global or fully-qualified function name (a single leading `\` is

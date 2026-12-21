@@ -1004,10 +1004,10 @@ with a diagnostic naming the reason, when:
 - the method overrides a parent method or implements an interface method — the inherited
   signature has no slot for the collected arguments;
 - the call is dynamic (`func_num_args(...)`, `$f = "func_num_args"; $f()`,
-  `forward_static_call('func_num_args')` in a class), which PHP also rejects with "Cannot call
-  func_num_args() dynamically", or with its `ArgumentCountError` when the number of arguments
-  does not fit. Only the literal `call_user_func()` and `call_user_func_array()` forms are
-  direct calls, in PHP as in elephc.
+  `forward_static_call('func_num_args')` in a class, `call_user_func(callback: 'func_num_args')`),
+  which PHP also rejects with "Cannot call func_num_args() dynamically", or with its
+  `ArgumentCountError` when the number of arguments does not fit. Only the literal positional
+  `call_user_func()` and `call_user_func_array()` forms are direct calls, in PHP as in elephc.
 
 Surplus *positional* arguments are only accepted by functions that use one of these three
 constructs; every other function keeps elephc's compile-time arity check. Surplus *named*

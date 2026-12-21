@@ -108,8 +108,8 @@ fn lower_forwarding_call(
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
     let wrapper = if array_form { "forward_static_call_array" } else { "forward_static_call" };
-    let positional = positional_wrapper_args(wrapper, array_form, args, expr.span);
-    if let Some(PositionalWrapperArgs { args, arguments_first: true }) = &positional {
+    let positional = positional_wrapper_args(wrapper, array_form, false, args, expr.span);
+    if let Some(PositionalWrapperArgs { args, arguments_first: true, .. }) = &positional {
         return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr, true));
     }
     let args = positional.as_ref().map_or(args, |positional| positional.args.as_slice());
@@ -121,7 +121,7 @@ fn lower_forwarding_call(
 
 /// Makes the named `callback:` and `args:` of a `call_user_func*()` call positional, as
 /// `forward_static_call*()` does, so every later lowering sees a positional callback; the
-/// arguments go first when `args:` is written ahead of a callback that could observe them.
+/// arguments go first when they are written ahead of a callback that could observe them.
 /// Returns `NotForwarding` for any other call, or when nothing needs rewriting.
 pub(super) fn positional_call_user_func(
     ctx: &mut LoweringContext<'_, '_>,
@@ -129,27 +129,102 @@ pub(super) fn positional_call_user_func(
     args: &[Expr],
     expr: &Expr,
 ) -> ForwardStaticCall {
-    let (array_form, equivalent) = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
-        "call_user_func" => (false, "call_user_func"),
-        "call_user_func_array" => (true, "call_user_func_array"),
-        _ => return ForwardStaticCall::NotForwarding,
-    };
-    let Some(positional) = positional_wrapper_args(equivalent, array_form, args, expr.span) else {
+    let Some((equivalent, positional)) = call_user_func_positional_args(name, args, expr.span) else {
         return ForwardStaticCall::NotForwarding;
     };
     if positional.arguments_first {
-        return ForwardStaticCall::Lowered(lower_arguments_first(ctx, &positional.args, expr, false));
+        let value = if equivalent == "call_user_func_array" {
+            lower_arguments_first(ctx, &positional.args, expr, false)
+        } else {
+            lower_named_tail_first(ctx, &positional, expr)
+        };
+        return ForwardStaticCall::Lowered(value);
     }
     ForwardStaticCall::AsCallUserFunc(equivalent, positional.args)
+}
+
+/// Returns the positional spelling of a `call_user_func*()` call with named arguments, when no
+/// argument has to be evaluated before the callback; `None` keeps the arguments as written.
+///
+/// `lower_function_call()` applies it before the int-keyed hash adapters, which read the
+/// argument array from its positional slot.
+pub(super) fn positional_call_user_func_args_in_order(
+    name: &str,
+    args: &[Expr],
+    call_span: crate::span::Span,
+) -> Option<(&'static str, Vec<Expr>)> {
+    let (equivalent, positional) = call_user_func_positional_args(name, args, call_span)?;
+    (!positional.arguments_first).then_some((equivalent, positional.args))
+}
+
+/// Plans the positional spelling of a `call_user_func*()` call with named arguments.
+fn call_user_func_positional_args(
+    name: &str,
+    args: &[Expr],
+    call_span: crate::span::Span,
+) -> Option<(&'static str, PositionalWrapperArgs)> {
+    let equivalent = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
+        "call_user_func" => "call_user_func",
+        "call_user_func_array" => "call_user_func_array",
+        _ => return None,
+    };
+    let array_form = equivalent == "call_user_func_array";
+    // `call_user_func()` forwards any other named argument to its callback, in source order.
+    let positional = positional_wrapper_args(equivalent, array_form, !array_form, args, call_span)?;
+    Some((equivalent, positional))
+}
+
+/// Lowers `call_user_func(a: ..., callback: ...)` whose callback could observe the named
+/// arguments written before it: those are evaluated first, as written, into published
+/// temporaries the positional call reads, and released once the call returns.
+fn lower_named_tail_first(
+    ctx: &mut LoweringContext<'_, '_>,
+    positional: &PositionalWrapperArgs,
+    expr: &Expr,
+) -> LoweredValue {
+    let span = expr.span;
+    let mut call_args = vec![positional.args[0].clone()];
+    let mut slots = Vec::new();
+    for (index, arg) in positional.args[1..].iter().enumerate() {
+        let ExprKind::NamedArg { name, value } = &arg.kind else {
+            call_args.push(arg.clone());
+            continue;
+        };
+        if index >= positional.leading_args {
+            call_args.push(arg.clone());
+            continue;
+        }
+        let lowered = lower_expr(ctx, value);
+        let php_type = ctx.builder.value_php_type(lowered.value);
+        let temp = ctx.declare_synthetic_php_local(php_type.clone());
+        store_value_into_temp(ctx, &temp, php_type, lowered, span);
+        let slot = ctx.local_slots[&temp];
+        register_owned_call_operand(ctx, slot, span);
+        slots.push(slot);
+        let value = Expr::new(ExprKind::Variable(temp), value.span);
+        call_args.push(Expr::new(ExprKind::NamedArg { name: name.clone(), value: Box::new(value) }, arg.span));
+    }
+    let mut result = super::function_calls::lower_function_call(
+        ctx,
+        &Name::from("call_user_func"),
+        &call_args,
+        expr,
+    );
+    for slot in slots.into_iter().rev() {
+        result = retire_owner_after_call(ctx, slot, result, span);
+    }
+    result
 }
 
 /// The wrapper's arguments with its named `callback:` and `args:` made positional.
 struct PositionalWrapperArgs {
     /// The callback first, then the arguments.
     args: Vec<Expr>,
-    /// `args:` is written before a callback whose evaluation it could change or observe, so the
-    /// arguments must be evaluated before the callback.
+    /// Arguments are written before a callback whose evaluation they could change or observe,
+    /// so they must be evaluated before the callback.
     arguments_first: bool,
+    /// How many of the arguments after the callback were written before it.
+    leading_args: usize,
 }
 
 /// Rewrites the wrapper's named `callback:` and `args:` arguments as positional ones; `None`
@@ -157,11 +232,13 @@ struct PositionalWrapperArgs {
 /// planner refuses, which the checker reports).
 ///
 /// The slots come from `plan_call_args()` against the builtin's signature. The checker refuses
-/// any other named argument, as php-src does, so `forward_static_call()` can only name a
-/// `callback:` written first.
+/// any other named argument to `forward_static_call()`, as php-src does, so it can only name a
+/// `callback:` written first. `call_user_func()` (`named_tail`) forwards every other named
+/// argument to its callback: the callback moves first and the rest keep their source order.
 fn positional_wrapper_args(
     name: &str,
     array_form: bool,
+    named_tail: bool,
     args: &[Expr],
     call_span: crate::span::Span,
 ) -> Option<PositionalWrapperArgs> {
@@ -172,19 +249,26 @@ fn positional_wrapper_args(
         return None;
     }
     let sig = crate::types::builtin_call_sig(name)?;
-    let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, named_tail).ok()?;
     let Some(PlannedRegularArg::Source { source_index: callback_index, expr: callback }) =
         plan.regular_args.first()
     else {
         return None;
     };
+    let callback_index = *callback_index;
     if !array_form {
-        if *callback_index != 0 {
+        if callback_index != 0 && !named_tail {
             return None;
         }
         let mut positional = vec![callback.clone()];
-        positional.extend(args[1..].iter().cloned());
-        return Some(PositionalWrapperArgs { args: positional, arguments_first: false });
+        positional.extend(
+            args.iter().enumerate().filter(|(index, _)| *index != callback_index).map(|(_, arg)| arg.clone()),
+        );
+        let leading = &args[..callback_index];
+        let arguments_first = !leading.is_empty()
+            && !(callback_reads_nothing(callback)
+                || (has_no_side_effects(callback) && leading.iter().all(named_value_has_no_side_effects)));
+        return Some(PositionalWrapperArgs { args: positional, arguments_first, leading_args: callback_index });
     }
     if !plan.variadic_args.is_empty() || plan.regular_args.len() != 2 {
         return None;
@@ -192,8 +276,20 @@ fn positional_wrapper_args(
     let PlannedRegularArg::Source { expr: arguments, .. } = &plan.regular_args[1] else {
         return None;
     };
-    let arguments_first = *callback_index != 0 && !reordering_is_unobservable(callback, arguments);
-    Some(PositionalWrapperArgs { args: vec![callback.clone(), arguments.clone()], arguments_first })
+    let arguments_first = callback_index != 0 && !reordering_is_unobservable(callback, arguments);
+    Some(PositionalWrapperArgs {
+        args: vec![callback.clone(), arguments.clone()],
+        arguments_first,
+        leading_args: usize::from(callback_index != 0),
+    })
+}
+
+/// Returns whether a (possibly named) argument only reads when evaluated.
+fn named_value_has_no_side_effects(arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::NamedArg { value, .. } => has_no_side_effects(value),
+        _ => has_no_side_effects(arg),
+    }
 }
 
 /// Returns whether evaluating a callback before the arguments written ahead of it is
@@ -256,6 +352,14 @@ fn lower_arguments_first(
     let forwarded = if forwarding { lower_forwarded_static_method(ctx, true, &call_args, expr) } else { None };
     let result = match forwarded {
         Some(result) => result,
+        // `call_user_func_array()` reads the evaluated array through the int-keyed hash
+        // adapters, as its positional spelling does.
+        None if !forwarding => super::function_calls::lower_function_call(
+            ctx,
+            &Name::from("call_user_func_array"),
+            &call_args,
+            expr,
+        ),
         None => super::function_calls::lower_function_call_unviewed(
             ctx,
             &Name::from("call_user_func_array"),

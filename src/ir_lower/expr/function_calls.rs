@@ -11,6 +11,12 @@ use super::*;
 
 /// Lowers a direct function, builtin, or extern call.
 pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    // A `call_user_func*()` call with named arguments is made positional first, so the adapter
+    // below finds the argument array in its positional slot.
+    let positional = super::forward_static_calls::positional_call_user_func_args_in_order(name.as_str(), args, expr.span);
+    let positional_name = positional.as_ref().map(|(equivalent, _)| Name::from(*equivalent));
+    let name = positional_name.as_ref().unwrap_or(name);
+    let args = positional.as_ref().map_or(args, |(_, positional)| positional.as_slice());
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
