@@ -229,7 +229,8 @@ pub(super) fn parse_zip_archive(data: &[u8]) -> Option<Archive> {
 }
 
 /// Parses a zip-based PHAR and authenticates an OpenSSL signature with `public_key`, after
-/// [`zip_records`] loaded it as php's zip loader does.
+/// [`zip_records`] loaded it as php's zip loader does. Like that loader it reads no local
+/// header for a directory record, which keeps no contents.
 pub(super) fn parse_zip_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -274,11 +275,15 @@ pub(super) fn parse_zip_archive_with_public_key(
             &mut local_offset,
         )?;
         let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
-        let payload = if zip_loader_name(name) == PHAR_STUB_ENTRY && name.last() == Some(&b'/') {
+        let directory = name.last() == Some(&b'/');
+        let payload = if directory && zip_loader_name(name) == PHAR_STUB_ENTRY {
             // php's `getStub()` reads a `.phar/stub.php/` directory record's stub where its
             // loader places a directory's payload, which can start before the written bytes.
             let start = php_zip_payload_offset(data, local_offset, name, extra_len)?;
             decode_zip_payload(data, start, method, compressed_size, uncompressed_size, encrypted, check_byte)?
+        } else if directory {
+            // php's loader reads no local header for a directory record, nor any contents.
+            Vec::new()
         } else {
             decode_zip_local_entry(
                 data,

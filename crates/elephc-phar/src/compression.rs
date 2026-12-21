@@ -13,9 +13,10 @@ use super::*;
 ///
 /// Dispatch is by container signature rather than try-each-and-fallback: tar/zip-based
 /// phars embed a `.phar/stub.php` containing `__HALT_COMPILER();`, so a native-first
-/// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04` (or
-/// `PK\x05\x06` when empty); TAR is a first header whose checksum php's `phar_is_tar()`
-/// accepts; everything else (a `<?php` stub) is a native PHAR. With no archive name, a
+/// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04`, as php's
+/// `phar_open_from_fp()` takes it (an empty zip, a bare `PK\x05\x06` end record, is searched
+/// as a native PHAR, which php refuses too); TAR is a first header whose checksum php's
+/// `phar_is_tar()` accepts; everything else (a `<?php` stub) is a native PHAR. With no archive name, a
 /// tar whose first checksum fails is searched as a native PHAR.
 #[cfg(test)]
 pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
@@ -61,7 +62,7 @@ pub(super) fn parse_archive_with_public_key(
             require_hash,
         );
     }
-    if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
+    if data.starts_with(b"PK\x03\x04") {
         parse_zip_archive_with_public_key(data, public_key, openssl_expected, require_hash)
     } else if php_is_tar(data, archive_name) {
         parse_tar_archive_with_public_key(data, public_key, openssl_expected, require_hash)

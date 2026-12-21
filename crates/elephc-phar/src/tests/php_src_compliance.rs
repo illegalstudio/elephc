@@ -529,3 +529,59 @@ pub(super) fn a_stub_starting_with_the_gzip_magic_is_not_a_gzip_layer() {
     assert_eq!(uncompressed_archive_bytes(&archive).as_deref(), Some(archive.as_slice()));
     remove_signed_fixture(&path);
 }
+
+/// php 8.5.10's `phar_open_from_fp()` takes a zip only on `PK\x03\x04`, so a signed native
+/// phar whose stub starts `PK\x05\x06` (an empty zip's end record) loads as itself, bare or
+/// under a gzip layer (php: `count()` 1, `getStub()` starting `504b0506`, `a.ini` read). The
+/// constructor's probe already followed the loader; the whole-archive parse that lists it and
+/// gives its stub, and signing, took it for a zip and failed, so the object counted nothing.
+#[test]
+pub(super) fn a_stub_starting_with_an_empty_zip_end_record_is_not_a_zip() {
+    let mut archive = [&b"PK\x05\x06"[..], &build_native_phar(&[("a.ini", b"a=1\n")])].concat();
+    let manifest_start = find_subslice(&archive, b"__HALT_COMPILER(); ?>\r\n").unwrap() + 23;
+    archive[manifest_start + 10..manifest_start + 14].copy_from_slice(&PHAR_HDR_SIGNATURE.to_le_bytes());
+    append_sha1_signature(&mut archive);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, &archive).unwrap();
+    let gzipped = gzip.finish().unwrap();
+    for (stem, bytes) in [("empty_zip_stub", &archive), ("empty_zip_stub_gz", &gzipped)] {
+        let path = temp_path(stem, "phar");
+        std::fs::write(&path, bytes).unwrap();
+        let path_bytes = path.to_string_lossy();
+        assert!(archive_is_valid(path_bytes.as_bytes(), false), "{stem}");
+        let parsed = parse_archive_path(&path).expect("the whole-archive parse must load it");
+        let names: Vec<&[u8]> = parsed.entries.iter().map(|entry| entry.name.as_slice()).collect();
+        assert_eq!(names, [b"a.ini".as_slice()], "{stem}");
+        assert!(parsed.stub.starts_with(b"PK\x05\x06<?php"), "{stem}");
+        let url = format!("phar://{}/a.ini", path.display());
+        assert_eq!(extract_url_bytes(url.as_bytes()).as_deref(), Some(b"a=1\n".as_slice()), "{stem}");
+        remove_signed_fixture(&path);
+    }
+    assert!(matches!(signing_format(&archive, b"stub.phar"), Some(ArchiveFormat::NativePhar)));
+}
+
+/// php 8.5.10's zip loader reads no local header for a directory record, so a zip whose
+/// `empty/` record points past the end of the file loads (php: `count()` 2, iteration `a.ini`
+/// and `empty`, `a.ini` read). The constructor's probe already followed the loader; the
+/// whole-archive parse decoded the directory's local header and failed, so the object counted
+/// nothing. The directory is listed under its raw name for now (#3002).
+#[test]
+pub(super) fn a_zip_directory_record_needs_no_local_header() {
+    let mut zip = build_zip(&[("a.ini", b"a=1\n", false), ("empty/", b"", false)]);
+    let central_offset = u32::from_le_bytes(zip[zip.len() - 6..zip.len() - 2].try_into().unwrap()) as usize;
+    // The second central record follows a.ini's (46 bytes and its 5-byte name); its local
+    // header offset is at 42.
+    let offset_field = central_offset + 46 + 5 + 42;
+    zip[offset_field..offset_field + 4].copy_from_slice(&100_000u32.to_le_bytes());
+    let path = temp_path("directory_without_local_header", "zip");
+    std::fs::write(&path, &zip).unwrap();
+    assert!(archive_is_valid(path.to_string_lossy().as_bytes(), true));
+    let parsed = parse_archive_path(&path).expect("the whole-archive parse must load it");
+    assert_eq!(parsed.entries.len(), 2);
+    assert_eq!(parsed.entries[0].name, b"a.ini");
+    assert_eq!(parsed.entries[0].payload, b"a=1\n");
+    assert!(parsed.entries[1].payload.is_empty());
+    let url = format!("phar://{}/a.ini", path.display());
+    assert_eq!(extract_url_bytes(url.as_bytes()).as_deref(), Some(b"a=1\n".as_slice()));
+    std::fs::remove_file(&path).unwrap();
+}

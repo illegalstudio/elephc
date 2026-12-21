@@ -281,6 +281,13 @@ tar even when its first header's checksum fails, as in PHP, also under a whole-a
 gzip or bzip2 layer), a native PHAR with a truncated manifest, an empty ZIP. The message
 is then the generic `phar "<path>" is not a valid phar archive`, where PHP names the
 loader's error ([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
+As in PHP's loader, only a `PK\x03\x04` start makes an archive a zip (a native PHAR whose
+stub begins with an empty zip's `PK\x05\x06` end record is a native PHAR), and a zip
+directory record needs no local header. Listing a zip or native PHAR still names a
+directory with its trailing `/` and skips tar directory records, and a zip that repeats a
+name lists every record and takes the last stub, where PHP keys a directory without the
+`/` and keeps the first record of a name
+([#3002](https://github.com/illegalstudio/elephc/issues/3002)).
 
 Because the byte-level reader cannot know whether the caller used `Phar` or
 `PharData`, elephc uses the presence of `.phar/stub.php` as the executable/data
