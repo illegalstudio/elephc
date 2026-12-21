@@ -14,6 +14,14 @@ use super::*;
 #[test]
 fn test_dynamic_eval_array_reference_keys_are_snapshotted_and_released() {
     let cases = [
+        (r#"class A { public static $p; } function bindit(&$x) { A::$p =& $x; }
+$a=[[123]]; bindit($a[0][0]); echo A::$p;"#, "123"),
+        (r#"class B { public $p; } function bindit($b, &$x) { $b->p =& $x; }
+$b=new B(); $a=[[123]]; bindit($b,$a[0][0]); echo $b->p;"#, "123"),
+        (r#"$a=[[123]]; $ref=[&$a[0][0]]; $y=$ref[0]; echo $y;
+unset($ref,$a,$y); gc_collect_cycles();"#, "123"),
+        (r#"$a=[[["k"=>42]]]; $ref=[&$a[0][0]["k"]]; echo $ref[0],$ref[0];
+unset($ref,$a); gc_collect_cycles();"#, "4242"),
         (r#"$v=[2]; $a=[&$v[0]]; unset($a); echo $v[0];"#, "2"),
         (r#"function offset() { echo "K"; return 0; }
 $v=[2]; $a=[&$v[offset()]]; unset($a); echo $v[0];"#, "K2"),

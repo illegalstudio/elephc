@@ -709,14 +709,16 @@ pub(super) fn eval_property_reference_bind_result(
         values,
     )?;
     let value = eval_reference_target_value(&target, context, values)?;
-    eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
-    context.bind_dynamic_property_alias(identity, &storage_property_name, target);
-    eval_with_native_property_storage_scope(
-        &object_class_name, &storage_property_name, context, values,
-        |values| values.property_set(object, &storage_property_name, value),
-    )?;
-    context.mark_dynamic_property_initialized(identity, &storage_property_name);
-    Ok(())
+    with_consumed_eval_cell(value, context, values, |value, context, values| {
+        eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
+        context.bind_dynamic_property_alias(identity, &storage_property_name, target);
+        eval_with_native_property_storage_scope(
+            &object_class_name, &storage_property_name, context, values,
+            |values| values.property_set(object, &storage_property_name, value),
+        )?;
+        context.mark_dynamic_property_initialized(identity, &storage_property_name);
+        Ok(())
+    })
 }
 
 /// Resolves a local by-reference source into a persistent property alias target.
@@ -794,23 +796,16 @@ pub(in crate::interpreter) fn eval_reference_target_value(
             index,
         } => {
             let array = eval_reference_target_value(array_target, context, values)?;
-            values.array_get(array, *index)
+            let result = values.array_get(array, *index);
+            finish_eval_argument_values(result, [array], context, values)
         }
         EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
             let index = materialize_array_reference_key(key, values)?;
-            let result = (|| {
-                let array = eval_reference_target_value(array_target, context, values)?;
-                values.array_get(array, index)
-            })();
-            let cleanup = values.release(index);
-            match (result, cleanup) {
-                (Ok(value), Ok(())) => Ok(value),
-                (Err(status), _) => Err(status),
-                (Ok(value), Err(status)) => {
-                    let _ = release_expr_result(value, context, values);
-                    Err(status)
-                },
-            }
+            let result = eval_reference_target_value(array_target, context, values).and_then(|array| {
+                let child = values.array_get(array, index);
+                finish_eval_argument_values(child, [array], context, values)
+            });
+            finish_eval_argument_values(result, [index], context, values)
         }
         EvalReferenceTarget::ObjectProperty {
             object,

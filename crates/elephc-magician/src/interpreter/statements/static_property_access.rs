@@ -962,9 +962,11 @@ pub(super) fn eval_static_property_reference_bind_result(
             values,
         )?;
         let value = eval_reference_target_value(&target, context, values)?;
-        eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
-        context.bind_static_property_alias(&declaring_class, property.name(), target);
-        return store_borrowed_static_property(&declaring_class, property.name(), value, context, values);
+        return with_consumed_eval_cell(value, context, values, |value, context, values| {
+            eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
+            context.bind_static_property_alias(&declaring_class, property.name(), target);
+            store_borrowed_static_property(&declaring_class, property.name(), value, context, values)
+        });
     }
     if eval_static_member_context_owns_class(&class_name, context) {
         if let Some(parent) = context.class_native_parent_name(&class_name) {
@@ -1004,9 +1006,11 @@ pub(super) fn eval_static_property_reference_bind_result(
                     values,
                 )?;
                 let value = eval_reference_target_value(&target, context, values)?;
-                context.bind_static_property_alias(&declaring_class, property_name, target);
-                if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
-                    values.static_property_set(&declaring_class, property_name, value)
+                if with_consumed_eval_cell(value, context, values, |value, context, values| {
+                    context.bind_static_property_alias(&declaring_class, property_name, target);
+                    eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+                        values.static_property_set(&declaring_class, property_name, value)
+                    })
                 })? {
                     return Ok(());
                 }
@@ -1053,9 +1057,11 @@ pub(super) fn eval_static_property_reference_bind_result(
             values,
         )?;
         let value = eval_reference_target_value(&target, context, values)?;
-        context.bind_static_property_alias(&declaring_class, property_name, target);
-        if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
-            values.static_property_set(&class_name, property_name, value)
+        if with_consumed_eval_cell(value, context, values, |value, context, values| {
+            context.bind_static_property_alias(&declaring_class, property_name, target);
+            eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+                values.static_property_set(&class_name, property_name, value)
+            })
         })? {
             return Ok(());
         }
