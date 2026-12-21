@@ -10,7 +10,7 @@
 use super::*;
 
 /// Lowers a plain PHP local assignment.
-pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
+pub(crate) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
     // A declared scalar local binds a literal the parameter rule decides as that literal.
     if let Some(bound) = ctx.declared_scalar_store(name, value.span)
         .and_then(|declared| crate::ir_lower::expr::declared_scalar_literal(&declared, value))
