@@ -1,6 +1,6 @@
 //! Purpose:
-//! Prepares the operands of a Mixed `+`, `-` or `*` that may throw PHP's
-//! `Unsupported operand types` for an array on its other side.
+//! Prepares the operands of a Mixed `+`, `-` or `*`, or of the array guard of `/`, `%` and
+//! `**`, that may throw PHP's `Unsupported operand types` for an array on its other side.
 //!
 //! Called from:
 //! - `crate::pipeline` once per module, after the optional optimization passes.
@@ -55,7 +55,7 @@ fn guard_function(function: &mut Function) -> bool {
 
 /// Finds the operators that may throw and have an unpinned box or a narrowed `?int` operand.
 fn find_sites(function: &Function) -> Vec<Site> {
-    if !function.instructions.iter().any(numeric_domain::mixed) {
+    if !function.instructions.iter().any(throwing_operator) {
         return Vec::new();
     }
     let released: HashSet<ValueId> = function
@@ -72,7 +72,7 @@ fn find_sites(function: &Function) -> Vec<Site> {
         block.instructions.iter().enumerate().map(move |(position, id)| (block, position, id))
     }) {
         let inst = &function.instructions[id.as_raw() as usize];
-        if !numeric_domain::mixed(inst) || numeric.prove(&inst.operands) {
+        if !throwing_operator(inst) || numeric.prove(&inst.operands) {
             continue;
         }
         let operands: Vec<ValueId> =
@@ -92,6 +92,12 @@ fn find_sites(function: &Function) -> Vec<Site> {
         }
     }
     sites
+}
+
+/// Returns whether `inst` may throw for an array operand: a Mixed `+`, `-` or `*`, or the
+/// array guard of `/`, `%` and `**`.
+fn throwing_operator(inst: &Instruction) -> bool {
+    numeric_domain::mixed(inst) || inst.op == Op::MixedOperatorGuard
 }
 
 /// Returns the `?int` an operator's implicit null-as-zero cast read, or `value` itself.

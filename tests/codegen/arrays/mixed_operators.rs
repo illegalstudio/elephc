@@ -328,3 +328,37 @@ echo json_encode(d(7, 2)), json_encode(d("8", 4)), json_encode(m(7, 3)), json_en
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// An owned temporary on the side of an operator opposite the array is released when the
+/// `TypeError` unwinds (#2810 review): `s() / $array` used to pin only the array-capable side,
+/// so the fresh string leaked under `/`, `%`, `**`, `+`, `-` and `*` alike.
+#[test]
+fn test_array_operand_type_error_releases_the_other_operand_temporary() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function s(): string { return str_repeat("1", 4000) . "2"; }
+function t(): string { $a = "1"; $a .= "2"; return strtoupper($a); }
+function sub(mixed $m) { return t() - $m; }
+$m = $argc > 0 ? [1] : 1;
+try { s() / $m; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $m % t(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { t() ** $m; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { t() + $m; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $m * s(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { sub([1]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Unsupported operand types: string / array\n\
+         Unsupported operand types: array % string\n\
+         Unsupported operand types: string ** array\n\
+         Unsupported operand types: string + array\n\
+         Unsupported operand types: array * string\n\
+         Unsupported operand types: string - array\n",
+        "{}",
+        output.stderr
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

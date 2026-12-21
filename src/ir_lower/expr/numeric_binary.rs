@@ -539,8 +539,8 @@ fn narrow_tagged_scalar_numeric_operand(
 /// Emits a mixed-numeric EIR opcode with the operation immediate required by the backend.
 ///
 /// `+`, `-` and `*` over an operand that may hold an array can throw PHP's `TypeError`
-/// (`Unsupported operand types`) from the operator runtime entry. The owned temporaries that may
-/// hold that array are pinned for the unwinding path, and the instruction carries `MAY_THROW`
+/// (`Unsupported operand types`) from the operator runtime entry. The owned temporaries of both
+/// operands are pinned for the unwinding path, and the instruction carries `MAY_THROW`
 /// when it pinned one or sits inside a `try` of this function, where passes must not move state
 /// across the throw. Otherwise a throw only leaves the frame: the AST optimizer already keeps the
 /// operator and its caller's `catch`, and loads of `mixed` locals keep the effects and shape the
@@ -557,8 +557,11 @@ pub(super) fn lower_mixed_numeric_binary(
         .filter(|value| may_hold_array_value(ctx, *value))
         .collect();
     let array_operator = !matches!(op, MixedNumericOp::Pow) && !array_operands.is_empty();
+    // The other side's owned temporary is pinned too: the `TypeError` unwinds past a string
+    // temporary beside the array as well (`s() + $array`).
     let pins = if array_operator {
-        pin_in_flight_owners(ctx, &array_operands, expr.span)
+        let owners = operator_owners(ctx, lhs.value, rhs.value);
+        pin_in_flight_owners(ctx, &owners, expr.span)
     } else {
         Vec::new()
     };
@@ -585,8 +588,9 @@ pub(super) fn lower_mixed_numeric_binary(
 /// PHP refuses an array operand of these operators with `TypeError: Unsupported operand types:
 /// <left> <op> <right>` before converting anything, while their numeric lowering casts each
 /// operand to a number and would answer `[1] / 2` with `float(0)`. The guard runs first and
-/// leaves the numeric path unchanged. Owned temporaries that may hold the array are pinned
-/// across it, so an unwinding `TypeError` releases them, as for `+`, `-` and `*`.
+/// leaves the numeric path unchanged. The owned temporaries of both operands are pinned across
+/// it (a boxed number by `guard_array_operator_operands`, after the loop passes), so an
+/// unwinding `TypeError` releases them, as for `+`, `-` and `*`.
 fn guard_array_operands(
     ctx: &mut LoweringContext<'_, '_>,
     lhs: LoweredValue,
@@ -607,7 +611,9 @@ fn guard_array_operands(
     if array_operands.is_empty() {
         return;
     }
-    let pins = pin_in_flight_owners(ctx, &array_operands, expr.span);
+    // The other side's owned temporary is unwound too (`s() / $array`).
+    let owners = operator_owners(ctx, lhs.value, rhs.value);
+    let pins = pin_in_flight_owners(ctx, &owners, expr.span);
     ctx.emit_void(
         Op::MixedOperatorGuard,
         vec![lhs.value, rhs.value],
@@ -616,6 +622,34 @@ fn guard_array_operands(
         Some(expr.span),
     );
     unpin_in_flight_owners(ctx, pins, expr.span);
+}
+
+/// Returns the operands of an operator that may throw for an array whose owned temporaries
+/// must be pinned across it, in operand order.
+///
+/// A boxed number from inner arithmetic (`$i * 3`) beside a non-array operand is left out: the
+/// loop and stack-cell passes match its unpinned shape, and
+/// `ir_passes::guard_array_operator_operands` publishes it once they are done. Every other
+/// owned temporary (a fresh string, a call result) is pinned here.
+fn operator_owners(
+    ctx: &LoweringContext<'_, '_>,
+    lhs: crate::ir::ValueId,
+    rhs: crate::ir::ValueId,
+) -> Vec<crate::ir::ValueId> {
+    [lhs, rhs]
+        .into_iter()
+        .filter(|value| may_hold_array_value(ctx, *value) || !boxed_number(ctx, *value))
+        .collect()
+}
+
+/// Returns whether `value` is the boxed result of checked or Mixed numeric arithmetic.
+fn boxed_number(ctx: &LoweringContext<'_, '_>, value: crate::ir::ValueId) -> bool {
+    ctx.builder.value_defining_instruction(value).is_some_and(|inst| {
+        matches!(
+            inst.op,
+            Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow | Op::MixedNumericBinop
+        )
+    })
 }
 
 /// Returns whether an operand may hold a PHP array at run time. A checked integer operation, and a
