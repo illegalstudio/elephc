@@ -22,7 +22,7 @@ description: "Compiler internals for fputcsv(): lowering path, type checks, and 
 - **Target strategy**: `eir_graph`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `may_alias_arguments`
+- **Result ownership**: `fresh`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
@@ -35,7 +35,7 @@ description: "Compiler internals for fputcsv(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function fputcsv(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int
+function fputcsv(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int|false
 ```
 
 ## What the type checker enforces
