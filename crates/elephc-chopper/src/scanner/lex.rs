@@ -171,6 +171,9 @@ struct Lexer<'a, C> {
     heredoc_at_line: bool,
     halt: Option<u8>,
     halt_done: bool,
+    /// Whether the rest after `__halt_compiler();` becomes one `T_INLINE_HTML`, as
+    /// ext/tokenizer's loop does; Zend's own `lex_scan()` loop keeps scanning PHP.
+    halt_cutoff: bool,
     tokens: Vec<Token>,
     errors: Vec<LexError>,
     warnings: Vec<LexWarning>,
@@ -196,6 +199,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             heredoc_at_line: false,
             halt: None,
             halt_done: false,
+            halt_cutoff: true,
             tokens: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
@@ -888,7 +892,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
                 .is_some_and(|previous| is_halt_name_separator(previous.id));
         self.push(token_id, start, j);
         self.i = j;
-        if !self.runtime && token_id == tok::T_HALT_COMPILER && !follows_name_separator {
+        if !self.runtime && self.halt_cutoff && token_id == tok::T_HALT_COMPILER && !follows_name_separator {
             self.halt = Some(3);
         }
     }
@@ -1477,6 +1481,14 @@ fn validate_unicode_escapes(source: &[u8], start: usize, end: usize, errors: &mu
 /// Tokenizes one source buffer and returns lexical diagnostics for TOKEN_PARSE.
 pub(crate) fn scan(source: &[u8]) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
     let mut lexer = Lexer::new(source, ());
+    lexer.run();
+    (lexer.tokens, lexer.errors, lexer.warnings)
+}
+
+/// Scans PHP tokens as Zend's `lex_scan()` loop in `zend_highlight()` and `zend_strip()` does:
+/// like [`scan`], except that the source after `__halt_compiler();` is scanned as PHP.
+pub(crate) fn scan_highlight(source: &[u8]) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
+    let mut lexer = Lexer { halt_cutoff: false, ..Lexer::new(source, ()) };
     lexer.run();
     (lexer.tokens, lexer.errors, lexer.warnings)
 }

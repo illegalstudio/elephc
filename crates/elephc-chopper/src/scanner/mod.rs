@@ -135,13 +135,25 @@ fn scan_with(
 
 /// Tokenizes PHP source without syntax validation and keeps lexical warnings.
 pub fn tokenize(source: &[u8]) -> Result<TokenizeOutput, ParseError> {
-    let Scan { tokens, warnings, .. } = scan(source)?;
+    Ok(lexical_output(scan(source)?, source))
+}
+
+/// Tokenizes PHP source as `zend_highlight()` and `zend_strip()` read it: Zend's `lex_scan()`
+/// to the end, so the source after `__halt_compiler();` stays PHP tokens, with the lexical
+/// warnings that loop raises.
+pub fn tokenize_highlight(source: &[u8]) -> Result<TokenizeOutput, ParseError> {
+    Ok(lexical_output(scan_with(source, lex::scan_highlight)?, source))
+}
+
+/// Keeps the tokens and the lexical warnings a scan without syntax validation raises.
+fn lexical_output(scan: Scan, source: &[u8]) -> TokenizeOutput {
+    let Scan { tokens, warnings, .. } = scan;
     // Octal-escape warnings exist without TOKEN_PARSE. Cast deprecations are parse-only.
     let warnings = warnings
         .into_iter()
         .filter(|warning| !warning.parse_only)
         .collect();
-    Ok(TokenizeOutput { tokens, warnings: attach_warning_lines(source, warnings) })
+    TokenizeOutput { tokens, warnings: attach_warning_lines(source, warnings) }
 }
 
 /// Assigns one-based source lines to warnings in a single forward pass.

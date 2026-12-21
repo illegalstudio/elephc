@@ -190,3 +190,28 @@ pub extern "C" fn elephc_tokenizer_name(id: i64) -> *const c_char {
         names.iter().find(|(value, _)| *value == id).map_or(c"UNKNOWN".as_ptr(), |(_, name)| name.as_ptr())
     }).unwrap_or(c"UNKNOWN".as_ptr())
 }
+
+/// Scans `len` bytes at `source` as `zend_highlight()` and `zend_strip()` read them, into the
+/// flat snapshot the runtime's highlight routines walk. The caller releases it once through
+/// `elephc_tokenizer_highlight_release`; null answers a panic or a refused source.
+///
+/// # Safety
+/// A nonempty source must point to `len` readable bytes for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_tokenizer_highlight_scan(
+    source: *const u8,
+    len: usize,
+) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
+    elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len)
+}
+
+/// Releases one flat highlight snapshot; null is ignored.
+///
+/// # Safety
+/// `scan` must be null or a live snapshot from `elephc_tokenizer_highlight_scan`, released once.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_tokenizer_highlight_release(
+    scan: *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan,
+) {
+    elephc_chopper::syntax::php_tokenizer::highlight::highlight_release(scan)
+}
