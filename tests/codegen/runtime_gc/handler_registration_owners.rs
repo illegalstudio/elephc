@@ -290,7 +290,7 @@ echo "x\n";
 }
 
 /// A handler that installs a new exception handler while it runs at exit keeps the new one for
-/// the next destructor's throw, and the old registration is released (`php` prints `first boom1`,
+/// the next destructor's throw, while the old one stays stacked (`php` prints `first boom1`,
 /// `second boom2`, `second boom3`).
 #[test]
 fn test_core_exception_handler_replaced_during_an_exit_throw_keeps_the_new_one() {
@@ -343,4 +343,102 @@ echo "x\n";
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "x\npd\nrd\nexh: r prev=-\nqd\nexh: q prev=-\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A handler replaced during an exit throw is kept on the handler stack, as php-src keeps it,
+/// not released when the call returns: the capture that only it holds is destructed later in
+/// the walk, and that destructor's throw reaches the new handler (`php` prints `td` after
+/// `second boom2`, then `second from-capture`).
+#[test]
+fn test_core_exception_handler_replaced_at_exit_stays_stacked_and_routes_its_capture_throw() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kd{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+class CapturedByTheOldHandler {
+    public function __destruct() { echo "td\n"; throw new Exception("from-capture"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+set_error_handler(function (int $level, string $message) use ($a, $b): bool { return true; });
+$o = new CapturedByTheOldHandler();
+set_exception_handler(function (Throwable $e) use ($o): void {
+    echo "first ", $e->getMessage(), "\n";
+    set_exception_handler(function (Throwable $e): void { echo "second ", $e->getMessage(), "\n"; });
+});
+unset($a, $b, $o);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "x\nkd1\nfirst boom1\nkd2\nsecond boom2\ntd\nsecond from-capture\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The exit handler call pushes the running registration on the handler stack, so restores
+/// inside a replacement handler walk back through it as in php-src (`php` prints `first boom3`
+/// after the second handler restores twice, and `second boom4` once the first installs it again).
+#[test]
+fn test_core_exception_handler_restores_at_exit_walk_the_stacked_registration() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kd{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+$c = new ThrowsAtExit(3);
+$d = new ThrowsAtExit(4);
+set_error_handler(function (int $level, string $message) use ($a, $b, $c, $d): bool { return true; });
+set_exception_handler(function (Throwable $e): void {
+    echo "first ", $e->getMessage(), "\n";
+    set_exception_handler(function (Throwable $e): void {
+        echo "second ", $e->getMessage(), "\n";
+        restore_exception_handler();
+        restore_exception_handler();
+    });
+});
+unset($a, $b, $c, $d);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "x\nkd1\nfirst boom1\nkd2\nsecond boom2\nkd3\nfirst boom3\nkd4\nsecond boom4\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `set_exception_handler(null)` from eval inside an exit handler call clears the handler, as
+/// the AOT form does, instead of reading as "untouched" and getting the old handler back: the
+/// next destructor throw is uncaught (`php` prints `h boom1`, `kd2`, then the fatal, exit 255).
+#[test]
+fn test_core_exception_handler_cleared_from_eval_at_exit_stays_cleared() {
+    let out = compile_and_run_capture(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kd{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+set_error_handler(function (int $level, string $message) use ($a, $b): bool { return true; });
+set_exception_handler(function (Throwable $e): void {
+    echo "h ", $e->getMessage(), "\n";
+    eval('set_exception_handler(null);');
+});
+unset($a, $b);
+echo "x\n";
+"#);
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+    assert!(out.stdout.starts_with("x\nkd1\nh boom1\nkd2\n"), "{}", out.stdout);
+    assert!(!out.stdout.contains("h boom2"), "{}", out.stdout);
+    let all = format!("{}{}", out.stdout, out.stderr);
+    assert!(all.contains("Uncaught Exception: boom2"), "{all}");
 }

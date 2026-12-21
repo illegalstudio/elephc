@@ -18,8 +18,10 @@
 //!   scope. Objects a destructor allocates past the cursor are reached too, as php-src reaches
 //!   new handles.
 //! - Each scope's throw goes to the user exception handler on its own, and the walk goes on, as
-//!   php-src does; with no handler it is an ordinary uncaught exception. The handler is detached
-//!   while it runs, so a throw escaping it is reported as uncaught (exit 255), as in php-src.
+//!   php-src does; with no handler it is an ordinary uncaught exception. Like php-src, the
+//!   handler call pushes the registration on the handler stack and clears it, so a throw
+//!   escaping the handler is reported as uncaught (exit 255), and restores it only when the
+//!   handler left the registration empty.
 
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::platform::Arch;
@@ -36,21 +38,22 @@ const WALK_FRAME: usize = 64;
 /// The cleanup record of `__rt_shutdown_call_destructors`, in the two words below its slots.
 const WALK_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: WALK_FRAME - 16 };
 
-/// The exception handler's four registration words, detached while it runs.
-const HANDLER_FIELDS: [&str; 4] = [
+/// The exception handler's registration words, in handler-stack node order (stack link first).
+const HANDLER_NODE_FIELDS: [&str; 5] = [
+    "_php_exception_handler_stack",
     "_php_exception_handler_value",
     "_php_exception_handler_callable",
     "_php_exception_handler_context",
     "_php_exception_handler_context_release",
 ];
-/// Frame slots of the detached registration, in `HANDLER_FIELDS` order.
-const H_DETACHED: [usize; 4] = [8, 16, 24, 32];
-/// Frame slots of a registration the handler installed while it ran.
-const H_INSTALLED: [usize; 4] = [40, 48, 56, 64];
-const H_EXCEPTION: usize = 72;
-const H_CELL: usize = 80;
-const H_ARRAY: usize = 88;
-const H_FRAME: usize = 112;
+/// Bytes of one exception-handler stack node.
+const HANDLER_NODE_BYTES: i64 = 40;
+const H_DESCRIPTOR: usize = 8;
+const H_EXCEPTION: usize = 16;
+const H_CELL: usize = 24;
+const H_ARRAY: usize = 32;
+const H_PENDING: usize = 40;
+const H_FRAME: usize = 64;
 
 /// Kind-word bit set once an object's destructor ran, or must never run.
 const DESTRUCTED_BIT: u32 = 14;
@@ -178,15 +181,20 @@ fn emit_call_destructors(emitter: &mut Emitter) {
 
 /// Emits the step after a cleanup scope's `finish`: with no pending throw it goes on to
 /// `resume`; a throw goes to the user exception handler and then to `resume`, or, with no
-/// handler installed, out of the walk as an uncaught exception.
+/// handler installed, out of the walk as an uncaught exception. A throw the handler call
+/// reports back (see `emit_exception_handler_call`) is routed the same way.
 fn emit_route_throw(a: &mut Asm<'_>, resume: &str) {
     let [t0, ..] = a.t;
     let ret = a.ret;
+    let route = format!("{resume}_route");
     a.bri(Cond::Eq, ret, 0, resume);
     a.note("-- a destructor threw: the user exception handler takes it and the walk goes on --");
+    a.label(&route);
     abi::emit_load_symbol_to_reg(a.e, t0, "_php_exception_handler_callable", 0);
     a.bri(Cond::Eq, t0, 0, "uncaught");
     a.call("__rt_exception_handler_call_current");
+    a.note("-- the handler call raised a throw of its own: route that one as well --");
+    a.bri(Cond::Ne, ret, 0, &route);
     a.jmp(resume);
 }
 
@@ -218,11 +226,14 @@ fn emit_mark_destructed(emitter: &mut Emitter) {
 /// Emits `__rt_exception_handler_call_current`, which calls the installed user exception
 /// handler with the Throwable in `_exc_value`, releases it and returns.
 ///
-/// As php-src's `zend_user_exception_handler`, the registration is detached while the handler
-/// runs: a throw escaping the handler finds no handler and ends the program as an uncaught
-/// exception (php reports it fatally and exits 255) instead of calling the handler again. When
-/// the handler returns, its registration is put back, unless it installed a new one: then the
-/// new one stays and the detached one is released.
+/// As php-src does, entering the handler acts like `set_exception_handler()` with no handler:
+/// the active registration is pushed on the handler stack and cleared, so a throw escaping
+/// the handler finds none and is reported as uncaught (exit 255) instead of calling it again.
+/// On return, a still-empty registration acts like `restore_exception_handler()` and pops the
+/// stack. A handler that installed one (`set_exception_handler(null)` included, which leaves a
+/// boxed null) keeps it, and its own registration stays on the stack. Returns 0, or 1 with a
+/// Throwable in `_exc_value` when dropping the call's descriptor owner ran a throwing capture
+/// destructor (the handler unregistered itself), for the walk to route in turn.
 fn emit_exception_handler_call(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: exception_handler_call_current ---");
@@ -232,10 +243,22 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
     let [tag, low, high] = a.boxed;
-    a.note("-- detach the registration for the duration of the call --");
-    for (symbol, slot) in HANDLER_FIELDS.into_iter().zip(H_DETACHED) {
+    a.note("-- push the registration on the handler stack and clear it for the call --");
+    a.li(ret, HANDLER_NODE_BYTES);
+    a.call("__rt_heap_alloc");
+    a.mov(t1, ret);
+    for (index, symbol) in HANDLER_NODE_FIELDS.into_iter().enumerate() {
         abi::emit_load_symbol_to_reg(a.e, t0, symbol, 0);
-        a.store(t0, slot);
+        a.store_word(t0, t1, index * 8);
+    }
+    a.note("-- symbol stores may borrow a temporary as scratch: they go through the result register --");
+    a.mov(ret, t1);
+    abi::emit_store_reg_to_symbol(a.e, ret, HANDLER_NODE_FIELDS[0], 0);
+    a.load_word(ret, ret, 16);
+    a.store(ret, H_DESCRIPTOR);
+    a.note("-- the call owns the descriptor too: a nested restore may drop the stacked one --");
+    a.call("__rt_incref");
+    for symbol in &HANDLER_NODE_FIELDS[1..] {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
     }
     abi::emit_load_symbol_to_reg(a.e, ret, "_exc_value", 0);
@@ -265,7 +288,7 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.load(ret, H_ARRAY);
     a.call("__rt_decref_any");
     a.note("-- call the handler through its uniform invoker and drop what it returns --");
-    a.load(first, H_DETACHED[1]);
+    a.load(first, H_DESCRIPTOR);
     a.load(second, H_CELL);
     a.load_word(t0, first, CALLABLE_DESC_INVOKER_OFFSET);
     abi::emit_call_reg(a.e, t0);
@@ -274,32 +297,26 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.call("__rt_decref_mixed");
     a.load(ret, H_EXCEPTION);
     a.call("__rt_decref_any");
-    a.note("-- put the registration back unless the handler installed a new one --");
-    a.note("-- symbol accesses may borrow a temporary as scratch: they go through the result register --");
-    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_FIELDS[1], 0);
+    a.note("-- a registration still empty (php's UNDEF) takes the stack top back, as a restore --");
+    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[2], 0);
     a.mov(t1, ret);
-    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_FIELDS[0], 0);
+    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[1], 0);
     a.add(ret, t1);
-    a.bri(Cond::Ne, ret, 0, "replaced");
-    for (symbol, slot) in HANDLER_FIELDS.into_iter().zip(H_DETACHED) {
-        a.load(ret, slot);
-        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
-    }
-    a.jmp("return");
-    a.label("replaced");
-    a.note("-- keep the new registration; release the detached one through the shared release --");
-    for ((symbol, detached), installed) in HANDLER_FIELDS.into_iter().zip(H_DETACHED).zip(H_INSTALLED) {
-        abi::emit_load_symbol_to_reg(a.e, ret, symbol, 0);
-        a.store(ret, installed);
-        a.load(ret, detached);
-        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
-    }
-    a.li(ret, 0);
-    a.call("__rt_core_exception_handler_release");
-    for (symbol, installed) in HANDLER_FIELDS.into_iter().zip(H_INSTALLED) {
-        a.load(ret, installed);
-        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
-    }
+    a.bri(Cond::Ne, ret, 0, "registered");
+    a.call("__rt_core_exception_handler_pop");
+    a.label("registered");
+    a.note("-- drop the call's descriptor owner; a capture destructor's throw goes back to the walk --");
+    a.li(t0, 0);
+    a.store(t0, H_PENDING);
+    let (entry, payload, pending) = (a.arg(0), a.arg(1), a.arg(2));
+    abi::emit_symbol_address(a.e, entry, "__rt_callable_descriptor_release");
+    a.load(payload, H_DESCRIPTOR);
+    a.area(pending, H_PENDING);
+    a.call("__rt_cleanup_invoke");
+    a.load(ret, H_PENDING);
+    a.bri(Cond::Eq, ret, 0, "return");
+    abi::emit_store_reg_to_symbol(a.e, ret, "_exc_value", 0);
+    a.li(ret, 1);
     a.label("return");
     abi::emit_frame_restore(a.e, H_FRAME);
     abi::emit_return(a.e);
