@@ -314,7 +314,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("mov edi, 2");                                          // select stderr for the unsuppressible fatal diagnostic
     emitter.instruction("mov eax, 1");                                          // select Linux write for the fatal diagnostic
     emitter.instruction("syscall");                                             // write the unsuppressible fatal diagnostic
-    abi::emit_exit(emitter, UNCAUGHT_EXIT_STATUS);
+    abi::emit_runtime_exit(emitter, UNCAUGHT_EXIT_STATUS);
 
     label_c_global(emitter, "__elephc_eval_set_pcntl_dispatching");
     abi::emit_symbol_address(emitter, "r9", "__rt_pcntl_dispatching");

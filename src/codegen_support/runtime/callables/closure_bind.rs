@@ -202,7 +202,7 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_closure_bind_unsupported_msg");
     emitter.instruction("mov x2, #71");                                         // byte length of the unsupported-bind fatal message
     emitter.syscall(4);
-    crate::codegen_support::abi::emit_exit(emitter, 1);
+    crate::codegen_support::abi::emit_runtime_exit(emitter, 1);
 }
 
 /// Emits the Linux x86_64 `__rt_closure_bind` helper (mirror of the aarch64 path).
@@ -366,7 +366,7 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 71");                                         // byte length of the unsupported-bind fatal message
     emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
     emitter.instruction("syscall");                                             // emit the fatal before exiting
-    crate::codegen_support::abi::emit_exit(emitter, 1);
+    crate::codegen_support::abi::emit_runtime_exit(emitter, 1);
 }
 
 #[cfg(test)]
