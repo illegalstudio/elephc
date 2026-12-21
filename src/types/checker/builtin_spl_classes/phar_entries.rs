@@ -1,7 +1,8 @@
 //! Purpose:
 //! Synthetic bodies of the `Phar`/`PharData` methods that name one entry: the ArrayAccess
 //! methods, `addFromString()` and `delete()`. They take the name as php 8.5.10 does, as
-//! written, never folded as a `phar://` URL is, with php's refusals and exceptions.
+//! written, never folded as a `phar://` URL is, with php's refusals and exceptions. Also the
+//! directory refusals `PharFileInfo` asks before reading content or writing metadata.
 //!
 //! Called from:
 //! - `super::phar::phar_methods()`.
@@ -64,6 +65,12 @@ fn entry_op_stmts(op: &str, contents: Option<Expr>) -> Vec<Stmt> {
         request = binary_expr(request, BinOp::Concat, string_expr("\0"));
         request = binary_expr(request, BinOp::Concat, contents);
     }
+    send_entry_op_stmts(request)
+}
+
+/// Sends `request` to `__elephc_phar_entry_op` and throws the exception php throws when the
+/// answer carries one.
+fn send_entry_op_stmts(request: Expr) -> Vec<Stmt> {
     let mut body = vec![assign_stmt(ANSWER, function_call("__elephc_phar_entry_op", vec![request]))];
     for (tag, exception) in [("!B", "BadMethodCallException"), ("!R", "RuntimeException")] {
         body.push(if_stmt(
@@ -73,6 +80,18 @@ fn entry_op_stmts(op: &str, contents: Option<Expr>) -> Vec<Stmt> {
         ));
     }
     body
+}
+
+/// `PharFileInfo::getContent()`'s refusal of a directory, before the entry is read.
+pub(super) fn file_info_content_check_stmts() -> Vec<Stmt> {
+    send_entry_op_stmts(binary_expr(string_expr("c"), BinOp::Concat, property_access(this_expr(), "path")))
+}
+
+/// The refusal of a temporary directory by `PharFileInfo::setMetadata()` (`verb` `set`) and
+/// `delMetadata()` (`delete`), before the metadata is written.
+pub(super) fn file_info_metadata_write_check_stmts(verb: &str) -> Vec<Stmt> {
+    let request = binary_expr(string_expr("m"), BinOp::Concat, property_access(this_expr(), "path"));
+    send_entry_op_stmts(binary_expr(request, BinOp::Concat, string_expr(&format!("\0{verb}"))))
 }
 
 /// `offsetExists()`: the bridge lookup php's method makes, the name as written in the manifest

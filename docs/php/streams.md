@@ -196,7 +196,11 @@ throws PHP's `ValueError`. A write that fails where PHP throws `PharException`
 leaves the archive unchanged without an exception, as elephc has no
 `PharException`. A rewrite keeps the regular entries only, dropping a tar's
 directory and link records
-([#2982](https://github.com/illegalstudio/elephc/issues/2982)).
+([#2982](https://github.com/illegalstudio/elephc/issues/2982)); for the same reason a tar
+directory's `PharFileInfo` metadata does not persist, where a zip or native directory's
+does, kept under its name without the `/` as in PHP. As in PHP, `PharFileInfo::getContent()`
+of a directory, and `setMetadata()` or `delMetadata()` of a temporary directory (one with no
+record, only entries below it), throw `BadMethodCallException`.
 `foreach` over a `Phar` / `PharData`
 object visits entries scanned from the archive at construction time plus entries
 written through that object, yielding `entryName => PharFileInfo`.

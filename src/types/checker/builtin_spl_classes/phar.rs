@@ -345,10 +345,7 @@ fn phar_file_info_methods() -> Vec<ClassMethod> {
             "getContent",
             Vec::new(),
             Some(mixed_type()),
-            return_body(function_call(
-                "file_get_contents",
-                vec![property_access(this_expr(), "path")],
-            )),
+            phar_file_info_get_content_body(),
         ),
     ]
 }
@@ -522,15 +519,18 @@ fn persisted_metadata_unserialize_expr(serialized: Expr) -> Expr {
 }
 
 /// Builds `PharFileInfo::setMetadata()` as a write-through to the entry's persisted
-/// per-file metadata (no object-local copy; reads go straight back to the archive).
+/// per-file metadata (no object-local copy; reads go straight back to the archive), after
+/// php's refusal of a temporary directory.
 fn phar_file_info_set_metadata_body() -> Vec<crate::parser::ast::Stmt> {
-    vec![expr_stmt(function_call(
+    let mut body = phar_entries::file_info_metadata_write_check_stmts("set");
+    body.push(expr_stmt(function_call(
         "__elephc_phar_set_file_metadata",
         vec![
             property_access(this_expr(), "path"),
             function_call("serialize", vec![var_expr("metadata")]),
         ],
-    ))]
+    )));
+    body
 }
 
 /// Builds `PharFileInfo::getMetadata()`: reads the persisted blob and unserializes it,
@@ -557,16 +557,27 @@ fn phar_file_info_has_metadata_body() -> Vec<crate::parser::ast::Stmt> {
     ))
 }
 
-/// Builds `PharFileInfo::delMetadata()`: clears the entry's persisted per-file
-/// metadata and reports success.
+/// Builds `PharFileInfo::delMetadata()`: after php's refusal of a temporary directory,
+/// clears the entry's persisted per-file metadata and reports success.
 fn phar_file_info_del_metadata_body() -> Vec<crate::parser::ast::Stmt> {
-    vec![
-        expr_stmt(function_call(
-            "__elephc_phar_set_file_metadata",
-            vec![property_access(this_expr(), "path"), string_expr("")],
-        )),
-        return_stmt(bool_expr(true)),
-    ]
+    let mut body = phar_entries::file_info_metadata_write_check_stmts("delete");
+    body.push(expr_stmt(function_call(
+        "__elephc_phar_set_file_metadata",
+        vec![property_access(this_expr(), "path"), string_expr("")],
+    )));
+    body.push(return_stmt(bool_expr(true)));
+    body
+}
+
+/// Builds `PharFileInfo::getContent()`: php's refusal of a directory, then the entry read
+/// through its `phar://` URL.
+fn phar_file_info_get_content_body() -> Vec<crate::parser::ast::Stmt> {
+    let mut body = phar_entries::file_info_content_check_stmts();
+    body.push(return_stmt(function_call(
+        "file_get_contents",
+        vec![property_access(this_expr(), "path")],
+    )));
+    body
 }
 
 /// Builds `setSignatureAlgorithm()`: `Phar::OPENSSL` (16), `OPENSSL_SHA256` (17), and

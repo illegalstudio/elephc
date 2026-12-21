@@ -3067,6 +3067,111 @@ foreach (["w.phar", "w.zip", "w.tar"] as $file) {
     );
 }
 
+/// php 8.5.10's `PharFileInfo` for a zip or native directory record keeps its metadata under
+/// the key, and refuses directories: `getContent()` of a directory record or a temporary
+/// directory throws `BadMethodCallException`, and `setMetadata()` / `delMetadata()` of a
+/// temporary directory throw. A runtime write-mode `fopen()` of a name php refuses fails at
+/// the open. elephc read and wrote nothing for a directory's metadata, returned `false` from
+/// `getContent()`, wrote a temporary directory's metadata into nothing, and opened the stream.
+/// The archives are written by the program; the output is php 8.5.10's, with the working
+/// directory masked in messages.
+#[test]
+fn test_phar_file_info_on_directories_follows_php() {
+    let out = compile_and_run(
+        r#"<?php
+// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
+// is a directory)
+function native_phar(array $names): string {
+    $manifest = "";
+    $data = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $manifest .= pack("V", strlen($name)) . $name
+            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
+        $data .= $contents;
+    }
+    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+// a stored zip of `$names` (name => contents)
+function zip_archive(array $names): string {
+    $local = "";
+    $central = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
+        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
+        $local .= "PK\x03\x04" . $head . $name . $contents;
+    }
+    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
+}
+function attempt(string $label, callable $call): void {
+    try {
+        $result = var_export($call(), true);
+    } catch (BadMethodCallException $e) {
+        $result = str_replace(getcwd(), "CWD", $e->getMessage());
+    }
+    echo $label, ": ", $result, "\n";
+}
+// the checks on `$archive` and on `$again`, a second object opened on the same file
+function check(string $file, string $dir, ArrayAccess $archive, ArrayAccess $again): void {
+    $info = $archive[$dir];
+    attempt("$file has", fn() => $info->hasMetadata());
+    attempt("$file set", fn() => $info->setMetadata("m1"));
+    $reread = $again[$dir];
+    attempt("$file get", fn() => $reread->getMetadata());
+    attempt("$file still a dir", fn() => isset($again[$dir]));
+    attempt("$file del", fn() => $reread->delMetadata());
+    attempt("$file has after del", fn() => $reread->hasMetadata());
+    attempt("$file content", fn() => $reread->getContent());
+    $virtual = $again["sub"];
+    attempt("$file virtual get", fn() => $virtual->getMetadata());
+    attempt("$file virtual set", fn() => $virtual->setMetadata(1));
+    attempt("$file virtual del", fn() => $virtual->delMetadata());
+    attempt("$file virtual content", fn() => $virtual->getContent());
+    attempt("$file file content", fn() => $again["a.ini"]->getContent());
+}
+file_put_contents("i.phar", native_phar(["a.ini" => "k=1\n", "dir/" => "", "sub/d.ini" => "d=1\n"]));
+file_put_contents("i.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => "", "sub/d.ini" => "d=1\n"]));
+check("i.phar", "dir", new Phar("i.phar"), new Phar("i.phar"));
+check("i.zip", "empty", new PharData("i.zip"), new PharData("i.zip"));
+$name = "s*t" . ".txt";
+attempt("runtime fopen", fn() => @fopen("phar://i.phar/" . $name, "w"));
+unlink("i.phar");
+unlink("i.zip");
+"#,
+    );
+    assert_eq!(
+        out,
+        "i.phar has: false\n\
+         i.phar set: NULL\n\
+         i.phar get: 'm1'\n\
+         i.phar still a dir: true\n\
+         i.phar del: true\n\
+         i.phar has after del: false\n\
+         i.phar content: phar error: Cannot retrieve contents, \"dir\" in phar \"CWD/i.phar\" is a directory\n\
+         i.phar virtual get: NULL\n\
+         i.phar virtual set: Phar entry is a temporary directory (not an actual entry in the archive), cannot set metadata\n\
+         i.phar virtual del: Phar entry is a temporary directory (not an actual entry in the archive), cannot delete metadata\n\
+         i.phar virtual content: phar error: Cannot retrieve contents, \"sub\" in phar \"CWD/i.phar\" is a directory\n\
+         i.phar file content: 'k=1\n'\n\
+         i.zip has: false\n\
+         i.zip set: NULL\n\
+         i.zip get: 'm1'\n\
+         i.zip still a dir: true\n\
+         i.zip del: true\n\
+         i.zip has after del: false\n\
+         i.zip content: phar error: Cannot retrieve contents, \"empty\" in phar \"CWD/i.zip\" is a directory\n\
+         i.zip virtual get: NULL\n\
+         i.zip virtual set: Phar entry is a temporary directory (not an actual entry in the archive), cannot set metadata\n\
+         i.zip virtual del: Phar entry is a temporary directory (not an actual entry in the archive), cannot delete metadata\n\
+         i.zip virtual content: phar error: Cannot retrieve contents, \"sub\" in phar \"CWD/i.zip\" is a directory\n\
+         i.zip file content: 'k=1\n'\n\
+         runtime fopen: false\n"
+    );
+}
+
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime
 /// writer as ArrayAccess assignment for native PHAR and tar containers.
 #[test]

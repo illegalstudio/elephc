@@ -49,7 +49,8 @@ pub unsafe extern "C" fn elephc_phar_stream_open_entry(
 ///
 /// Returns a synthetic descriptor in the `0x50000000..0x50000020` range, or
 /// `usize::MAX` when no stream slot is available or the URL is invalid. As in php, a URL
-/// naming an entry that the archive keys as a directory does not open.
+/// whose entry name php refuses ([`split_write_url_entry`]) or that the archive keys as a
+/// directory does not open.
 ///
 /// # Safety
 /// `url_ptr` must be valid for `url_len` bytes unless `url_len` is zero.
@@ -60,11 +61,9 @@ pub unsafe extern "C" fn elephc_phar_stream_open_url(
 ) -> usize {
     let result = std::panic::catch_unwind(|| {
         let url = slice(url_ptr, url_len);
-        let rest = strip_phar_scheme(url)?;
-        if let Some((archive, entry)) = split_write_url_entry(rest) {
-            if write_target_is_directory(archive, &entry) {
-                return None;
-            }
+        let (archive, entry) = split_write_url_entry(strip_phar_scheme(url)?)?;
+        if write_target_is_directory(archive, &entry) {
+            return None;
         }
         allocate_write_stream(WriteStream {
             target: WriteStreamTarget::Url(url.to_vec()),

@@ -2,7 +2,8 @@
 //! Regression tests for directory records, which the zip and native archive model stores with
 //! their trailing `/` and php keys without it: `delete()` and `offsetUnset()` remove them,
 //! writes and write-mode opens onto a zip, native or tar one are refused while a file record
-//! php keeps over a later directory of its name stays writable, and a ZIP bzip2 record lists.
+//! php keeps over a later directory of its name stays writable, a ZIP bzip2 record lists, a
+//! directory's metadata is kept under its key, and `PharFileInfo` refuses directories.
 //!
 //! Called from:
 //! - `cargo test -p elephc-phar` through Rust's test harness.
@@ -158,4 +159,78 @@ pub(super) fn a_zip_bzip2_record_is_listed() {
     assert_eq!(extract_url_bytes(format!("phar://{archive}/a.ini").as_bytes()).as_deref(), Some(&b"k=from-zip\n"[..]));
     assert_eq!(extract_url_bytes(format!("phar://{archive}/b.ini").as_bytes()), None);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A runtime write-mode `fopen()` of a name php 8.5.10 refuses (`s*t.txt`) fails, as its
+/// literal form does; elephc opened a stream whose write failed only at `fclose()`.
+#[test]
+pub(super) fn a_runtime_write_open_of_a_name_php_refuses_fails() {
+    let _policy = RequireHashGuard::relaxed();
+    let path = temp_file("refused_name", "names.phar");
+    std::fs::write(&path, NativeLayout::default().bytes()).unwrap();
+    let archive = path.to_string_lossy().into_owned();
+    let refused = format!("phar://{archive}/s*t.txt");
+    // SAFETY: the pointer comes from a live byte slice of the paired length.
+    assert_eq!(unsafe { elephc_phar_stream_open_url(refused.as_ptr(), refused.len()) }, usize::MAX);
+    let accepted = format!("phar://{archive}/b.ini");
+    assert_ne!(write_opens(&archive, "b.ini", &accepted), [usize::MAX; 2]);
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// php 8.5.10 keeps a zip or native directory's metadata under its key: `setMetadata()` on
+/// `$archive["dir"]` persists and a fresh `getMetadata()` reads it, and the directory stays a
+/// directory. elephc looked the record up by its stored name, which keeps the `/`, so nothing
+/// was read or written.
+#[test]
+pub(super) fn directory_metadata_is_kept_under_its_key() {
+    let _policy = RequireHashGuard::relaxed();
+    for (file, bytes, dir) in archives_with_a_directory() {
+        let path = temp_file("metadata", file);
+        std::fs::write(&path, &bytes).unwrap();
+        let archive = path.to_string_lossy().into_owned();
+        let url = format!("phar://{archive}/{dir}");
+        assert_eq!(get_file_metadata_url(url.as_bytes()), Some(Vec::new()), "{file}");
+        assert_eq!(set_file_metadata_url(url.as_bytes(), b"i:1;"), Some(()), "{file}");
+        assert_eq!(get_file_metadata_url(url.as_bytes()), Some(b"i:1;".to_vec()), "{file}");
+        assert_eq!(url_stat_kind(url.as_bytes()), URL_STAT_DIRECTORY, "{file}: the directory must stay one");
+        assert!(has_entry(archive.as_bytes(), dir.as_bytes()), "{file}");
+        assert_eq!(set_file_metadata_url(url.as_bytes(), b""), Some(()), "{file}");
+        assert_eq!(get_file_metadata_url(url.as_bytes()), Some(Vec::new()), "{file}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+/// php 8.5.10's `PharFileInfo` refuses a directory: `getContent()` of a directory record or a
+/// temporary directory throws `BadMethodCallException` naming it and the archive, and
+/// `setMetadata()` / `delMetadata()` of a temporary directory throw, while a directory
+/// record's metadata is written. elephc read a directory as a failed file read and wrote a
+/// temporary directory's metadata into nothing.
+#[test]
+pub(super) fn file_info_refuses_directories_as_php_does() {
+    let _policy = RequireHashGuard::relaxed();
+    let native = NativeLayout::with(&[(b"dir/", b"", 0), (b"sub/d.ini", b"d=1\n", 4)]).bytes();
+    let zip = build_zip(&[("a.ini", b"k=1\n", false), ("empty/", b"", false), ("sub/d.ini", b"d=1\n", false)]);
+    for (file, bytes, dir) in [("info.phar", native, "dir"), ("info.zip", zip, "empty")] {
+        let path = temp_file("info", file);
+        std::fs::write(&path, &bytes).unwrap();
+        let archive = path.to_string_lossy().into_owned();
+        let url = |name: &str| format!("phar://{archive}/{name}");
+        let content = |name: &str| op(b'c', &url(name), b"");
+        let refused = |name: &str| {
+            format!("!Bphar error: Cannot retrieve contents, \"{name}\" in phar \"{archive}\" is a directory").into_bytes()
+        };
+        assert_eq!(content(dir), refused(dir), "{file}");
+        assert_eq!(content("sub"), refused("sub"), "{file}");
+        assert_eq!(content("a.ini"), b".", "{file}");
+        assert_eq!(content("missing"), b".", "{file}");
+        for verb in ["set", "delete"] {
+            let temporary = format!(
+                "!BPhar entry is a temporary directory (not an actual entry in the archive), cannot {verb} metadata"
+            );
+            assert_eq!(op(b'm', &url("sub"), verb.as_bytes()), temporary.into_bytes(), "{file} {verb}");
+            assert_eq!(op(b'm', &url(dir), verb.as_bytes()), b".", "{file} {verb}");
+            assert_eq!(op(b'm', &url("a.ini"), verb.as_bytes()), b".", "{file} {verb}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 }

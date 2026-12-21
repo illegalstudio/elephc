@@ -3,8 +3,9 @@
 //! which take a name as written, never folded as a `phar://` URL is: `offsetGet()`'s
 //! `phar_get_entry_info_dir()` check and its `PharFileInfo`, `offsetSet()` and
 //! `addFromString()` through `phar_get_or_create_entry_data()`, and the exact manifest key that
-//! `offsetUnset()` and `delete()` remove; and the exact record lookup of php's `zip://`
-//! wrapper, which the fileinfo prelude's `zip://archive#dir/` emulation asks.
+//! `offsetUnset()` and `delete()` remove; the directory refusals of `PharFileInfo`'s
+//! `getContent()`, `setMetadata()` and `delMetadata()`; and the exact record lookup of php's
+//! `zip://` wrapper, which the fileinfo prelude's `zip://archive#dir/` emulation asks.
 //!
 //! Called from:
 //! - `crate::ffi_archive::elephc_phar_entry_op()`, behind the synthetic `offsetGet()`,
@@ -14,7 +15,8 @@
 //! Key details:
 //! - A request is one op byte, the archive path, a NUL, the name and, for a write, a NUL and
 //!   the contents. The methods refuse a NUL in a name and the constructor one in the path, as
-//!   php does, so the first two NULs split it.
+//!   php does, so the first two NULs split it. A `PharFileInfo` request carries the object's
+//!   `phar://` URL in place of the archive path and, for a metadata write, the verb as name.
 //! - An answer is `.` and its payload, or `!`, the exception class (`B` for
 //!   `BadMethodCallException`, `R` for `RuntimeException`) and php's message, or empty when a
 //!   write fails where php would throw its unmodeled `PharException`.
@@ -65,7 +67,65 @@ pub fn entry_op(request: &[u8]) -> Vec<u8> {
         b'u' => offset_unset(archive, name),
         b'd' => delete(archive, name),
         b'r' => holds_record(archive, name),
+        b'c' => file_info_content(archive),
+        b'm' => file_info_metadata_write(archive, name),
         _ => Vec::new(),
+    }
+}
+
+/// What the entry of a `PharFileInfo` is to php 8.5.10's `phar_get_entry_info_dir()` with
+/// directories allowed: a manifest record (the one php's loader keeps) and whether it is a
+/// directory, a temporary directory (no record, but a record below the name), or nothing.
+enum FileInfoEntry {
+    Record { directory: bool },
+    Temporary,
+    Missing,
+}
+
+/// Resolves the `phar://` URL of a `PharFileInfo` to the archive's name in php's messages, the
+/// entry name (folded as the reader folds it) and what that entry is; `None` when the URL does
+/// not name an archive or a valid entry name, or the archive does not load.
+fn file_info_entry(url: &[u8]) -> Option<(Vec<u8>, Vec<u8>, FileInfoEntry)> {
+    let (archive, internal) = split_archive_entry(strip_phar_scheme(url)?)?;
+    let name = php_open_entry_name(&internal)?.to_vec();
+    let names = load_manifest_names(archive)?;
+    let entry = match names.iter().find(|(key, _)| *key == name) {
+        Some(&(_, directory)) => FileInfoEntry::Record { directory },
+        None if is_virtual_dir(&names, &name) => FileInfoEntry::Temporary,
+        None => FileInfoEntry::Missing,
+    };
+    Some((php_archive_fname(archive), name, entry))
+}
+
+/// `PharFileInfo::getContent()`'s directory refusal: a directory record or a temporary
+/// directory throws php's `BadMethodCallException`; anything else answers `.` and is read as
+/// the `phar://` reader reads it.
+fn file_info_content(url: &[u8]) -> Vec<u8> {
+    match file_info_entry(url) {
+        Some((fname, name, FileInfoEntry::Record { directory: true } | FileInfoEntry::Temporary)) => {
+            answer_bad_method(&message(&[
+                b"phar error: Cannot retrieve contents, \"",
+                &name,
+                b"\" in phar \"",
+                &fname,
+                b"\" is a directory",
+            ]))
+        }
+        _ => answer_ok(b""),
+    }
+}
+
+/// `PharFileInfo::setMetadata()` (`verb` `set`) and `delMetadata()` (`delete`) refuse a
+/// temporary directory with php's `BadMethodCallException`, as no record holds its metadata;
+/// anything else answers `.` and is written as the metadata bridge writes it.
+fn file_info_metadata_write(url: &[u8], verb: &[u8]) -> Vec<u8> {
+    match file_info_entry(url) {
+        Some((_, _, FileInfoEntry::Temporary)) => answer_bad_method(&message(&[
+            b"Phar entry is a temporary directory (not an actual entry in the archive), cannot ",
+            verb,
+            b" metadata",
+        ])),
+        _ => answer_ok(b""),
     }
 }
 

@@ -169,16 +169,20 @@ pub(super) fn upsert_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8], p
 
 /// Returns the serialized per-file metadata for `entry_name`, or `None` if the
 /// archive cannot be read or has no such entry. An entry whose payload does not read keeps
-/// its metadata ([`parse_archive_listing_path`]).
+/// its metadata ([`parse_archive_listing_path`]). The entry is the first php keys under
+/// `entry_name` ([`ArchiveEntry::key`]), so a zip or native directory answers by its name
+/// without the stored `/`.
 pub(super) fn get_file_metadata_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<Vec<u8>> {
     let path = std::path::Path::new(std::str::from_utf8(archive_path).ok()?);
     let archive = parse_archive_listing_path(path)?.1;
-    let entry = archive.entries.iter().find(|e| e.name == entry_name)?;
+    let entry = archive.entries.iter().find(|e| e.key() == entry_name)?;
     Some(entry.metadata.clone())
 }
 
 /// Sets (or clears, when `metadata` is empty) the per-file metadata for
-/// `entry_name` and rewrites the archive. Fails if the entry does not exist.
+/// `entry_name` and rewrites the archive. Fails if the entry does not exist. The entry is
+/// found by its key as [`get_file_metadata_bytes`] finds it; a directory keeps its stored name
+/// and kind through the rewrite.
 pub(super) fn set_file_metadata_bytes(
     archive_path: &[u8],
     entry_name: &[u8],
@@ -189,7 +193,7 @@ pub(super) fn set_file_metadata_bytes(
         return None;
     }
     let mut archive = parse_archive_path(path)?;
-    let entry = archive.entries.iter_mut().find(|e| e.name == entry_name)?;
+    let entry = archive.entries.iter_mut().find(|e| e.key() == entry_name)?;
     entry.metadata.clear();
     entry.metadata.extend_from_slice(metadata);
     let rebuilt = build_archive_value(&archive)?;
