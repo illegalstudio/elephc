@@ -396,3 +396,104 @@ pub fn replace_callback(a: &mut Asm<'_, impl Emitter>) {
     a.bri(Cond::Eq, t0, 0, "callback_done");
     mark_callback_pending(a);
 }
+
+// Frame of `__rt_assert`.
+pub const A_TRUTH: usize = 8;
+pub const A_KIND: usize = 16;
+pub const A_FIRST: usize = 24;
+pub const A_SECOND: usize = 32;
+pub const A_MESSAGE: usize = 40;
+pub const A_MESSAGE_LEN: usize = 48;
+pub const A_MESSAGE_OWNED: usize = 56;
+pub const A_DESCRIBED: usize = 64;
+pub const A_THROWABLE: usize = 72;
+pub const A_CELL: usize = 80;
+pub const A_TAG: usize = 88;
+pub const A_PAYLOAD: usize = 96;
+pub const A_STRICT: usize = 104;
+/// The exception the callback left, owned until it is thrown or chained.
+pub const A_PENDING: usize = 112;
+/// The description's length before the NUL cut: the callback receives all of it.
+pub const A_FULL_LEN: usize = 120;
+pub const A_DESCRIPTOR: usize = 128;
+pub const A_SCOPE: usize = 136;
+/// The call site, which the callback's own calls republish: put back once it returns.
+pub const A_DIAG_FILE: usize = 144;
+pub const A_DIAG_FILE_LEN: usize = 152;
+pub const A_DIAG_LINE: usize = 160;
+pub const A_ARGS: usize = 168;
+pub const A_ERROR: usize = 176;
+pub const A_ERROR_LEN: usize = 184;
+/// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
+pub const A_GUARD: usize = 240;
+pub const A_FRAME: usize = 256;
+
+
+/// Releases what `__rt_assert` owns: a converted description and an owned description cell.
+/// Safe to run more than once.
+pub fn release_description(a: &mut Asm<'_, impl Emitter>) {
+    let [t0, ..] = a.t;
+    let ret = a.ret;
+    let kept = a.fresh("message_kept");
+    let cell_kept = a.fresh("cell_kept");
+    a.load(t0, A_MESSAGE_OWNED);
+    a.branch_const(Cond::Eq, t0, 0, &kept);
+    a.load(ret, A_MESSAGE);
+    crate::buffers::owned_bytes::emit_release_safe_result(a.e);
+    a.li(t0, 0);
+    a.store(t0, A_MESSAGE_OWNED);
+    a.bind(&kept);
+    a.load(ret, A_CELL);
+    a.branch_const(Cond::Eq, ret, 0, &cell_kept);
+    a.call("__rt_decref_mixed");
+    a.li(t0, 0);
+    a.store(t0, A_CELL);
+    a.bind(&cell_kept);
+}
+
+
+/// Moves the throwable the unwinder published in `_exc_value` into `A_PENDING`.
+pub fn take_exception(a: &mut Asm<'_, impl Emitter>) {
+    // Clearing the symbol uses x9 (t0) as address scratch on AArch64.
+    ACTIVE_EXCEPTION.emit_take(a.e, a.ret);
+    a.store(a.ret, A_PENDING);
+}
+
+/// Appends the `Mixed` cell in the result register to the argument array in `A_ARGS`.
+pub fn push_argument(a: &mut Asm<'_, impl Emitter>) {
+    let ret = a.ret;
+    let (array, value) = (a.arg(0), a.arg(1));
+    a.mov(value, ret);
+    a.load(array, A_ARGS);
+    a.call("__rt_array_push_int");
+    a.store(ret, A_ARGS);
+}
+
+/// Selects and retains the current descriptor across callback replacement.
+pub fn acquire_callback(a: &mut Asm<'_, impl Emitter>, directive: i64) {
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    a.note("-- the callback in use, else the startup assert.callback, which ASSERTG(cb) keeps --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "callback_startup");
+    a.symbol(t1, "_assert_bindings");
+    a.jmp("callback_binding");
+    a.label("callback_startup");
+    a.symbol(t1, "_assert_startup_texts");
+    a.load_word(t0, t1, 16 * directive as usize + 8);
+    a.bri(Cond::Eq, t0, 0, "callback_done");
+    a.symbol(t1, "_assert_bindings");
+    a.addi(t1, BINDING_BYTES as u32);
+    a.label("callback_binding");
+    a.load_word(t0, t1, BINDING_ERROR);
+    a.bri(Cond::Ne, t0, 0, "callback_invalid");
+    a.load_word(t0, t1, BINDING_DESCRIPTOR);
+    a.bri(Cond::Eq, t0, 0, "callback_done");
+    a.store(t0, A_DESCRIPTOR);
+    a.load_word(t0, t1, BINDING_SCOPE);
+    a.store(t0, A_SCOPE);
+    a.note("-- the call owns a retained descriptor: the callback may install another one --");
+    a.load(ret, A_DESCRIPTOR);
+    a.call("__rt_incref");
+}

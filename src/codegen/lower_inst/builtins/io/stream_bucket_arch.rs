@@ -133,29 +133,10 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
 
     ctx.emitter.label(existing);
     // -- protect the independent array lease while COW, growth and boxing can allocate --
-    abi::emit_push_reg(ctx.emitter, "x0");
-    abi::emit_temporary_stack_address(ctx.emitter, "x11", 0);
-    abi::emit_push_call_operand_owner(ctx.emitter, "x11", false);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 48);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 64);
-    abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
-    elephc_memoir::values::packed_slots::emit_publish_appended_owner(ctx.emitter, 48, 80);
-    if prepend {
-        let shift = ctx.next_label("sbp_shift");
-        let insert = ctx.next_label("sbp_insert");
-        elephc_memoir::values::packed_slots::emit_rotate_tail_to_front(ctx.emitter, &shift, &insert);
-    }
-    ctx.emitter.instruction("mov x1, x0");                                      // pass the bucket array as the Mixed payload
-    ctx.emitter.instruction("mov x2, #0");                                      // indexed-array Mixed payloads do not use the high word
-    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
-    // -- keep the box while consuming the now-shared array lease and its unwind record --
-    abi::emit_push_reg(ctx.emitter, "x0");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 64);
-    abi::emit_store_zero_to_address(ctx.emitter, "sp", 64);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
-    abi::emit_pop_reg(ctx.emitter, "x0");
-    abi::emit_pop_call_operand_owner(ctx.emitter);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    let rotation = prepend.then(|| (ctx.next_label("sbp_shift"), ctx.next_label("sbp_insert")));
+    elephc_memoir::values::packed_slots::emit_box_appended_array(
+        ctx.emitter, rotation.as_ref().map(|(shift, insert)| (shift.as_str(), insert.as_str())),
+    );
     ctx.emitter.instruction("mov x3, x0");                                      // pass the boxed array as the stdClass property value
     ctx.emitter.instruction("ldr x0, [sp, #16]");                               // reload the brigade object
     abi::emit_symbol_address(ctx.emitter, "x1", buckets_sym);
@@ -219,29 +200,10 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
 
     ctx.emitter.label(existing);
     // -- protect the independent array lease while COW, growth and boxing can allocate --
-    abi::emit_push_reg(ctx.emitter, "rax");
-    abi::emit_temporary_stack_address(ctx.emitter, "r11", 0);
-    abi::emit_push_call_operand_owner(ctx.emitter, "r11", false);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 48);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 64);
-    abi::emit_call_label(ctx.emitter, "__rt_array_push_int");
-    elephc_memoir::values::packed_slots::emit_publish_appended_owner(ctx.emitter, 48, 80);
-    if prepend {
-        let shift = ctx.next_label("sbp_shift");
-        let insert = ctx.next_label("sbp_insert");
-        elephc_memoir::values::packed_slots::emit_rotate_tail_to_front(ctx.emitter, &shift, &insert);
-    }
-    ctx.emitter.instruction("mov rdi, rax");                                    // pass the bucket array as the Mixed payload
-    ctx.emitter.instruction("xor esi, esi");                                    // indexed-array Mixed payloads do not use the high word
-    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
-    // -- keep the box while consuming the now-shared array lease and its unwind record --
-    abi::emit_push_reg(ctx.emitter, "rax");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 64);
-    abi::emit_store_zero_to_address(ctx.emitter, "rsp", 64);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
-    abi::emit_pop_reg(ctx.emitter, "rax");
-    abi::emit_pop_call_operand_owner(ctx.emitter);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    let rotation = prepend.then(|| (ctx.next_label("sbp_shift"), ctx.next_label("sbp_insert")));
+    elephc_memoir::values::packed_slots::emit_box_appended_array(
+        ctx.emitter, rotation.as_ref().map(|(shift, insert)| (shift.as_str(), insert.as_str())),
+    );
     ctx.emitter.instruction("mov rcx, rax");                                    // pass the boxed array as the stdClass property value
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");                   // reload the brigade object
     abi::emit_symbol_address(ctx.emitter, "rsi", buckets_sym);

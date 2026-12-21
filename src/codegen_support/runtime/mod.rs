@@ -135,7 +135,6 @@ pub(crate) use system::emit_startup_locale_call;
 /// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached
 /// `sysconf(_SC_ARG_MAX)` their `ValueError` messages quote.
 pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
-pub(crate) use exceptions::guards as exception_guards;
 
 mod memoir;
 

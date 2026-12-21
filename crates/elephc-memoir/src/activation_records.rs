@@ -390,3 +390,41 @@ pub fn emit_pop_frame(emitter: &mut impl TargetAbi, offset: FrameOffset, head: &
     emitter.load_at_offset(scratch, offset.bytes() - PREVIOUS);
     emitter.emit_store_reg_to_symbol(scratch, head, 0);
 }
+
+/// Selects stable registers for a handler stored outside the native stack.
+fn static_handler_registers(emitter: &mut impl crate::Emitter, symbol: &str) -> (&'static str, &'static str) {
+    let (base, scratch) = match emitter.arch() {
+        Arch::AArch64 => ("x11", "x10"),
+        Arch::X86_64 => ("r11", "r10"),
+    };
+    emitter.emit_symbol_address(base, symbol);
+    (base, scratch)
+}
+
+/// Saves and publishes a static handler before the host saves its jump context.
+pub fn emit_push_static_handler(emitter: &mut impl crate::Emitter, symbol: &str) {
+    let (base, scratch) = static_handler_registers(emitter, symbol);
+    emit_save_addressed_try_prefix(emitter, scratch, base);
+    TryRecord::Address(base).emit_publish_and_address_buffer(emitter);
+}
+
+/// Reinstalls a live handler after shutdown temporarily detached the chain.
+pub fn emit_rearm_static_handler(emitter: &mut impl crate::Emitter, symbol: &str) {
+    let (base, scratch) = static_handler_registers(emitter, symbol);
+    emit_publish_try_handler(emitter, base);
+    emit_restore_try_fields(emitter, scratch, &[RewindField::DiagnosticDepth], |e, reg, offset| {
+        e.emit_load_from_address(reg, base, offset);
+    });
+}
+
+/// Restores the outer handler and invalidates the departing frame before it returns.
+pub fn emit_pop_static_handler(emitter: &mut impl crate::Emitter, symbol: &str) {
+    let (base, scratch) = static_handler_registers(emitter, symbol);
+    emit_restore_addressed_try_handler(emitter, scratch, base);
+    emitter.emit_store_zero_to_address(base, RewindField::CallFrame.location().1);
+}
+
+/// Reads the next outer handler without changing the published chain.
+pub fn emit_load_previous_handler(emitter: &mut impl TargetAbi, destination: &str, record: &str) {
+    emitter.emit_load_from_address(destination, record, RewindField::Handler.location().1);
+}

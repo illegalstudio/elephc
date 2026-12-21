@@ -172,14 +172,14 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
             emitter.instruction("cbz x0, __rt_throw_current_not_exiting");      // no exit() in flight: the nearest handler receives the throw
             emitter.instruction("cbnz x19, __rt_throw_current_exit_chain");     // a handler chain exists: walk it toward the oldest record
             abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
-            emitter.instruction("ldr x10, [x11, #8]");                          // x10 = the record's activation word, zero once the handler returned
+            elephc_memoir::activation_records::emit_load_surviving_activation(emitter, "x10", "x11");
             emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // handler frame gone (worker shutdown): the uncaught path decides
             emitter.instruction("mov x19, x11");                                // target the request-wide exit handler record
             emitter.instruction("b __rt_throw_current_not_exiting");            // empty chain (shutdown callback): the request-wide exit handler receives the exit
             emitter.label("__rt_throw_current_exit_chain");
             abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
             emitter.label("__rt_throw_current_exit_walk");
-            emitter.instruction("ldr x10, [x19]");                              // x10 = the next older handler record
+            elephc_memoir::activation_records::emit_load_previous_handler(emitter, "x10", "x19");
             emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // x19 is the oldest handler: the exit lands there
             emitter.instruction("cmp x10, x11");                                // is the older record the request-wide exit handler?
             emitter.instruction("b.eq __rt_throw_current_not_exiting");         // yes: x19 is the catch-all, the last handler before it
@@ -192,7 +192,7 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
             emitter.instruction("test r12, r12");                               // is there any handler at all?
             emitter.instruction("jnz __rt_throw_current_exit_chain");           // a handler chain exists: walk it toward the oldest record
             abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
-            emitter.instruction("mov r10, QWORD PTR [r11 + 8]");                // r10 = the record's activation word, zero once the handler returned
+            elephc_memoir::activation_records::emit_load_surviving_activation(emitter, "r10", "r11");
             emitter.instruction("test r10, r10");                               // is the --web handler frame still live?
             emitter.instruction("jz __rt_throw_current_not_exiting");           // handler frame gone (worker shutdown): the uncaught path decides
             emitter.instruction("mov r12, r11");                                // target the request-wide exit handler record
@@ -200,7 +200,7 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
             emitter.label("__rt_throw_current_exit_chain");
             abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
             emitter.label("__rt_throw_current_exit_walk");
-            emitter.instruction("mov r10, QWORD PTR [r12]");                    // r10 = the next older handler record
+            elephc_memoir::activation_records::emit_load_previous_handler(emitter, "r10", "r12");
             emitter.instruction("test r10, r10");                               // is r12 the oldest handler?
             emitter.instruction("jz __rt_throw_current_not_exiting");           // yes: the exit lands there
             emitter.instruction("cmp r10, r11");                                // is the older record the request-wide exit handler?

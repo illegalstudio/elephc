@@ -227,6 +227,26 @@ fn emit_chain_adoption_x86_64(emitter: &mut impl crate::Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // record that the incoming owner was consumed
 }
 
+/// Discards a pending exit error and clears the request exception slot.
+pub fn emit_discard_exit_error(emitter: &mut impl crate::Emitter) {
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            ACTIVE_EXCEPTION.emit_load(emitter, "x0");
+            emitter.instruction("cbz x0, 1f");                                  // nothing was thrown: nothing to release
+            emitter.instruction("bl __rt_decref_any");                          // release the Error an exit() raised
+            emitter.label("1");
+        }
+        crate::Arch::X86_64 => {
+            ACTIVE_EXCEPTION.emit_load(emitter, "rax");
+            emitter.instruction("test rax, rax");                               // was an exception value left behind?
+            emitter.instruction("jz 1f");                                       // nothing was thrown: nothing to release
+            emitter.instruction("call __rt_decref_any");                        // release the Error an exit() raised
+            emitter.label("1");
+        }
+    }
+    ACTIVE_EXCEPTION.emit_clear(emitter);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
