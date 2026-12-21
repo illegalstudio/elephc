@@ -80,6 +80,7 @@ mod extraction;
 mod fixtures;
 mod metadata;
 mod mutation;
+mod native_loader;
 mod php_src_compliance;
 mod read_checks;
 mod security;

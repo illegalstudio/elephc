@@ -26,6 +26,7 @@ mod ffi_archive;
 mod ffi_stream;
 mod model;
 mod native;
+mod native_manifest;
 mod signature;
 mod streams;
 mod tar_manifest;
@@ -55,6 +56,8 @@ use ffi_stream::*;
 use model::*;
 #[allow(unused_imports)]
 use native::*;
+#[allow(unused_imports)]
+use native_manifest::*;
 #[allow(unused_imports)]
 use signature::*;
 #[allow(unused_imports)]

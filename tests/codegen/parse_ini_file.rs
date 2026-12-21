@@ -1176,3 +1176,61 @@ false
 "##
     );
 }
+
+/// php 8.5.10's `phar_parse_pharfile()` refuses a native phar whose API version is below
+/// 1.0.0, whose uncompressed entry declares a size its stored bytes do not have, whose
+/// manifest length leaves out part of a record, or whose stored alias holds a `/`; an
+/// `include_path` search passes over each to the next directory. It loads one whose last entry
+/// runs past the end of the file, reading `a.ini` from it. elephc loaded the first four and
+/// refused the last. The signed archives are written by the program (`pack()`, `sha1()`); the
+/// output is php 8.5.10's.
+#[test]
+fn test_parse_ini_file_passes_over_native_phars_php_refuses() {
+    let out = run_fixture(
+        r##"// a SHA-1 signed native phar of `$entries` (name => [contents, declared size]) with API
+// version bytes `$api` and alias `$alias`, its manifest length `$short` bytes short and `$cut`
+// bytes cut from its end before the signature
+function native_phar(array $entries, string $api, string $alias, int $short, int $cut): string {
+    $manifest = "";
+    $data = "";
+    foreach ($entries as $name => $entry) {
+        $name = (string) $name;
+        $manifest .= pack("V", strlen($name)) . $name
+            . pack("VVVVVV", $entry[1], 0, strlen($entry[0]), crc32($entry[0]), 0x1a4, 0);
+        $data .= $entry[0];
+    }
+    $manifest = pack("V", count($entries)) . $api . pack("VV", 0x10000, strlen($alias)) . $alias
+        . pack("V", 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest) - $short) . $manifest . $data;
+    $phar = substr($phar, 0, strlen($phar) - $cut);
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+$a = ["k=from-phar\n", 12];
+$cases = [
+    "plain" => native_phar(["a.ini" => $a], "\x11\x10", "", 0, 0),
+    "api0" => native_phar(["a.ini" => $a], "\x00\x00", "", 0, 0),
+    "sizes" => native_phar(["a.ini" => $a, "b.ini" => ["Z", 99]], "\x11\x10", "", 0, 0),
+    "short" => native_phar(["a.ini" => $a], "\x11\x10", "", 1, 0),
+    "alias" => native_phar(["a.ini" => $a], "\x11\x10", "a/b", 0, 0),
+    "cut" => native_phar(["a.ini" => $a, "b.ini" => [str_repeat("j", 40), 40]], "\x11\x10", "", 0, 35),
+];
+foreach ($cases as $name => $bytes) {
+    file_put_contents("$name.phar", $bytes);
+    set_include_path("phar://$name.phar" . PATH_SEPARATOR . "later");
+    echo $name, " ";
+    show("a.ini");
+}
+"##,
+        &[("later/a.ini", "k=from-disk\n")],
+    );
+    assert_eq!(
+        out,
+        r##"plain -- a.ini: {"k":"from-phar"}
+api0 -- a.ini: {"k":"from-disk"}
+sizes -- a.ini: {"k":"from-disk"}
+short -- a.ini: {"k":"from-disk"}
+alias -- a.ini: {"k":"from-disk"}
+cut -- a.ini: {"k":"from-phar"}
+"##
+    );
+}

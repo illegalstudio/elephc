@@ -185,8 +185,9 @@ pub(super) fn php_loader_container<'d>(
 /// tar or native PHAR walk, with the same authentication), without decoding an entry, and
 /// lists the names php keys its entries under with whether each is a directory record. The
 /// `.phar/` files stay in, as php's stream wrapper reaches them, but for the ZIP signature
-/// record, which php's loader does not keep. A ZIP or native name loses the trailing `/` that
-/// makes it a directory; a tar record is a directory by its type.
+/// record, which php's loader does not keep. A ZIP name loses the trailing `/` that makes it a
+/// directory, as a native one does from API 1.1.1 ([`NativeRecord::key`]); a tar record is a
+/// directory by its type.
 pub(super) fn archive_manifest_names(
     archive: &[u8],
     archive_name: &[u8],
@@ -211,10 +212,7 @@ pub(super) fn archive_manifest_names(
             .collect(),
         PharContainer::Native => native_phar_records(&bytes, public_key, openssl_expected, require_hash)?
             .into_iter()
-            .map(|record| match record.name.strip_suffix(b"/") {
-                Some(name) => (name.to_vec(), true),
-                None => (record.name.to_vec(), false),
-            })
+            .map(|record| (record.key().to_vec(), record.directory))
             .collect(),
     })
 }

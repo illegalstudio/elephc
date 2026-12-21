@@ -157,8 +157,7 @@ check the name as PHP's `phar_path_check()` does: a name holding `*`,
 `\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. A write whose
 name that check leaves empty (`?x`, `?`) is refused, where PHP stores an entry with an empty
 name, after which its own loader refuses a native or zip archive
-([#3007](https://github.com/illegalstudio/elephc/issues/3007)); as in PHP's loader, a native
-manifest record with an empty name refuses the archive. `stat()` looks
+([#3007](https://github.com/illegalstudio/elephc/issues/3007)). `stat()` looks
 the folded path up as written, without those checks, and an `include_path` search asks
 `stat()` first, as PHP does.
 Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
@@ -289,7 +288,16 @@ is then the generic `phar "<path>" is not a valid phar archive`, where PHP names
 loader's error ([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
 As in PHP's loader, only a `PK\x03\x04` start makes an archive a zip (a native PHAR whose
 stub begins with an empty zip's `PK\x05\x06` end record is a native PHAR), and a zip
-directory record needs no local header. Listing a zip or native PHAR still names a
+directory record needs no local header. A native PHAR is loaded by the rules of PHP's
+`phar_parse_pharfile()`: the stub ends after the first `__HALT_COMPILER();` in any case and
+an optional ` ?>` line end, and the archive is refused when its manifest is longer than
+100 MiB or shorter than it declares, its API version is below 1.0.0, its stored alias holds
+`/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
+name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
+directory, and writes store 1.1.1 when the archive holds one, as PHP does. An entry whose
+bytes run past the end of the file fails alone when it is read. A manifest without entries
+reads as an empty archive, where PHP refuses one it did not just write: Elephc rereads the
+archive for every operation and writes such a manifest itself. Listing a zip or native PHAR still names a
 directory with its trailing `/` and skips tar directory records, and a zip that repeats a
 name lists every record and takes the last stub, where PHP keys a directory without the
 `/` and keeps the first record of a name

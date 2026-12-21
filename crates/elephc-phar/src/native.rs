@@ -18,102 +18,38 @@ pub(super) fn parse_native_phar_archive(data: &[u8]) -> Option<Archive> {
     parse_native_phar_archive_with_public_key(data, None, false, false)
 }
 
-/// Locates the native manifest just past the `__HALT_COMPILER();` stub marker.
-///
-/// The parser and the signature-only probe share this offset so signing and
-/// verification never disagree about where the manifest begins.
-pub(super) fn native_manifest_start(data: &[u8]) -> Option<usize> {
-    let halt = b"__HALT_COMPILER();";
-    let halt_idx = find_subslice(data, halt)?;
-    let mut p = halt_idx + halt.len();
-    for &ch in &[b' ', b'?', b'>', b'\r', b'\n'] {
-        if data.get(p) == Some(&ch) {
-            p += 1;
-        }
-    }
-    Some(p)
-}
-
-/// Parses a native PHAR and authenticates an OpenSSL trailer with `public_key`.
+/// Parses a native PHAR and authenticates an OpenSSL trailer with `public_key`: the manifest
+/// as php's loader reads it ([`native_manifest`]), then every entry's payload decoded.
 ///
 /// `openssl_expected` reports the adjacent `<archive>.pubkey` sidecar; when set,
 /// a keyless hash signature is rejected instead of trusted. `require_hash`
-/// mirrors `phar.require_hash`: when true, an unsigned archive is rejected.
+/// mirrors `phar.require_hash`: when true, an unsigned archive is rejected. An entry whose
+/// stored bytes run past the end of the file or do not decode refuses the archive.
 pub(super) fn parse_native_phar_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Archive> {
-    let manifest_start = native_manifest_start(data)?;
-    let stub = data.get(..manifest_start)?.to_vec();
-    let manifest_len = le32(data, manifest_start)? as usize;
-    let data_section = manifest_start.checked_add(4)?.checked_add(manifest_len)?;
-    data.get(..data_section)?;
-
-    let num_files = le32(data, manifest_start + 4)?;
-    let global_flags = le32(data, manifest_start + 10)?;
-    verify_native_phar_signature(
-        data,
-        global_flags & PHAR_HDR_SIGNATURE != 0,
-        public_key,
-        openssl_expected,
-        require_hash,
-    )?;
-    let mut q = manifest_start + 8 + 2 + 4;
-    let alias_len = le32(data, q)? as usize;
-    q = q.checked_add(4)?.checked_add(alias_len)?;
-    let meta_len = le32(data, q)? as usize;
-    q = q.checked_add(4)?;
-    let metadata = data.get(q..q.checked_add(meta_len)?)?.to_vec();
-    q = q.checked_add(meta_len)?;
-
-    let manifest_remaining = data_section.checked_sub(q)?;
-    // Every entry needs at least a name length and six 32-bit metadata words.
-    if usize::try_from(num_files).ok()? > manifest_remaining / 28 {
-        return None;
-    }
-    let mut data_offset = 0usize;
-    let mut entries = Vec::new();
-    for _ in 0..num_files {
-        let name_len = le32(data, q)? as usize;
-        // php's `phar_parse_pharfile()`: "zero-length filename encountered".
-        if name_len == 0 {
-            return None;
-        }
-        q = q.checked_add(4)?;
-        let name = data.get(q..q.checked_add(name_len)?)?;
-        q = q.checked_add(name_len)?;
-        let uncompressed = le32(data, q)? as usize;
-        q = q.checked_add(4)?;
-        q = q.checked_add(4)?;
-        let compressed = le32(data, q)? as usize;
-        q = q.checked_add(4)?;
-        q = q.checked_add(4)?;
-        let flags = le32(data, q)?;
-        q = q.checked_add(4)?;
-        let entry_meta_len = le32(data, q)? as usize;
-        q = q.checked_add(4)?;
-        let entry_metadata = data.get(q..q.checked_add(entry_meta_len)?)?.to_vec();
-        q = q.checked_add(entry_meta_len)?;
-
-        let start = data_section.checked_add(data_offset)?;
-        let stored = data.get(start..start.checked_add(compressed)?)?;
-        let payload = decode_phar_payload(stored, flags, uncompressed)?;
-        entries.push(ArchiveEntry {
-            name: name.to_vec(),
-            payload,
-            compression: phar_compression_from_flags(flags),
-            metadata: entry_metadata,
-        });
-        data_offset = data_offset.checked_add(compressed)?;
-    }
+    let manifest = native_manifest(data, public_key, openssl_expected, require_hash)?;
+    let entries = manifest
+        .records
+        .iter()
+        .map(|record| {
+            Some(ArchiveEntry {
+                name: record.name.to_vec(),
+                payload: decode_phar_payload(record.stored?, record.flags, record.uncompressed)?,
+                compression: phar_compression_from_flags(record.flags),
+                metadata: record.metadata.to_vec(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(Archive {
         entries,
         format: ArchiveFormat::NativePhar,
-        metadata,
-        stub,
-        signature_flag: if global_flags & PHAR_HDR_SIGNATURE != 0 {
+        metadata: manifest.metadata.to_vec(),
+        stub: data.get(..manifest.manifest_start)?.to_vec(),
+        signature_flag: if manifest.signed {
             Some(le32(data, data.len().checked_sub(8)?)?)
         } else {
             None
@@ -121,94 +57,21 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     })
 }
 
-/// One record of a native PHAR manifest: the entry name, its stored bytes, the flags and
-/// uncompressed size its payload decodes with, its CRC-32, and whether php takes that CRC as
-/// already checked (a signed archive). Both slices borrow the archive.
-pub(super) struct NativeRecord<'a> {
-    pub(super) name: &'a [u8],
-    pub(super) stored: &'a [u8],
-    pub(super) flags: u32,
-    pub(super) uncompressed: usize,
-    pub(super) crc32: u32,
-    pub(super) crc_checked: bool,
-}
-
-/// Authenticates a native PHAR and walks its manifest without decoding any payload: what php
-/// loads before an entry opens or its `url_stat` answers.
-///
-/// Every manifest record and stored-data extent is validated, so a caller that decodes one
-/// payload afterwards spends no decompression budget or allocation on the others; like php's
-/// loader the walk refuses a record with an empty name.
+/// Authenticates a native PHAR and walks its manifest ([`native_manifest`]) without decoding
+/// any payload: what php loads before an entry opens or its `url_stat` answers.
 pub(super) fn native_phar_records<'a>(
     data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Vec<NativeRecord<'a>>> {
-    let halt = b"__HALT_COMPILER();";
-    let halt_idx = find_subslice(data, halt)?;
-    let mut p = halt_idx.checked_add(halt.len())?;
-    for &ch in &[b' ', b'?', b'>', b'\r', b'\n'] {
-        if data.get(p) == Some(&ch) {
-            p = p.checked_add(1)?;
-        }
-    }
-
-    let manifest_start = p;
-    let manifest_len = le32(data, manifest_start)? as usize;
-    let data_section = manifest_start.checked_add(4)?.checked_add(manifest_len)?;
-    data.get(..data_section)?;
-    let num_files = le32(data, manifest_start.checked_add(4)?)?;
-    let global_flags = le32(data, manifest_start.checked_add(10)?)?;
-    verify_native_phar_signature(
-        data,
-        global_flags & PHAR_HDR_SIGNATURE != 0,
-        public_key,
-        openssl_expected,
-        require_hash,
-    )?;
-    let mut q = manifest_start.checked_add(8 + 2 + 4)?;
-    let alias_len = le32(data, q)? as usize;
-    q = q.checked_add(4)?.checked_add(alias_len)?;
-    let metadata_len = le32(data, q)? as usize;
-    q = q.checked_add(4)?.checked_add(metadata_len)?;
-
-    let manifest_remaining = data_section.checked_sub(q)?;
-    if usize::try_from(num_files).ok()? > manifest_remaining / 28 {
-        return None;
-    }
-    let mut data_offset = 0usize;
-    let mut records = Vec::new();
-    for _ in 0..num_files {
-        let name_len = le32(data, q)? as usize;
-        // php's `phar_parse_pharfile()`: "zero-length filename encountered".
-        if name_len == 0 {
-            return None;
-        }
-        q = q.checked_add(4)?;
-        let name = data.get(q..q.checked_add(name_len)?)?;
-        q = q.checked_add(name_len)?;
-        let uncompressed = le32(data, q)? as usize;
-        q = q.checked_add(8)?; // uncompressed size and timestamp
-        let compressed = le32(data, q)? as usize;
-        let crc32 = le32(data, q.checked_add(4)?)?;
-        q = q.checked_add(8)?; // compressed size and CRC32
-        let flags = le32(data, q)?;
-        q = q.checked_add(4)?;
-        let entry_metadata_len = le32(data, q)? as usize;
-        q = q.checked_add(4)?.checked_add(entry_metadata_len)?;
-
-        let start = data_section.checked_add(data_offset)?;
-        let stored = data.get(start..start.checked_add(compressed)?)?;
-        let crc_checked = global_flags & PHAR_HDR_SIGNATURE != 0;
-        records.push(NativeRecord { name, stored, flags, uncompressed, crc32, crc_checked });
-        data_offset = data_offset.checked_add(compressed)?;
-    }
-    Some(records)
+    native_manifest(data, public_key, openssl_expected, require_hash).map(|manifest| manifest.records)
 }
 
-/// Authenticates and scans a native PHAR while decoding only `entry`, the first record of
-/// that name, after [`native_phar_records`] validated the whole manifest.
+/// Authenticates and scans a native PHAR while decoding only `entry`, the first record php
+/// keys under that name ([`NativeRecord::key`]), after [`native_manifest`] validated the whole
+/// manifest. A directory, or an entry whose stored bytes run past the end of the file, does
+/// not read, as in php.
 pub(super) fn parse_native_phar_entry_with_public_key(
     data: &[u8],
     entry: &[u8],
@@ -217,8 +80,11 @@ pub(super) fn parse_native_phar_entry_with_public_key(
     require_hash: bool,
 ) -> Option<Vec<u8>> {
     let records = native_phar_records(data, public_key, openssl_expected, require_hash)?;
-    let record = records.iter().find(|record| record.name == entry)?;
-    let payload = decode_phar_payload(record.stored, record.flags, record.uncompressed)?;
+    let record = records.iter().find(|record| record.key() == entry)?;
+    if record.directory {
+        return None;
+    }
+    let payload = decode_phar_payload(record.stored?, record.flags, record.uncompressed)?;
     // php's first read of an entry of an unsigned phar checks its CRC-32 (`phar_postprocess_file()`).
     (record.crc_checked || crc32(&payload) == record.crc32).then_some(payload)
 }
@@ -345,7 +211,14 @@ pub(super) fn build_native_phar_archive(
     let mut manifest = Vec::new();
     let mut stored_entries = Vec::with_capacity(entries.len());
     manifest.extend_from_slice(&u32::try_from(entries.len()).ok()?.to_le_bytes());
-    manifest.extend_from_slice(&[0x11, 0x00]);
+    // php's `phar_flush()` writes API 1.1.1 (`PHAR_API_VERSION`) for an archive holding a
+    // directory and 1.1.0 (`PHAR_API_VERSION_NODIR`) otherwise; its loader takes a name ending
+    // in `/` for a directory only from 1.1.1, so a directory read from a php archive stays one.
+    if entries.iter().any(|entry| entry.name.ends_with(b"/")) {
+        manifest.extend_from_slice(&[0x11, 0x10]);
+    } else {
+        manifest.extend_from_slice(&[0x11, 0x00]);
+    }
     let global_flags = if signature_flag.is_some() {
         PHAR_HDR_SIGNATURE
     } else {
