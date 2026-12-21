@@ -892,9 +892,13 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // The objects only a tick function's arguments or receiver keep alive are destructed after
     // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
     abi::emit_call_label(ctx.emitter, "__rt_tick_release");
-    // php-src releases the user error and exception handlers at shutdown: unwind both stacks so
-    // what only a handler keeps alive is destructed here and no handler owner outlives the run.
+    // php-src runs every remaining object's destructor while the user error and exception
+    // handlers are still installed (`zend_objects_store_call_destructors`), marks the rest
+    // destructed, and only then frees the handlers: what only a handler keeps alive is
+    // destructed with the handlers in place, and no handler owner outlives the run.
     if module_registers_core_handlers(ctx.module) {
+        abi::emit_call_label(ctx.emitter, "__rt_shutdown_call_destructors");
+        abi::emit_call_label(ctx.emitter, "__rt_shutdown_mark_destructed");
         abi::emit_call_label(ctx.emitter, "__rt_core_handlers_release_all");
     }
     // Collect PHP cycles while eval declarations and hosted extension state are alive.

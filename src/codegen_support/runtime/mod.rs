@@ -33,6 +33,7 @@ mod error_docref;
 mod error_emit;
 pub(crate) use error_emit::EMIT_RAW_MESSAGE;
 mod handler_state;
+mod shutdown_destructors;
 mod warning_dispatch;
 pub(crate) use warning_dispatch::{replace_reporting_mask, COMPILE_WARNING_FLAG, REPORTING_TEXT_INVALIDATED};
 mod emitters;
