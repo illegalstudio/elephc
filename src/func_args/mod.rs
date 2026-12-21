@@ -214,15 +214,17 @@ fn program_declares_introspection_name(program: &[Stmt]) -> bool {
     collides
 }
 
-/// Returns the keys of the functions named `forward_static_call` or
-/// `forward_static_call_array` the program declares in a namespace: a call spelled like the
-/// builtin there resolves to the user function.
+/// Returns the keys of the functions named `forward_static_call`, `forward_static_call_array`,
+/// `call_user_func` or `call_user_func_array` the program declares in a namespace: a call
+/// spelled like the builtin there resolves to the user function.
 fn declared_forwarding_functions(program: &[Stmt]) -> HashSet<String> {
     let mut declared = HashSet::new();
     visit_bound_function_names(program, &mut |name| {
         let segment = name.rsplit('\\').next().unwrap_or(name);
         if segment.eq_ignore_ascii_case("forward_static_call")
             || segment.eq_ignore_ascii_case("forward_static_call_array")
+            || segment.eq_ignore_ascii_case("call_user_func")
+            || segment.eq_ignore_ascii_case("call_user_func_array")
         {
             declared.insert(php_symbol_key(name.trim_start_matches('\\')));
         }

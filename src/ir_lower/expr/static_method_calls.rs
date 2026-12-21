@@ -538,13 +538,14 @@ pub(super) fn magic_static_call_dispatch_args(
 /// Returns whether a static-method descriptor call must hand its arguments to the invoker as
 /// one container: the descriptor invoker collects a variadic tail from the visible arguments
 /// itself, so arguments packed into the variadic array in EIR would arrive as one element.
-/// By-reference parameters keep the per-argument `ExprCall` path, which binds them in place.
 fn descriptor_call_needs_arg_container(sig: &FunctionSig) -> bool {
-    sig.variadic.is_some() && !sig.ref_params.iter().any(|is_ref| *is_ref)
+    sig.variadic.is_some()
 }
 
 /// Lowers a static-method callable-array call to a variadic method through the descriptor
 /// invoker's argument container, which binds the regular parameters and collects the tail.
+/// A by-reference parameter takes the signature-unknown container, whose runtime binder reads
+/// the descriptor's passing modes and binds a variable argument in place.
 fn lower_static_method_descriptor_container_call(
     ctx: &mut LoweringContext<'_, '_>,
     receiver: &StaticReceiver,
@@ -558,6 +559,9 @@ fn lower_static_method_descriptor_container_call(
         method: method.to_string(),
     };
     let descriptor = lower_first_class_callable(ctx, &target, expr);
+    if sig.ref_params.iter().any(|is_ref| *is_ref) {
+        return super::descriptor_calls::lower_expr_call_from_value(ctx, descriptor, args, expr);
+    }
     lower_call_user_func_descriptor_invoke_from_value(ctx, descriptor, args, Some(sig), expr, false)
 }
 
