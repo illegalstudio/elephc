@@ -53,17 +53,20 @@ const H_EXCEPTION: usize = 16;
 const H_CELL: usize = 24;
 const H_ARRAY: usize = 32;
 const H_PENDING: usize = 40;
-const H_FRAME: usize = 64;
+const H_CONTEXT: usize = 48;
+const H_CONTEXT_RELEASE: usize = 56;
+const H_FRAME: usize = 80;
 
 /// Kind-word bit set once an object's destructor ran, or must never run.
 const DESTRUCTED_BIT: u32 = 14;
 
-/// Emits the two heap walks and the returning exception-handler call.
-pub(super) fn emit_shutdown_destructors(emitter: &mut Emitter) {
-    assert!(WALK_FRAME - 32 >= RELEASED && H_FRAME - 16 >= H_ARRAY);
+/// Emits the two heap walks and the returning exception-handler call; `eval_bridge` says
+/// whether eval can register a handler that owns an eval context.
+pub(super) fn emit_shutdown_destructors(emitter: &mut Emitter, eval_bridge: bool) {
+    assert!(WALK_FRAME - 32 >= RELEASED && H_FRAME - 16 >= H_CONTEXT_RELEASE);
     emit_call_destructors(emitter);
     emit_mark_destructed(emitter);
-    emit_exception_handler_call(emitter);
+    emit_exception_handler_call(emitter, eval_bridge);
 }
 
 /// Emits the shared tile step: advances `SCAN` past the next tile and falls through with its
@@ -229,12 +232,14 @@ fn emit_mark_destructed(emitter: &mut Emitter) {
 /// As php-src does, entering the handler acts like `set_exception_handler()` with no handler:
 /// the active registration is pushed on the handler stack and cleared, so a throw escaping
 /// the handler finds none and is reported as uncaught (exit 255) instead of calling it again.
-/// On return, a still-empty registration acts like `restore_exception_handler()` and pops the
-/// stack. A handler that installed one (`set_exception_handler(null)` included, which leaves a
-/// boxed null) keeps it, and its own registration stays on the stack. Returns 0, or 1 with a
-/// Throwable in `_exc_value` when dropping the call's descriptor owner ran a throwing capture
-/// destructor (the handler unregistered itself), for the walk to route in turn.
-fn emit_exception_handler_call(emitter: &mut Emitter) {
+/// On return, a registration with no handler acts like `restore_exception_handler()` and pops
+/// the stack: php's `set_exception_handler(null)` leaves UNDEF too, so it pops the entry that
+/// set pushed. A handler that installed a callable keeps it, and its own registration stays
+/// stacked. The call owns the descriptor, and with the eval bridge the eval context its eval
+/// closure captures raw, so the handler's own restores cannot free either while it runs.
+/// Returns 0, or 1 with a Throwable in `_exc_value` when dropping those owners ran a throwing
+/// capture destructor (the handler unregistered itself), for the walk to route in turn.
+fn emit_exception_handler_call(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.blank();
     emitter.comment("--- runtime: exception_handler_call_current ---");
     emitter.label_global("__rt_exception_handler_call_current");
@@ -258,6 +263,21 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.store(ret, H_DESCRIPTOR);
     a.note("-- the call owns the descriptor too: a nested restore may drop the stacked one --");
     a.call("__rt_incref");
+    a.li(t0, 0);
+    a.store(t0, H_CONTEXT);
+    if eval_bridge {
+        a.note("-- the call owns the eval context too: an eval closure's raw capture needs it alive --");
+        abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[3], 0);
+        a.store(ret, H_CONTEXT);
+        a.bri(Cond::Eq, ret, 0, "context_held");
+        abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[4], 0);
+        a.store(ret, H_CONTEXT_RELEASE);
+        let context = a.arg(0);
+        a.load(context, H_CONTEXT);
+        let retain = a.e.target.extern_symbol("__elephc_eval_context_retain");
+        abi::emit_call_label(a.e, &retain);
+        a.label("context_held");
+    }
     for symbol in &HANDLER_NODE_FIELDS[1..] {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
     }
@@ -297,11 +317,9 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.call("__rt_decref_mixed");
     a.load(ret, H_EXCEPTION);
     a.call("__rt_decref_any");
-    a.note("-- a registration still empty (php's UNDEF) takes the stack top back, as a restore --");
+    a.note("-- no handler installed (php's UNDEF, which set_exception_handler(null) also leaves) --");
+    a.note("-- takes the stack top back, as a restore; a boxed null value goes with the release --");
     abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[2], 0);
-    a.mov(t1, ret);
-    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_NODE_FIELDS[1], 0);
-    a.add(ret, t1);
     a.bri(Cond::Ne, ret, 0, "registered");
     a.call("__rt_core_exception_handler_pop");
     a.label("registered");
@@ -313,6 +331,15 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.load(payload, H_DESCRIPTOR);
     a.area(pending, H_PENDING);
     a.call("__rt_cleanup_invoke");
+    a.note("-- then the call's eval context owner, after the descriptor that captures it --");
+    a.load(t0, H_CONTEXT);
+    a.bri(Cond::Eq, t0, 0, "context_released");
+    let (entry, payload, pending) = (a.arg(0), a.arg(1), a.arg(2));
+    a.load(entry, H_CONTEXT_RELEASE);
+    a.load(payload, H_CONTEXT);
+    a.area(pending, H_PENDING);
+    a.call("__rt_cleanup_invoke");
+    a.label("context_released");
     a.load(ret, H_PENDING);
     a.bri(Cond::Eq, ret, 0, "return");
     abi::emit_store_reg_to_symbol(a.e, ret, "_exc_value", 0);
@@ -333,7 +360,7 @@ mod tests {
     fn shutdown_walk_pins_before_destructing_on_all_targets() {
         for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
             let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_shutdown_destructors(&mut emitter);
+            emit_shutdown_destructors(&mut emitter, false);
             let asm = emitter.output();
             let walk = asm.split_once("__rt_shutdown_call_destructors:").unwrap().1;
             let walk = walk.split_once("__rt_shutdown_mark_destructed:").unwrap().0;
@@ -345,6 +372,28 @@ mod tests {
             let mark = asm.split_once("__rt_shutdown_mark_destructed:").unwrap().1;
             let mark = mark.split_once("__rt_exception_handler_call_current:").unwrap().0;
             assert!(!mark.contains("__rt_call_object_destructor"), "{name}: marking runs no destructor");
+        }
+    }
+
+    /// With the eval bridge, the exit handler call retains the registration's eval context
+    /// before the handler runs and releases that owner only after the call's descriptor owner,
+    /// so the handler's own restores cannot free the context its eval closure runs in.
+    #[test]
+    fn exit_handler_call_holds_the_eval_context_across_the_call_on_all_targets() {
+        for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let retain = target.extern_symbol("__elephc_eval_context_retain");
+            let mut emitter = Emitter::new(target);
+            emit_shutdown_destructors(&mut emitter, true);
+            let asm = emitter.output();
+            let call = asm.split_once("__rt_exception_handler_call_current:").unwrap().1;
+            let position = |needle: &str| call.find(needle).unwrap_or_else(|| panic!("{name}: {needle}"));
+            assert!(position(&retain) < position("__rt_mixed_from_value"), "{name}: retained before the call");
+            let after = &call[position("__rt_core_exception_handler_pop")..];
+            assert_eq!(after.matches("__rt_cleanup_invoke").count(), 2, "{name}: descriptor, then context");
+            let mut plain = Emitter::new(Target::parse(name).unwrap());
+            emit_shutdown_destructors(&mut plain, false);
+            assert!(!plain.output().contains("__elephc_eval_context_retain"), "{name}: no eval, no extern");
         }
     }
 }

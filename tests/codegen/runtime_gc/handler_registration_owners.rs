@@ -416,9 +416,9 @@ echo "x\n";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// `set_exception_handler(null)` from eval inside an exit handler call clears the handler, as
-/// the AOT form does, instead of reading as "untouched" and getting the old handler back: the
-/// next destructor throw is uncaught (`php` prints `h boom1`, `kd2`, then the fatal, exit 255).
+/// `set_exception_handler(null)` from eval inside an exit handler call clears the handler like
+/// the AOT form: the call pops the empty entry set pushed, so the next destructor throw is
+/// uncaught (`php` prints `h boom1`, `kd2`, then the fatal, exit 255).
 #[test]
 fn test_core_exception_handler_cleared_from_eval_at_exit_stays_cleared() {
     let out = compile_and_run_capture(r#"<?php
@@ -441,4 +441,73 @@ echo "x\n";
     assert!(!out.stdout.contains("h boom2"), "{}", out.stdout);
     let all = format!("{}{}", out.stdout, out.stderr);
     assert!(all.contains("Uncaught Exception: boom2"), "{all}");
+}
+
+/// `set_exception_handler(null)` inside an exit handler call leaves no callable, so the call
+/// pops the entry set pushed, as php-src's UNDEF does: a later `restore_exception_handler()`
+/// brings the handler back for the next throw (`php` prints `H boom2` after the restore).
+#[test]
+fn test_core_exception_handler_nulled_at_exit_is_restorable() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n, public bool $restore = false) {}
+    public function __destruct() {
+        echo "kd{$this->n}\n";
+        if ($this->restore) { var_dump(restore_exception_handler()); }
+        throw new Exception("boom{$this->n}");
+    }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2, true);
+set_error_handler(function (int $level, string $message) use ($a, $b): bool { return true; });
+set_exception_handler(function (Throwable $e): void { echo "H ", $e->getMessage(), "\n"; set_exception_handler(null); });
+unset($a, $b);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "x\nkd1\nH boom1\nkd2\nbool(true)\nH boom2\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An eval-registered exception handler that restores itself away at exit still runs in a live
+/// eval context: the call holds its own context owner (`php` prints `eval-scope boom1`, then
+/// boom2 is uncaught with exit 255; the use-after-free crashed with SIGSEGV instead).
+#[test]
+fn test_core_eval_exception_handler_restoring_itself_at_exit_keeps_its_context() {
+    let out = compile_and_run_capture(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kd{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+set_error_handler(function (int $level, string $message) use ($a, $b): bool { return true; });
+function install_from_eval(): void {
+    eval('$tag = "eval-scope"; set_exception_handler(function ($e) use ($tag) { restore_exception_handler(); restore_exception_handler(); $pad = str_repeat("z", 64); echo $tag, " ", $e->getMessage(), "\n"; });');
+}
+install_from_eval();
+unset($a, $b);
+echo "x\n";
+"#);
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+    assert!(out.stdout.starts_with("x\nkd1\neval-scope boom1\nkd2\n"), "{}", out.stdout);
+    let all = format!("{}{}", out.stdout, out.stderr);
+    assert!(all.contains("Uncaught Exception: boom2"), "{all}");
+}
+
+/// The ordinary uncaught-exception dispatcher also takes the eval context owner out of the
+/// registration before the call, so an eval handler that restores itself away keeps running
+/// in a live context (`php` prints `eval-scope plain`, then `sf`; this crashed with SIGSEGV).
+#[test]
+fn test_core_eval_exception_handler_restoring_itself_when_uncaught_keeps_its_context() {
+    let out = compile_and_run_capture(r#"<?php
+function install_from_eval(): void {
+    eval('$tag = "eval-scope"; set_exception_handler(function ($e) use ($tag) { restore_exception_handler(); restore_exception_handler(); $pad = str_repeat("z", 64); echo $tag, " ", $e->getMessage(), "\n"; });');
+}
+install_from_eval();
+register_shutdown_function(function (): void { echo "sf\n"; });
+throw new Exception("plain");
+"#);
+    assert_eq!(out.status.code(), Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "eval-scope plain\nsf\n", "{}", out.stderr);
 }
