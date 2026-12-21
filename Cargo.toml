@@ -351,6 +351,7 @@ registered = [
     "elephc-probe",
     "elephc-process-context",
     "elephc-reference",
+    "elephc-semantics",
 ]
 
 # mysqli needs three things the upstream `mysql` client tracks but does not expose — the OK
