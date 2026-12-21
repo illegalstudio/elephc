@@ -34,6 +34,7 @@ pub enum PcntlRuntime {
     GetLastError,
     GetPriority,
     GetQosClass,
+    PosixGetCwd,
     PosixGetEuid,
     PosixGetLastError,
     PosixGetPgrp,
@@ -90,6 +91,7 @@ impl PcntlRuntime {
             | Self::GetCpu
             | Self::GetLastError
             | Self::GetQosClass
+            | Self::PosixGetCwd
             | Self::PosixGetEuid
             | Self::PosixGetLastError
             | Self::PosixGetPgrp
@@ -129,6 +131,7 @@ impl PcntlRuntime {
             Self::GetLastError => "pcntl.get_last_error",
             Self::GetPriority => "pcntl.getpriority",
             Self::GetQosClass => "pcntl.getqos_class",
+            Self::PosixGetCwd => "posix.getcwd",
             Self::PosixGetEuid => "posix.geteuid",
             Self::PosixGetLastError => "posix.get_last_error",
             Self::PosixGetPgrp => "posix.getpgrp",
@@ -189,6 +192,12 @@ impl PcntlRuntime {
             | Self::WStopSig
             | Self::WTermSig => E::PURE,
             Self::StrError | Self::PosixStrError => E::from_bits_retain(E::ALLOC_HEAP.bits()),
+            Self::PosixGetCwd => E::from_bits_retain(
+                E::READS_PROCESS.bits()
+                    | E::WRITES_PROCESS.bits()
+                    | E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits(),
+            ),
             Self::GetCpu
             | Self::GetCpuAffinity
             | Self::GetLastError
@@ -281,6 +290,7 @@ impl PcntlRuntime {
             | Self::SignalTimedWait
             | Self::SignalWaitInfo
             | Self::PosixStrError
+            | Self::PosixGetCwd
             | Self::StrError
             | Self::WExitStatus
             | Self::WStopSig
@@ -339,6 +349,7 @@ mod tests {
             PcntlRuntime::GetLastError,
             PcntlRuntime::GetPriority,
             PcntlRuntime::GetQosClass,
+            PcntlRuntime::PosixGetCwd,
             PcntlRuntime::PosixGetEuid,
             PcntlRuntime::PosixGetLastError,
             PcntlRuntime::PosixGetPgrp,

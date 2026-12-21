@@ -1,13 +1,15 @@
 //! Purpose:
 //! Lowers the typed ext/posix operations that need more than a plain bridge call:
-//! `posix_kill()`'s process-id `ValueError` and `posix_isatty()`'s int-or-stream operand.
+//! `posix_getcwd()`'s owned `string|false` result, `posix_kill()`'s process-id `ValueError`,
+//! and `posix_isatty()`'s int-or-stream operand.
 //!
 //! Called from:
-//! - `crate::codegen::lower_inst::builtins::pcntl::lower()` for `PcntlRuntime::PosixKill`
-//!   and `PcntlRuntime::PosixIsatty`.
+//! - `crate::codegen::lower_inst::builtins::pcntl::lower()` for the POSIX operations
+//!   that need dedicated lowering.
 //!
 //! Key details:
-//! - Both bridges return an `i64` status whose negative value selects PHP's diagnostic.
+//! - `posix_getcwd()` copies the bridge's borrowed path before boxing it.
+//! - The signal and terminal bridges return an `i64` status whose negative value selects PHP's diagnostic.
 //! - A stream resource is reduced to its native descriptor before the terminal probe; an operand
 //!   stored as a boxed `Mixed` cell is inspected at run time so `int|resource` values take the
 //!   matching path, while inline `TaggedScalar` unions such as `?int` use the int conversion.
@@ -27,6 +29,54 @@ use crate::types::PhpType;
 
 use super::strings::load_as_int;
 use super::{ensure_arg_count, expect_operand, store_if_result};
+
+/// Copies the bridge's borrowed cwd bytes into an owned `string|false` result.
+///
+/// The bridge records ext/posix errno on failure; the success path preserves a previous error.
+pub(super) fn lower_getcwd(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    ensure_arg_count(inst, "posix_getcwd", 0)?;
+    let failed = ctx.next_label("posix_getcwd_failed");
+    let done = ctx.next_label("posix_getcwd_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- allocate a length slot and call the borrowed path bridge --
+            ctx.emitter.instruction("sub sp, sp, #16");                         // reserve aligned storage for the byte length
+            ctx.emitter.instruction("mov x0, sp");                              // C arg0 = output length address
+            ctx.emitter.bl_c("elephc_posix_getcwd");
+            ctx.emitter.instruction(&format!("cbz x0, {failed}"));              // null means the OS cwd query failed
+            // -- persist the borrowed bytes before a later bridge call can replace them --
+            ctx.emitter.instruction("mov x1, x0");                              // runtime string source pointer
+            ctx.emitter.instruction("ldr x2, [sp]");                            // runtime string byte length
+            ctx.emitter.instruction("add sp, sp, #16");                         // release the length slot
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            ctx.emitter.instruction(&format!("b {done}"));                      // skip the false result
+            ctx.emitter.label(&failed);
+            ctx.emitter.instruction("add sp, sp, #16");                         // release the length slot after failure
+            ctx.emitter.instruction("mov x1, #0");                              // null pointer selects false during boxing
+            ctx.emitter.instruction("mov x2, #0");                              // empty failed result
+        }
+        Arch::X86_64 => {
+            // -- allocate a length slot and call the borrowed path bridge --
+            ctx.emitter.instruction("sub rsp, 16");                             // reserve aligned storage for the byte length
+            ctx.emitter.instruction("mov rdi, rsp");                            // C arg0 = output length address
+            ctx.emitter.bl_c("elephc_posix_getcwd");
+            ctx.emitter.instruction("test rax, rax");                           // did the OS cwd query return a path?
+            ctx.emitter.instruction(&format!("jz {failed}"));                   // null means failure
+            // -- persist the borrowed bytes before a later bridge call can replace them --
+            ctx.emitter.instruction("mov rdx, QWORD PTR [rsp]");                // runtime string byte length; rax is the pointer
+            ctx.emitter.instruction("add rsp, 16");                             // release the length slot
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            ctx.emitter.instruction(&format!("jmp {done}"));                    // skip the false result
+            ctx.emitter.label(&failed);
+            ctx.emitter.instruction("add rsp, 16");                             // release the length slot after failure
+            ctx.emitter.instruction("xor eax, eax");                            // null pointer selects false during boxing
+            ctx.emitter.instruction("xor edx, edx");                            // empty failed result
+        }
+    }
+    ctx.emitter.label(&done);
+    super::io::box_owned_string_or_false_result(ctx, "posix_getcwd");
+    store_if_result(ctx, inst)
+}
 
 /// Runtime `Mixed` tag carried by boxed resource values.
 const MIXED_TAG_RESOURCE: i64 = 9;

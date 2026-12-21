@@ -199,6 +199,7 @@ pub(crate) fn prelude_helpers_for(builtin: &str) -> &'static [&'static str] {
 pub mod phpversion;
 pub mod posix_errno;
 pub mod posix_get_last_error;
+pub mod posix_getcwd;
 pub mod posix_geteuid;
 pub mod posix_getpgrp;
 pub mod posix_getpid;

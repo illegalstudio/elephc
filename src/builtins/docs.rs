@@ -445,6 +445,7 @@ mod tests {
             "pcntl_wtermsig",
             "posix_errno",
             "posix_get_last_error",
+            "posix_getcwd",
             "posix_geteuid",
             "posix_getpgrp",
             "posix_isatty",
