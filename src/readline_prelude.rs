@@ -28,7 +28,7 @@ mod detect;
 #[cfg(test)]
 mod fragments;
 
-use crate::parser::ast::{Program, Stmt};
+use crate::parser::ast::{Program, Stmt, StmtKind};
 
 /// Builds the readline surface declarations.
 pub(crate) fn readline_declarations() -> Program {
@@ -70,6 +70,187 @@ pub fn inject_if_used(
         inventory.record_program("readline", &declarations);
         declarations.extend(program);
         declarations
+    })
+}
+
+/// The WASM-only `readline*` stub, as PHP source.
+///
+/// `wasm32-wasi` has no native code, so the extern-bridge prelude above can never link
+/// there. The WASM backend instead serves the supported names itself:
+///
+/// - `readline`, `readline_add_history`, `readline_clear_history` and
+///   `readline_list_history` are INTERCEPTED at EIR lowering (`RuntimeFnId::Readline`
+///   and the three history helpers over one module-global store). Their bodies throw:
+///   a dynamic call the interception cannot see fails loud instead of silently
+///   misbehaving, and the may-throw effect keeps the optimizer from deleting
+///   unused-result calls (a discarded readline() must still consume its line, a
+///   discarded add_history() must still append).
+/// - `readline_read_history`, `readline_write_history`, `readline_info` and
+///   `readline_completion_function` run these bodies, which reach the intercepted
+///   helpers. The values `readline_info` answers are the ones the native bridge
+///   measures with no line being edited; on WASI input is read as raw lines, so the
+///   completion callback is accepted but never invoked, and the two-argument
+///   (setter) form of `readline_info` is refused by arity — there is no editor state
+///   to set.
+///
+/// Two honest limits of the file bodies on this target: a null filename answers
+/// `false` (there is no default `~/.history` to resolve), and `readline_write_history`
+/// detects an open failure but not a write failure after a successful open —
+/// `fwrite`'s `int|false` result cannot be observed on wasm32-wasi, only used as a
+/// statement.
+/// - The callback API (`readline_callback_handler_install`,
+///   `readline_callback_read_char`, `readline_callback_handler_remove`,
+///   `readline_redisplay`, `readline_on_new_line`) stays UNDECLARED: an honest
+///   compile-time refusal rather than a silent no-op.
+///
+/// A program that declares any of these names itself is left untouched.
+pub(crate) const WASM_STUB_SOURCE: &str = r#"<?php
+function readline(?string $prompt = null): string|false {
+    // Intercepted at EIR lowering on wasm32-wasi (RuntimeFnId::Readline -> __rt_readline,
+    // a WASI fd_read on stdin). This body only runs for dynamic calls the interception
+    // cannot see. It throws for two reasons: a dynamic call fails loud instead of
+    // answering a silent false, and the may-throw effect keeps the optimizer from
+    // deleting unused-result calls — a discarded readline() must still consume its line.
+    throw new \Exception('readline() dynamic calls are not supported on wasm32-wasi: ' . ($prompt ?? ''));
+}
+function readline_add_history(string $prompt): bool {
+    // Intercepted (RuntimeFnId::ReadlineAddHistory -> __rt_readline_add_history); see
+    // readline()'s body for why this throws.
+    throw new \Exception('readline_add_history() dynamic calls are not supported on wasm32-wasi: ' . $prompt);
+}
+function readline_clear_history(): bool {
+    // Intercepted (RuntimeFnId::ReadlineClearHistory -> __rt_readline_clear_history).
+    throw new \Exception('readline_clear_history() dynamic calls are not supported on wasm32-wasi');
+}
+function readline_list_history(): array<string> {
+    // Intercepted (RuntimeFnId::ReadlineListHistory -> __rt_readline_list_history).
+    throw new \Exception('readline_list_history() dynamic calls are not supported on wasm32-wasi');
+}
+function readline_read_history(?string $filename = null): bool {
+    if ($filename === null) {
+        return false;
+    }
+    $content = @file_get_contents($filename);
+    if ($content === false) {
+        return false;
+    }
+    foreach (explode("\n", $content) as $line) {
+        if ($line === '') {
+            continue;
+        }
+        readline_add_history($line);
+    }
+    return true;
+}
+function readline_write_history(?string $filename = null): bool {
+    if ($filename === null) {
+        return false;
+    }
+    $list = readline_list_history();
+    $text = count($list) === 0 ? '' : implode("\n", $list) . "\n";
+    $handle = @fopen($filename, 'w');
+    if ($handle === false) {
+        return false;
+    }
+    fwrite($handle, $text);
+    fclose($handle);
+    return true;
+}
+function readline_info(?string $var_name = null): mixed {
+    if ($var_name === null) {
+        return [
+            'line_buffer' => '',
+            'point' => 0,
+            'end' => 0,
+            'mark' => 0,
+            'done' => 0,
+            'pending_input' => 0,
+            'prompt' => '',
+            'terminal_name' => '',
+            'completion_append_character' => ' ',
+            'completion_suppress_append' => false,
+            'erase_empty_line' => 0,
+            'library_version' => '8.3',
+            'readline_name' => 'other',
+            'attempted_completion_over' => 0,
+        ];
+    }
+    switch (strtolower($var_name)) {
+        case 'line_buffer':
+            return '';
+        case 'point':
+        case 'end':
+        case 'mark':
+        case 'done':
+        case 'pending_input':
+        case 'erase_empty_line':
+        case 'attempted_completion_over':
+            return 0;
+        case 'prompt':
+        case 'terminal_name':
+            return '';
+        case 'completion_append_character':
+            return ' ';
+        case 'completion_suppress_append':
+            return false;
+        case 'library_version':
+            return '8.3';
+        case 'readline_name':
+            return 'other';
+        default:
+            return null;
+    }
+}
+function readline_completion_function(mixed $_callback): bool {
+    // WASI input is read as raw lines, so the completion callback is accepted but never
+    // invoked and remembered nowhere: the call is a genuine no-op on this target, which
+    // is why the body stays pure (the optimizer may drop an unused-result call — nothing
+    // observable is lost) and the parameter is underscore-prefixed (the injected prelude
+    // cannot earn an unused-variable warning the user cannot see).
+    return true;
+}
+"#;
+
+/// The names the WASM stub declares; a user declaration of any of them wins.
+const WASM_STUB_NAMES: [&str; 8] = [
+    "readline",
+    "readline_add_history",
+    "readline_clear_history",
+    "readline_list_history",
+    "readline_read_history",
+    "readline_write_history",
+    "readline_info",
+    "readline_completion_function",
+];
+
+/// Injects the WASM-only `readline*` stub when the program references the surface.
+///
+/// The stub carries both signatures and the bodies that execute on this target (see
+/// [`WASM_STUB_SOURCE`]); prepending it is order-independent: PHP hoists declarations.
+pub fn inject_wasm_stub_if_used(
+    program: Program,
+    inventory: &mut crate::optimize::reachability::PreludeInventory,
+) -> Program {
+    crate::compiler_stack::with_compiler_stack(|| {
+        if !detect::program_uses_readline(&program) {
+            return program;
+        }
+        let user_declares = program.iter().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::FunctionDecl { name, .. } if
+                WASM_STUB_NAMES.iter().any(|candidate| name.eq_ignore_ascii_case(candidate)))
+        });
+        if user_declares {
+            return program;
+        }
+        let tokens = crate::lexer::tokenize(WASM_STUB_SOURCE)
+            .expect("wasm readline stub must tokenize");
+        let stub =
+            crate::parser::parse_internal(&tokens).expect("wasm readline stub must parse");
+        inventory.record_program("readline", &stub);
+        let mut out = Vec::with_capacity(program.len() + stub.len());
+        out.extend(stub);
+        out.extend(program);
+        out
     })
 }
 

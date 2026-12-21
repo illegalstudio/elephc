@@ -40,6 +40,88 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     value
 }
 
+/// On `wasm32-wasi`, lowers the supported `readline*` calls straight to their runtime
+/// helpers.
+///
+/// The extern-bridge prelude is never injected on this target (a module links no native
+/// code); the pipeline's wasm stub only exists so the checker can type the calls. The
+/// WASM backend lowers each intercepted name to its own `__rt_*` helper:
+///
+/// - `readline(...)` → `RuntimeFnId::Readline` — a WASI `fd_read` on stdin, EOF
+///   answering `false`. php's default prompt is the empty string, so a zero-argument
+///   call passes a `""` literal.
+/// - `readline_add_history($line)` → `RuntimeFnId::ReadlineAddHistory`,
+///   `readline_clear_history()` → `RuntimeFnId::ReadlineClearHistory`,
+///   `readline_list_history()` → `RuntimeFnId::ReadlineListHistory` — the three share
+///   one module-global history store in the command runtime.
+///
+/// The other stubbed functions (`readline_read_history`, `readline_write_history`,
+/// `readline_info`, `readline_completion_function`) are NOT intercepted: their stub
+/// bodies run and reach the intercepted helpers above. The callback API stays
+/// undeclared on this target — an honest compile-time refusal rather than a silent
+/// no-op. The checker enforces each stub signature's arity before lowering, so the
+/// operand counts here are exact.
+fn lower_wasm_readline_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if !ctx.target.is_wasm() {
+        return None;
+    }
+    let name = name.trim_start_matches('\\');
+    let span = expr.span;
+    if name.eq_ignore_ascii_case("readline") {
+        let prompt = if args.is_empty() {
+            let data = ctx.data.intern_string("");
+            ctx.builder.emit_const_str(data)
+        } else {
+            super::lower_expr(ctx, &args[0]).value
+        };
+        return Some(ctx.emit_value(
+            Op::RuntimeCall,
+            vec![prompt],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+                crate::ir::RuntimeFnId::Readline,
+            ))),
+            PhpType::Mixed,
+            crate::ir::RuntimeFnId::Readline.effects(),
+            Some(span),
+        ));
+    }
+    let (target, result_php) = if name.eq_ignore_ascii_case("readline_add_history") {
+        (crate::ir::RuntimeFnId::ReadlineAddHistory, PhpType::Bool)
+    } else if name.eq_ignore_ascii_case("readline_clear_history") {
+        (crate::ir::RuntimeFnId::ReadlineClearHistory, PhpType::Bool)
+    } else if name.eq_ignore_ascii_case("readline_list_history") {
+        (
+            crate::ir::RuntimeFnId::ReadlineListHistory,
+            PhpType::Array(Box::new(PhpType::Str)),
+        )
+    } else {
+        return None;
+    };
+    let operands = if target == crate::ir::RuntimeFnId::ReadlineAddHistory {
+        let Some(line) = args.first() else {
+            return None;
+        };
+        vec![super::lower_expr(ctx, line).value]
+    } else {
+        Vec::new()
+    };
+    Some(ctx.emit_value(
+        Op::RuntimeCall,
+        operands,
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+            target,
+        ))),
+        result_php,
+        target.effects(),
+        Some(span),
+    ))
+}
+
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
 pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
@@ -84,6 +166,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         }
         super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
+    if let Some(value) = lower_wasm_readline_call(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
@@ -764,6 +849,7 @@ fn emit_builtin_call_value_with_target(
             Some(Immediate::ProfiledData {
                 data: ctx.intern_string(fragment),
                 strict_php: crate::strict_php::is_enabled(),
+                named_callable: false,
             }),
             Op::EvalLiteralCall.default_effects(),
         )
@@ -774,6 +860,7 @@ fn emit_builtin_call_value_with_target(
             Immediate::ProfiledData {
                 data,
                 strict_php: crate::strict_php::is_enabled(),
+                named_callable: false,
             }
         } else if matches!(construct_key.as_str(), "exit" | "die") {
             // A statically known float/null/bool status is rejected before codegen in strict
@@ -782,6 +869,7 @@ fn emit_builtin_call_value_with_target(
             Immediate::ProfiledData {
                 data,
                 strict_php: crate::source::current_strict_types(),
+                named_callable: false,
             }
         } else {
             Immediate::Data(data)

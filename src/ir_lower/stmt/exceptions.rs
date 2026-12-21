@@ -374,9 +374,13 @@ fn lower_finally_with_pending_exception(
     ctx.emit_void(
         Op::RuntimeCall,
         vec![escaped.value, pending.value],
-        Some(Immediate::RuntimeCall(
-            crate::ir::RuntimeCallTarget::ExceptionFinallyChain,
-        )),
+        // The host-aware chain differs from the plain one only inside a PHP extension, which a
+        // WASM module never is.
+        Some(Immediate::RuntimeCall(if ctx.target.is_wasm() {
+            crate::ir::RuntimeCallTarget::ExceptionChain
+        } else {
+            crate::ir::RuntimeCallTarget::ExceptionFinallyChain
+        })),
         crate::ir::Effects::all(),
         Some(span),
     );
@@ -489,16 +493,19 @@ pub(super) fn lower_catch_bind(ctx: &mut LoweringContext<'_, '_>, catch: &CatchC
     );
     let incoming_pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &[caught.value], span);
     // Only a matched user catch consumes a replacement here. Internal CatchBind users rethrow
-    // after cleanup and must preserve the pending host predecessor automatically.
-    ctx.emit_void(
-        Op::RuntimeCall,
-        vec![caught.value],
-        Some(Immediate::RuntimeCall(
-            crate::ir::RuntimeCallTarget::ExceptionCatchHostReplacement,
-        )),
-        crate::ir::Effects::all(),
-        Some(span),
-    );
+    // after cleanup and must preserve the pending host predecessor automatically. The
+    // notification only reaches a PHP host, which a WASM module never has.
+    if !ctx.target.is_wasm() {
+        ctx.emit_void(
+            Op::RuntimeCall,
+            vec![caught.value],
+            Some(Immediate::RuntimeCall(
+                crate::ir::RuntimeCallTarget::ExceptionCatchHostReplacement,
+            )),
+            crate::ir::Effects::all(),
+            Some(span),
+        );
+    }
     // Keep the old PHP value alive until the replacement is visible. Its last release can
     // throw, and an outer catch must already observe the newly bound exception at that point.
     let previous_owner = catch.variable.as_ref().and_then(|name| {

@@ -2890,6 +2890,159 @@ jobs:
           python3 -B benchmark/report.py
           git diff --exit-code -- benchmark/assets
 
+  wasm-host-portability:
+    name: WASM Host Portability
+    needs: [plan]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      WASMER_VERSION: 7.2.1
+      WASMER_SHA256: c46d6ff34a12b40d2e57bfc2ccbb8b9e209b0987ab305233619798b264a6bae5
+      WASMTIME_VERSION: 47.0.2
+      WASMTIME_SHA256: 9ec85751649139711b6a5061c4f48a41412bf9b1ab98a08b9924ca73f22ca575
+      WASM_TOOLS_VERSION: 1.254.0
+      WASM_TOOLS_SHA256: d0efb16c9c859137b7ab3e99151c299cd47caee106ed4594561002f7a04945bd
+      NODE_VERSION: 26.3.0
+      TYPESCRIPT_VERSION: 6.0.3
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Install native compiler dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libpcre2-dev libssl-dev pkg-config
+
+      - name: Cache Rust build state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            target
+          key: rust-wasm-host-portability-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            rust-wasm-host-portability-
+
+      - name: Install pinned Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.3.0
+
+      - name: Install pinned TypeScript
+        shell: bash
+        run: |
+          npm install --global --ignore-scripts "typescript@${TYPESCRIPT_VERSION}"
+          test "$(node --version)" = "v${NODE_VERSION}"
+          test "$(tsc --version)" = "Version ${TYPESCRIPT_VERSION}"
+
+      - name: Run WASM oracle and inventory script tests
+        shell: bash
+        run: python3 -m unittest discover -s scripts/tests -p 'test_wasm_*.py' -v
+
+      - name: Install checksum-pinned WASM tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p \
+            "$RUNNER_TEMP/wasmer" \
+            "$RUNNER_TEMP/wasmtime" \
+            "$RUNNER_TEMP/wasm-tools"
+
+          curl --proto '=https' --tlsv1.2 -fL \
+            "https://github.com/wasmerio/wasmer/releases/download/v${WASMER_VERSION}/wasmer-linux-amd64.tar.gz" \
+            -o "$RUNNER_TEMP/wasmer.tar.gz"
+          printf '%s  %s\n' "$WASMER_SHA256" "$RUNNER_TEMP/wasmer.tar.gz" |
+            sha256sum --check
+          tar -xzf "$RUNNER_TEMP/wasmer.tar.gz" -C "$RUNNER_TEMP/wasmer"
+
+          curl --proto '=https' --tlsv1.2 -fL \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz" \
+            -o "$RUNNER_TEMP/wasmtime.tar.xz"
+          printf '%s  %s\n' "$WASMTIME_SHA256" "$RUNNER_TEMP/wasmtime.tar.xz" |
+            sha256sum --check
+          tar -xJf "$RUNNER_TEMP/wasmtime.tar.xz" \
+            --strip-components=1 -C "$RUNNER_TEMP/wasmtime"
+
+          curl --proto '=https' --tlsv1.2 -fL \
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux.tar.gz" \
+            -o "$RUNNER_TEMP/wasm-tools.tar.gz"
+          printf '%s  %s\n' "$WASM_TOOLS_SHA256" "$RUNNER_TEMP/wasm-tools.tar.gz" |
+            sha256sum --check
+          tar -xzf "$RUNNER_TEMP/wasm-tools.tar.gz" \
+            --strip-components=1 -C "$RUNNER_TEMP/wasm-tools"
+
+          {
+            echo "$RUNNER_TEMP/wasmer/bin"
+            echo "$RUNNER_TEMP/wasmtime"
+            echo "$RUNNER_TEMP/wasm-tools"
+          } >> "$GITHUB_PATH"
+
+      - name: Verify pinned WASM tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          wasmer_output="$(wasmer --version)"
+          wasmtime_output="$(wasmtime --version)"
+          wasm_tools_output="$(wasm-tools --version)"
+          printf '%s\n%s\n%s\n' \
+            "$wasmer_output" "$wasmtime_output" "$wasm_tools_output"
+          test "$(printf '%s\n' "$wasmer_output" | cut -d' ' -f2)" = \
+            "${WASMER_VERSION}"
+          test "$(printf '%s\n' "$wasmtime_output" | cut -d' ' -f2)" = \
+            "${WASMTIME_VERSION}"
+          test "$(printf '%s\n' "$wasm_tools_output" | cut -d' ' -f2)" = \
+            "${WASM_TOOLS_VERSION}"
+
+      - name: Build WASM compiler
+        run: cargo build --locked --bin elephc
+
+      - name: Verify WASM capability inventory is in sync
+        # The committed `docs/specs/wasm-inventory.json` must be regenerated
+        # from the current EIR identities so the baseline never drifts. The exact-revision report and generated summary
+        # are retained separately below.
+        run: |
+          set -euo pipefail
+          inventory_dir="$RUNNER_TEMP/wasm-inventory"
+          mkdir -p "$inventory_dir"
+          cargo run --quiet --locked --example gen_wasm_inventory \
+            > "$inventory_dir/baseline.json"
+          if ! diff -q docs/specs/wasm-inventory.json "$inventory_dir/baseline.json" >/dev/null; then
+            echo "::error::WASM capability inventory is out of sync with the current EIR identities."
+            echo "Run: cargo run --quiet --example gen_wasm_inventory > docs/specs/wasm-inventory.json"
+            diff docs/specs/wasm-inventory.json "$inventory_dir/baseline.json" | head -80
+            exit 1
+          fi
+          cargo run --quiet --locked --example gen_wasm_inventory -- --with-revision \
+            > "$inventory_dir/exact-revision.json"
+          cargo run --quiet --locked --example gen_wasm_inventory -- \
+            --with-revision --summary > "$inventory_dir/summary.txt"
+          jq -e --arg commit "$GITHUB_SHA" \
+            '.metadata.commit == $commit and .metadata.dirty == false' \
+            "$inventory_dir/exact-revision.json" >/dev/null
+          cat "$inventory_dir/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain exact-revision WASM capability inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-capability-inventory-${{ github.sha }}
+          path: ${{ runner.temp }}/wasm-inventory
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Execute strict PHP equality through the public WASM frontend
+        run: |
+          CARGO_INCREMENTAL=0 cargo test --locked --test codegen_tests_core \
+            test_cli_wasm_strict_equality_executes_supported_profiles
+
+      - name: Validate WASM hosts and NPM package
+        run: scripts/test-wasm-hosts.sh
+
   test:
     name: Build & Test
     runs-on: ubuntu-latest
@@ -2954,6 +3107,7 @@ jobs:
       - frame-assertions-release
       - benchmark-tooling
       - phpext-host-sdk
+      - wasm-host-portability
     if: always()
     steps:
       - name: Merge JUnit reports
@@ -2984,7 +3138,7 @@ jobs:
           always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins crate-package benchmark-tooling"
           run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
-            curl-feature-contract frame-assertions-release
+            curl-feature-contract frame-assertions-release wasm-host-portability
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64
             cli-tests-linux-x86_64 cli-tests-linux-aarch64 web-tests-linux-x86_64
             web-tests-linux-aarch64 codegen-tests-linux-x86_64 codegen-tests-linux-aarch64

@@ -1324,7 +1324,11 @@ pub(crate) fn emit_runtime_data_fixed(
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
-    out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");
+    // The wording is the active PHP profile's: 8.2 says "on value of type null".
+    out.push_str(&format!(
+        ".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii {:?}\n",
+        crate::codegen_support::runtime::array_offset_on_null_warning()
+    ));
     for (label, message) in [
         (
             "_diag_addcslashes_range_left",

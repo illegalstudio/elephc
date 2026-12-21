@@ -141,6 +141,7 @@ pub enum RuntimeFnId {
     ArrayPtrValue,
     ArrayProduct,
     ArrayPush,
+    ArrayRand,
     ArrayReduce,
     ArrayReplace,
     ArrayReplaceRecursive,
@@ -331,6 +332,10 @@ pub enum RuntimeFnId {
     PrintR,
     Readdir,
     Readfile,
+    Readline,
+    ReadlineAddHistory,
+    ReadlineClearHistory,
+    ReadlineListHistory,
     Readlink,
     Realpath,
     RealpathCacheGet,
@@ -1099,6 +1104,150 @@ pub enum RuntimeFnId {
 }
 
 impl RuntimeFnId {
+    /// Every `RuntimeFnId` variant in enum-declaration order, so the WASM
+    /// capability inventory can enumerate the current revision without
+    /// re-deriving the list. Keep in sync with the enum above.
+    pub fn all() -> &'static [RuntimeFnId] {
+        use RuntimeFnId::*;
+        &[
+            RuntimeFnId::Addcslashes, RuntimeFnId::ArrayAll, RuntimeFnId::ArrayAny, RuntimeFnId::ArrayChunk, RuntimeFnId::ArrayColumn, RuntimeFnId::ArrayCombine,
+            RuntimeFnId::ArrayCountValues, RuntimeFnId::ArrayDiff, RuntimeFnId::ArrayDiffAssoc, RuntimeFnId::ArrayDiffKey, RuntimeFnId::ArrayFill, RuntimeFnId::ArrayFillKeys,
+            RuntimeFnId::ArrayFilter, RuntimeFnId::ArrayFilterCountMod, RuntimeFnId::ArrayElementTypeCheck, RuntimeFnId::ArrayFind, RuntimeFnId::ArrayFindKey, RuntimeFnId::ArrayFirst,
+            RuntimeFnId::ArrayFlip, RuntimeFnId::ArrayIntersect, RuntimeFnId::ArrayIntersectAssoc, RuntimeFnId::ArrayIntersectKey, RuntimeFnId::ArrayIsList, RuntimeFnId::ArrayKeyExists,
+            RuntimeFnId::ArrayKeyFirst, RuntimeFnId::ArrayKeyLast, RuntimeFnId::ArrayKeys, RuntimeFnId::ArrayLast, RuntimeFnId::ArrayMap, RuntimeFnId::ArrayMapSumAdd,
+            RuntimeFnId::ArrayMapSumAddInt, RuntimeFnId::ArrayMapSumProbeInt, RuntimeFnId::ArrayMapSumAddIntCached, RuntimeFnId::ArrayMapSumAddSafe, RuntimeFnId::ArrayMerge, RuntimeFnId::ArrayMergeRecursive,
+            RuntimeFnId::ArrayMultisort, RuntimeFnId::ArrayPad, RuntimeFnId::ArrayPop, RuntimeFnId::ArrayPtrSeek, RuntimeFnId::ArrayPtrKey, RuntimeFnId::ArrayPtrValue,
+            RuntimeFnId::ArrayProduct, RuntimeFnId::ArrayPush, RuntimeFnId::ArrayRand, RuntimeFnId::ArrayReduce, RuntimeFnId::ArrayReplace, RuntimeFnId::ArrayReplaceRecursive,
+            RuntimeFnId::ArrayReverse, RuntimeFnId::ArraySearch, RuntimeFnId::ArrayShift, RuntimeFnId::ArraySlice, RuntimeFnId::ArraySplice, RuntimeFnId::ArraySum,
+            RuntimeFnId::ArraySumInt, RuntimeFnId::ArraySumProbeSmall, RuntimeFnId::ArraySumIntCached, RuntimeFnId::ArrayChangeKeyCase, RuntimeFnId::ArrayUdiff, RuntimeFnId::ArrayUintersect,
+            RuntimeFnId::ArrayDiffUkey, RuntimeFnId::ArrayIntersectUkey, RuntimeFnId::ArrayDiffUassoc, RuntimeFnId::ArrayIntersectUassoc, RuntimeFnId::ArrayUdiffAssoc, RuntimeFnId::ArrayUintersectAssoc,
+            RuntimeFnId::ArrayUdiffUassoc, RuntimeFnId::ArrayUintersectUassoc, RuntimeFnId::ArrayUnique, RuntimeFnId::ArrayUnshift, RuntimeFnId::ArrayValues, RuntimeFnId::ArrayWalk,
+            RuntimeFnId::ArrayWalkRecursive, RuntimeFnId::Arsort, RuntimeFnId::Asort, RuntimeFnId::Count, RuntimeFnId::InArray, RuntimeFnId::Krsort,
+            RuntimeFnId::Ksort, RuntimeFnId::Natcasesort, RuntimeFnId::Natsort, RuntimeFnId::Range, RuntimeFnId::Rsort, RuntimeFnId::Shuffle,
+            RuntimeFnId::Sort, RuntimeFnId::Uasort, RuntimeFnId::Uksort, RuntimeFnId::Usort, RuntimeFnId::CallUserFunc, RuntimeFnId::CallUserFuncArray,
+            RuntimeFnId::ForwardStaticCall, RuntimeFnId::ForwardStaticCallArray, RuntimeFnId::CloneWith, RuntimeFnId::ClassAlias, RuntimeFnId::ClassExists, RuntimeFnId::ClassImplements,
+            RuntimeFnId::ClassParents, RuntimeFnId::ClassUses, RuntimeFnId::EnumExists, RuntimeFnId::FunctionExists, RuntimeFnId::GetClass, RuntimeFnId::GetObjectVars,
+            RuntimeFnId::GetDeclaredClasses, RuntimeFnId::GetDeclaredInterfaces, RuntimeFnId::GetDeclaredTraits, RuntimeFnId::GetLoadedExtensions, RuntimeFnId::GetParentClass, RuntimeFnId::InterfaceExists,
+            RuntimeFnId::IsA, RuntimeFnId::IsSubclassOf, RuntimeFnId::MethodExists, RuntimeFnId::PregReplaceCallback, RuntimeFnId::PropertyExists, RuntimeFnId::TraitExists,
+            RuntimeFnId::ElephcPharBzip2Archive, RuntimeFnId::ElephcPharDecompressArchive, RuntimeFnId::ElephcPharGetFileMetadata, RuntimeFnId::ElephcPharGetMetadata, RuntimeFnId::ElephcPharGetSignatureHash, RuntimeFnId::ElephcPharGetSignatureType,
+            RuntimeFnId::ElephcPharGetStub, RuntimeFnId::ElephcPharGzipArchive, RuntimeFnId::ElephcPharListEntries, RuntimeFnId::ElephcPharSetCompression, RuntimeFnId::ElephcPharSetFileMetadata, RuntimeFnId::ElephcPharSetMetadata,
+            RuntimeFnId::ElephcPharSetStub, RuntimeFnId::ElephcPharSetZipPassword, RuntimeFnId::ElephcPharArchiveError, RuntimeFnId::ElephcPharSignHash, RuntimeFnId::ElephcPharSignOpenssl, RuntimeFnId::ElephcUnserializeStoreProperty,
+            RuntimeFnId::Basename, RuntimeFnId::Chdir, RuntimeFnId::Chgrp, RuntimeFnId::Chmod, RuntimeFnId::Chown, RuntimeFnId::Clearstatcache,
+            RuntimeFnId::Closedir, RuntimeFnId::Copy, RuntimeFnId::Dirname, RuntimeFnId::DiskFreeSpace, RuntimeFnId::DiskTotalSpace, RuntimeFnId::Fclose,
+            RuntimeFnId::Fdatasync, RuntimeFnId::Feof, RuntimeFnId::Fflush, RuntimeFnId::Flush, RuntimeFnId::Fgetc, RuntimeFnId::Fgetcsv,
+            RuntimeFnId::Fgets, RuntimeFnId::File, RuntimeFnId::FileExists, RuntimeFnId::FileGetContents, RuntimeFnId::FilePutContents, RuntimeFnId::Fileatime,
+            RuntimeFnId::Filectime, RuntimeFnId::Filegroup, RuntimeFnId::Fileinode, RuntimeFnId::Filemtime, RuntimeFnId::Fileowner, RuntimeFnId::Fileperms,
+            RuntimeFnId::Filesize, RuntimeFnId::Filetype, RuntimeFnId::Flock, RuntimeFnId::Fnmatch, RuntimeFnId::Fopen, RuntimeFnId::Fpassthru,
+            RuntimeFnId::Fprintf, RuntimeFnId::Fputcsv, RuntimeFnId::Fread, RuntimeFnId::Fscanf, RuntimeFnId::Fseek, RuntimeFnId::Fsockopen,
+            RuntimeFnId::Fstat, RuntimeFnId::Fsync, RuntimeFnId::Ftell, RuntimeFnId::Ftruncate, RuntimeFnId::Fwrite, RuntimeFnId::Getcwd,
+            RuntimeFnId::Gethostbyaddr, RuntimeFnId::Gethostbyname, RuntimeFnId::Gethostname, RuntimeFnId::Getprotobyname, RuntimeFnId::Getprotobynumber, RuntimeFnId::Getservbyname,
+            RuntimeFnId::Getservbyport, RuntimeFnId::Glob, RuntimeFnId::HashFile, RuntimeFnId::IsDir, RuntimeFnId::IsExecutable, RuntimeFnId::IsFile,
+            RuntimeFnId::IsLink, RuntimeFnId::IsReadable, RuntimeFnId::IsWritable, RuntimeFnId::IsWriteable, RuntimeFnId::Lchgrp, RuntimeFnId::Lchown,
+            RuntimeFnId::Link, RuntimeFnId::Linkinfo, RuntimeFnId::Lstat, RuntimeFnId::Mkdir, RuntimeFnId::ObClean, RuntimeFnId::ObEndClean,
+            RuntimeFnId::ObEndFlush, RuntimeFnId::ObFlush, RuntimeFnId::ObGetClean, RuntimeFnId::ObGetContents, RuntimeFnId::ObGetFlush, RuntimeFnId::ObGetLength,
+            RuntimeFnId::ObGetLevel, RuntimeFnId::ObGetStatus, RuntimeFnId::ObImplicitFlush, RuntimeFnId::ObListHandlers, RuntimeFnId::ObStart, RuntimeFnId::Opendir,
+            RuntimeFnId::Pathinfo, RuntimeFnId::Pclose, RuntimeFnId::Pfsockopen, RuntimeFnId::Popen, RuntimeFnId::PrintR, RuntimeFnId::Readdir,
+            RuntimeFnId::Readfile, RuntimeFnId::Readline, RuntimeFnId::ReadlineAddHistory, RuntimeFnId::ReadlineClearHistory, RuntimeFnId::ReadlineListHistory, RuntimeFnId::Readlink, RuntimeFnId::Realpath, RuntimeFnId::RealpathCacheGet, RuntimeFnId::RealpathCacheSize,
+            RuntimeFnId::Rename, RuntimeFnId::Rewind, RuntimeFnId::Rewinddir, RuntimeFnId::Rmdir, RuntimeFnId::Scandir, RuntimeFnId::Stat,
+            RuntimeFnId::StreamBucketAppend, RuntimeFnId::StreamBucketMakeWriteable, RuntimeFnId::StreamBucketNew, RuntimeFnId::StreamBucketPrepend, RuntimeFnId::StreamContextCreate, RuntimeFnId::StreamContextGetDefault,
+            RuntimeFnId::StreamContextGetOptions, RuntimeFnId::StreamContextGetParams, RuntimeFnId::StreamContextSetDefault, RuntimeFnId::StreamContextSetOption, RuntimeFnId::StreamContextSetParams, RuntimeFnId::StreamCopyToStream,
+            RuntimeFnId::StreamFilterAppend, RuntimeFnId::StreamFilterPrepend, RuntimeFnId::StreamFilterRegister, RuntimeFnId::StreamFilterRemove, RuntimeFnId::StreamGetContents, RuntimeFnId::StreamGetFilters,
+            RuntimeFnId::StreamGetLine, RuntimeFnId::StreamGetMetaData, RuntimeFnId::StreamGetTransports, RuntimeFnId::StreamGetWrappers, RuntimeFnId::StreamIsLocal, RuntimeFnId::StreamIsatty,
+            RuntimeFnId::StreamResolveIncludePath, RuntimeFnId::StreamSelect, RuntimeFnId::StreamSetBlocking, RuntimeFnId::StreamSetChunkSize, RuntimeFnId::StreamSetReadBuffer, RuntimeFnId::StreamSetTimeout,
+            RuntimeFnId::StreamSetWriteBuffer, RuntimeFnId::StreamSocketAccept, RuntimeFnId::StreamSocketClient, RuntimeFnId::StreamSocketEnableCrypto, RuntimeFnId::StreamSocketGetName, RuntimeFnId::StreamSocketPair,
+            RuntimeFnId::StreamSocketRecvfrom, RuntimeFnId::StreamSocketSendto, RuntimeFnId::StreamSocketServer, RuntimeFnId::StreamSocketShutdown, RuntimeFnId::StreamSupportsLock, RuntimeFnId::StreamWrapperRegister,
+            RuntimeFnId::StreamWrapperRestore, RuntimeFnId::StreamWrapperUnregister, RuntimeFnId::Symlink, RuntimeFnId::SysGetTempDir, RuntimeFnId::Tempnam, RuntimeFnId::Tmpfile,
+            RuntimeFnId::Touch, RuntimeFnId::Umask, RuntimeFnId::Unlink, RuntimeFnId::VarDump, RuntimeFnId::DebugZvalDump, RuntimeFnId::Vfprintf,
+            RuntimeFnId::Abs, RuntimeFnId::AbsInt, RuntimeFnId::Base64EncodedLen, RuntimeFnId::Bin2HexLen, RuntimeFnId::Acos, RuntimeFnId::Acosh,
+            RuntimeFnId::Asin, RuntimeFnId::Asinh, RuntimeFnId::Atan, RuntimeFnId::Atan2, RuntimeFnId::Atanh, RuntimeFnId::BaseConvert,
+            RuntimeFnId::BcAdd, RuntimeFnId::BcNumberAdd, RuntimeFnId::BcCeil, RuntimeFnId::BcNumberCeil, RuntimeFnId::BcNumberCreate, RuntimeFnId::BcComp,
+            RuntimeFnId::BcNumberComp, RuntimeFnId::BcDiv, RuntimeFnId::BcNumberDiv, RuntimeFnId::BcDivmod, RuntimeFnId::BcNumberDivmod, RuntimeFnId::BcFloor,
+            RuntimeFnId::BcNumberFloor, RuntimeFnId::BcMod, RuntimeFnId::BcNumberMod, RuntimeFnId::BcMul, RuntimeFnId::BcNumberMul, RuntimeFnId::BcPow,
+            RuntimeFnId::BcNumberPow, RuntimeFnId::BcPowmod, RuntimeFnId::BcNumberPowmod, RuntimeFnId::BcRound, RuntimeFnId::BcNumberRound, RuntimeFnId::BcScale,
+            RuntimeFnId::BcSqrt, RuntimeFnId::BcNumberSqrt, RuntimeFnId::BcSub, RuntimeFnId::BcNumberSub, RuntimeFnId::Ceil, RuntimeFnId::Clamp,
+            RuntimeFnId::Cos, RuntimeFnId::Cosh, RuntimeFnId::Bindec, RuntimeFnId::Decbin, RuntimeFnId::Dechex, RuntimeFnId::Decoct,
+            RuntimeFnId::Deg2rad, RuntimeFnId::Exp, RuntimeFnId::Expm1, RuntimeFnId::Fdiv, RuntimeFnId::Floor, RuntimeFnId::Fmod,
+            RuntimeFnId::Fpow, RuntimeFnId::Hexdec, RuntimeFnId::Hypot, RuntimeFnId::Intdiv, RuntimeFnId::Log, RuntimeFnId::Log10,
+            RuntimeFnId::Log1p, RuntimeFnId::Log2, RuntimeFnId::Max, RuntimeFnId::Min, RuntimeFnId::MtRand, RuntimeFnId::Octdec,
+            RuntimeFnId::Pi, RuntimeFnId::Pow, RuntimeFnId::Rad2deg, RuntimeFnId::Rand, RuntimeFnId::RandomInt, RuntimeFnId::Round,
+            RuntimeFnId::Sin, RuntimeFnId::Sinh, RuntimeFnId::Sqrt, RuntimeFnId::SqrtAddInt, RuntimeFnId::SqrtSumRange, RuntimeFnId::Tan,
+            RuntimeFnId::Tanh, RuntimeFnId::ElephcCloneOverrideReferenceGuard, RuntimeFnId::ElephcObjectIsEnum, RuntimeFnId::ElephcObjectPropCount, RuntimeFnId::ElephcObjectPropName, RuntimeFnId::ElephcObjectPropValue,
+            RuntimeFnId::ElephcOpcacheRtBlacklistEntry, RuntimeFnId::ElephcOpcacheRtScriptField, RuntimeFnId::ElephcOpcacheRtScriptPath, RuntimeFnId::ElephcOpcacheRtReset, RuntimeFnId::ElephcOpcacheRtIsCached, RuntimeFnId::ElephcOpcacheRtDiscard,
+            RuntimeFnId::ElephcOpcacheRtSoftInvalidate, RuntimeFnId::ElephcOpcacheRtCompile, RuntimeFnId::ElephcOpcacheRtInFileCache, RuntimeFnId::ElephcOpcacheRtStat, RuntimeFnId::ElephcOpcacheRtSwap, RuntimeFnId::ElephcReflectionClassBuild,
+            RuntimeFnId::ElephcEvalReflectionClassBuild, RuntimeFnId::ElephcSetDisplayErrors, RuntimeFnId::ElephcSetMemoryLimit, RuntimeFnId::ElephcIniSetIncludePath, RuntimeFnId::ElephcIniTimeLimitGet, RuntimeFnId::ElephcIniTimeLimitSet,
+            RuntimeFnId::ElephcAssertionsEnabled, RuntimeFnId::ElephcIniAssertGet, RuntimeFnId::ElephcIniAssertSet, RuntimeFnId::ElephcPtrGet, RuntimeFnId::ElephcPtrIsNull, RuntimeFnId::ElephcPtrReadString,
+            RuntimeFnId::ElephcPtrWriteString, RuntimeFnId::ElephcZvalFree, RuntimeFnId::ElephcZvalPack, RuntimeFnId::ElephcZvalUnpack, RuntimeFnId::BufferFree, RuntimeFnId::BufferLen,
+            RuntimeFnId::BufferPtr, RuntimeFnId::Ptr, RuntimeFnId::PtrGet, RuntimeFnId::PtrIsNull, RuntimeFnId::PtrNull, RuntimeFnId::PtrOffset,
+            RuntimeFnId::PtrRead16, RuntimeFnId::PtrRead32, RuntimeFnId::PtrRead8, RuntimeFnId::PtrReadF32, RuntimeFnId::PtrReadF64, RuntimeFnId::PtrReadString,
+            RuntimeFnId::PtrSet, RuntimeFnId::PtrSizeof, RuntimeFnId::PtrWrite16, RuntimeFnId::PtrWrite32, RuntimeFnId::PtrWrite8, RuntimeFnId::PtrWriteF32,
+            RuntimeFnId::PtrWriteF64, RuntimeFnId::PtrWriteString, RuntimeFnId::ZvalFree, RuntimeFnId::ZvalPack, RuntimeFnId::ZvalType, RuntimeFnId::ZvalUnpack,
+            RuntimeFnId::IteratorApply, RuntimeFnId::IteratorCount, RuntimeFnId::IteratorToArray, RuntimeFnId::SplAutoload, RuntimeFnId::SplAutoloadCall, RuntimeFnId::SplAutoloadExtensions,
+            RuntimeFnId::SplAutoloadFunctions, RuntimeFnId::SplAutoloadRegister, RuntimeFnId::SplAutoloadUnregister, RuntimeFnId::SplClasses, RuntimeFnId::SplObjectHash, RuntimeFnId::SplObjectId,
+            RuntimeFnId::Base64Decode, RuntimeFnId::Base64DecodedLen, RuntimeFnId::Chop, RuntimeFnId::Chr, RuntimeFnId::ChunkSplit, RuntimeFnId::ChunkSplitLen,
+            RuntimeFnId::CountChars, RuntimeFnId::CountCharsDistinct, RuntimeFnId::Crc32, RuntimeFnId::CtypeAlnum, RuntimeFnId::CtypeAlpha, RuntimeFnId::CtypeCntrl,
+            RuntimeFnId::CtypeDigit, RuntimeFnId::CtypeGraph, RuntimeFnId::CtypeLower, RuntimeFnId::CtypePrint, RuntimeFnId::CtypePunct, RuntimeFnId::CtypeSpace,
+            RuntimeFnId::CtypeUpper, RuntimeFnId::CtypeXdigit, RuntimeFnId::CurlEasyInit, RuntimeFnId::CurlEasyFromId, RuntimeFnId::CurlEasySetoptLong, RuntimeFnId::CurlEasySetoptStr,
+            RuntimeFnId::CurlEasySetoptNull, RuntimeFnId::CurlEasySetoptSlist, RuntimeFnId::CurlEasySetCallback, RuntimeFnId::CurlAdapterAddr, RuntimeFnId::CurlEasyPerform, RuntimeFnId::CurlEasyBody,
+            RuntimeFnId::CurlEasyErrno, RuntimeFnId::CurlEasyError, RuntimeFnId::CurlVersion, RuntimeFnId::CurlSetoptUnsupportedWarning, RuntimeFnId::CurlEasyGetinfoLong, RuntimeFnId::CurlEasyGetinfoDouble,
+            RuntimeFnId::CurlEasyStrOp, RuntimeFnId::CurlEasyReset, RuntimeFnId::CurlEasyPause, RuntimeFnId::CurlEasyUpkeep, RuntimeFnId::CurlEasyCopy, RuntimeFnId::CurlStrerror,
+            RuntimeFnId::CurlOptionKind, RuntimeFnId::CurlEasyId, RuntimeFnId::CurlMultiInit, RuntimeFnId::CurlMultiAdd, RuntimeFnId::CurlMultiRemove, RuntimeFnId::CurlMultiExec,
+            RuntimeFnId::CurlMultiSelect, RuntimeFnId::CurlMultiInfoRead, RuntimeFnId::CurlMultiSetopt, RuntimeFnId::CurlMultiErrno, RuntimeFnId::CurlMultiStrerror, RuntimeFnId::CurlMultiSetoptUnsupportedWarning,
+            RuntimeFnId::CurlShareInit, RuntimeFnId::CurlShareSetopt, RuntimeFnId::CurlShareErrno, RuntimeFnId::CurlShareStrerror, RuntimeFnId::CurlEasySetShare, RuntimeFnId::CurlShareInitPersistent,
+            RuntimeFnId::CurlMimeNew, RuntimeFnId::CurlMimeAddPart, RuntimeFnId::CurlMimePartField, RuntimeFnId::CurlMimePost, RuntimeFnId::CurlMimeAbort, RuntimeFnId::Explode,
+            RuntimeFnId::GraphemeStrrev, RuntimeFnId::Gzcompress, RuntimeFnId::Gzdeflate, RuntimeFnId::Gzinflate, RuntimeFnId::Gzuncompress, RuntimeFnId::Hash,
+            RuntimeFnId::HashAlgos, RuntimeFnId::HashCopy, RuntimeFnId::HashEquals, RuntimeFnId::HashFinal, RuntimeFnId::HashHmac, RuntimeFnId::HashInit,
+            RuntimeFnId::HashUpdate, RuntimeFnId::OpensslCipherIvLength, RuntimeFnId::OpensslDecrypt, RuntimeFnId::OpensslEncrypt, RuntimeFnId::OpensslGetCipherMethods, RuntimeFnId::Iconv,
+            RuntimeFnId::IconvGetEncoding, RuntimeFnId::IconvMimeDecode, RuntimeFnId::IconvMimeDecodeHeaders, RuntimeFnId::IconvMimeEncode, RuntimeFnId::IconvSetEncoding, RuntimeFnId::IconvStrlen,
+            RuntimeFnId::IconvStrpos, RuntimeFnId::IconvStrrpos, RuntimeFnId::IconvSubstr, RuntimeFnId::HtmlEntityDecode, RuntimeFnId::Htmlentities, RuntimeFnId::Htmlspecialchars,
+            RuntimeFnId::Implode, RuntimeFnId::Join, RuntimeFnId::InetNtop, RuntimeFnId::InetPton, RuntimeFnId::InetPtonLen, RuntimeFnId::Ip2longInt,
+            RuntimeFnId::Ip2long, RuntimeFnId::Lcfirst, RuntimeFnId::Long2ip, RuntimeFnId::Ltrim, RuntimeFnId::MbEregMatch, RuntimeFnId::MbEreg,
+            RuntimeFnId::MbParseStr, RuntimeFnId::ParseStr, RuntimeFnId::MbConvertVariables, RuntimeFnId::MbSendMail, RuntimeFnId::MbEregi, RuntimeFnId::MbEregSearchInit,
+            RuntimeFnId::MbEregSearch, RuntimeFnId::MbEregSearchPos, RuntimeFnId::MbEregSearchRegs, RuntimeFnId::MbEregSearchGetpos, RuntimeFnId::MbEregSearchGetregs, RuntimeFnId::MbEregSearchSetpos,
+            RuntimeFnId::MbSplit, RuntimeFnId::MbSplitCount, RuntimeFnId::MbEregReplace, RuntimeFnId::MbEregReplaceLen, RuntimeFnId::MbEregReplaceCallback, RuntimeFnId::MbEregiReplace,
+            RuntimeFnId::MbStrlen, RuntimeFnId::MbStrwidth, RuntimeFnId::MbStrtoupper, RuntimeFnId::MbStrtolower, RuntimeFnId::MbConvertCase, RuntimeFnId::MbUcfirst,
+            RuntimeFnId::MbLcfirst, RuntimeFnId::MbStrimwidth, RuntimeFnId::MbStrimwidthLen, RuntimeFnId::MbSubstr, RuntimeFnId::MbStrcut, RuntimeFnId::MbScrub,
+            RuntimeFnId::MbTrim, RuntimeFnId::MbLtrim, RuntimeFnId::MbRtrim, RuntimeFnId::MbStrPad, RuntimeFnId::MbConvertKana, RuntimeFnId::MbSubstrCount,
+            RuntimeFnId::MbOrd, RuntimeFnId::MbOrdInt, RuntimeFnId::MbChr, RuntimeFnId::MbChrLen, RuntimeFnId::MbStrpos, RuntimeFnId::MbStripos,
+            RuntimeFnId::MbStrrpos, RuntimeFnId::MbStrripos, RuntimeFnId::MbStrposInt, RuntimeFnId::MbStriposInt, RuntimeFnId::MbStrrposInt, RuntimeFnId::MbStrriposInt,
+            RuntimeFnId::MbStrstr, RuntimeFnId::MbStristr, RuntimeFnId::MbStrrchr, RuntimeFnId::MbStrrichr, RuntimeFnId::MbStrstrLen, RuntimeFnId::MbStristrLen,
+            RuntimeFnId::MbStrrchrLen, RuntimeFnId::MbStrrichrLen, RuntimeFnId::MbLanguage, RuntimeFnId::MbLanguageInt, RuntimeFnId::MbInternalEncoding, RuntimeFnId::MbInternalEncodingInt,
+            RuntimeFnId::MbHttpOutput, RuntimeFnId::MbHttpOutputInt, RuntimeFnId::MbEncodingAliases, RuntimeFnId::MbEncodingAliasesCount, RuntimeFnId::MbStrSplit, RuntimeFnId::MbStrSplitCount,
+            RuntimeFnId::MbPreferredMimeName, RuntimeFnId::MbPreferredMimeNameLen, RuntimeFnId::MbCheckEncoding, RuntimeFnId::MbSubstituteCharacter, RuntimeFnId::MbSubstituteCharacterInt, RuntimeFnId::MbListEncodings,
+            RuntimeFnId::MbListEncodingsCount, RuntimeFnId::MbDetectOrder, RuntimeFnId::MbDetectOrderSingle, RuntimeFnId::MbDetectEncoding, RuntimeFnId::MbDetectEncodingLen, RuntimeFnId::MbConvertEncoding,
+            RuntimeFnId::MbConvertEncodingLen, RuntimeFnId::MbEncodeNumericentity, RuntimeFnId::MbEncodeNumericentityLen, RuntimeFnId::MbDecodeNumericentity, RuntimeFnId::MbDecodeNumericentityLen, RuntimeFnId::MbDecodeMimeheader,
+            RuntimeFnId::MbEncodeMimeheader, RuntimeFnId::MbOutputHandler, RuntimeFnId::MbGetInfo, RuntimeFnId::MbGetInfoLen, RuntimeFnId::SharedIni, RuntimeFnId::MbHttpInput,
+            RuntimeFnId::MbHttpInputLen, RuntimeFnId::MbRegexEncoding, RuntimeFnId::MbRegexEncodingInt, RuntimeFnId::MbRegexSetOptions, RuntimeFnId::MbRegexSetOptionsLen, RuntimeFnId::Md5,
+            RuntimeFnId::NumberFormat, RuntimeFnId::Ord, RuntimeFnId::ParseUrl, RuntimeFnId::ParseUrlCount, RuntimeFnId::Printf, RuntimeFnId::Rtrim,
+            RuntimeFnId::Sha1, RuntimeFnId::Sprintf, RuntimeFnId::Sscanf, RuntimeFnId::StrContains, RuntimeFnId::StrEndsWith, RuntimeFnId::StrGetcsv,
+            RuntimeFnId::StrIreplace, RuntimeFnId::StrPad, RuntimeFnId::StrRepeat, RuntimeFnId::StrReplace, RuntimeFnId::StrSplit, RuntimeFnId::StrSplitCount,
+            RuntimeFnId::StrStartsWith, RuntimeFnId::StrWordCount, RuntimeFnId::Strcasecmp, RuntimeFnId::Strcmp, RuntimeFnId::Strncasecmp, RuntimeFnId::Strncmp,
+            RuntimeFnId::StripTags, RuntimeFnId::StripTagsLen, RuntimeFnId::Stripos, RuntimeFnId::Stristr, RuntimeFnId::Strpos, RuntimeFnId::StrposInt,
+            RuntimeFnId::StriposInt, RuntimeFnId::StrrposInt, RuntimeFnId::StrriposInt, RuntimeFnId::Strripos, RuntimeFnId::Strrpos, RuntimeFnId::Strrchr,
+            RuntimeFnId::Strspn, RuntimeFnId::Strcspn, RuntimeFnId::Strnatcmp, RuntimeFnId::Strnatcasecmp, RuntimeFnId::Strcoll, RuntimeFnId::EscapeShellArg,
+            RuntimeFnId::EscapeShellCmd, RuntimeFnId::StrIncrement, RuntimeFnId::StrDecrement, RuntimeFnId::StrShuffle, RuntimeFnId::Levenshtein, RuntimeFnId::ConvertUudecode,
+            RuntimeFnId::Unpack, RuntimeFnId::HttpBuildQuery, RuntimeFnId::GetHtmlTranslationTable, RuntimeFnId::Strtok, RuntimeFnId::HtmlspecialcharsDecode, RuntimeFnId::VersionCompare,
+            RuntimeFnId::SimilarText, RuntimeFnId::Hebrev, RuntimeFnId::Metaphone, RuntimeFnId::Strtr, RuntimeFnId::Strstr, RuntimeFnId::Strpbrk,
+            RuntimeFnId::StrstrLen, RuntimeFnId::Substr, RuntimeFnId::SubstrCompare, RuntimeFnId::SubstrCount, RuntimeFnId::SubstrReplace, RuntimeFnId::Trim,
+            RuntimeFnId::Ucfirst, RuntimeFnId::Ucwords, RuntimeFnId::Vprintf, RuntimeFnId::Vsprintf, RuntimeFnId::Wordwrap, RuntimeFnId::ElephcGmmktimeRaw,
+            RuntimeFnId::ElephcMktimeRaw, RuntimeFnId::ElephcStrtotimeRaw, RuntimeFnId::ElephcNlLanginfo, RuntimeFnId::ElephcSetlocaleQuery, RuntimeFnId::ElephcSetlocaleSet, RuntimeFnId::Checkdate,
+            RuntimeFnId::ClassAttributeArgs, RuntimeFnId::ClassAttributeNames, RuntimeFnId::ClassGetAttributes, RuntimeFnId::Date, RuntimeFnId::DateDefaultTimezoneGet, RuntimeFnId::DateDefaultTimezoneSet,
+            RuntimeFnId::Define, RuntimeFnId::Defined, RuntimeFnId::Dl, RuntimeFnId::ErrorClearLast, RuntimeFnId::ErrorGetLast, RuntimeFnId::Getopt,
+            RuntimeFnId::GetoptRestIndex, RuntimeFnId::GetCfgVar, RuntimeFnId::GetIncludePath, RuntimeFnId::IniParseQuantity, RuntimeFnId::ParseIniString, RuntimeFnId::PhpIniLoadedFile, RuntimeFnId::PhpIniScannedFiles,
+            RuntimeFnId::SetIncludePath, RuntimeFnId::SetTimeLimit, RuntimeFnId::Assert, RuntimeFnId::AssertOptions, RuntimeFnId::Exec, RuntimeFnId::ExtensionLoaded,
+            RuntimeFnId::Getdate, RuntimeFnId::Getenv, RuntimeFnId::Getmypid, RuntimeFnId::Gmdate, RuntimeFnId::Gmmktime, RuntimeFnId::Header,
+            RuntimeFnId::Hrtime, RuntimeFnId::HttpResponseCode, RuntimeFnId::JsonDecode, RuntimeFnId::JsonDecodeCount, RuntimeFnId::JsonEncode, RuntimeFnId::JsonEncodeStr,
+            RuntimeFnId::JsonLastError, RuntimeFnId::JsonLastErrorMsg, RuntimeFnId::JsonValidate, RuntimeFnId::Localtime, RuntimeFnId::MemoryGetAllocations, RuntimeFnId::MemoryGetFrees,
+            RuntimeFnId::MemoryGetPeakUsage, RuntimeFnId::MemoryGetUsage, RuntimeFnId::MemoryResetPeakUsage, RuntimeFnId::Microtime, RuntimeFnId::Mktime, RuntimeFnId::Passthru,
+            RuntimeFnId::PhpUname, RuntimeFnId::Phpversion, RuntimeFnId::PregLastError, RuntimeFnId::PregLastErrorMsg, RuntimeFnId::PregMatch, RuntimeFnId::PregMatchAll,
+            RuntimeFnId::PregCompile, RuntimeFnId::PregMatchCompiled, RuntimeFnId::PregFree, RuntimeFnId::PregReplace, RuntimeFnId::PregSplit, RuntimeFnId::Putenv,
+            RuntimeFnId::Serialize, RuntimeFnId::ShellExec, RuntimeFnId::Sleep, RuntimeFnId::Strtotime, RuntimeFnId::System, RuntimeFnId::Time,
+            RuntimeFnId::Unserialize, RuntimeFnId::Usleep, RuntimeFnId::ElephcPgLegacyHandle, RuntimeFnId::ElephcPgWeakConnection, RuntimeFnId::ElephcPgHydrateProperty, RuntimeFnId::ElephcPgRuntimeFetch,
+            RuntimeFnId::GetResourceId, RuntimeFnId::GetResourceType, RuntimeFnId::Gettype, RuntimeFnId::IntvalBase, RuntimeFnId::IsCallable, RuntimeFnId::IsFinite,
+            RuntimeFnId::IsInfinite, RuntimeFnId::IsNan, RuntimeFnId::IsNumeric, RuntimeFnId::Settype, RuntimeFnId::TokenizerErrorLocation, RuntimeFnId::ElephcFdStream,
+            RuntimeFnId::ElephcProcResource, RuntimeFnId::ElephcResourceClose, RuntimeFnId::ElephcResourceKind, RuntimeFnId::ElephcResourcePayload,
+        ]
+    }
+
     /// Returns the central logical ABI and backend contract for this runtime function.
     pub fn descriptor(self) -> RuntimeFnDescriptor {
         let logical_signature = self
@@ -1143,6 +1292,12 @@ impl RuntimeFnId {
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
+            // The WASM lowering always passes the prompt explicitly (a `""` literal for a
+            // zero-argument call), so the physical operand count is exactly one.
+            RuntimeFnId::Readline => Some((1, Some(1))),
+            // The WASM history helpers take the line (or nothing) exactly as lowered.
+            RuntimeFnId::ReadlineAddHistory => Some((1, Some(1))),
+            RuntimeFnId::ReadlineClearHistory | RuntimeFnId::ReadlineListHistory => Some((0, Some(0))),
             RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
             RuntimeFnId::ArrayPtrKey | RuntimeFnId::ArrayPtrValue => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAdd | RuntimeFnId::ArrayMapSumAddInt | RuntimeFnId::ArrayMapSumProbeInt | RuntimeFnId::ArrayFilterCountMod => Some((2, Some(2))),
@@ -2397,6 +2552,30 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
+            // The WASM readline history store is one module-global array: these helpers read
+            // and replace that global, and persist or release the entry strings through the
+            // heap, so the optimizer must not move or drop them across each other.
+            RuntimeFnId::ReadlineAddHistory => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits(),
+            ),
+            RuntimeFnId::ReadlineClearHistory => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits(),
+            ),
+            RuntimeFnId::ReadlineListHistory => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits(),
+            ),
             _ => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
@@ -3543,12 +3722,22 @@ impl RuntimeFnId {
                 | RuntimeFnId::CurlMimePartField
                 | RuntimeFnId::CurlMimePost
                 | RuntimeFnId::CurlMimeAbort
+                // The WASM readline history writers answer a bare boolean; the default
+                // `MayAliasArguments` bucket would keep the added line string alive for
+                // the flag's whole lifetime.
+                | RuntimeFnId::ReadlineAddHistory
+                | RuntimeFnId::ReadlineClearHistory
         ) {
             return BuiltinResultOwnership::NonHeap;
         }
         if matches!(
             self,
             RuntimeFnId::Abs
+                // The WASM readline history reader hands the caller an owned reference to
+                // the store array (increfed, or a fresh empty array): the release at the
+                // end of the caller's life must not be dropped the way the default
+                // `MayAliasArguments` bucket drops scratch results.
+                | RuntimeFnId::ReadlineListHistory
                 | RuntimeFnId::BcAdd | RuntimeFnId::BcNumberAdd
                 | RuntimeFnId::BcCeil | RuntimeFnId::BcNumberCeil | RuntimeFnId::BcNumberCreate
                 | RuntimeFnId::BcDiv | RuntimeFnId::BcNumberDiv
@@ -4010,6 +4199,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayPtrValue => "array_ptr_value",
             RuntimeFnId::ArrayProduct => "array_product",
             RuntimeFnId::ArrayPush => "array_push",
+            RuntimeFnId::ArrayRand => "array_rand",
             RuntimeFnId::ArrayReduce => "array_reduce",
             RuntimeFnId::ArrayReplace => "array_replace",
             RuntimeFnId::ArrayReplaceRecursive => "array_replace_recursive",
@@ -4188,6 +4378,10 @@ impl RuntimeFnId {
             RuntimeFnId::PrintR => "print_r",
             RuntimeFnId::Readdir => "readdir",
             RuntimeFnId::Readfile => "readfile",
+            RuntimeFnId::Readline => "readline",
+            RuntimeFnId::ReadlineAddHistory => "readline_add_history",
+            RuntimeFnId::ReadlineClearHistory => "readline_clear_history",
+            RuntimeFnId::ReadlineListHistory => "readline_list_history",
             RuntimeFnId::Readlink => "readlink",
             RuntimeFnId::Realpath => "realpath",
             RuntimeFnId::RealpathCacheGet => "realpath_cache_get",

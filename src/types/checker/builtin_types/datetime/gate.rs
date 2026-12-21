@@ -68,6 +68,37 @@ pub(crate) fn program_may_reference_datetime(program: &[Stmt]) -> bool {
         })
 }
 
+/// The same gate for an explicit target.
+///
+/// On WASM the `usage.introspects` arm must not open the gate: the target serves no
+/// `ext/date`, and merely registering the family makes ir_lower materialize its synthetic
+/// methods (`__debugInfo` and friends), whose bridge bodies the wasm capability audit then
+/// refuses — so an introspecting program (`get_declared_classes()` and friends) would fail
+/// to compile for a reason its own source never names. Naming a date class or calling an
+/// unserialize still registers the family, so an actual `new DateTime(...)` is refused with
+/// the audit's reason rather than an unknown type.
+pub(crate) fn program_may_reference_datetime_for_target(
+    program: &[Stmt],
+    target: crate::codegen::platform::Target,
+) -> bool {
+    if !target.is_wasm() {
+        return program_may_reference_datetime(program);
+    }
+    let usage = crate::prelude_prune::usage::collect(program);
+    if DATETIME_PRODUCING_BUILTINS
+        .iter()
+        .any(|name| usage.references(name))
+    {
+        return true;
+    }
+    crate::types::builtin_classes::class_names_in_module(elephc_builtin_contract::PhpModule::Date)
+        .iter()
+        .any(|name| {
+            let key = php_symbol_key(name);
+            usage.classes.contains(&key) || usage.literals.contains(&key)
+        })
+}
+
 /// Builtins that reach a date/time class without the program naming one.
 ///
 /// `unserialize` builds an object from a class name held in its DATA, where no static walk can

@@ -41,6 +41,7 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         Some(Immediate::ProfiledData {
             data,
             strict_php: crate::strict_php::is_enabled(),
+            named_callable: false,
         }),
         PhpType::Callable,
         op.default_effects(),
@@ -62,7 +63,7 @@ fn lower_instance_callable_descriptor(
     let data = ctx.intern_string(&format!("object::{method}"));
     ctx.emit_value(
         op, vec![receiver.value],
-        Some(Immediate::ProfiledData { data, strict_php: crate::strict_php::is_enabled() }),
+        Some(Immediate::ProfiledData { data, strict_php: crate::strict_php::is_enabled(), named_callable: false }),
         PhpType::Callable, op.default_effects(), Some(span),
     )
 }

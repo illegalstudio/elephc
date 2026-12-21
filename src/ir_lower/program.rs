@@ -87,6 +87,7 @@ pub(crate) fn lower(
     source_path: Option<&Path>,
     web: bool,
 ) -> Result<Module, LoweringError> {
+    crate::codegen_support::platform::set_current_target(target);
     crate::compiler_stack::with_compiler_stack(|| {
         let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
         lower_on_compiler_stack(program, check_result, target, source_path, web)
@@ -133,6 +134,10 @@ fn lower_on_compiler_stack(
         .map(|(id, path)| (id, crate::source::canonical_source_path(Path::new(&path))))
         .collect();
     module.web = web;
+    // PHP scopes `strict_types` per file and the parser stamps it onto every statement it
+    // produced, so the whole-module answer is the OR over the program's statements. Include
+    // resolution has already inlined every file, so this sees all of them.
+    module.strict_types = program.iter().any(|stmt| stmt.strict_types);
     let constants = crate::codegen::collect_constants(program, target);
     let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
     module.user_defined_constants = constants

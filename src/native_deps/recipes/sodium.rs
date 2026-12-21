@@ -18,7 +18,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::codegen_support::platform::{AppleVariant, Target};
+use crate::codegen_support::platform::{AppleVariant, Target, TargetKind};
 
 use super::super::error::NativeError;
 use super::super::recipe::RecipeRequest;
@@ -137,11 +137,13 @@ mod tests {
             platform: Platform::MacOS,
             arch: Arch::AArch64,
             apple_variant: AppleVariant::IOS,
+            kind: TargetKind::Native,
         };
         let macos = Target {
             platform: Platform::MacOS,
             arch: Arch::AArch64,
             apple_variant: AppleVariant::MacOS,
+            kind: TargetKind::Native,
         };
         assert!(configure_args(ios).contains(&"--disable-asm"));
         assert!(!configure_args(macos).contains(&"--disable-asm"));

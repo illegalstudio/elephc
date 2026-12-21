@@ -348,9 +348,15 @@ fn check_assign_value_type(
                 checker.guarded_union_types.remove(name);
             }
             if checker.local_flow_read_is_stable(name) {
-                if stored_non_null && env.get(name).is_some_and(Checker::is_raw_non_null_contract) {
+                if stored_non_null && env.get(name).is_some_and(|ty| Checker::is_raw_non_null_contract(ty)
+                    && !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }))
+                {
                     // Keep a successful fresh-value proof available to later local copies.
                     // A sibling complement may retain nullable storage only in its guard origin.
+                    // Arrays are left out: an element write or unset reshapes them (a list
+                    // becomes a hash) without passing through here, so a pinned shape would go
+                    // stale and make the next join keep both shapes as a union no array builtin
+                    // accepts.
                     let storage = checker.guarded_local_storage_type(&Expr::var(name), env)
                         .or_else(|| env.get(name)).expect("successful assignment").clone();
                     checker.guarded_union_types.entry(name.to_string())

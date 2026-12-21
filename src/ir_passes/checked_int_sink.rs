@@ -195,7 +195,7 @@ fn has_potential_integer_sink(function: &Function) -> bool {
     function.instructions.iter().any(|user| {
         let accepts_integer = match user.op {
             Op::Cast => user.result_php_type == PhpType::Int
-                && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64))),
+                && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64) | Immediate::ExplicitCastTarget(IrType::I64))),
             Op::StoreLocal | Op::StoreStaticLocal | Op::InitStaticLocal => {
                 local_store_is_integer(function, user.immediate.as_ref())
             }
@@ -262,7 +262,7 @@ fn analyze_sink_graph(
         };
         match user.op {
             Op::Cast if user.result_php_type == PhpType::Int
-                && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64))) =>
+                && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64) | Immediate::ExplicitCastTarget(IrType::I64))) =>
             {
                 if rewrite.saw_boundary_sink {
                     return false;
@@ -774,3 +774,33 @@ fn apply_slot_specialization(function: &mut Function, slot: LocalSlotId, plan: S
         local.php_type = PhpType::Int;
     }
 }
+
+/// Returns the boxed integer locals whose complete access graph a retype could narrow right now.
+///
+/// Lets a backend that cannot accept the sink's overflow behavior (it fatals where PHP promotes
+/// to float) retype one slot at a time and keep the result only when range analysis then removed
+/// every unproven checked update.
+pub(super) fn provable_integer_slots(function: &Function) -> Vec<LocalSlotId> {
+    let candidates = narrowable_integer_slots(function);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let uses = instruction_uses(function);
+    let terminator_uses = terminator_used_values(function);
+    candidates
+        .into_iter()
+        .filter(|slot| plan_slot_specialization(function, *slot, &uses, &terminator_uses).is_some())
+        .collect()
+}
+
+/// Retypes exactly one boxed integer local to a raw `i64`, returning whether it was provable.
+pub(super) fn sink_integer_slot(function: &mut Function, slot: LocalSlotId) -> bool {
+    let uses = instruction_uses(function);
+    let terminator_uses = terminator_used_values(function);
+    let Some(plan) = plan_slot_specialization(function, slot, &uses, &terminator_uses) else {
+        return false;
+    };
+    apply_slot_specialization(function, slot, plan);
+    true
+}
+

@@ -856,16 +856,30 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut quiet = false;
     let mut with_crates: HashSet<String> = HashSet::new();
     let mut ini_overrides: Vec<(String, String)> = Vec::new();
+    let mut null_repr_overridden = false;
     let mut null_repr = match std::env::var("ELEPHC_NULL_REPR").as_deref() {
-        Ok("tagged") => crate::codegen::NullRepr::Tagged,
-        Ok("sentinel") => crate::codegen::NullRepr::Sentinel,
+        Ok("tagged") => {
+            null_repr_overridden = true;
+            crate::codegen::NullRepr::Tagged
+        }
+        Ok("sentinel") => {
+            null_repr_overridden = true;
+            crate::codegen::NullRepr::Sentinel
+        }
         _ => crate::codegen::NullRepr::default(),
     };
     // The register allocator is on by default; an env override lets the test
     // harness compile the whole suite under the stack fallback for comparison.
+    let mut regalloc_overridden = false;
     let mut regalloc_linear = match std::env::var("ELEPHC_REGALLOC").as_deref() {
-        Ok("stack") => false,
-        Ok("linear") => true,
+        Ok("stack") => {
+            regalloc_overridden = true;
+            false
+        }
+        Ok("linear") => {
+            regalloc_overridden = true;
+            true
+        }
         _ => true,
     };
     // EIR optimization passes are on by default; an env override lets the test
@@ -1001,13 +1015,17 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         } else if arg == "--null-repr" {
             i += 1;
             null_repr = parse_null_repr(&required_value(args, i, "Missing mode after --null-repr"));
+            null_repr_overridden = true;
         } else if let Some(value) = arg.strip_prefix("--null-repr=") {
             null_repr = parse_null_repr(value);
+            null_repr_overridden = true;
         } else if arg == "--regalloc" {
             i += 1;
             regalloc_linear = parse_regalloc(&required_value(args, i, "Missing mode after --regalloc"));
+            regalloc_overridden = true;
         } else if let Some(value) = arg.strip_prefix("--regalloc=") {
             regalloc_linear = parse_regalloc(value);
+            regalloc_overridden = true;
         } else if arg == "--ir-opt" {
             i += 1;
             ir_opt = parse_ir_opt(&required_value(args, i, "Missing mode after --ir-opt"));
@@ -1146,6 +1164,19 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         web_isolation_explicit,
         web_lifecycle_explicit,
         web_application,
+        source_map: emit_source_map,
+        debug_info: emit_debug_info,
+        gc_stats,
+        heap_debug,
+        heap_size_explicit,
+        null_repr_overridden,
+        regalloc_overridden,
+        native_linking: !extra_link_libs.is_empty()
+            || !extra_link_paths.is_empty()
+            || !extra_frameworks.is_empty(),
+        bridge_crates: !with_crates.is_empty(),
+        counters,
+        keep_symbols,
     }) {
         fail(&message);
     }
@@ -1336,6 +1367,28 @@ pub(crate) struct BuildCombination {
     /// Whether a web lifecycle was chosen explicitly.
     pub(crate) web_lifecycle_explicit: bool,
     pub(crate) web_application: bool,
+    /// Whether a source map was requested.
+    pub(crate) source_map: bool,
+    /// Whether debug information was requested.
+    pub(crate) debug_info: bool,
+    /// Whether GC statistics were requested.
+    pub(crate) gc_stats: bool,
+    /// Whether heap debugging was requested.
+    pub(crate) heap_debug: bool,
+    /// Whether an exact heap size was chosen.
+    pub(crate) heap_size_explicit: bool,
+    /// Whether the null representation was overridden (flag or environment).
+    pub(crate) null_repr_overridden: bool,
+    /// Whether the register allocator was overridden (flag or environment).
+    pub(crate) regalloc_overridden: bool,
+    /// Whether native link inputs (libraries, paths, frameworks) were supplied.
+    pub(crate) native_linking: bool,
+    /// Whether bridge crates were selected.
+    pub(crate) bridge_crates: bool,
+    /// Whether per-function call counters were requested.
+    pub(crate) counters: bool,
+    /// Whether the symbol table is kept in the linked artifact.
+    pub(crate) keep_symbols: bool,
 }
 
 /// Rejects option combinations a build cannot honour, in the order the command line reports
@@ -1356,6 +1409,24 @@ pub(crate) fn check_build_combination(options: &BuildCombination) -> Result<(), 
     }
     validate_target_output(options.target, options.emit, options.check_only, options.emit_ir)
         .or_else(|message| refuse(message))?;
+    // WebAssembly target: only the artifact kinds its backend can actually produce.
+    if options.emit == Emit::NpmPackage && !options.target.is_wasm() {
+        return refuse("--emit npm requires --target wasm32-wasi");
+    }
+    if options.emit == Emit::NpmPackage && options.emit_asm {
+        return refuse("--emit npm cannot be combined with --emit-asm");
+    }
+    if options.target.is_wasm() && options.emit == Emit::Cdylib {
+        return refuse("--emit cdylib is not yet supported for --target wasm32-wasi");
+    }
+    // The WASM planner does not read `emit`: a library request would produce an
+    // ordinary command module under a `.wasm` name, which is not the library asked for.
+    if options.target.is_wasm() && options.emit == Emit::Staticlib {
+        return refuse("--emit staticlib is not yet supported for --target wasm32-wasi");
+    }
+    if options.target.is_wasm() && options.emit == Emit::Phpext {
+        return refuse("--emit phpext is not supported for --target wasm32-wasi");
+    }
     if options.has_export_constants && options.emit != Emit::Phpext {
         return refuse("--export-constant requires --emit phpext");
     }
@@ -1401,6 +1472,56 @@ pub(crate) fn check_build_combination(options: &BuildCombination) -> Result<(), 
     }
     if options.web_application && options.web_isolation != WebIsolation::Worker {
         return refuse("--web-lifecycle=application requires --web-isolation=worker");
+    }
+    // The WebAssembly backend has no native runtime, assembler or linker: refuse the
+    // options only those stages honor rather than silently ignoring them once the
+    // pipeline branches into `codegen_wasm`.
+    if options.target.is_wasm() {
+        if options.web {
+            return refuse("--web is not yet supported for --target wasm32-wasi");
+        }
+        if options.source_map {
+            return refuse("--source-map is not yet supported for --target wasm32-wasi");
+        }
+        if options.debug_info {
+            return refuse("--debug-info is not yet supported for --target wasm32-wasi");
+        }
+        if options.gc_stats {
+            return refuse("--gc-stats is not yet supported for --target wasm32-wasi");
+        }
+        if options.heap_debug {
+            return refuse("--heap-debug is not yet supported for --target wasm32-wasi");
+        }
+        if options.heap_size_explicit {
+            return refuse("--heap-size is not yet configurable for --target wasm32-wasi");
+        }
+        if options.null_repr_overridden {
+            return refuse("--null-repr is not configurable for --target wasm32-wasi");
+        }
+        if options.regalloc_overridden {
+            return refuse("--regalloc does not apply to --target wasm32-wasi");
+        }
+        if options.counters {
+            return refuse("--counters is not yet supported for --target wasm32-wasi");
+        }
+        if options.keep_symbols {
+            return refuse("--keep-symbols is not supported for --target wasm32-wasi");
+        }
+        // Checked before the bridge crates: the flag adds the monitoring bridges to
+        // them, and the generic bridge message would name a flag the user never typed.
+        if options.instrumented {
+            return refuse(
+                "--instrument and --with-monitoring are not yet supported for --target wasm32-wasi",
+            );
+        }
+        if options.native_linking {
+            return refuse(
+                "--link, --link-path, and --framework are not supported for --target wasm32-wasi",
+            );
+        }
+        if options.bridge_crates {
+            return refuse("--with-CRATE bridge linking is not supported for --target wasm32-wasi");
+        }
     }
     Ok(())
 }
@@ -1899,9 +2020,12 @@ fn parse_emit(value: &str) -> Emit {
         "cdylib" | "dylib" | "shared" => Emit::Cdylib,
         "staticlib" | "static" | "lib" => Emit::Staticlib,
         "phpext" => Emit::Phpext,
+        // `npm` selects WebAssembly NPM-package output; the cross-flag constraint
+        // (wasm32-wasi only, no --emit-asm) is enforced in `check_build_combination`.
+        "npm" | "npm-package" => Emit::NpmPackage,
         other => fail(&format!(
             "Invalid --emit kind '{}': expected one of: executable, cdylib, staticlib, \
-             phpext, ir, asm",
+             phpext, npm, ir, asm",
             other
         )),
     }
