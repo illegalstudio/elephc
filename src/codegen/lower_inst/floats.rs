@@ -11,7 +11,7 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{CmpPredicate, Immediate, InstId, Instruction};
+use crate::ir::{CmpPredicate, Immediate, InstId, Instruction, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -189,7 +189,32 @@ fn emit_x86_64_float_predicate_result(
     Ok(())
 }
 
+/// Returns the register that holds a float operand, using its allocated home in place.
+///
+/// A float-typed value with an allocated float register is read where it lives. Anything else
+/// (spilled, rematerialized, or a non-float type) is loaded into `fallback` exactly as before,
+/// keeping the `require_float` type check.
+pub(super) fn float_operand_register(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    fallback: &str,
+    inst: &Instruction,
+) -> Result<String> {
+    if let Some(home) = ctx.allocation.register_of(value) {
+        if abi::is_float_register(home) && ctx.value_php_type(value)?.codegen_repr() == PhpType::Float {
+            return Ok(home.to_string());
+        }
+    }
+    require_float(ctx.load_value_to_reg(value, fallback)?, inst)?;
+    Ok(fallback.to_string())
+}
+
 /// Lowers a two-operand floating-point arithmetic instruction.
+///
+/// Register-allocated operands are read in place and AArch64 writes the result straight into
+/// the result's float home. x86_64's two-operand form updates its destination, so it only
+/// targets the home when the home is not the right operand's register; otherwise it computes in
+/// the float scratch register and copies the result out.
 pub(super) fn lower_float_binop(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -198,23 +223,44 @@ pub(super) fn lower_float_binop(
 ) -> Result<()> {
     let lhs = expect_operand(inst, 0)?;
     let rhs = expect_operand(inst, 1)?;
-    let lhs_reg = secondary_float_reg(ctx.emitter.target.arch);
-    let rhs_reg = abi::float_result_reg(ctx.emitter);
-    require_float(ctx.load_value_to_reg(lhs, lhs_reg)?, inst)?;
-    require_float(ctx.load_value_to_reg(rhs, rhs_reg)?, inst)?;
+    let lhs_scratch = secondary_float_reg(ctx.emitter.target.arch);
+    let result_reg = abi::float_result_reg(ctx.emitter);
+    let home = inst
+        .result
+        .and_then(|result| ctx.allocation.register_of(result))
+        .filter(|reg| abi::is_float_register(reg));
+    let mut wrote_home = false;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            let assembly = format!("{} {}, {}, {}", aarch64_mnemonic, rhs_reg, lhs_reg, rhs_reg);
-            ctx.emitter.instruction(&assembly);                                 // compute the floating-point arithmetic result
+            let lhs_reg = float_operand_register(ctx, lhs, lhs_scratch, inst)?;
+            let rhs_reg = float_operand_register(ctx, rhs, result_reg, inst)?;
+            let destination = home.unwrap_or(result_reg);
+            let assembly = format!("{} {}, {}, {}", aarch64_mnemonic, destination, lhs_reg, rhs_reg);
+            ctx.emitter.instruction(&assembly);                                 // compute the floating-point result directly in its destination
+            wrote_home = home.is_some();
         }
         Arch::X86_64 => {
-            let assembly = format!("{} {}, {}", x86_64_mnemonic, lhs_reg, rhs_reg);
-            ctx.emitter.instruction(&assembly);                                 // update the left float scratch with the arithmetic result
-            let assembly = format!("movsd {}, {}", rhs_reg, lhs_reg);
-            ctx.emitter.instruction(&assembly);                                 // move the float arithmetic result back to the result register
+            let rhs_reg = float_operand_register(ctx, rhs, result_reg, inst)?;
+            if let Some(destination) = home.filter(|destination| *destination != rhs_reg) {
+                if ctx.allocation.register_of(lhs) != Some(destination) {
+                    require_float(ctx.load_value_to_reg(lhs, destination)?, inst)?;
+                }
+                let assembly = format!("{} {}, {}", x86_64_mnemonic, destination, rhs_reg);
+                ctx.emitter.instruction(&assembly);                             // update the allocated float home with the arithmetic operand
+                wrote_home = true;
+            } else {
+                require_float(ctx.load_value_to_reg(lhs, lhs_scratch)?, inst)?;
+                let assembly = format!("{} {}, {}", x86_64_mnemonic, lhs_scratch, rhs_reg);
+                ctx.emitter.instruction(&assembly);                             // update the left float scratch with the arithmetic result
+                let assembly = format!("movsd {}, {}", result_reg, lhs_scratch);
+                ctx.emitter.instruction(&assembly);                             // move the float arithmetic result back to the result register
+            }
         }
     }
-    store_if_result(ctx, inst)
+    if !wrote_home {
+        store_if_result(ctx, inst)?;
+    }
+    Ok(())
 }
 
 /// Lowers floating-point exponentiation through libc `pow`.
@@ -292,6 +338,29 @@ pub(super) fn lower_int_to_float(
     inst: &Instruction,
 ) -> Result<()> {
     let value = expect_operand(inst, 0)?;
+    // An integer or bool operand that already lives in a register converts from it directly,
+    // into the result's float home when it has one (no int-result and float-result round trip).
+    if let Some(source) = ctx.allocation.register_of(value) {
+        if !abi::is_float_register(source)
+            && matches!(ctx.value_php_type(value)?, PhpType::Int | PhpType::Bool)
+        {
+            let home = inst
+                .result
+                .and_then(|result| ctx.allocation.register_of(result))
+                .filter(|reg| abi::is_float_register(reg));
+            let destination = home.unwrap_or(abi::float_result_reg(ctx.emitter));
+            let mnemonic = match ctx.emitter.target.arch {
+                Arch::AArch64 => "scvtf",
+                Arch::X86_64 => "cvtsi2sd",
+            };
+            let assembly = format!("{} {}, {}", mnemonic, destination, source);
+            ctx.emitter.instruction(&assembly);                                 // convert the allocated integer straight into the float destination
+            if home.is_none() {
+                store_if_result(ctx, inst)?;
+            }
+            return Ok(());
+        }
+    }
     match ctx.load_value_to_result(value)? {
         PhpType::Int | PhpType::Bool => {}
         PhpType::Void | PhpType::Never => {
