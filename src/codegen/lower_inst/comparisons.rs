@@ -566,7 +566,7 @@ fn emit_mixed_numeric_object_compare(
             ctx.emitter.instruction("cmp x0, #10");                             // ordinary objects already have PHP object identity
             ctx.emitter.instruction(&format!("b.eq {callable}"));               // only callable descriptors need their object handle checked
             ctx.emitter.instruction("mov x0, x1");                              // borrow the unboxed object for its class enum kind
-            abi::emit_call_label(ctx.emitter, "__rt_obj_enum_kind");            // x0 = 0 for a plain class, non-zero for an enum
+            abi::emit_call_label(ctx.emitter, "__rt_obj_is_enum");              // x0 = non-zero for a native or eval enum case (x1 is kept)
             ctx.emitter.instruction(&format!("cbnz x0, {non_object}"));         // an enum case is never loosely equal to a number
             ctx.emitter.instruction("mov x0, #6");                              // restore the object tag (x1 still holds the object)
             ctx.emitter.instruction(&format!("b {checked}"));                   // ordinary objects keep their numeric conversion
@@ -576,7 +576,7 @@ fn emit_mixed_numeric_object_compare(
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, 10");                             // ordinary objects already have PHP object identity
             ctx.emitter.instruction(&format!("je {callable}"));                 // only callable descriptors need their object handle checked
-            abi::emit_call_label(ctx.emitter, "__rt_obj_enum_kind");            // rax = 0 for a plain class, non-zero for an enum (rdi is kept)
+            abi::emit_call_label(ctx.emitter, "__rt_obj_is_enum");              // rax = non-zero for a native or eval enum case (rdi is kept)
             ctx.emitter.instruction("test rax, rax");                           // is the object an enum case?
             ctx.emitter.instruction(&format!("jnz {non_object}"));              // an enum case is never loosely equal to a number
             ctx.emitter.instruction("mov eax, 6");                              // restore the object tag (rdi still holds the object)

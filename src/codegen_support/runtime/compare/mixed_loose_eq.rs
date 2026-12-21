@@ -784,7 +784,7 @@ fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
             emitter.instruction("cmp x0, #10");                                 // only descriptors can represent non-object callables
             emitter.instruction(&format!("b.eq {callable}"));                   // callable descriptors need their object handle checked
             emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the object for its class enum kind
-            emitter.instruction("bl __rt_obj_enum_kind");                       // x0 = 0 for a plain class, non-zero for an enum
+            emitter.instruction("bl __rt_obj_is_enum");                         // x0 = non-zero for a native or eval enum case
             emitter.instruction("cbnz x0, __rt_mle_false");                     // an enum case is never loosely equal to a number
             emitter.instruction(&format!("b {checked}"));                       // ordinary objects keep their numeric conversion
             emitter.label(callable);
@@ -796,7 +796,7 @@ fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
             emitter.instruction(&format!("cmp QWORD PTR [rbp - {tag}], 10"));   // only descriptors can represent non-object callables
             emitter.instruction(&format!("je {callable}"));                     // callable descriptors need their object handle checked
             emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {object}]")); // borrow the object for its class enum kind
-            abi::emit_call_label(emitter, "__rt_obj_enum_kind"); // rax = 0 for a plain class, non-zero for an enum
+            abi::emit_call_label(emitter, "__rt_obj_is_enum"); // rax = non-zero for a native or eval enum case
             emitter.instruction("test rax, rax");                               // is the object an enum case?
             emitter.instruction("jnz __rt_mle_false");                          // an enum case is never loosely equal to a number
             emitter.instruction(&format!("jmp {checked}"));                     // ordinary objects keep their numeric conversion

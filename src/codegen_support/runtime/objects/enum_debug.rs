@@ -1,6 +1,6 @@
 //! Purpose:
 //! Emits the runtime helpers that let the value renderers recognize a PHP enum
-//! case behind an ordinary object pointer: `__rt_obj_enum_kind`,
+//! case behind an ordinary object pointer: `__rt_obj_enum_kind`, `__rt_obj_is_enum`,
 //! `__rt_obj_enum_name_offset`, `__rt_obj_enum_case_name`, and the
 //! `__rt_var_dump_emit_enum_line` line emitter that renders `enum(E::C)`.
 //!
@@ -46,6 +46,56 @@ pub fn emit_obj_enum_kind(emitter: &mut Emitter) {
         "__rt_obj_enum_kind_none",
         0,
     );
+}
+
+/// `__rt_obj_is_enum`: report whether an object is an enum case, native or eval-declared.
+///
+/// Input: AArch64 x0 / x86_64 rdi = object pointer.
+/// Output: AArch64 x0 / x86_64 rax = non-zero for an enum case. AArch64 x1 and
+/// x86_64 rdi are preserved. Eval enum cases are `stdClass` payloads whose enum
+/// name lives in the eval context, so with the eval bridge linked a native miss
+/// asks `__elephc_eval_object_is_enum`.
+pub fn emit_obj_is_enum(emitter: &mut Emitter, eval_bridge: bool) {
+    emitter.blank();
+    emitter.comment("--- runtime: obj_is_enum ---");
+    emitter.label_global("__rt_obj_is_enum");
+    let eval_symbol = emitter.target.extern_symbol("__elephc_eval_object_is_enum");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("sub sp, sp, #32");                             // reserve the object, preserved x1, and frame linkage
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // save frame pointer and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the enum-check frame pointer
+            emitter.instruction("stp x0, x1, [sp]");                            // keep the object and the caller's x1
+            emitter.instruction("bl __rt_obj_enum_kind");                       // x0 = native enum kind, 0 for a plain class
+            if eval_bridge {
+                emitter.instruction("cbnz x0, __rt_obj_is_enum_done");          // a native enum needs no eval lookup
+                emitter.instruction("ldr x0, [sp]");                            // reload the object identity for the eval registry
+                abi::emit_call_label(emitter, &eval_symbol);                    // x0 = 1 for an eval-declared enum case
+            }
+            emitter.label("__rt_obj_is_enum_done");
+            emitter.instruction("ldr x1, [sp, #8]");                            // restore the caller's x1
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
+            emitter.instruction("add sp, sp, #32");                             // release the enum-check frame
+            emitter.instruction("ret");                                         // return the enum verdict
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish an aligned enum-check frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the preserved object slot
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the object for the eval lookup and the caller
+            emitter.instruction("call __rt_obj_enum_kind");                     // rax = native enum kind, 0 for a plain class
+            if eval_bridge {
+                emitter.instruction("test rax, rax");                           // is the class a native enum?
+                emitter.instruction("jnz __rt_obj_is_enum_done_x86");           // a native enum needs no eval lookup
+                emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");            // reload the object identity for the eval registry
+                abi::emit_call_label(emitter, &eval_symbol);                    // rax = 1 for an eval-declared enum case
+            }
+            emitter.label("__rt_obj_is_enum_done_x86");
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // restore the caller's object register
+            emitter.instruction("leave");                                       // release the frame and restore rbp
+            emitter.instruction("ret");                                         // return the enum verdict
+        }
+    }
 }
 
 /// `__rt_obj_enum_name_offset`: locate an enum instance's `name` property slot.
