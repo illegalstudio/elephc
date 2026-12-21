@@ -17,7 +17,7 @@ use super::*;
 
 /// Returns the names [`entry_names_bytes`] lists for the archive at `path`, or `None` when it
 /// lists nothing because the archive does not load.
-fn listed(path: &std::path::Path) -> Option<Vec<String>> {
+pub(super) fn listed(path: &std::path::Path) -> Option<Vec<String>> {
     let packed = entry_names_bytes(path.to_string_lossy().as_bytes())?;
     let mut names = Vec::new();
     let mut rest = packed.as_slice();

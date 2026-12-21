@@ -2900,6 +2900,79 @@ unlink("short.zip");
     );
 }
 
+/// php 8.5.10 keys a native or zip directory record without its `/`: `delete("dir")` and
+/// `unset($p["dir"])` remove it, and a `phar://` write onto it, named with or without the `/`,
+/// fails and leaves it. elephc answered the delete and the unset without removing the stored
+/// `dir/`, and added a file beside the directory on a write. The archives are written by the
+/// program; the output is php 8.5.10's, with a refused write compared to 0 (#3006).
+#[test]
+fn test_phar_directory_records_delete_and_refuse_writes_as_php_does() {
+    let out = compile_and_run(
+        r#"<?php
+// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
+// is a directory)
+function native_phar(array $names): string {
+    $manifest = "";
+    $data = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $manifest .= pack("V", strlen($name)) . $name
+            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
+        $data .= $contents;
+    }
+    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+// a stored zip of `$names` (name => contents)
+function zip_archive(array $names): string {
+    $local = "";
+    $central = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
+        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
+        $local .= "PK\x03\x04" . $head . $name . $contents;
+    }
+    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
+}
+function phar_state(string $file): string {
+    $p = new Phar($file);
+    return count($p) . (isset($p["dir"]) ? " dir" : " no dir");
+}
+function data_state(string $file): string {
+    $p = new PharData($file);
+    return count($p) . (isset($p["empty"]) ? " empty" : " no empty");
+}
+function written(string $url): string {
+    return @file_put_contents($url, "X") > 0 ? "written" : "refused";
+}
+$native = native_phar(["a.ini" => "k=1\n", "dir/" => ""]);
+file_put_contents("d.phar", $native);
+$p = new Phar("d.phar");
+echo "delete ", var_export($p->delete("dir"), true), ": ", phar_state("d.phar"), "\n";
+file_put_contents("u.phar", $native);
+$p = new Phar("u.phar");
+unset($p["dir"]);
+echo "unset: ", phar_state("u.phar"), "\n";
+file_put_contents("w.phar", $native);
+echo "native ", written("phar://w.phar/dir"), " ", written("phar://w.phar/dir/"), ": ", phar_state("w.phar"), "\n";
+file_put_contents("w.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => ""]));
+echo "zip ", written("phar://w.zip/empty"), " ", written("phar://w.zip/empty/"), ": ", data_state("w.zip"), "\n";
+foreach (["d.phar", "u.phar", "w.phar", "w.zip"] as $file) {
+    unlink($file);
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "delete true: 1 no dir\n\
+         unset: 1 no dir\n\
+         native refused refused: 2 dir\n\
+         zip refused refused: 2 empty\n"
+    );
+}
+
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime
 /// writer as ArrayAccess assignment for native PHAR and tar containers.
 #[test]

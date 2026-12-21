@@ -314,7 +314,15 @@ pub(super) fn parse_zip_archive_with_public_key(
         if zip_loader_name(name) == PHAR_STUB_ENTRY {
             stub = payload;
         } else if !is_phar_control_entry(name) {
-            let compression = zip_compression_from_method(method)?;
+            // php's loader takes a bzip2 (method 12) record that elephc does not decode
+            // (#2969); listing it needs no compression the zip writer emits.
+            let compression = match zip_compression_from_method(method) {
+                Some(compression) => compression,
+                None if reads == PayloadReads::Optional && method == ZIP_METHOD_BZIP2 => {
+                    PharCompression::Bzip2
+                }
+                None => return None,
+            };
             // Per-file metadata rides in the central-directory file comment.
             let entry_metadata = data
                 .get(comment_start..comment_start.checked_add(entry_comment_len)?)?
@@ -324,6 +332,7 @@ pub(super) fn parse_zip_archive_with_public_key(
                 payload,
                 compression,
                 metadata: entry_metadata,
+                directory,
             });
         }
         p = comment_start.checked_add(entry_comment_len)?;

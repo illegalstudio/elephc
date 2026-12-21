@@ -323,9 +323,10 @@ fn remove_manifest_entry(archive: &[u8], name: &[u8]) -> Vec<u8> {
     if name == PHAR_STUB_ENTRY {
         parsed.stub.clear();
     } else {
-        // A directory or link record is not in the parsed entry list, and the rewrite below
-        // leaves it out, as it leaves out every such record of the archive.
-        let _ = remove_entry(&mut parsed.entries, name);
+        // A zip or native directory is matched by its key, without the stored `/`. A tar
+        // directory or link record is not in the parsed entry list, and the rewrite below leaves
+        // it out, as it leaves out every such record of the archive.
+        let _ = remove_entry_by_key(&mut parsed.entries, name);
     }
     match build_archive_value(&parsed).and_then(|out| std::fs::write(path, out).ok()) {
         Some(()) => answer_ok(b""),

@@ -187,8 +187,9 @@ pub(super) fn a_native_manifest_over_100_mib_is_refused() {
 /// php 8.5.10 takes a native name ending in `/` for a directory only from API 1.1.1, which its
 /// writer stores when the archive holds one: an API 1.1.0 archive keys `dir/` as a file
 /// (`offsetExists("dir/")` true), a 1.1.1 one keys the directory `dir`, and both have the
-/// directory `dir` for `url_stat`. After elephc adds an entry to a 1.1.1 archive it still
-/// writes 1.1.1, so `dir/` stays a directory; it used to write 1.1.0, turning it into a file.
+/// directory `dir` for `url_stat`. Adding an entry keeps the version and what `dir/` is.
+/// elephc used to rewrite a 1.1.1 archive as 1.1.0, turning its directory into a file, and
+/// then took a 1.1.0 file named `dir/` for a directory, rewriting that archive as 1.1.1.
 #[test]
 pub(super) fn native_directories_follow_the_api_version() {
     let _policy = RequireHashGuard::relaxed();
@@ -199,14 +200,12 @@ pub(super) fn native_directories_follow_the_api_version() {
         let dir_url = format!("phar://{archive}/dir");
         assert_eq!(has_entry(archive.as_bytes(), b"dir/"), file_key, "{stem}");
         assert_eq!(url_stat_kind(dir_url.as_bytes()), URL_STAT_DIRECTORY, "{stem}");
-        if !file_key {
-            let add = format!("phar://{archive}/b.ini");
-            assert_eq!(put_url_bytes(add.as_bytes(), b"b=1\n"), Some(4), "{stem}");
-            let rewritten = std::fs::read(&path).unwrap();
-            let manifest_start = native_manifest_start(&rewritten).unwrap();
-            assert_eq!(rewritten[manifest_start + 8..manifest_start + 10], [0x11, 0x10], "{stem}");
-            assert!(!has_entry(archive.as_bytes(), b"dir/"), "{stem}: dir/ must stay a directory");
-        }
+        let add = format!("phar://{archive}/b.ini");
+        assert_eq!(put_url_bytes(add.as_bytes(), b"b=1\n"), Some(4), "{stem}");
+        let rewritten = std::fs::read(&path).unwrap();
+        let manifest_start = native_manifest_start(&rewritten).unwrap();
+        assert_eq!(rewritten[manifest_start + 8..manifest_start + 10], api, "{stem}: the API version must stay");
+        assert_eq!(has_entry(archive.as_bytes(), b"dir/"), file_key, "{stem}: dir/ must stay what it was");
         std::fs::remove_file(&path).unwrap();
     }
 }

@@ -51,6 +51,7 @@ pub(super) fn parse_native_phar_archive_with_public_key(
             payload: reads.settle(payload)?,
             compression: phar_compression_from_flags(record.flags),
             metadata: record.metadata.to_vec(),
+            directory: record.directory,
         });
     }
     Some(Archive {
@@ -161,6 +162,7 @@ pub(super) fn upsert_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8], p
             payload: payload.to_vec(),
             compression: PharCompression::None,
             metadata: Vec::new(),
+            directory: false,
         });
     }
 }
@@ -217,6 +219,14 @@ pub(super) fn remove_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8]) -
     Some(())
 }
 
+/// Removes the entry php keys under `key` ([`ArchiveEntry::key`], so a directory by its name
+/// without the trailing `/`) and reports failure when there is none.
+pub(super) fn remove_entry_by_key(entries: &mut Vec<ArchiveEntry>, key: &[u8]) -> Option<()> {
+    let index = entries.iter().position(|entry| entry.key() == key)?;
+    entries.remove(index);
+    Some(())
+}
+
 /// Builds a native PHAR archive from decoded entries, signed with
 /// `signature_flag` when present.
 pub(super) fn build_native_phar_archive(
@@ -230,8 +240,9 @@ pub(super) fn build_native_phar_archive(
     manifest.extend_from_slice(&u32::try_from(entries.len()).ok()?.to_le_bytes());
     // php's `phar_flush()` writes API 1.1.1 (`PHAR_API_VERSION`) for an archive holding a
     // directory and 1.1.0 (`PHAR_API_VERSION_NODIR`) otherwise; its loader takes a name ending
-    // in `/` for a directory only from 1.1.1, so a directory read from a php archive stays one.
-    if entries.iter().any(|entry| entry.name.ends_with(b"/")) {
+    // in `/` for a directory only from 1.1.1, so a directory stays one and a 1.1.0 file named
+    // `dir/` stays a file.
+    if entries.iter().any(|entry| entry.directory) {
         manifest.extend_from_slice(&[0x11, 0x10]);
     } else {
         manifest.extend_from_slice(&[0x11, 0x00]);

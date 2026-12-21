@@ -41,6 +41,7 @@ pub(super) fn parse_tar_archive_with_public_key(
                 payload: entry.payload.to_vec(),
                 compression: PharCompression::None,
                 metadata: entry.metadata.clone(),
+                directory: false,
             });
         }
     }

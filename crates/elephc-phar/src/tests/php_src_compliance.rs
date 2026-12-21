@@ -38,6 +38,7 @@ fn entry(name: &[u8], payload: &[u8]) -> ArchiveEntry {
         payload: payload.to_vec(),
         compression: PharCompression::None,
         metadata: Vec::new(),
+        directory: false,
     }
 }
 

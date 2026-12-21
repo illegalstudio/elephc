@@ -133,6 +133,21 @@ pub(super) struct ArchiveEntry {
     /// `.phar/.metadata/<path>/.metadata.bin` side entry, or a zip central-directory
     /// file comment, depending on the archive family.
     pub(super) metadata: Vec<u8>,
+    /// Whether php keys this record as a directory: a ZIP name ending in `/`, or a native one
+    /// from API 1.1.1. Its name keeps the trailing `/`; [`ArchiveEntry::key`] drops it. A tar
+    /// directory record is not in the parsed entry list.
+    pub(super) directory: bool,
+}
+
+impl ArchiveEntry {
+    /// Returns the name php keys this entry under: a directory loses its trailing `/`.
+    pub(super) fn key(&self) -> &[u8] {
+        if self.directory {
+            zip_loader_name(&self.name)
+        } else {
+            &self.name
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

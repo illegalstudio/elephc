@@ -104,8 +104,8 @@ can rewrite ZIP entries between stored and deflated forms. ZIP entries written
 with a streaming data descriptor are read transparently, and ZIP64 archives
 (over 65535 entries, or sizes/offsets over 4 GiB) are both read and written.
 As PHP's zip loader does, a read refuses the whole archive when any entry uses a
-compression method other than stored, deflate or bzip2 (bzip2 entries load, but
-elephc does not decode them yet:
+compression method other than stored, deflate or bzip2 (bzip2 entries load and are
+listed, but elephc does not decode them yet:
 [#2969](https://github.com/illegalstudio/elephc/issues/2969)), has an empty name,
 an extra field that does not fit its declared length, or (for a file entry) a
 local header past the end of the archive or naming another name length, and when
@@ -294,7 +294,9 @@ an optional ` ?>` line end, and the archive is refused when its manifest is long
 100 MiB or shorter than it declares, its API version is below 1.0.0, its stored alias holds
 `/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
 name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
-directory, and writes store 1.1.1 when the archive holds one, as PHP does. Only the first
+directory, and writes store 1.1.1 when the archive holds one, as PHP does. A zip or native
+directory record is keyed without its `/`, as in PHP: `delete()` and `offsetUnset()` remove
+it, and a `phar://` write onto it, named with or without the `/`, is refused. Only the first
 record of a repeated name is kept, as in PHP's manifest. An entry whose bytes run past the
 end of the file is read up to that end when it is uncompressed in a signed archive, as PHP
 reads it, and fails otherwise. Listing, `getStub()`, the metadata and `getSignature()` answer

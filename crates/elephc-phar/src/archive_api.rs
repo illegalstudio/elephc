@@ -376,6 +376,10 @@ pub fn put_entry_bytes(
     } else {
         empty_archive_for_path(path)
     };
+    // php refuses a write onto a directory of the manifest, which stays as it is.
+    if archive.entries.iter().any(|entry| entry.directory && entry.key() == entry_name) {
+        return None;
+    }
     upsert_entry(&mut archive.entries, entry_name, payload);
     let out = build_archive_value(&archive)?;
     std::fs::write(path, out).ok()?;

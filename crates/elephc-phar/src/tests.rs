@@ -75,6 +75,7 @@ unsafe impl std::alloc::GlobalAlloc for PharTestTrackingAllocator {
 static PHAR_TEST_ALLOCATOR: PharTestTrackingAllocator = PharTestTrackingAllocator;
 
 mod entry_ops;
+mod directory_entries;
 mod entry_paths;
 mod extraction;
 mod fixtures;
