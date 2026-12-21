@@ -1,6 +1,6 @@
 //! Purpose:
 //! Finds class metadata referenced by static property, static method, and static method
-//! callable EIR instructions.
+//! callable EIR instructions, and by runtime callable dispatch that can select a static method.
 //!
 //! Called from:
 //! - `super::classes::runtime_referenced_class_names()`.
@@ -190,6 +190,80 @@ pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) 
                 resolve_static_method_metadata_class(module, function, class_name)
             {
                 names.insert(class_name);
+            }
+        }
+    }
+    names
+}
+
+/// Returns the classes whose static methods a runtime callable dispatch can select by name.
+///
+/// A callback known only at run time (`call_user_func($cb)`, `call_user_func(['C', 'm'])` in a
+/// class scope, a callable string passed to a builtin) runs the selected static method with its
+/// class as the called class, without any static call instruction naming that class, so
+/// `static::class` inside it must still find the class's name. A callable string with a finite
+/// set of names adds the classes those names select; any other runtime callable (an array, a
+/// boxed value, an open string) adds every class with an emitted static method the dispatch
+/// could select.
+pub(in crate::codegen) fn runtime_dispatched_static_method_class_names(module: &Module) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut open_dispatch = false;
+    for function in module
+        .functions
+        .iter()
+        .chain(module.class_methods.iter())
+        .chain(module.closures.iter())
+        .chain(module.fiber_wrappers.iter())
+        .chain(module.callback_wrappers.iter())
+        .chain(module.extern_callback_trampolines.iter())
+        .chain(module.runtime_callable_invokers.iter())
+    {
+        let analysis = std::cell::OnceCell::new();
+        for inst in &function.instructions {
+            let indices: Vec<usize> = match inst.op {
+                Op::NormalizeCallable | Op::CallablePtr | Op::ExprCall | Op::CallableDescriptorInvoke => vec![0],
+                Op::RuntimeCall => match typed_builtin_target(inst) {
+                    Some(target) => target.string_callback_operand_indices().collect(),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            for index in indices {
+                let Some(value) = inst.operands.get(index).copied() else { continue; };
+                let Some(metadata) = function.value(value) else { continue; };
+                match metadata.php_type.codegen_repr() {
+                    // A descriptor names its own class through the instruction that built it.
+                    PhpType::Callable => {}
+                    PhpType::Str => {
+                        let analysis = analysis.get_or_init(|| {
+                            crate::codegen::callable_reachability::CallableReachabilityAnalysis::new(module, function)
+                        });
+                        match analysis.candidates(value) {
+                            Some(candidates) => names.extend(candidates.iter().filter_map(|name| {
+                                let (class_name, _) = name.rsplit_once("::")?;
+                                canonical_module_class_name(module, class_name)
+                            })),
+                            None => open_dispatch = true,
+                        }
+                    }
+                    _ => open_dispatch = true,
+                }
+            }
+        }
+    }
+    if open_dispatch {
+        let emitted = emitted_class_method_keys(module);
+        for (class_name, class_info) in &module.class_infos {
+            let selectable = class_info.static_methods.keys().any(|method| {
+                let key = php_symbol_key(method);
+                let impl_class = class_info
+                    .static_method_impl_classes
+                    .get(&key)
+                    .map_or(class_name.as_str(), String::as_str);
+                emitted.contains(&(impl_class.to_string(), key, true))
+            });
+            if selectable && class_metadata_supported_for_dynamic_instanceof(class_name, module, &emitted) {
+                names.insert(class_name.clone());
             }
         }
     }

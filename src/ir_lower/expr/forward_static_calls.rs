@@ -5,6 +5,8 @@
 //! Called from:
 //! - `crate::ir_lower::expr::function_calls::lower_function_call_unviewed()`, before every
 //!   `call_user_func*()` lowering.
+//! - `positional_call_user_func()`, from the same function, for a `call_user_func*()` call with
+//!   named `callback:` or `args:` arguments.
 //!
 //! Key details:
 //! - php-src resolves the callback like `call_user_func()` does, then runs a static method with
@@ -105,15 +107,40 @@ fn lower_forwarding_call(
     if !array_form && ctx.current_class.is_none() {
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
-    let positional = positional_wrapper_args(array_form, args, expr.span);
+    let wrapper = if array_form { "forward_static_call_array" } else { "forward_static_call" };
+    let positional = positional_wrapper_args(wrapper, array_form, args, expr.span);
     if let Some(PositionalWrapperArgs { args, arguments_first: true }) = &positional {
-        return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr));
+        return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr, true));
     }
     let args = positional.as_ref().map_or(args, |positional| positional.args.as_slice());
     match lower_forwarded_static_method(ctx, array_form, args, expr) {
         Some(value) => ForwardStaticCall::Lowered(value),
         None => ForwardStaticCall::AsCallUserFunc(equivalent, args.to_vec()),
     }
+}
+
+/// Makes the named `callback:` and `args:` of a `call_user_func*()` call positional, as
+/// `forward_static_call*()` does, so every later lowering sees a positional callback; the
+/// arguments go first when `args:` is written ahead of a callback that could observe them.
+/// Returns `NotForwarding` for any other call, or when nothing needs rewriting.
+pub(super) fn positional_call_user_func(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> ForwardStaticCall {
+    let (array_form, equivalent) = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
+        "call_user_func" => (false, "call_user_func"),
+        "call_user_func_array" => (true, "call_user_func_array"),
+        _ => return ForwardStaticCall::NotForwarding,
+    };
+    let Some(positional) = positional_wrapper_args(equivalent, array_form, args, expr.span) else {
+        return ForwardStaticCall::NotForwarding;
+    };
+    if positional.arguments_first {
+        return ForwardStaticCall::Lowered(lower_arguments_first(ctx, &positional.args, expr, false));
+    }
+    ForwardStaticCall::AsCallUserFunc(equivalent, positional.args)
 }
 
 /// The wrapper's arguments with its named `callback:` and `args:` made positional.
@@ -133,6 +160,7 @@ struct PositionalWrapperArgs {
 /// any other named argument, as php-src does, so `forward_static_call()` can only name a
 /// `callback:` written first.
 fn positional_wrapper_args(
+    name: &str,
     array_form: bool,
     args: &[Expr],
     call_span: crate::span::Span,
@@ -143,7 +171,6 @@ fn positional_wrapper_args(
     {
         return None;
     }
-    let name = if array_form { "forward_static_call_array" } else { "forward_static_call" };
     let sig = crate::types::builtin_call_sig(name)?;
     let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, false).ok()?;
     let Some(PlannedRegularArg::Source { source_index: callback_index, expr: callback }) =
@@ -205,10 +232,16 @@ fn has_no_side_effects(expr: &Expr) -> bool {
     }
 }
 
-/// Lowers `forward_static_call_array(args: ..., callback: ...)` whose callback could observe the
-/// arguments: they are evaluated first, as written, into a published temporary that the
-/// positional call reads, and that is released once the call returns.
-fn lower_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], expr: &Expr) -> LoweredValue {
+/// Lowers `forward_static_call_array(args: ..., callback: ...)` (or the `call_user_func_array()`
+/// spelling, when `forwarding` is false) whose callback could observe the arguments: they are
+/// evaluated first, as written, into a published temporary that the positional call reads, and
+/// that is released once the call returns.
+fn lower_arguments_first(
+    ctx: &mut LoweringContext<'_, '_>,
+    args: &[Expr],
+    expr: &Expr,
+    forwarding: bool,
+) -> LoweredValue {
     let span = expr.span;
     let [callback, arguments] = args else {
         unreachable!("forward_static_call_array() has a callback and an argument array");
@@ -220,7 +253,8 @@ fn lower_arguments_first(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], expr:
     let slot = ctx.local_slots[&temp];
     register_owned_call_operand(ctx, slot, span);
     let call_args = [callback.clone(), Expr::new(ExprKind::Variable(temp), arguments.span)];
-    let result = match lower_forwarded_static_method(ctx, true, &call_args, expr) {
+    let forwarded = if forwarding { lower_forwarded_static_method(ctx, true, &call_args, expr) } else { None };
+    let result = match forwarded {
         Some(result) => result,
         None => super::function_calls::lower_function_call_unviewed(
             ctx,
