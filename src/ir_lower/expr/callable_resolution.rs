@@ -253,7 +253,7 @@ pub(super) fn lower_static_callable_call(
     }
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
-            let sig = ctx.functions.get(&function_name).cloned();
+            let sig = call_signature(ctx, &function_name, false);
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of

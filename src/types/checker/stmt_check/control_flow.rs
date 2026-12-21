@@ -504,7 +504,7 @@ impl Checker {
                 // prove that every boxed loop value is itself a container.
                 if matches!(env.get(value_var), Some(PhpType::Array(_) | PhpType::AssocArray { .. }))
                     && matches!(&array.kind, ExprKind::Variable(name)
-                        if super::current_parameter_is_untyped(self, name))
+                        if self.boxed_parameter_locals.contains(name))
                 {
                     self.end_local_proof(value_var);
                 }

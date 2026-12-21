@@ -131,3 +131,53 @@ run($argc);
     );
     assert_eq!(out, "[1,2,3,4]");
 }
+
+/// Copies of boxed parameters keep the dynamic element layout across recursive dispatch.
+#[test]
+fn test_untyped_recursive_foreach_copies_and_callables() {
+    let out = compile_and_run(
+        r#"<?php
+function flatCopy($a): array {
+    $b = $a;
+    $out = [];
+    foreach ($b as $v) {
+        if (is_array($v)) { $out = array_merge($out, flatCopy($v)); }
+        else { $out[] = $v; }
+    }
+    return $out;
+}
+class Flat {
+    public function walk($a): array {
+        $out = [];
+        foreach ($a as $v) {
+            if (is_array($v)) { $out = array_merge($out, $this->walk($v)); }
+            else { $out[] = $v; }
+        }
+        return $out;
+    }
+    public static function walkStatic($a): array {
+        $out = [];
+        foreach ($a as $v) {
+            if (is_array($v)) { $out = array_merge($out, self::walkStatic($v)); }
+            else { $out[] = $v; }
+        }
+        return $out;
+    }
+}
+function depthViaName($a): int {
+    if (!is_array($a)) { return 0; }
+    $fn = 'depthViaName';
+    $m = 0;
+    foreach ($a as $v) { $m = max($m, $fn($v)); }
+    return $m + 1;
+}
+function run(int $n): void {
+    $items = ['a' => ['a' => $n, 'b' => 2], 'b' => ['a' => 3, 'b' => 4]];
+    echo json_encode(flatCopy($items)), json_encode((new Flat())->walk($items));
+    echo json_encode(Flat::walkStatic($items)), depthViaName(['a' => ['a' => [$n], $n], $n]);
+}
+run($argc);
+"#,
+    );
+    assert_eq!(out, "[1,2,3,4][1,2,3,4][1,2,3,4]3");
+}
