@@ -144,7 +144,9 @@ pub(super) fn datetime_create_from_timestamp(class_name: &str) -> ClassMethod {
 /// that plus `(week - 1) * 7 + (dayOfWeek - 1)`, fed to `mktime()` which normalizes overflow
 /// (e.g. week 53 of a 52-week year rolls into the next year). Delegates to `$this->setTimestamp()`
 /// so the mutable/immutable result and timezone handling are shared with the other setters, then
-/// restores the microseconds that `setTimestamp()` resets (PHP's `setISODate()` keeps them).
+/// restores the microseconds that `setTimestamp()` resets (PHP's `setISODate()` keeps them) by
+/// assigning the property directly on the result, so an immutable receiver is cloned only once and
+/// no overridable `setMicrosecond()` runs.
 #[cfg(test)]
 pub(super) const SET_ISODATE_SRC: &str = r#"<?php
 $h = (int)date("H", $this->timestamp);
@@ -155,7 +157,8 @@ $dow = (int)date("N", $jan4);
 $day = 4 - ($dow - 1) + ($week - 1) * 7 + ($dayOfWeek - 1);
 $us = $this->microsecond;
 $r = $this->setTimestamp(__elephc_mktime_raw($h, $mi, $se, 1, $day, $year));
-return $r->setMicrosecond($us);
+$r->microsecond = $us;
+return $r;
 "#;
 
 /// `setISODate(int $year, int $week, int $dayOfWeek = 1): static` — set the date from an ISO 8601

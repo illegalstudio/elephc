@@ -1213,6 +1213,26 @@ echo $im->setISODate(2026, 1, 1)->format("Y-m-d H:i:s.u");
     );
 }
 
+/// Regression (#2409 review): `setISODate()` on a `DateTimeImmutable` subclass clones the receiver
+/// once (one `__clone()` call) and restores the microseconds without calling an overridden
+/// `setMicrosecond()`, matching PHP.
+#[test]
+fn test_datetime_immutable_set_isodate_clones_once_keeps_micros() {
+    let out = compile_and_run(
+        r#"<?php
+class CountingImmutable extends DateTimeImmutable {
+    public static int $clones = 0;
+    public function __clone() { self::$clones++; }
+    public function setMicrosecond(int $microsecond): static { return parent::setMicrosecond(999); }
+}
+$im = new CountingImmutable("2024-01-02 03:04:05.250000", new DateTimeZone("UTC"));
+$r = $im->setISODate(2026, 1, 1);
+echo CountingImmutable::$clones, "|", $r->format("Y-m-d H:i:s.u"), "|", $im->format("u");
+"#,
+    );
+    assert_eq!(out, "1|2025-12-29 03:04:05.250000|250000");
+}
+
 /// Verifies `getLastErrors()` / `date_get_last_errors()` report whether the last `createFromFormat()`
 /// on the class succeeded (`error_count` 0) or failed (`error_count` 1 with one error message). Also
 /// exercises the synthetic-class static-property storage fix — `lastErrorCount` is a static on a
