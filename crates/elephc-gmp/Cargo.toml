@@ -18,3 +18,5 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+# Result sizes chosen by an exponent, count or shift are charged against memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }

@@ -278,10 +278,15 @@ $db->quote($bytes, PDO::PARAM_LOB);     // _binary'…' (MySQL) / '\x…' (pgsql
   additionally follows a `SET NAMES`/`SET CHARACTER SET` it sees, which only makes the
   escape stricter.
 
-  Emulated prepares (the MySQL default) escape each bound string the same way. The
-  statement text travels as UTF-8, so a bound value that is not valid UTF-8 (or whose
-  escape would split a UTF-8 character) is sent as a `0x…` hex literal rather than a
-  quoted string: injection-proof, but a binary string where php sends raw bytes.
+  Emulated prepares (the MySQL default) escape each bound string the same way. Statement
+  text and text binds travel as bytes, so a literal or a bound string in the connection
+  charset (gbk, big5, sjis, latin1) that is not valid UTF-8 reaches the server unchanged,
+  as in php. Only a `PARAM_LOB` value that is not valid UTF-8 is sent as a `0x…` hex
+  literal. The same holds for the PostgreSQL drivers: a statement holding bytes of a
+  non-UTF-8 `client_encoding` is sent as is, and a text result column is returned as the
+  server's exact bytes. A statement cannot carry a NUL byte (it crosses the bridge as a
+  C string), and the other optional drivers (OCI, ODBC, DBLIB, Firebird, CUBRID) still
+  require valid UTF-8 statement text.
 
 ## Fetching results
 

@@ -109,7 +109,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
-    io::emit_stream_write_notice(emitter);
     io::emit_wrapper_unbox_int(emitter);
     io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
@@ -197,7 +196,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_ob_append(emitter);
     io::emit_ob_contents(emitter);
     io::emit_ob_queries(emitter);
-    io::emit_ob_process_and_write(emitter);
+    io::emit_ob_process_and_write(emitter, features.web);
     io::emit_ob_pop_free(emitter);
     io::emit_ob_gated_ops(emitter);
     io::emit_ob_get_pop_ops(emitter);

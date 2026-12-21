@@ -56,7 +56,7 @@ pub fn bc_div(left: &str, right: &str, scale: Option<i64>) -> Result<String, BcE
     if right.is_zero() {
         return Err(BcError::DivisionByZero { func: "bcdiv" });
     }
-    format_bcmath_number(&divide_numbers(&left, &right, result_scale), result_scale)
+    format_bcmath_number(&divide_numbers(&left, &right, result_scale)?, result_scale)
 }
 
 /// Computes a truncated BCMath remainder with the dividend's sign.
@@ -86,8 +86,12 @@ pub fn bc_divmod(
 pub fn bc_comp(left: &str, right: &str, scale: Option<i64>) -> Result<i32, BcError> {
     let result_scale = resolve_scale(scale, "bccomp", 3)?;
     let (left, right) = parse_binary("bccomp", left, right)?;
-    let left_digits = coefficient_at_scale(&left, result_scale);
-    let right_digits = coefficient_at_scale(&right, result_scale);
+    // Padding both sides with the same trailing zeros never changes their order, so a
+    // requested scale beyond both operands' own scales is not materialized (bccomp with
+    // scale 2^31-1 must not allocate 2 GiB, as php does not).
+    let compare_scale = result_scale.min(left.scale.max(right.scale));
+    let left_digits = coefficient_at_scale(&left, compare_scale)?;
+    let right_digits = coefficient_at_scale(&right, compare_scale)?;
     let left_negative = left.negative && !is_zero_digits(&left_digits);
     let right_negative = right.negative && !is_zero_digits(&right_digits);
     let ordering = match (left_negative, right_negative) {
@@ -104,22 +108,29 @@ pub fn bc_comp(left: &str, right: &str, scale: Option<i64>) -> Result<i32, BcErr
 }
 
 /// Divides two already-parsed values at a fixed non-negative result scale.
-pub(crate) fn divide_numbers(left: &BcNum, right: &BcNum, result_scale: i32) -> BcNum {
+///
+/// Fails with [`BcError::Memory`] when the scaled numerator or denominator cannot be
+/// charged against `memory_limit` (scales reach 2^31, so the padding is attacker-sized).
+pub(crate) fn divide_numbers(
+    left: &BcNum,
+    right: &BcNum,
+    result_scale: i32,
+) -> Result<BcNum, BcError> {
     debug_assert!(!right.is_zero());
     let power = i64::from(right.scale) - i64::from(left.scale) + i64::from(result_scale);
     let (numerator, denominator) = if power >= 0 {
         (
-            append_zeros(left.digits.clone(), power as usize),
+            append_zeros(left.digits.clone(), power as usize)?,
             right.digits.clone(),
         )
     } else {
         (
             left.digits.clone(),
-            append_zeros(right.digits.clone(), (-power) as usize),
+            append_zeros(right.digits.clone(), (-power) as usize)?,
         )
     };
     let (quotient, _) = div_rem_digits(&numerator, &denominator);
-    BcNum::new(left.negative ^ right.negative, quotient, result_scale)
+    Ok(BcNum::new(left.negative ^ right.negative, quotient, result_scale))
 }
 
 /// Returns the absolute integer quotient and exact signed remainder of two parsed values.
@@ -131,13 +142,13 @@ pub(crate) fn divmod_numbers(
     if right.is_zero() {
         return Err(BcError::DivisionByZero { func });
     }
-    let quotient_numerator = append_zeros(left.digits.clone(), right.scale as usize);
-    let quotient_denominator = append_zeros(right.digits.clone(), left.scale as usize);
+    let quotient_numerator = append_zeros(left.digits.clone(), right.scale as usize)?;
+    let quotient_denominator = append_zeros(right.digits.clone(), left.scale as usize)?;
     let (quotient_digits, _) = div_rem_digits(&quotient_numerator, &quotient_denominator);
 
     let common_scale = left.scale.max(right.scale);
-    let left_at_common = coefficient_at_scale(left, common_scale);
-    let right_at_common = coefficient_at_scale(right, common_scale);
+    let left_at_common = coefficient_at_scale(left, common_scale)?;
+    let right_at_common = coefficient_at_scale(right, common_scale)?;
     let consumed = mul_digits(&quotient_digits, &right_at_common);
     debug_assert!(cmp_digits(&left_at_common, &consumed) != Ordering::Less);
     let remainder_digits = sub_digits(&left_at_common, &consumed);
@@ -152,7 +163,7 @@ pub(crate) fn divmod_numbers(
 }
 
 /// Produces a coefficient whose integer value represents `number` at `target_scale`.
-pub(crate) fn coefficient_at_scale(number: &BcNum, target_scale: i32) -> Vec<u8> {
+pub(crate) fn coefficient_at_scale(number: &BcNum, target_scale: i32) -> Result<Vec<u8>, BcError> {
     if number.scale < target_scale {
         append_zeros(
             number.digits.clone(),
@@ -160,13 +171,13 @@ pub(crate) fn coefficient_at_scale(number: &BcNum, target_scale: i32) -> Vec<u8>
         )
     } else if number.scale > target_scale {
         let drop_count = (number.scale - target_scale) as usize;
-        if drop_count >= number.digits.len() {
+        Ok(if drop_count >= number.digits.len() {
             vec![0]
         } else {
             normalize_digits(number.digits[..number.digits.len() - drop_count].to_vec())
-        }
+        })
     } else {
-        number.digits.clone()
+        Ok(number.digits.clone())
     }
 }
 
@@ -196,8 +207,8 @@ fn binary_add_sub(
         right.negative = !right.negative;
     }
     let common_scale = left.scale.max(right.scale);
-    let left_digits = coefficient_at_scale(&left, common_scale);
-    let right_digits = coefficient_at_scale(&right, common_scale);
+    let left_digits = coefficient_at_scale(&left, common_scale)?;
+    let right_digits = coefficient_at_scale(&right, common_scale)?;
     let (negative, digits) = if left.negative == right.negative {
         (left.negative, add_digits(&left_digits, &right_digits))
     } else {
@@ -226,6 +237,22 @@ mod tests {
     #[test]
     fn div_truncates_does_not_round() {
         assert_eq!(bc_div("10", "3", Some(2)).expect("divide"), "3.33");
+    }
+
+    /// A division, addition or multiplication whose requested scale would pad past the
+    /// memory limit is refused; a comparison at the same scale allocates nothing.
+    #[test]
+    fn huge_scale_is_charged_but_comparison_is_free() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(1 << 20);
+        assert_eq!(bc_div("1", "3", Some(2147483647)), Err(BcError::Memory));
+        assert_eq!(bc_add("1", "3", Some(2147483647)), Err(BcError::Memory));
+        assert_eq!(bc_mul("1.5", "3", Some(2147483647)), Err(BcError::Memory));
+        assert_eq!(bc_div("1", "3", Some(2)).expect("divide"), "0.33");
+        assert_eq!(bc_comp("1", "2", Some(2147483647)).expect("comp"), -1);
+        assert_eq!(bc_comp("1.5", "1.5", Some(2147483647)).expect("comp"), 0);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        elephc_memory_contract::fake::reset();
     }
 
     /// Verifies a zero divisor returns the dedicated typed failure.

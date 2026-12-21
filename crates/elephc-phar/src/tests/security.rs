@@ -319,3 +319,90 @@ fn native_phar_signature_trailer_requires_header_flag() {
         "signature framing and the native manifest flag must agree"
     );
 }
+
+/// Returns `len` bytes made of one pseudo-random 1 KiB block repeated, which deflates by a
+/// plausible ratio (well under the 1024x per-entry ceiling) unlike all-zero input.
+fn repeating_block(len: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491u32;
+    let block: Vec<u8> = (0..1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 8) as u8
+        })
+        .collect();
+    block.iter().copied().cycle().take(len).collect()
+}
+
+/// Rejects a native PHAR whose entries each pass the per-entry ceiling and ratio check
+/// but together decode past the archive-wide budget.
+#[test]
+fn native_phar_aggregate_expansion_is_budgeted() {
+    let stored = deflate_payload(&repeating_block(20_000_000));
+    let flags = PHAR_FILE_MODE_0644 | PHAR_FLAG_GZIP;
+    let size = 20_000_000;
+    let two = build_native_phar_with_flags(&[("a", &stored, size, flags), ("b", &stored, size, flags)]);
+    assert!(
+        parse_native_phar_archive(&two).is_some(),
+        "40 MiB is within the budget (stored {} bytes)",
+        stored.len()
+    );
+    let four = build_native_phar_with_flags(&[
+        ("a", &stored, size, flags),
+        ("b", &stored, size, flags),
+        ("c", &stored, size, flags),
+        ("d", &stored, size, flags),
+    ]);
+    assert!(
+        parse_native_phar_archive(&four).is_none(),
+        "80 MiB of decoded entries must exceed the archive-wide budget"
+    );
+}
+
+/// Rejects a ZIP whose central records all point at one local deflate entry: each record
+/// passes the ratio check alone, but the amplified sum crosses the archive-wide budget.
+#[test]
+fn zip_central_records_sharing_one_local_entry_are_budgeted() {
+    let size = 20_000_000usize;
+    let stored = deflate_payload(&repeating_block(size));
+    let build = |count: usize| {
+        let mut zip = Vec::new();
+        zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(&(stored.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(size as u32).to_le_bytes());
+        zip.extend_from_slice(&1u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.push(b'a');
+        zip.extend_from_slice(&stored);
+        let cd_start = zip.len();
+        for index in 0..count {
+            zip.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            zip.extend_from_slice(&[20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            zip.extend_from_slice(&0u32.to_le_bytes());
+            zip.extend_from_slice(&(stored.len() as u32).to_le_bytes());
+            zip.extend_from_slice(&(size as u32).to_le_bytes());
+            zip.extend_from_slice(&2u16.to_le_bytes());
+            zip.extend_from_slice(&[0; 12]);
+            zip.extend_from_slice(&0u32.to_le_bytes());
+            zip.extend_from_slice(format!("{}", index % 10).as_bytes());
+            zip.push(b'a' + (index / 10) as u8);
+        }
+        let cd_len = zip.len() - cd_start;
+        zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&[0, 0, 0, 0]);
+        zip.extend_from_slice(&(count as u16).to_le_bytes());
+        zip.extend_from_slice(&(count as u16).to_le_bytes());
+        zip.extend_from_slice(&(cd_len as u32).to_le_bytes());
+        zip.extend_from_slice(&(cd_start as u32).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip
+    };
+    assert!(parse_zip_archive(&build(2)).is_some(), "two records fit the budget");
+    assert!(
+        parse_zip_archive(&build(8)).is_none(),
+        "eight records over one 20 MiB local entry must exceed the archive-wide budget"
+    );
+}

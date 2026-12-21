@@ -1968,7 +1968,7 @@ fn pdo_exec() -> MethodBuilder {
                 None,
             ),
             s_prop_assign(e_this(), "hasOperation", e_bool(true)),
-            s_assign("_affected", e_call("elephc_pdo_exec", vec![e_this_prop("conn"), e_var("statement")])),
+            s_assign("_affected", e_call("elephc_pdo_exec_n", vec![e_this_prop("conn"), e_var("statement"), e_call("strlen", vec![e_var("statement")])])),
             s_if(
                 e_binop(e_var("_affected"), BinOp::Lt, e_int(0)),
                 vec![
@@ -2619,16 +2619,29 @@ fn pdo_quote() -> MethodBuilder {
                         vec![],
                         None,
                     ),
-                    s_assign("_doubled", e_call("str_replace", vec![e_str("'"), e_str("''"), e_var("string")])),
+                    // PQescapeStringConn semantics from the session's live client_encoding and
+                    // standard_conforming_strings: a multibyte character ending in 0x5c is
+                    // copied whole, never split into a backslash that eats the next quote.
+                    s_assign("_len", e_call("elephc_pdo_real_escape_string", vec![e_this_prop("conn"), e_var("string"), e_call("strlen", vec![e_var("string")])])),
                     s_if(
-                        e_binop(e_call("strpos", vec![e_var("string"), e_str("\\")]), BinOp::StrictNotEq, e_bool(false)),
+                        e_binop(e_var("_len"), BinOp::Lt, e_int(0)),
                         vec![
-                            s_return(e_binop(e_binop(e_str("E'"), BinOp::Concat, e_call("str_replace", vec![e_str("\\"), e_str("\\\\"), e_var("_doubled")])), BinOp::Concat, e_str("'"))),
+                            s_expr(e_method_call(e_this(), "fail", vec![e_str("PostgreSQL failed to quote the string")])),
+                            s_return(e_bool(false)),
                         ],
                         vec![],
                         None,
                     ),
-                    s_return(e_binop(e_binop(e_str("'"), BinOp::Concat, e_var("_doubled")), BinOp::Concat, e_str("'"))),
+                    s_assign("_s", e_str("")),
+                    s_if(
+                        e_binop(e_var("_len"), BinOp::Gt, e_int(0)),
+                        vec![
+                            s_assign("_s", e_call("__elephc_ptr_read_string", vec![e_call("elephc_pdo_blob_data_ptr", vec![]), e_var("_len")])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_binop(e_binop(e_str("'"), BinOp::Concat, e_var("_s")), BinOp::Concat, e_str("'"))),
                 ],
                 vec![],
                 None,
@@ -6239,6 +6252,27 @@ fn decl_extern_elephc_pdo_exec() -> Stmt {
     extern_fn("elephc_pdo_exec", "elephc_pdo")
         .param("conn", CType::Int)
         .param("sql", CType::Str)
+        .returns(CType::Int)
+        .build()
+}
+
+/// `elephc_pdo_exec_n` — transcribed from the PHP form.
+fn decl_extern_elephc_pdo_exec_n() -> Stmt {
+    extern_fn("elephc_pdo_exec_n", "elephc_pdo")
+        .param("conn", CType::Int)
+        .param("sql", CType::Str)
+        .param("len", CType::Int)
+        .returns(CType::Int)
+        .build()
+}
+
+/// `elephc_pdo_prepare_n` — transcribed from the PHP form.
+fn decl_extern_elephc_pdo_prepare_n() -> Stmt {
+    extern_fn("elephc_pdo_prepare_n", "elephc_pdo")
+        .param("conn", CType::Int)
+        .param("sql", CType::Str)
+        .param("len", CType::Int)
+        .param("emulated", CType::Int)
         .returns(CType::Int)
         .build()
 }
@@ -11344,7 +11378,7 @@ fn decl_class_pdo(php_version: PhpVersion, drivers: OptionalDrivers) -> Stmt {
                             None,
                         ),
                         s_prop_assign(e_this(), "hasOperation", e_bool(true)),
-                        s_assign("_handle", e_call("elephc_pdo_prepare", vec![e_this_prop("conn"), e_var("query"), e_var("_simple")])),
+                        s_assign("_handle", e_call("elephc_pdo_prepare_n", vec![e_this_prop("conn"), e_var("query"), e_call("strlen", vec![e_var("query")]), e_var("_simple")])),
                         s_if(
                             e_binop(e_var("_handle"), BinOp::Lt, e_int(0)),
                             vec![
@@ -13034,6 +13068,7 @@ pub(crate) fn pdo_declarations(php_version: PhpVersion, drivers: OptionalDrivers
             decl_extern_elephc_pdo_release(),
             decl_extern_elephc_pdo_clear_callbacks(),
             decl_extern_elephc_pdo_exec(),
+            decl_extern_elephc_pdo_exec_n(),
             decl_extern_elephc_pdo_last_insert_id(),
             decl_extern_elephc_pdo_changes(),
             decl_extern_elephc_pdo_begin(),
@@ -13042,6 +13077,7 @@ pub(crate) fn pdo_declarations(php_version: PhpVersion, drivers: OptionalDrivers
             decl_extern_elephc_pdo_errcode(),
             decl_extern_elephc_pdo_errmsg(),
             decl_extern_elephc_pdo_prepare(),
+            decl_extern_elephc_pdo_prepare_n(),
             decl_extern_elephc_pdo_bind_parameter_index(),
             decl_extern_elephc_pdo_bind_int(),
             decl_extern_elephc_pdo_bind_double(),

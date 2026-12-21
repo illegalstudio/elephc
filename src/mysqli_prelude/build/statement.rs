@@ -188,7 +188,7 @@ pub(super) fn decl_class_mysqli_stmt(php_version: PhpVersion) -> Stmt {
                     ),
                     s_expr(e_method_call(e_this(), "linkBump", vec![e_str("com_stmt_prepare")])),
                     s_expr(e_call("elephc_pdo_set_buffered_query", vec![e_this_prop("conn"), e_int(0)])),
-                    s_assign("_handle", e_call("elephc_pdo_prepare", vec![e_this_prop("conn"), e_var("query"), e_int(0)])),
+                    s_assign("_handle", e_call("elephc_pdo_prepare_n", vec![e_this_prop("conn"), e_var("query"), e_call("strlen", vec![e_var("query")]), e_int(0)])),
                     s_expr(e_call("elephc_pdo_set_buffered_query", vec![e_this_prop("conn"), e_int(1)])),
                     s_if(
                         e_binop(e_var("_handle"), BinOp::Lt, e_int(0)),

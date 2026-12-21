@@ -35,10 +35,15 @@ Options:
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
   --max-file-uploads N   Max non-empty file parts per multipart request, php's
                          max_file_uploads; 0 = accept none (default: 20)
+  --upload-max-filesize SIZE
+                         Max size of one uploaded file, php's upload_max_filesize
+                         (bytes or K/M/G suffix; 0 = unlimited; default: 2M)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --max-requests N       Drain and recycle after N completed requests; 0 = never (default: 0)
   --access-log           Log one line per request to stderr
-  --max-execution-time N Kill and respawn a worker when its handler runs > N seconds; 0 = no limit
+  --max-execution-time N Kill and respawn a worker when its handler runs > N seconds;
+                         0 = no limit (default: 30)
+  --max-connections N    Max concurrent connections per worker; 0 = unlimited (default: 1024)
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
   --apm                  Count every request per route (status, latency) for
                          `elephc monitor --apm`; needs a --with-monitoring build
@@ -65,12 +70,16 @@ Options:
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
   --max-file-uploads N   Max non-empty file parts per multipart request, php's
                          max_file_uploads; 0 = accept none (default: 20)
+  --upload-max-filesize SIZE
+                         Max size of one uploaded file, php's upload_max_filesize
+                         (bytes or K/M/G suffix; 0 = unlimited; default: 2M)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --response-write-timeout N
                          Max seconds a response may wait on client backpressure; 0 = unlimited (default: 30)
   --max-requests N       Drain and recycle after N completed requests; 0 = never (default: 0)
   --access-log           Log one line per request to stderr
-  --max-execution-time N Kill only the timed-out handler process; 0 = no limit
+  --max-execution-time N Kill only the timed-out handler process; 0 = no limit (default: 30)
+  --max-connections N    Max concurrent connections per worker; 0 = unlimited (default: 1024)
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
   --apm                  Count every request per route (status, latency) for
                          `elephc monitor --apm`; needs a --with-monitoring build
@@ -83,6 +92,10 @@ const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
 const DEFAULT_BODY_READ_SECS: u64 = 30;
 /// Default deadline for response writes stalled by client backpressure, in seconds.
 const DEFAULT_RESPONSE_WRITE_SECS: u64 = 30;
+/// Default handler time limit in seconds, matching `php -S`'s `max_execution_time`.
+const DEFAULT_MAX_EXEC_SECS: u32 = 30;
+/// Default cap on concurrent connections per worker; keeps descriptors bounded.
+const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
 /// Parsed server configuration from the binary's own argv.
 pub(super) struct ServerArgs {
@@ -108,6 +121,10 @@ pub(super) struct ServerArgs {
     access_log: bool,
     /// Per-request handler time limit in seconds; `0` means no limit.
     max_exec_secs: u32,
+    /// Concurrent connections one worker keeps open; `0` means unlimited.
+    max_connections: usize,
+    /// Largest uploaded file in bytes (php's `upload_max_filesize`); `0` means unlimited.
+    pub(super) upload_max_filesize: i64,
     /// gzip the response when the client accepts it.
     gzip: bool,
     /// Count every request per route for `elephc monitor --apm`.
@@ -122,6 +139,7 @@ impl ServerArgs {
             max_requests: self.max_requests,
             access_log: self.access_log,
             max_exec_secs: self.max_exec_secs,
+            max_connections: self.max_connections,
             gzip: self.gzip,
             body_read_secs: self.body_read_secs,
             trusted_proxies: self.trusted_proxies.clone(),
@@ -137,6 +155,7 @@ impl ServerArgs {
             max_requests: self.max_requests,
             access_log: self.access_log,
             max_exec_secs: self.max_exec_secs,
+            max_connections: self.max_connections,
             gzip: self.gzip,
             handler_mode: mode,
             handler_concurrency: self.handler_concurrency,
@@ -227,7 +246,9 @@ pub(super) fn parse_args(
     let mut response_write_secs = DEFAULT_RESPONSE_WRITE_SECS;
     let mut max_requests: usize = 0;
     let mut access_log = false;
-    let mut max_exec_secs: u32 = 0;
+    let mut max_exec_secs: u32 = DEFAULT_MAX_EXEC_SECS;
+    let mut max_connections: usize = DEFAULT_MAX_CONNECTIONS;
+    let mut upload_max_filesize: i64 = crate::uploads::DEFAULT_UPLOAD_MAX_FILESIZE;
     let mut gzip = false;
     let mut apm = false;
     let mut i = 1;
@@ -255,68 +276,58 @@ pub(super) fn parse_args(
                 };
                 trusted_proxy_values.push(value.clone());
             }
-            "--workers" => {
+            flag @ ("--workers"
+            | "--handler-concurrency"
+            | "--max-handler-requests"
+            | "--max-body-size"
+            | "--max-file-uploads"
+            | "--body-read-timeout"
+            | "--response-write-timeout"
+            | "--max-requests"
+            | "--max-execution-time"
+            | "--max-connections") => {
                 i += 1;
-                workers = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(workers);
+                let Some(value) = args.get(i) else {
+                    eprintln!("error: {flag} requires a non-negative integer value");
+                    return ParsedArgs::Exit(2);
+                };
+                // An unparsable value is a startup error: falling back to the default
+                // would turn `--max-execution-time 30s` into "unlimited" without a word.
+                let bad = || {
+                    eprintln!(
+                        "error: {flag} expects a non-negative integer, got '{value}'"
+                    );
+                    ParsedArgs::Exit(2)
+                };
+                match flag {
+                    "--workers" => match value.parse() { Ok(v) => workers = v, Err(_) => return bad() },
+                    "--handler-concurrency" => match value.parse() { Ok(v) => handler_concurrency = v, Err(_) => return bad() },
+                    "--max-handler-requests" => match value.parse() { Ok(v) => max_handler_requests = v, Err(_) => return bad() },
+                    "--max-body-size" => match value.parse() { Ok(v) => max_body = v, Err(_) => return bad() },
+                    "--max-file-uploads" => match value.parse() { Ok(v) => max_file_uploads = v, Err(_) => return bad() },
+                    "--body-read-timeout" => match value.parse() { Ok(v) => body_read_secs = v, Err(_) => return bad() },
+                    "--response-write-timeout" => match value.parse() { Ok(v) => response_write_secs = v, Err(_) => return bad() },
+                    "--max-requests" => match value.parse() { Ok(v) => max_requests = v, Err(_) => return bad() },
+                    "--max-execution-time" => match value.parse() { Ok(v) => max_exec_secs = v, Err(_) => return bad() },
+                    _ => match value.parse() { Ok(v) => max_connections = v, Err(_) => return bad() },
+                }
             }
-            "--handler-concurrency" => {
+            "--upload-max-filesize" => {
                 i += 1;
-                handler_concurrency = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(handler_concurrency);
-            }
-            "--max-handler-requests" => {
-                i += 1;
-                max_handler_requests = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_handler_requests);
-            }
-            "--max-body-size" => {
-                i += 1;
-                max_body = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_body);
-            }
-            "--max-file-uploads" => {
-                i += 1;
-                max_file_uploads = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_file_uploads);
-            }
-            "--body-read-timeout" => {
-                i += 1;
-                body_read_secs = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(body_read_secs);
-            }
-            "--response-write-timeout" => {
-                i += 1;
-                response_write_secs = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(response_write_secs);
-            }
-            "--max-requests" => {
-                i += 1;
-                max_requests = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_requests);
-            }
-            "--max-execution-time" => {
-                i += 1;
-                max_exec_secs = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_exec_secs);
+                let Some(value) = args.get(i) else {
+                    eprintln!("error: --upload-max-filesize requires a size such as 2M");
+                    return ParsedArgs::Exit(2);
+                };
+                // php's ini quantity syntax (`2M`, `512K`, plain bytes); `0` = unlimited.
+                match crate::input::parse_ini_quantity(value) {
+                    Some(bytes) if !value.trim().starts_with('-') => upload_max_filesize = bytes,
+                    _ => {
+                        eprintln!(
+                            "error: --upload-max-filesize expects a size such as 2M, got '{value}'"
+                        );
+                        return ParsedArgs::Exit(2);
+                    }
+                }
             }
             "--access-log" => access_log = true,
             "--gzip" => gzip = true,
@@ -348,6 +359,8 @@ pub(super) fn parse_args(
             max_requests,
             access_log,
             max_exec_secs,
+            max_connections,
+            upload_max_filesize,
             gzip,
             apm,
         }),
@@ -513,9 +526,107 @@ mod tests {
         }
     }
 
-    /// `--max-file-uploads` defaults to php's 20, takes an explicit count, accepts zero (no
-    /// upload accepted) in every isolation model, and keeps the default for a value that is
-    /// not a count, like the sibling numeric flags.
+    /// Every numeric flag turns an unparsable or missing value into a usage error (exit 2)
+    /// instead of silently keeping the default, in every isolation model.
+    #[test]
+    fn numeric_flags_reject_unparsable_and_missing_values() {
+        let flags = [
+            ("--workers", IsolationMode::Worker),
+            ("--handler-concurrency", IsolationMode::Pool),
+            ("--max-handler-requests", IsolationMode::Pool),
+            ("--max-body-size", IsolationMode::Worker),
+            ("--max-file-uploads", IsolationMode::Worker),
+            ("--body-read-timeout", IsolationMode::Worker),
+            ("--response-write-timeout", IsolationMode::Pool),
+            ("--max-requests", IsolationMode::Worker),
+            ("--max-execution-time", IsolationMode::Worker),
+            ("--max-connections", IsolationMode::Worker),
+        ];
+        for (flag, isolation) in flags {
+            for invalid in ["30s", "many", "-3", "1.5", ""] {
+                assert!(
+                    matches!(
+                        parse_test_args_for(
+                            &["app", "--listen", "127.0.0.1:0", flag, invalid],
+                            isolation
+                        ),
+                        ParsedArgs::Exit(2)
+                    ),
+                    "{flag} {invalid:?} must be a usage error"
+                );
+            }
+            assert!(
+                matches!(
+                    parse_test_args_for(&["app", "--listen", "127.0.0.1:0", flag], isolation),
+                    ParsedArgs::Exit(2)
+                ),
+                "{flag} without a value must be a usage error"
+            );
+            assert!(
+                matches!(
+                    parse_test_args_for(&["app", "--listen", "127.0.0.1:0", flag, "7"], isolation),
+                    ParsedArgs::Run(_)
+                ),
+                "{flag} 7 must parse"
+            );
+        }
+    }
+
+    /// The handler time limit defaults to php's 30 seconds, `0` stays the explicit opt-out,
+    /// and the per-worker connection cap is bounded by default.
+    #[test]
+    fn execution_limit_and_connection_cap_have_safe_defaults() {
+        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
+            let args = run_args(&[], isolation);
+            assert_eq!(args.max_exec_secs, 30, "{isolation:?}");
+            assert_eq!(args.max_connections, 1024, "{isolation:?}");
+            let args = run_args(
+                &["--max-execution-time", "0", "--max-connections", "0"],
+                isolation,
+            );
+            assert_eq!(args.max_exec_secs, 0);
+            assert_eq!(args.max_connections, 0);
+        }
+        assert_eq!(run_args(&[], IsolationMode::Worker).worker_config().max_connections, 1024);
+        assert_eq!(
+            run_args(&["--max-connections", "9"], IsolationMode::Pool)
+                .isolated_worker_config(BrokerMode::Pool)
+                .max_connections,
+            9
+        );
+    }
+
+    /// `--upload-max-filesize` defaults to php's 2M, takes bytes or an ini suffix, accepts
+    /// `0` (unlimited) and rejects anything else, in every isolation model.
+    #[test]
+    fn upload_max_filesize_flag_parses_default_suffixes_and_invalid() {
+        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
+            assert_eq!(run_args(&[], isolation).upload_max_filesize, 2 * 1024 * 1024);
+            for (text, bytes) in [("10", 10), ("512K", 512 << 10), ("3m", 3 << 20), ("1G", 1 << 30), ("0", 0)] {
+                assert_eq!(
+                    run_args(&["--upload-max-filesize", text], isolation).upload_max_filesize,
+                    bytes,
+                    "{text}"
+                );
+            }
+            for invalid in ["big", "-1", ""] {
+                assert!(
+                    matches!(
+                        parse_test_args_for(
+                            &["app", "--listen", "127.0.0.1:0", "--upload-max-filesize", invalid],
+                            isolation
+                        ),
+                        ParsedArgs::Exit(2)
+                    ),
+                    "{invalid:?}"
+                );
+            }
+        }
+        assert!(WORKER_HELP.contains("--upload-max-filesize") && ISOLATED_HELP.contains("--upload-max-filesize"));
+    }
+
+    /// `--max-file-uploads` defaults to php's 20, takes an explicit count, and accepts zero
+    /// (no upload accepted) in every isolation model.
     #[test]
     fn max_file_uploads_flag_parses_default_value_zero_and_invalid() {
         for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
@@ -530,13 +641,6 @@ mod tests {
                 0,
                 "{isolation:?} zero accepts none"
             );
-            for invalid in ["many", "-3", "1.5", ""] {
-                assert_eq!(
-                    run_args(&["--max-file-uploads", invalid], isolation).max_file_uploads,
-                    20,
-                    "{isolation:?} invalid value {invalid:?} keeps the default"
-                );
-            }
         }
         assert_eq!(
             crate::uploads::DEFAULT_MAX_FILE_UPLOADS,

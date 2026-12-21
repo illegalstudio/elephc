@@ -14,10 +14,15 @@
 //!   managed `gmp` catalog package supplies `libgmp.a` at final link time.
 
 mod abi;
+mod budget;
 mod ffi;
 mod mpz;
 mod ops;
 mod packet;
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// the result charges go through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
 #[cfg(test)]
 mod tests;
 

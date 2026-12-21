@@ -11,9 +11,19 @@
 //!   internal input instead of invoking undefined libgmp behaviour.
 //! - Multi-value results use `|`: quotient|remainder, root|remainder, g|s|t.
 
+use elephc_memory_contract::Charge;
+
+use crate::budget::{binomial_bits, charge_result_bits, factorial_bits, pow_bits};
 use crate::ffi::*;
 use crate::mpz::Mpz;
 use crate::packet::*;
+
+/// Charges a result of at most `bits` bits against `memory_limit` before libgmp builds it.
+/// A refusal (only observable where the host returns) becomes an internal-error packet,
+/// because libgmp itself would abort the process on the allocation failure.
+pub(crate) fn reserve(bits: f64) -> Result<Charge, String> {
+    charge_result_bits(bits).ok_or_else(|| internal_error("Allowed memory size exhausted"))
+}
 
 /* Binary operation codes. Keep in step with `elephc_gmp_binary` callers in
  * `src/gmp_prelude/prelude.php`; the Rust tests pin every variant. */
@@ -191,6 +201,9 @@ pub fn unary(op: i32, value: &str, argument: i64) -> String {
         Err(error) => return internal_error(error),
     };
     let mut result = Mpz::new();
+    // Holds the memory-limit charge for the operations whose result size is chosen by
+    // `argument`; it is released when the packet has been built.
+    let mut _charge: Option<Charge> = None;
     match op {
         UN_NEG => unsafe { __gmpz_neg(result.as_mut_ptr(), value.as_ptr()) },
         UN_ABS => unsafe { __gmpz_abs(result.as_mut_ptr(), value.as_ptr()) },
@@ -206,7 +219,12 @@ pub fn unary(op: i32, value: &str, argument: i64) -> String {
             if value.sign() < 0 {
                 return value_error("must be greater than or equal to 0");
             }
-            unsafe { __gmpz_fac_ui(result.as_mut_ptr(), value.to_u64()) }
+            let n = value.to_u64();
+            match reserve(factorial_bits(n)) {
+                Ok(charge) => _charge = Some(charge),
+                Err(packet) => return packet,
+            }
+            unsafe { __gmpz_fac_ui(result.as_mut_ptr(), n) }
         }
         UN_SIGN => return ok(value.sign().to_string()),
         UN_POPCOUNT => return ok((unsafe { __gmpz_popcount(value.as_ptr()) } as i64).to_string()),
@@ -260,11 +278,25 @@ pub fn unary(op: i32, value: &str, argument: i64) -> String {
             if argument < 0 {
                 return value_error("must be greater than or equal to 0");
             }
+            // Zero and magnitude one never grow, whatever the exponent.
+            if value.bit_length() > 1 {
+                let is_pow2 = unsafe { __gmpz_popcount(value.as_ptr()) } == 1;
+                match reserve(pow_bits(value.bit_length(), is_pow2, argument as u64)) {
+                    Ok(charge) => _charge = Some(charge),
+                    Err(packet) => return packet,
+                }
+            }
             unsafe { __gmpz_pow_ui(result.as_mut_ptr(), value.as_ptr(), argument as u64) }
         }
         UN_SHL => {
             if argument < 0 {
                 return value_error("Shift must be greater than or equal to 0");
+            }
+            if !value.is_zero() {
+                match reserve(value.bit_length() as f64 + argument as f64) {
+                    Ok(charge) => _charge = Some(charge),
+                    Err(packet) => return packet,
+                }
             }
             unsafe { __gmpz_mul_2exp(result.as_mut_ptr(), value.as_ptr(), argument as u64) }
         }
@@ -295,6 +327,11 @@ pub fn unary(op: i32, value: &str, argument: i64) -> String {
         UN_BINOMIAL => {
             if argument < 0 {
                 return value_error("must be greater than or equal to 0");
+            }
+            let n_abs = value.to_f64().abs();
+            match reserve(binomial_bits(n_abs, value.sign() < 0, argument as u64)) {
+                Ok(charge) => _charge = Some(charge),
+                Err(packet) => return packet,
             }
             unsafe { __gmpz_bin_ui(result.as_mut_ptr(), value.as_ptr(), argument as u64) }
         }
@@ -344,6 +381,15 @@ pub fn bit(value: &str, index: i64, set: bool) -> String {
     if index < 0 || index / 64 >= i64::from(i32::MAX) {
         return value_error("must be between 0 and 2147483647 * 64");
     }
+    // Setting a high bit grows the value to `index + 1` bits.
+    let _charge = if set {
+        match reserve((index as f64 + 1.0).max(value.bit_length() as f64)) {
+            Ok(charge) => Some(charge),
+            Err(packet) => return packet,
+        }
+    } else {
+        None
+    };
     unsafe {
         if set {
             __gmpz_setbit(value.as_mut_ptr(), index as u64)

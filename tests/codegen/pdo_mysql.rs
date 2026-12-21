@@ -1297,8 +1297,11 @@ echo $stmt->nextRowset() ? "next" : "done";
 /// gbk/big5. Each expected line is `label quoted-literal-hex rows-via-quote rows-via-bind`,
 /// produced by php 8.5.10 pdo_mysql against the same MariaDB 11 server; every executed
 /// injection row count is 0 (a breakout would match both seeded rows). `-` marks a probe
-/// elephc cannot execute (statement text travels as UTF-8, so raw charset bytes cannot be
-/// sent), where only the quoted literal is compared.
+/// that is not executed, where only the quoted literal is compared. Statement text and
+/// text binds travel as bytes, so the gbk/big5/sjis probes run too: php sends the raw
+/// charset bytes and so does elephc. The `0 0` rows of the gbk-family probes were derived
+/// from php's behaviour (a closed literal matches no row) and not yet observed against a
+/// live server.
 #[test]
 #[ignore]
 fn mysql_quote_and_emulated_binds_escape_by_connection_charset() {
@@ -1316,8 +1319,7 @@ function open_cs(string $charset, string $mode): PDO {
 }
 function probe(string $label, PDO $db, string $value, bool $run = true): void {
     $q = $db->quote($value);
-    // elephc sends statement text as UTF-8, so a gbk-family connection cannot carry
-    // raw charset bytes: those probes ($run = false) compare only the quoted literal.
+    // Probes with $run = false compare only the quoted literal.
     $viaQuote = "-";
     $viaBind = "-";
     if ($run) {
@@ -1333,8 +1335,8 @@ $wide = "\xe4\xbd\xa0' OR 1=1 -- ";
 $odd = "a\0b'c\\d\"e\n\r\x1a";
 foreach (["gbk", "big5", "sjis", "utf8mb4"] as $cs) {
     $c = open_cs($cs, "");
-    probe($cs . "-inj", $c, $inj, false);
-    probe($cs . "-wide", $c, $wide, $cs === "utf8mb4");
+    probe($cs . "-inj", $c, $inj, $cs !== "utf8mb4");
+    probe($cs . "-wide", $c, $wide);
     probe($cs . "-plain", $c, "alice");
     probe($cs . "-odd", $c, $odd);
 }
@@ -1349,16 +1351,16 @@ $g->exec("DROP TABLE IF EXISTS pdo_quote_t");
     assert_eq!(
         out,
         concat!(
-            "gbk-inj 275cbf5c27204f5220313d31202d2d2027 - -\n",
-            "gbk-wide 27e4bd5ca05c27204f5220313d31202d2d2027 - -\n",
+            "gbk-inj 275cbf5c27204f5220313d31202d2d2027 0 0\n",
+            "gbk-wide 27e4bd5ca05c27204f5220313d31202d2d2027 0 0\n",
             "gbk-plain 27616c69636527 1 1\n",
             "gbk-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "big5-inj 275cbf5c27204f5220313d31202d2d2027 - -\n",
-            "big5-wide 27e4bda05c27204f5220313d31202d2d2027 - -\n",
+            "big5-inj 275cbf5c27204f5220313d31202d2d2027 0 0\n",
+            "big5-wide 27e4bda05c27204f5220313d31202d2d2027 0 0\n",
             "big5-plain 27616c69636527 1 1\n",
             "big5-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "sjis-inj 27bf5c27204f5220313d31202d2d2027 - -\n",
-            "sjis-wide 27e4bda05c27204f5220313d31202d2d2027 - -\n",
+            "sjis-inj 27bf5c27204f5220313d31202d2d2027 0 0\n",
+            "sjis-wide 27e4bda05c27204f5220313d31202d2d2027 0 0\n",
             "sjis-plain 27616c69636527 1 1\n",
             "sjis-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
             "utf8mb4-inj 27bf5c27204f5220313d31202d2d2027 - -\n",

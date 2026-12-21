@@ -154,6 +154,34 @@ echo ($status === "Connection OK; waiting to send." ? "status" : "bad-status");
     assert_eq!(out, "client|server|info|status");
 }
 
+/// `PDO::quote()` follows the session's `client_encoding`: under SJIS the byte pair `83 5c`
+/// is one character, so a following quote is doubled and the literal cannot be closed early
+/// (a byte-wise backslash doubling made `83 5c 5c ' '` end the string at the first quote).
+/// The statement carrying that literal is not valid UTF-8, and php sends its bytes to the
+/// server unchanged, so the value round-trips: the test runs it through the native prepare
+/// path (`query`), the emulated path, and `exec`, and reads the SJIS text column back as the
+/// exact original bytes. Needs a live server.
+#[test]
+#[ignore]
+fn test_pgsql_quote_respects_client_encoding() {
+    let out = compile_and_run(&pg_program(
+        r#"
+$db->exec("SET client_encoding = 'SJIS'");
+$payload = "\x83\x5c' OR '1'='1";
+$quoted = $db->quote($payload);
+echo bin2hex($quoted), "|";
+echo bin2hex((string) $db->query('SELECT ' . $quoted)->fetchColumn()), "|";
+$db->setAttribute(PDO::ATTR_EMULATE_PREPARES, true);
+echo bin2hex((string) $db->query('SELECT ' . $quoted)->fetchColumn()), "|";
+echo $db->exec('SELECT ' . $quoted) !== false ? "exec" : "exec-failed";
+"#,
+    ));
+    assert_eq!(
+        out,
+        "27835c2727204f522027273127273d27273127|835c27204f52202731273d2731|835c27204f52202731273d2731|exec"
+    );
+}
+
 /// PostgreSQL scroll cursors honor every PDO fetch orientation, including
 /// one-based/negative absolute positions and relative movement.
 #[test]

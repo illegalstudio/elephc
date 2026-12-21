@@ -23,7 +23,7 @@ elephc = "0.28"
 # or: elephc = { git = "https://github.com/illegalstudio/elephc", tag = "v0.28.0" }
 ```
 
-The compiler is published with the nine crates it builds with, all at its own version and
+The compiler is published with the ten crates it builds with, all at its own version and
 required exactly, so one `elephc` version always compiles with the same parser, contracts and
 runtime pieces. The crates.io compiler downloads the
 [bridge bundle](../internals/bridge-bundles.md) of its release when a program needs a bridge.

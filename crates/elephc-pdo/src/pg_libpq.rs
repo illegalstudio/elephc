@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::sqlbytes::{lossy, wire_str};
 use libpq::result::ErrorField;
 use libpq::{Connection, Format, PQResult, Status};
 
@@ -38,6 +39,9 @@ pub enum Cell {
     Float(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// Text that is not valid UTF-8 (a non-UTF-8 `client_encoding`): a text column
+    /// carried as the server's exact bytes.
+    RawText(Vec<u8>),
 }
 
 /// Metadata copied from a libpq result descriptor.
@@ -70,7 +74,7 @@ pub struct PgConn {
 pub struct PgStmt {
     pub conn_id: i64,
     pub query_string: String,
-    translated_sql: String,
+    translated_sql: Vec<u8>,
     emulated: bool,
     markers: Vec<(usize, usize, usize)>,
     statement_name: Option<String>,
@@ -191,7 +195,10 @@ fn decode_result_row(result: &PQResult, row: usize) -> Vec<Cell> {
                 // arbitrary precision survive the bridge unchanged.
                 1700 => Cell::Text(String::from_utf8_lossy(value).into_owned()),
                 17 => Cell::Bytes(decode_bytea(value)),
-                _ => Cell::Text(String::from_utf8_lossy(value).into_owned()),
+                _ => match String::from_utf8(value.to_vec()) {
+                    Ok(text) => Cell::Text(text),
+                    Err(error) => Cell::RawText(error.into_bytes()),
+                },
             }
         })
         .collect()
@@ -244,7 +251,7 @@ fn bind_bytes(bind: &Bind) -> (Option<Vec<u8>>, Format) {
             Format::Text,
         ),
         Bind::Text(value) => (
-            Some(nul_terminated_text(value.as_bytes().to_vec())),
+            Some(nul_terminated_text(value.clone())),
             Format::Text,
         ),
         Bind::Bytes(value) => (Some(value.clone()), Format::Binary),
@@ -355,20 +362,20 @@ impl PgConn {
     }
 
     /// Executes SQL and returns affected rows or `-1`.
-    pub fn exec(&mut self, sql: &str) -> i64 {
+    pub fn exec(&mut self, sql: &[u8]) -> i64 {
         self.begin_query();
-        let result = self.client.exec(sql);
+        let result = self.client.exec(wire_str(sql));
         if !result_ok(&result) {
             return record_result_error(self, &result);
         }
         let changes = result.cmd_tuples().unwrap_or(0) as i64;
-        self.succeed(sql, changes);
+        self.succeed(&lossy(sql), changes);
         changes
     }
 
     /// Executes one transaction-control command through libpq, returning `1`/`0`.
     pub fn exec_simple(&mut self, sql: &str) -> i64 {
-        (self.exec(sql) >= 0) as i64
+        (self.exec(sql.as_bytes()) >= 0) as i64
     }
 
     /// Returns the current or named PostgreSQL sequence value as an integer.
@@ -392,6 +399,15 @@ impl PgConn {
         self.errmsg.clear();
         self.sqlstate = "00000".to_string();
         result.value(0, 0).map(|value| String::from_utf8_lossy(value).into_owned()).unwrap_or_default()
+    }
+
+    /// Escapes `input` for a `'...'` literal from libpq's cached session parameters, like
+    /// `PQescapeStringConn`; `None` when `input` is not valid in the client encoding.
+    pub fn escape_string(&mut self, input: &[u8]) -> Option<Vec<u8>> {
+        let encoding = self.client.parameter_status("client_encoding").ok()?;
+        let standard_conforming =
+            self.client.parameter_status("standard_conforming_strings").ok().as_deref() != Some("off");
+        crate::pg_native::pg_escape_string(input, &encoding, standard_conforming)
     }
 
     /// Returns the connected PostgreSQL server version.
@@ -554,7 +570,7 @@ impl PgConn {
     }
 
     /// Prepares a PDO statement and copies libpq's result descriptor.
-    pub fn prepare(&mut self, sql: &str, emulated: bool) -> Result<PgStmt, String> {
+    pub fn prepare(&mut self, sql: &[u8], emulated: bool) -> Result<PgStmt, String> {
         self.begin_query();
         let (translated, named_map, mixed, markers) = translate_placeholders_with_markers(sql);
         if mixed {
@@ -567,7 +583,7 @@ impl PgConn {
         if !emulated {
             self.statement_counter = self.statement_counter.wrapping_add(1);
             let name = format!("elephc_pdo_{}", self.statement_counter);
-            let prepared = self.client.prepare(Some(&name), &translated, &[]);
+            let prepared = self.client.prepare(Some(&name), wire_str(&translated), &[]);
             if !result_ok(&prepared) {
                 record_result_error(self, &prepared);
                 return Err(self.errmsg.clone());
@@ -581,7 +597,7 @@ impl PgConn {
         self.sqlstate = "00000".to_string();
         Ok(PgStmt {
             conn_id: 0,
-            query_string: sql.to_string(),
+            query_string: lossy(sql).into_owned(),
             translated_sql: translated,
             emulated,
             markers,
@@ -690,9 +706,9 @@ impl PgStmt {
                     conn.sqlstate = "HY093".to_string();
                     -1
                 })?;
-            self.sent_sql = sql.clone();
+            self.sent_sql = lossy(&sql).into_owned();
             if lazy {
-                conn.client.send_query(&sql).map_err(|_| -1)?;
+                conn.client.send_query(wire_str(&sql)).map_err(|_| -1)?;
                 conn.client.set_single_row_mode().map_err(|_| -1)?;
                 conn.changes = 0;
                 conn.errcode = 0;
@@ -702,7 +718,7 @@ impl PgStmt {
                 self.executed = true;
                 return Ok(());
             }
-            let result = conn.client.exec(&sql);
+            let result = conn.client.exec(wire_str(&sql));
             return self.consume_buffered(conn, result);
         }
         let owned: Vec<(Option<Vec<u8>>, Format)> = self.binds.iter().map(bind_bytes).collect();
@@ -846,7 +862,7 @@ impl PgStmt {
         match self.cell(index) {
             Some(Cell::Int(_)) => 1,
             Some(Cell::Float(_)) => 2,
-            Some(Cell::Text(_)) => 3,
+            Some(Cell::Text(_) | Cell::RawText(_)) => 3,
             Some(Cell::Bytes(_)) => 4,
             _ => 5,
         }
@@ -860,7 +876,7 @@ impl PgStmt {
                 .flatten()
                 .map(|cell| match cell {
                     Cell::Text(value) => value.capacity(),
-                    Cell::Bytes(value) => value.capacity(),
+                    Cell::Bytes(value) | Cell::RawText(value) => value.capacity(),
                     _ => std::mem::size_of::<Cell>(),
                 })
                 .sum::<usize>() as i64
@@ -916,7 +932,7 @@ impl PgStmt {
     pub fn column_data(&self, index: i64) -> Vec<u8> {
         match self.cell(index) {
             Some(Cell::Text(value)) => value.as_bytes().to_vec(),
-            Some(Cell::Bytes(value)) => value.clone(),
+            Some(Cell::Bytes(value) | Cell::RawText(value)) => value.clone(),
             Some(Cell::Int(value)) => value.to_string().into_bytes(),
             Some(Cell::Float(value)) => value.to_string().into_bytes(),
             _ => Vec::new(),
@@ -971,7 +987,7 @@ mod tests {
     /// values retain their exact bytes, including any trailing zero.
     #[test]
     fn bind_buffers_use_the_required_libpq_termination() {
-        let (text, text_format) = bind_bytes(&Bind::Text("Ada".to_string()));
+        let (text, text_format) = bind_bytes(&Bind::Text(b"Ada".to_vec()));
         assert_eq!(text_format, Format::Text);
         assert_eq!(text.as_deref(), Some(b"Ada\0".as_slice()));
 

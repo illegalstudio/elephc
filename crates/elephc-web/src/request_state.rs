@@ -324,7 +324,14 @@ pub unsafe extern "C" fn elephc_web_header(
         );
         return;
     }
-    let line = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len)).into_owned();
+    // php strips trailing whitespace, then refuses a line that still holds CR/LF or NUL (the
+    // mbstring response path has already warned by the time a line gets here). Dropping the
+    // whole call keeps a second header line from being smuggled through a value.
+    let raw = core::slice::from_raw_parts(ptr, len).trim_ascii_end();
+    if raw.iter().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+        return;
+    }
+    let line = String::from_utf8_lossy(raw).into_owned();
 
     // 3rd arg: an explicit positive code forces the status.
     if response_code > 0 {
@@ -375,6 +382,28 @@ pub unsafe extern "C" fn elephc_web_header(
         headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
     }
     headers.push((name, value));
+}
+
+/// Adds script-set headers to a hyper response builder, skipping any pair hyper would refuse.
+///
+/// `Builder::header` records the first invalid name or value as a builder error, and the whole
+/// response then collapses into the empty-200 fallback. A header hyper cannot put on the wire
+/// (a control byte in the value, a space in the name) is dropped on its own instead, so the
+/// status, the other headers and the body of the response stay intact.
+pub fn apply_response_headers(
+    mut builder: hyper::http::response::Builder,
+    headers: Vec<(String, String)>,
+) -> hyper::http::response::Builder {
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (
+            hyper::header::HeaderName::from_bytes(name.as_bytes()),
+            hyper::header::HeaderValue::from_bytes(value.as_bytes()),
+        ) else {
+            continue;
+        };
+        builder = builder.header(name, value);
+    }
+    builder
 }
 
 /// Resets the response status (200) and clears the response headers. Called by
@@ -804,6 +833,7 @@ unsafe fn uploads() -> &'static crate::uploads::Processed {
             body,
             &content_type,
             crate::uploads::max_file_uploads(),
+            crate::uploads::upload_max_filesize(),
             &mut crate::uploads::spool_to_temp_file,
         );
         for warning in &processed.warnings {
@@ -1033,5 +1063,51 @@ mod tests {
             elephc_web_header(r2.as_ptr(), r2.len(), 1, 0);
             assert_eq!(take_status(), 303);
         }
+        check_header_refusals();
+    }
+
+    /// A header line that still holds CR/LF (after trailing whitespace is trimmed) or a NUL
+    /// byte is dropped whole: no header and no response-code change. A trailing newline alone
+    /// is stripped and accepted. Runs inside `response_control_matches_php` because the
+    /// response statics are shared between tests.
+    fn check_header_refusals() {
+        unsafe {
+            reset_response();
+            let ok = b"X-A: 1";
+            elephc_web_header(ok.as_ptr(), ok.len(), 1, 0);
+            let smuggled = b"X-Test: ok\r\nSet-Cookie: x";
+            elephc_web_header(smuggled.as_ptr(), smuggled.len(), 1, 418);
+            let lone_lf = b"X-Test: a\nb";
+            elephc_web_header(lone_lf.as_ptr(), lone_lf.len(), 0, 0);
+            let nul = b"X-Nul: a\0b";
+            elephc_web_header(nul.as_ptr(), nul.len(), 1, 0);
+            assert_eq!(take_status(), 200, "a refused call must not apply its response code");
+            let trailing = b"X-Trail: v\r\n";
+            elephc_web_header(trailing.as_ptr(), trailing.len(), 1, 0);
+            assert_eq!(
+                take_headers(),
+                vec![("X-A".to_string(), "1".to_string()), ("X-Trail".to_string(), "v".to_string())]
+            );
+        }
+    }
+
+    /// An invalid script header is dropped on its own: the status, the valid headers and the
+    /// body of the response survive, instead of collapsing into hyper's empty-200 fallback.
+    #[test]
+    fn invalid_response_headers_are_skipped_not_fatal() {
+        let builder = apply_response_headers(
+            hyper::Response::builder().status(201),
+            vec![
+                ("X-Good".to_string(), "1".to_string()),
+                ("X-Bad".to_string(), "a\r\nSet-Cookie: x".to_string()),
+                ("bad name".to_string(), "v".to_string()),
+                ("X-Also-Good".to_string(), "2".to_string()),
+            ],
+        );
+        let response = builder.body(()).expect("valid headers must build");
+        assert_eq!(response.status(), 201);
+        assert_eq!(response.headers().len(), 2);
+        assert_eq!(response.headers()["x-good"], "1");
+        assert_eq!(response.headers()["x-also-good"], "2");
     }
 }

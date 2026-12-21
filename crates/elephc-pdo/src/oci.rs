@@ -356,6 +356,15 @@ impl OciConn {
     pub fn errmsg(&self) -> &str {
         &self.error.message
     }
+
+    /// Records a bridge-generated error on the connection for PDO diagnostics.
+    pub fn set_error(&mut self, sqlstate: &str, native_code: i64, message: String) {
+        self.error = ErrorState {
+            sqlstate: sqlstate.to_string(),
+            native_code,
+            message,
+        };
+    }
 }
 
 /// One bound PDO_OCI value; non-LOB values are intentionally sent as strings.

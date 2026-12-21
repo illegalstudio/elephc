@@ -509,3 +509,51 @@ var_dump($r);
         "array(1) {\n  [\"k\"]=>\n  array(1) {\n    [\"x\"]=>\n    array(2) {\n      [0]=>\n      int(1)\n      [1]=>\n      int(1)\n    }\n  }\n}\n"
     );
 }
+
+/// Regression for the quadratic bubble-sort `array_multisort`: 100k reversed rows (about 5e9
+/// swaps with the old tandem bubble sort) must sort through the stable merge sort, in both the
+/// scalar integer path and the boxed `array` parameter path, with php's tie order and its
+/// `ValueError` for unequal lengths. Expected output taken from php 8.5.
+#[test]
+fn test_array_multisort_is_log_linear_and_stable_on_scalar_and_boxed_paths() {
+    let out = compile_and_run_with_heap_size(
+        r#"<?php
+function boxed(array $a, array $b): void {
+    array_multisort($a, $b);
+    echo implode(",", $a), "|", implode(",", $b), "\n";
+}
+$a = [3, 1, 2, 3, 1, 2, 3, 1];
+$b = [9, 8, 7, 1, 2, 3, 5, 8];
+array_multisort($a, $b);
+echo implode(",", $a), "|", implode(",", $b), "\n";
+boxed([3, 1.5, 2, "10", 1.5, 2, 3], ["c", "b", "a", "z", "a", "b", "a"]);
+boxed([], []);
+boxed([5], ["x"]);
+$n = 100000;
+$x = []; $y = [];
+for ($i = 0; $i < 100000; $i++) { $x[] = 100000 - $i; $y[] = $i; }
+array_multisort($x, $y);
+echo $x[0], ",", $x[$n - 1], ",", $y[0], ",", $y[$n - 1], "\n";
+$p = []; $q = [];
+for ($i = 0; $i < 100000; $i++) { $p[] = 3 - ($i & 3); $q[] = $i; }
+array_multisort($p, $q);
+echo $p[0], ",", $q[0], ",", $q[1], ",", $p[$n - 1], ",", $q[$n - 1], "\n";
+function boxedBig(int $n): void {
+    $a = []; $b = [];
+    for ($i = 0; $i < $n; $i++) { $a[] = $n - $i; $b[] = $i; }
+    sortPair($a, $b);
+    echo $a[0], ",", $a[count($a) - 1], ",", $b[0], ",", $b[count($b) - 1], "\n";
+}
+function sortPair(array &$a, array &$b): void { array_multisort($a, $b); }
+boxedBig($n);
+$u = [3, 1, 2];
+$v = [1, 2];
+try { array_multisort($u, $v); } catch (ValueError $e) { echo get_class($e), "\n"; }
+"#,
+        128 * 1024 * 1024,
+    );
+    assert_eq!(
+        out,
+        "1,1,1,2,2,3,3,3|2,8,8,3,7,1,5,9\n1.5,1.5,2,2,3,3,10|a,b,a,b,a,c,z\n|\n5|x\n1,100000,99999,0\n0,3,7,3,99996\n1,100000,99999,0\nValueError\n"
+    );
+}

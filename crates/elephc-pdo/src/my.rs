@@ -38,6 +38,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::sqlbytes::lossy;
 use mysql::consts::{CapabilityFlags, ColumnFlags, ColumnType};
 use mysql::prelude::Queryable;
 use mysql::{Column, Conn, LocalInfileHandler, OptsBuilder, QueryResult, Statement, Value};
@@ -60,11 +61,13 @@ pub enum Bind {
     Null,
     Int(i64),
     Float(f64),
-    Text(String),
+    /// Text bytes exactly as PHP supplied them: they need not be valid UTF-8 (a
+    /// gbk or sjis string on a matching connection charset).
+    Text(Vec<u8>),
     /// Text rendered with MySQL's national-character `N'…'` introducer on the
     /// emulated-prepare path (`PDO::PARAM_STR_NATL`). Native prepares send the
     /// same byte payload as ordinary text and let the server type the parameter.
-    NationalText(String),
+    NationalText(Vec<u8>),
     /// Raw bytes, sent as-is (rather than through a lossy UTF-8 `String`) so a
     /// BLOB-style parameter round-trips embedded NUL bytes and arbitrary binary
     /// content unchanged.
@@ -362,7 +365,7 @@ pub struct MyStmt {
     query_string: String,
     statement: Option<Statement>,
     /// Placeholder-translated SQL retained for the text-protocol emulated path.
-    emulated_sql: Option<String>,
+    emulated_sql: Option<Vec<u8>>,
     /// Most recent client-rendered SQL, exposed by `debugDumpParams()`.
     pub sent_sql: String,
     /// Maps a bare named placeholder (`name` from `:name`) to its 1-based slot.
@@ -460,7 +463,7 @@ impl Drop for MyConn {
 /// result is reaped, and `done` is signalled (with the condvar) once the server answered.
 struct MyAsyncQuery {
     /// SQL text, kept for transaction-state bookkeeping and the reaped statement.
-    sql: String,
+    sql: Vec<u8>,
     /// The worker running the query, in the shape its result mode reads it.
     work: MyAsyncWork,
     /// Readiness flag + condvar the poller waits on.
@@ -634,10 +637,10 @@ impl MyRowset {
 /// sets.
 fn collect_text_rowsets_until_error(
     client: &mut Conn,
-    sql: String,
+    sql: Vec<u8>,
     fetch_table_names: bool,
 ) -> (Vec<MyRowset>, Option<mysql::Error>) {
-    let mut result = match client.query_iter(sql) {
+    let mut result = match client.query_iter_bytes(&sql) {
         Ok(result) => result,
         Err(error) => return (Vec::new(), Some(error)),
     };
@@ -1003,31 +1006,6 @@ fn percent_decode_credential(raw: &str) -> String {
 /// `:name` placeholder's name.
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// Returns the byte length of the UTF-8 sequence led by `b` (1 for ASCII, 2-4
-/// for a multi-byte lead byte). `sql` is always valid UTF-8, so slicing
-/// `&sql[i..i + utf8_len(bytes[i])]` lands on a valid char boundary at both
-/// ends — used to copy a content byte (or run of one multi-byte codepoint)
-/// through `out.push_str` instead of `out.push(b as char)`, which corrupts any
-/// codepoint above U+007F: a `u8` cast to `char` treats each raw continuation
-/// byte as its own Latin-1 codepoint and re-encodes it as 2 UTF-8 bytes,
-/// doubling/mangling every multi-byte character embedded in the SQL text
-/// (BUG 1).
-fn utf8_len(b: u8) -> usize {
-    if b & 0x80 == 0 {
-        1
-    } else if b & 0xE0 == 0xC0 {
-        2
-    } else if b & 0xF0 == 0xE0 {
-        3
-    } else if b & 0xF8 == 0xF0 {
-        4
-    } else {
-        // A stray continuation byte can't start a codepoint in valid UTF-8;
-        // fall back to one byte so the scanner still makes forward progress.
-        1
-    }
 }
 
 /// Returns whether `bytes[i]` opens a MySQL comment and, if so, its exclusive end
@@ -1691,11 +1669,40 @@ fn scan_my_string(
 /// A `:name` immediately preceded by an alphanumeric byte is NOT a named
 /// placeholder (matching php-src's `pdo_sql_parser.re`, which skips the same
 /// way).
+#[cfg(any(test, feature = "cubrid", feature = "oci"))]
 pub fn translate_placeholders(
     sql: &str,
     no_backslash_escapes: bool,
 ) -> (String, HashMap<String, i64>, Vec<i64>, bool) {
-    translate_placeholders_impl(sql, no_backslash_escapes, true)
+    translate_placeholders_str(sql, no_backslash_escapes, true)
+}
+
+/// `&str` front of [`translate_placeholders_bytes`] for drivers whose statements are
+/// text; valid UTF-8 in gives valid UTF-8 out because only ASCII bytes are inserted.
+#[cfg(any(
+    test,
+    feature = "cubrid",
+    feature = "oci",
+    feature = "dblib",
+    feature = "firebird",
+    feature = "odbc",
+    feature = "informix",
+    feature = "ibm",
+    feature = "sqlsrv"
+))]
+fn translate_placeholders_str(
+    sql: &str,
+    no_backslash_escapes: bool,
+    mysql_rules: bool,
+) -> (String, HashMap<String, i64>, Vec<i64>, bool) {
+    let (out, named, order, mixed) =
+        translate_placeholders_bytes(sql.as_bytes(), no_backslash_escapes, mysql_rules);
+    (
+        String::from_utf8(out).expect("valid UTF-8 in, valid UTF-8 out"),
+        named,
+        order,
+        mixed,
+    )
 }
 
 /// Translates placeholders with php-src's generic PDO scanner rules.
@@ -1716,18 +1723,20 @@ pub fn translate_placeholders(
 pub(crate) fn translate_pdo_placeholders(
     sql: &str,
 ) -> (String, HashMap<String, i64>, Vec<i64>, bool) {
-    translate_placeholders_impl(sql, true, false)
+    translate_placeholders_str(sql, true, false)
 }
 
-/// Implements placeholder translation for either the MySQL or generic PDO dialect.
-fn translate_placeholders_impl(
-    sql: &str,
+/// Implements placeholder translation for either the MySQL or generic PDO dialect,
+/// on bytes: a statement holding bytes that are not valid UTF-8 (a literal in a gbk,
+/// sjis or latin1 connection) is translated without being refused or re-encoded.
+pub(crate) fn translate_placeholders_bytes(
+    sql: &[u8],
     no_backslash_escapes: bool,
     mysql_rules: bool,
-) -> (String, HashMap<String, i64>, Vec<i64>, bool) {
-    let bytes = sql.as_bytes();
+) -> (Vec<u8>, HashMap<String, i64>, Vec<i64>, bool) {
+    let bytes = sql;
     let len = bytes.len();
-    let mut out = String::with_capacity(sql.len() + 8);
+    let mut out: Vec<u8> = Vec::with_capacity(sql.len() + 8);
     let mut named: HashMap<String, i64> = HashMap::new();
     let mut order: Vec<i64> = Vec::new();
     let mut next_slot: i64 = 1;
@@ -1753,11 +1762,11 @@ fn translate_placeholders_impl(
                 // php-src's re2c scanner backtracks an unterminated block comment
                 // to its one-byte fallback instead of swallowing the rest of the
                 // statement. Copy only '/' so '*' and later placeholders are scanned.
-                out.push('/');
+                out.push(b'/');
                 i += 1;
                 continue;
             }
-            out.push_str(&sql[i..end]);
+            out.extend_from_slice(&bytes[i..end]);
             i = end;
             continue;
         }
@@ -1766,12 +1775,12 @@ fn translate_placeholders_impl(
                 if let Some(end) =
                     scan_my_string(bytes, i, c, no_backslash_escapes || !mysql_rules, None)
                 {
-                    out.push_str(&sql[i..end]);
+                    out.extend_from_slice(&bytes[i..end]);
                     i = end;
                 } else {
                     // Match php-src's scanner fallback for an unterminated quote:
                     // the opener is ordinary text and following placeholders remain visible.
-                    out.push(c as char);
+                    out.push(c);
                     i += 1;
                 }
             }
@@ -1794,7 +1803,7 @@ fn translate_placeholders_impl(
                     }
                     j += 1;
                 }
-                out.push_str(&sql[start..j]);
+                out.extend_from_slice(&bytes[start..j]);
                 i = j;
             }
             b'?' => {
@@ -1805,10 +1814,10 @@ fn translate_placeholders_impl(
                     j += 1;
                 }
                 if j - i >= 2 {
-                    out.push_str(&sql[i..j]);
+                    out.extend_from_slice(&bytes[i..j]);
                     i = j;
                 } else {
-                    out.push('?');
+                    out.push(b'?');
                     order.push(next_slot);
                     next_slot += 1;
                     saw_positional = true;
@@ -1828,7 +1837,7 @@ fn translate_placeholders_impl(
                     run_end += 1;
                 }
                 if run_end - i >= 2 {
-                    out.push_str(&sql[i..run_end]);
+                    out.extend_from_slice(&bytes[i..run_end]);
                     i = run_end;
                     continue;
                 }
@@ -1839,7 +1848,7 @@ fn translate_placeholders_impl(
                 }
                 if j == start {
                     // A bare colon (not a named placeholder); emit verbatim.
-                    out.push(':');
+                    out.push(b':');
                     i += 1;
                     continue;
                 }
@@ -1849,30 +1858,29 @@ fn translate_placeholders_impl(
                 // identifier bytes are then re-scanned as ordinary text by
                 // the default arm on the next iterations.
                 if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
-                    out.push(':');
+                    out.push(b':');
                     i += 1;
                     continue;
                 }
-                let name = &sql[start..j];
+                // Identifier runs are `[A-Za-z0-9_]`, so always valid UTF-8.
+                let name = String::from_utf8_lossy(&bytes[start..j]).into_owned();
                 // Reused names share a slot; first sight allocates the next slot.
-                let slot = *named.entry(name.to_string()).or_insert_with(|| {
+                let slot = *named.entry(name).or_insert_with(|| {
                     let s = next_slot;
                     next_slot += 1;
                     s
                 });
-                out.push('?');
+                out.push(b'?');
                 order.push(slot);
                 saw_named = true;
                 i = j;
             }
             _ => {
-                // Copy the whole codepoint via a slice (BUG 1): `c as char`
-                // would corrupt any multi-byte UTF-8 character (e.g. an
-                // embedded `'café'` byte outside a recognized quoted region —
-                // the ordinary/unquoted path).
-                let n = utf8_len(c).min(len - i);
-                out.push_str(&sql[i..i + n]);
-                i += n;
+                // Every other byte is copied unchanged, whatever the connection
+                // charset makes of it (UTF-8 sequences, gbk/sjis trail bytes,
+                // invalid sequences): no byte is ever re-encoded.
+                out.push(c);
+                i += 1;
             }
         }
     }
@@ -1885,8 +1893,9 @@ fn translate_placeholders_impl(
 /// `NO_BACKSLASH_ESCAPES` status (php quotes each bound string through
 /// `mysql_real_escape_string_quote` the same way), so a multibyte charset
 /// (gbk, big5, sjis) cannot swallow the backslash of an escaped quote. Scalars
-/// keep mysql_common's rendering, and bytes that cannot travel as UTF-8 (the
-/// driver sends the statement as a `str`) become a `0x…` hex literal, which
+/// keep mysql_common's rendering. A text bind (`text`) always keeps its exact bytes
+/// in the quoted literal, even when they are not valid UTF-8 (php sends them
+/// raw); binary bytes that are not valid UTF-8 become a `0x…` hex literal, which
 /// holds no quote or backslash at all.
 ///
 /// `national` is the `PDO::PARAM_STR_NATL` flag. php emits `N'<escaped bytes>'`: a
@@ -1901,22 +1910,32 @@ fn render_emulated_value(
     charset: &str,
     no_backslash_escape: bool,
     national: bool,
-) -> String {
+    text: bool,
+) -> Vec<u8> {
     if let Value::Bytes(bytes) = value {
-        if std::str::from_utf8(bytes).is_ok() {
+        // A text bind keeps its exact bytes whatever the connection charset (php
+        // quotes the raw bytes through `mysql_real_escape_string_quote`), so a gbk
+        // or sjis literal that is not valid UTF-8 still goes out as a quoted
+        // literal. Binary (`PARAM_LOB`) bytes that are not valid UTF-8 keep the
+        // hex literal, which is valid in any charset.
+        if text || std::str::from_utf8(bytes).is_ok() {
             let escaped = my_real_escape(bytes, charset, no_backslash_escape);
             // The escape only inserts ASCII bytes, but a lead byte it escapes can split a
-            // multi-byte UTF-8 character; that case falls through to the hex literal.
-            if let Ok(text) = String::from_utf8(escaped) {
-                return if national {
-                    format!("N'{text}'")
-                } else {
-                    format!("'{text}'")
-                };
+            // multi-byte UTF-8 character; for non-text values that case falls through to
+            // the hex literal.
+            if text || std::str::from_utf8(&escaped).is_ok() {
+                let mut literal = Vec::with_capacity(escaped.len() + 3);
+                if national {
+                    literal.push(b'N');
+                }
+                literal.push(b'\'');
+                literal.extend_from_slice(&escaped);
+                literal.push(b'\'');
+                return literal;
             }
         }
         if bytes.is_empty() {
-            return if national { "N''" } else { "''" }.to_string();
+            return if national { b"N''".to_vec() } else { b"''".to_vec() };
         }
         let mut hex = String::with_capacity(bytes.len() * 2 + 2);
         hex.push_str("0x");
@@ -1926,26 +1945,31 @@ fn render_emulated_value(
         let plain_charset = !charset.is_empty()
             && charset.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if national && plain_charset {
-            return format!("CONVERT(_{charset} {hex} USING utf8mb3)");
+            return format!("CONVERT(_{charset} {hex} USING utf8mb3)").into_bytes();
         }
-        return hex;
+        return hex.into_bytes();
     }
     // Scalars and NULL are not strings: a national prefix would make `N42` / `NNULL`.
-    value.as_sql(no_backslash_escape)
+    value.as_sql(no_backslash_escape).into_bytes()
 }
 
 /// Replaces the translated statement's real `?` markers with safely quoted
 /// MySQL literals while preserving markers inside comments and quoted regions.
 /// `charset` is the connection's live charset, used to escape bound strings.
-fn interpolate_emulated_sql(
-    sql: &str,
+///
+/// Works on bytes end to end (`text[i]` marks a text bind whose exact bytes must
+/// reach the server even when they are not valid UTF-8), so a gbk/sjis/latin1
+/// statement or bind is never refused or re-encoded.
+fn interpolate_emulated_bytes(
+    sql: &[u8],
     values: &[Value],
     national: &[bool],
+    text: &[bool],
     no_backslash_escape: bool,
     charset: &str,
-) -> Result<String, String> {
-    let bytes = sql.as_bytes();
-    let mut out = String::with_capacity(sql.len() + values.len() * 8);
+) -> Result<Vec<u8>, String> {
+    let bytes = sql;
+    let mut out: Vec<u8> = Vec::with_capacity(sql.len() + values.len() * 8);
     let mut value_index = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
@@ -1956,21 +1980,21 @@ fn interpolate_emulated_sql(
                 && end == bytes.len()
                 && (bytes.len() < 2 || &bytes[bytes.len() - 2..] != b"*/")
             {
-                out.push('/');
+                out.push(b'/');
                 i += 1;
                 continue;
             }
-            out.push_str(&sql[i..end]);
+            out.extend_from_slice(&bytes[i..end]);
             i = end;
             continue;
         }
         match bytes[i] {
             quote @ (b'\'' | b'"') => {
                 if let Some(end) = scan_my_string(bytes, i, quote, no_backslash_escape, None) {
-                    out.push_str(&sql[i..end]);
+                    out.extend_from_slice(&bytes[i..end]);
                     i = end;
                 } else {
-                    out.push(quote as char);
+                    out.push(quote);
                     i += 1;
                 }
             }
@@ -1988,7 +2012,7 @@ fn interpolate_emulated_sql(
                     }
                     i += 1;
                 }
-                out.push_str(&sql[start..i]);
+                out.extend_from_slice(&bytes[start..i]);
             }
             b'?' => {
                 let mut end = i + 1;
@@ -1996,7 +2020,7 @@ fn interpolate_emulated_sql(
                     end += 1;
                 }
                 if end - i > 1 {
-                    out.push_str(&sql[i..end]);
+                    out.extend_from_slice(&bytes[i..end]);
                     i = end;
                     continue;
                 }
@@ -2005,19 +2029,20 @@ fn interpolate_emulated_sql(
                         .to_string()
                 })?;
                 let is_national = national.get(value_index).copied().unwrap_or(false);
-                out.push_str(&render_emulated_value(
+                let is_text = text.get(value_index).copied().unwrap_or(false);
+                out.extend_from_slice(&render_emulated_value(
                     value,
                     charset,
                     no_backslash_escape,
                     is_national,
+                    is_text,
                 ));
                 value_index += 1;
                 i += 1;
             }
             _ => {
-                let len = utf8_len(bytes[i]).min(bytes.len() - i);
-                out.push_str(&sql[i..i + len]);
-                i += len;
+                out.push(bytes[i]);
+                i += 1;
             }
         }
     }
@@ -2028,6 +2053,20 @@ fn interpolate_emulated_sql(
         );
     }
     Ok(out)
+}
+
+/// `&str` front of [`interpolate_emulated_bytes`] with every bind treated as non-text
+/// (hex fallback for non-UTF-8 bytes), for the unit tests of the rendering rules.
+#[cfg(test)]
+fn interpolate_emulated_sql(
+    sql: &str,
+    values: &[Value],
+    national: &[bool],
+    no_backslash_escape: bool,
+    charset: &str,
+) -> Result<String, String> {
+    interpolate_emulated_bytes(sql.as_bytes(), values, national, &[], no_backslash_escape, charset)
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Applies the prelude's packed `Pdo\Mysql::ATTR_SSL_*` config to `opts`, enabling
@@ -2475,7 +2514,7 @@ impl MyConn {
     }
 
     /// Starts an unbuffered text-protocol worker for emulated prepares.
-    fn start_text_stream(&mut self, sql: String) -> Result<(u64, MyRowset), i64> {
+    fn start_text_stream(&mut self, sql: Vec<u8>) -> Result<(u64, MyRowset), i64> {
         let Some(conn) = self.conn.0.take() else {
             return Err(-1);
         };
@@ -2620,12 +2659,12 @@ impl MyConn {
 
     /// Runs a statement with no result rows (`PDO::exec`), returning the affected
     /// row count or `-1` on error.
-    pub fn exec(&mut self, sql: &str) -> i64 {
+    pub fn exec(&mut self, sql: &[u8]) -> i64 {
         if !self.ensure_not_busy() {
             return -1;
         }
         let no_backslash_escape = self.no_backslash_escape();
-        if !self.multi_statements && sql_has_multiple_statements(sql.as_bytes(), no_backslash_escape, self.charset()) {
+        if !self.multi_statements && sql_has_multiple_statements(sql, no_backslash_escape, self.charset()) {
             self.sqlstate = "42000".to_string();
             self.errcode = 1064;
             self.errmsg = "Multiple statements are disabled for this connection".to_string();
@@ -2634,7 +2673,7 @@ impl MyConn {
         // Collect the outcome into owned values first so the `&mut self.conn`
         // borrow held by the query result ends before the connection bookkeeping
         // fields are written below.
-        let outcome: Result<(i64, Option<u64>), mysql::Error> = match self.conn.query_iter(sql) {
+        let outcome: Result<(i64, Option<u64>), mysql::Error> = match self.conn.query_iter_bytes(sql) {
             Ok(mut res) => {
                 // P0-B: `last_insert_id`/`affected_rows` read the CURRENT result
                 // set's OK packet, which only exists while the state machine is
@@ -2667,7 +2706,7 @@ impl MyConn {
                 self.errcode = 0;
                 self.sqlstate = "00000".to_string();
                 self.warning_count = warnings;
-                self.note_transaction_sql(sql);
+                self.note_transaction_sql(&lossy(sql));
                 affected
             }
             Err(e) => {
@@ -2858,7 +2897,7 @@ impl MyConn {
     /// streams on demand in both result modes (`unbuffered` is MYSQLI_USE_RESULT; the prelude
     /// buffers a MYSQLI_STORE_RESULT set at reap). `1` when sent, `-1` (mysqlnd's 2014
     /// recorded) when the connection is busy with a stream or another async query.
-    pub fn async_send(&mut self, sql: &str, unbuffered: bool) -> i64 {
+    pub fn async_send(&mut self, sql: &[u8], unbuffered: bool) -> i64 {
         if self.active_stream.is_some() || self.async_query.is_some() || self.unbuffered_active {
             self.sqlstate = "HY000".to_string();
             self.errcode = 2014;
@@ -2881,7 +2920,7 @@ impl MyConn {
         self.server_version = client.server_version();
         // The command is written here, like mysqlnd's send phase: a write failure is this
         // call's error and the statistics count it at once; the worker only reads.
-        if let Err(error) = client.send_query(sql) {
+        if let Err(error) = client.send_query_bytes(sql) {
             self.conn.0 = Some(client);
             self.record_mysql_error(&error);
             return -1;
@@ -2915,7 +2954,7 @@ impl MyConn {
             worker,
         };
         self.async_query = Some(MyAsyncQuery {
-            sql: sql.to_string(),
+            sql: sql.to_vec(),
             work,
             done,
             #[cfg(unix)]
@@ -2956,7 +2995,7 @@ impl MyConn {
     /// text statement. A failed query restores the client and records its error.
     fn reap_async_stream(
         &mut self,
-        sql: &str,
+        sql: &[u8],
         commands: mpsc::Sender<MyStreamCommand>,
         responses: mpsc::Receiver<MyStreamResponse>,
         worker: JoinHandle<()>,
@@ -2979,7 +3018,7 @@ impl MyConn {
         stmt.stream_id = Some(stream_id);
         stmt.remaining_rowsets.clear();
         stmt.install_rowset(self, rowset);
-        self.note_transaction_sql(sql);
+        self.note_transaction_sql(&lossy(sql));
         self.errcode = 0;
         self.sqlstate = "00000".to_string();
         Ok(stmt)
@@ -3181,7 +3220,7 @@ impl MyConn {
             self.errmsg = "Invalid character set was provided".to_string();
             return -1;
         };
-        if self.exec(&format!("SET NAMES {canonical}")) < 0 {
+        if self.exec(format!("SET NAMES {canonical}").as_bytes()) < 0 {
             return -1;
         }
         self.api_charset = Some(canonical.to_string());
@@ -3236,34 +3275,39 @@ impl MyConn {
     /// scanner that disagrees with the server about that disagrees with it about
     /// how many placeholders the statement has. This is the only place the flag can
     /// be read: `translate_placeholders` is a free function with no connection.
-    pub fn prepare(&mut self, sql: &str, emulated: bool) -> Result<MyStmt, String> {
+    pub fn prepare(&mut self, sql: &[u8], emulated: bool) -> Result<MyStmt, String> {
         self.prepare_inner(sql, emulated, false)
     }
 
     /// Builds a text statement that sends `sql` exactly as written, without PDO placeholder
     /// parsing: mysqli's `query()` / `real_query()` / `multi_query()` and an async reap, where
     /// `?` and `:name` reach the server untouched (and a misuse is the server's syntax error).
-    pub fn prepare_text(&mut self, sql: &str) -> Result<MyStmt, String> {
+    pub fn prepare_text(&mut self, sql: &[u8]) -> Result<MyStmt, String> {
         self.prepare_inner(sql, true, true)
     }
 
     /// Shared body of [`MyConn::prepare`] and [`MyConn::prepare_text`]; `raw` skips the
     /// placeholder translation and implies the emulated (text-protocol) path.
-    fn prepare_inner(&mut self, sql: &str, emulated: bool, raw: bool) -> Result<MyStmt, String> {
+    fn prepare_inner(&mut self, sql: &[u8], emulated: bool, raw: bool) -> Result<MyStmt, String> {
         if !self.ensure_not_busy() {
             return Err(self.errmsg.clone());
         }
         let no_backslash_escape = self.no_backslash_escape();
-        if !self.multi_statements && sql_has_multiple_statements(sql.as_bytes(), no_backslash_escape, self.charset()) {
+        // ASCII keyword probes and diagnostics read the text lossily; the statement
+        // itself is only ever handled as bytes.
+        let text = lossy(sql);
+        let sql_bytes = sql;
+        let sql = &*text;
+        if !self.multi_statements && sql_has_multiple_statements(sql_bytes, no_backslash_escape, self.charset()) {
             self.sqlstate = "42000".to_string();
             self.errcode = 1064;
             self.errmsg = "Multiple statements are disabled for this connection".to_string();
             return Err(self.errmsg.clone());
         }
         let (translated, named_map, order, mixed) = if raw {
-            (sql.to_string(), HashMap::new(), Vec::new(), false)
+            (sql_bytes.to_vec(), HashMap::new(), Vec::new(), false)
         } else {
-            translate_placeholders(sql, no_backslash_escape)
+            translate_placeholders_bytes(sql_bytes, no_backslash_escape, true)
         };
         if mixed {
             // Nonzero native code like every other error path here, and `1`
@@ -3317,7 +3361,7 @@ impl MyConn {
                 server_cursor: None,
             });
         }
-        match self.conn.prep(&translated) {
+        match self.conn.prep_bytes(&translated) {
             Ok(statement) => {
                 let col_names = statement
                     .columns()
@@ -3647,13 +3691,13 @@ fn run_mysql_native_stream(
 /// Runs an emulated/text-protocol MySQL query on an owned client.
 fn run_mysql_text_stream(
     mut conn: Conn,
-    sql: String,
+    sql: Vec<u8>,
     fetch_table_names: bool,
     commands: mpsc::Receiver<MyStreamCommand>,
     responses: mpsc::Sender<MyStreamResponse>,
 ) {
     let counters = conn.io_counters();
-    let result = match conn.query_iter(sql) {
+    let result = match conn.query_iter_bytes(&sql) {
         Ok(result) => drive_mysql_stream(result, fetch_table_names, &counters, &commands, &responses),
         Err(error) => Err(error),
     };
@@ -3894,9 +3938,23 @@ impl MyStmt {
                 Bind::Null => Value::NULL,
                 Bind::Int(v) => Value::Int(*v),
                 Bind::Float(v) => Value::Double(*v),
-                Bind::Text(s) => Value::Bytes(s.clone().into_bytes()),
-                Bind::NationalText(s) => Value::Bytes(s.clone().into_bytes()),
+                Bind::Text(s) | Bind::NationalText(s) => Value::Bytes(s.clone()),
                 Bind::Bytes(b) => Value::Bytes(b.clone()),
+            })
+            .collect()
+    }
+
+    /// Builds one flag per emitted positional marker, marking text binds
+    /// (`Text`/`NationalText`) whose exact bytes must reach the server quoted, even
+    /// when they are not valid UTF-8 (a gbk or sjis string on a matching connection).
+    fn build_text_flags(&self) -> Vec<bool> {
+        self.order
+            .iter()
+            .map(|&slot| {
+                matches!(
+                    &self.binds[(slot - 1) as usize],
+                    Bind::Text(_) | Bind::NationalText(_)
+                )
             })
             .collect()
     }
@@ -4269,13 +4327,21 @@ impl MyStmt {
             .emulated_sql
             .as_deref()
             .expect("emulated MySQL statement missing SQL");
-        let sql = if self.raw_text {
-            emulated_sql.to_string()
+        let sql: Vec<u8> = if self.raw_text {
+            emulated_sql.to_vec()
         } else {
             let values = self.build_values();
             let national = self.build_national_flags();
+            let text = self.build_text_flags();
             let live_no_backslash = conn.no_backslash_escape();
-            match interpolate_emulated_sql(emulated_sql, &values, &national, live_no_backslash, conn.charset()) {
+            match interpolate_emulated_bytes(
+                emulated_sql,
+                &values,
+                &national,
+                &text,
+                live_no_backslash,
+                conn.charset(),
+            ) {
                 Ok(sql) => sql,
                 Err(message) => {
                     conn.sqlstate = "HY093".to_string();
@@ -4285,7 +4351,7 @@ impl MyStmt {
                 }
             }
         };
-        self.sent_sql = sql.clone();
+        self.sent_sql = lossy(&sql).into_owned();
         if !self.buffered {
             let (stream_id, rowset) = conn.start_text_stream(sql)?;
             self.stream_id = Some(stream_id);
@@ -4639,6 +4705,48 @@ mod tests {
         // 0xC3 0xA9 is one complete gbk character, so it is copied whole and the
         // quote after it gets its own backslash: no byte swallows the escape.
         assert_eq!(gbk, "SELECT '\u{e9}\\' OR 1=1 -- '");
+    }
+
+    /// A text bind holding gbk bytes that are not valid UTF-8 reaches the server as the
+    /// raw, charset-escaped quoted literal (php sends the bytes), not as a hex literal
+    /// MariaDB rejects with error 1300; a binary bind with the same bytes keeps the hex.
+    #[test]
+    fn emulated_interpolation_sends_non_utf8_text_binds_raw() {
+        // 0x83 0x5c ... is not UTF-8; under gbk 83 5c is one character, so the quote
+        // after it is escaped on its own.
+        let value = [Value::Bytes(b"\x83\x5c' OR '1'='1".to_vec())];
+        let raw = interpolate_emulated_bytes(b"SELECT ?", &value, &[false], &[true], false, "gbk")
+            .expect("text bind renders");
+        assert_eq!(raw, b"SELECT '\x83\x5c\\' OR \\'1\\'=\\'1'".to_vec());
+        let national =
+            interpolate_emulated_bytes(b"SELECT ?", &value, &[true], &[true], false, "gbk")
+                .expect("national text bind renders");
+        assert_eq!(national, b"SELECT N'\x83\x5c\\' OR \\'1\\'=\\'1'".to_vec());
+        let blob = interpolate_emulated_bytes(b"SELECT ?", &value, &[false], &[false], false, "gbk")
+            .expect("binary bind renders");
+        assert!(blob.starts_with(b"SELECT 0x"), "binary bytes keep the hex literal");
+    }
+
+    /// A statement whose own literal holds gbk bytes (not valid UTF-8) is translated
+    /// and interpolated byte for byte: no refusal and no re-encoding around the `?`.
+    #[test]
+    fn non_utf8_statement_text_survives_translation_and_interpolation() {
+        let sql: &[u8] = b"SELECT '\x83\x5c', ?, :tail";
+        let (translated, named, order, mixed) = translate_placeholders_bytes(sql, false, true);
+        assert!(mixed);
+        assert_eq!(translated, b"SELECT '\x83\x5c', ?, ?".to_vec());
+        assert_eq!((named.len(), order.len()), (1, 2));
+        let (translated, _, _, _) = translate_placeholders_bytes(b"SELECT '\x83\x5c\xff', ?", false, true);
+        let out = interpolate_emulated_bytes(
+            &translated,
+            &[Value::Int(5)],
+            &[false],
+            &[false],
+            false,
+            "gbk",
+        )
+        .expect("renders");
+        assert_eq!(out, b"SELECT '\x83\x5c\xff', 5".to_vec());
     }
 
     /// A UTF-8 value whose multi-byte character ends in a gbk lead byte followed by an

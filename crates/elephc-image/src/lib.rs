@@ -45,6 +45,9 @@ mod text;
 mod transform;
 mod xfer;
 
+#[cfg(test)]
+mod bounds_tests;
+
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -187,6 +190,12 @@ pub(crate) fn try_new_rgba(width: i64, height: i64, fill: Rgba<u8>) -> Option<Rg
     }
     let w = u32::try_from(width).ok()?;
     let h = u32::try_from(height).ok()?;
+    // php's bundled libgd refuses a pixel count past INT_MAX ("product of memory
+    // allocation multiplication would exceed INT_MAX") and returns false; the same
+    // ceiling keeps every transform below from sizing a buffer by attacker arithmetic.
+    if u64::from(w) * u64::from(h) > i32::MAX as u64 {
+        return None;
+    }
     let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     let mut buf: Vec<u8> = Vec::new();
     buf.try_reserve_exact(bytes).ok()?;
@@ -196,6 +205,25 @@ pub(crate) fn try_new_rgba(width: i64, height: i64, fill: Rgba<u8>) -> Option<Rg
         chunk.copy_from_slice(&fill.0);
     }
     RgbaImage::from_raw(w, h, buf)
+}
+
+/// Reports whether a `width`×`height` RGBA buffer could be allocated: the dimensions
+/// are positive, their pixel count stays within php's libgd `INT_MAX` product ceiling,
+/// and the allocator can reserve the bytes. Used before handing an attacker-chosen
+/// size to a library routine (`imageops::resize`, `from_pixel`) that would abort the
+/// process on failure instead of returning an error.
+pub(crate) fn can_allocate_pixels(width: i64, height: i64) -> bool {
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let (Ok(w), Ok(h)) = (u32::try_from(width), u32::try_from(height)) else {
+        return false;
+    };
+    if u64::from(w) * u64::from(h) > i32::MAX as u64 {
+        return false;
+    }
+    let mut probe: Vec<u8> = Vec::new();
+    probe.try_reserve_exact((w as usize) * (h as usize) * 4).is_ok()
 }
 
 /// Borrows a C string argument as `&str`, returning `None` on null/!utf8.

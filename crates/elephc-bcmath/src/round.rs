@@ -62,7 +62,7 @@ pub fn bc_round(value: &str, precision: i64, mode: i64) -> Result<String, BcErro
         )
     } else {
         if is_zero_digits(&retained) { return Ok("0".to_string()); }
-        let digits = append_zeros(retained, precision.unsigned_abs() as usize);
+        let digits = append_zeros(retained, usize::try_from(precision.unsigned_abs()).unwrap_or(usize::MAX))?;
         format_bcmath_number(&BcNum::new(number.negative, digits, 0), 0)
     }
 }

@@ -12,7 +12,9 @@
 //!   comparison bound.
 //! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
-//!   the normal and the exceptional exit before rethrowing.
+//!   the normal and the exceptional exit before rethrowing. The buffer is charged against
+//!   `memory_limit` (the bridge accounting of `bridge_memory.rs`) before it is allocated and the
+//!   charge is released next to each `free`.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
 //!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
@@ -26,6 +28,7 @@
 mod aarch64;
 mod x86_64;
 
+use super::bridge_memory::{CHARGE_SYMBOL, RELEASE_SYMBOL};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -145,6 +148,8 @@ const USER_SAVED_ENVIRONMENT: usize = 48;
 const USER_BOXES: [usize; 2] = [64, 56];
 /// Frame offset of the caller's value of the box register.
 const USER_SAVED_BOX_REG: usize = 72;
+/// Frame offset of the byte count charged against `memory_limit` for the order buffer.
+const USER_CHARGED: usize = 80;
 
 /// Emits a user-sort entry that runs the shared engine under an exception boundary.
 ///
@@ -220,6 +225,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
             emitter.instruction("lsl x0, x0, #3");                              // convert the word count to bytes
         }
     }
+    abi::store_at_offset(emitter, table, USER_CHARGED);
+    emitter.bl_c(CHARGE_SYMBOL);                                                // charge the order buffer against memory_limit before allocating it
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_heap_allocation_failed");
+    abi::load_at_offset(emitter, table, USER_CHARGED);
     emitter.bl_c("malloc");
     abi::emit_branch_if_int_result_zero(emitter, "__rt_heap_allocation_failed");
     abi::store_at_offset(emitter, result, USER_BUFFER);
@@ -256,6 +265,8 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
+    abi::load_at_offset(emitter, table, USER_CHARGED);
+    emitter.bl_c(RELEASE_SYMBOL);                                               // give the order buffer's charge back to the PHP heap budget
     abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
     abi::emit_frame_restore(emitter, USER_FRAME);
@@ -278,6 +289,8 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
+    abi::load_at_offset(emitter, table, USER_CHARGED);
+    emitter.bl_c(RELEASE_SYMBOL);                                               // the throw path gives the charge back too
     abi::load_at_offset(emitter, result, USER_PENDING);
     abi::load_at_offset(emitter, older, USER_PREVIOUS);
     abi::emit_call_label(emitter, "__rt_exception_chain");
@@ -370,11 +383,17 @@ mod tests {
                 let normal_free = line_of(&entry, &call_free, &what);
                 assert!(malloc < boundary && boundary < sort && sort < normal_free, "{what}");
                 assert!(normal_free < caught, "{what}: the normal exit frees the buffer");
+                let call_charge = format!("{call} {}", target.extern_symbol(CHARGE_SYMBOL));
+                let call_release = format!("{call} {}", target.extern_symbol(RELEASE_SYMBOL));
+                assert!(line_of(&entry, &call_charge, &what) < malloc, "{what}: charge before malloc");
+                let normal_release = line_of(&entry, &call_release, &what);
+                assert!(normal_free < normal_release && normal_release < caught, "{what}: normal exit releases the charge");
                 let unwind = &entry[caught..];
                 let free = line_of(unwind, &call_free, &what);
+                let release = line_of(unwind, &call_release, &what);
                 let chain = line_of(unwind, &format!("{call} __rt_exception_chain"), &what);
                 let rethrow = line_of(unwind, &format!("{jump} __rt_throw_current"), &what);
-                assert!(free < chain && chain < rethrow, "{what}: free before chaining and rethrowing");
+                assert!(free < release && release < chain && chain < rethrow, "{what}: free and release before chaining and rethrowing");
             }
         }
     }

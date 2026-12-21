@@ -57,6 +57,18 @@ pub(crate) fn resolve_write_target(url: &str) -> Option<(String, String)> {
     Some((archive.to_string(), entry.to_string()))
 }
 
+/// Compile-time stand-in for the compiled runtime's memory-limit charge. The `elephc-phar`
+/// rlib the compiler links to read literal archives charges decoded bytes through this
+/// symbol; the compiler process has no PHP `memory_limit`, so every charge is accepted.
+#[no_mangle]
+extern "C" fn elephc_memory_charge(_bytes: u64) -> i64 {
+    1
+}
+
+/// Compile-time stand-in for the runtime's memory-limit release; the compiler keeps no count.
+#[no_mangle]
+extern "C" fn elephc_memory_release(_bytes: u64) {}
+
 /// Extracts the bytes for a literal `phar://` URL from a native, tar-based, or
 /// zip-based PHAR archive.
 pub(crate) fn extract_phar_entry(url: &str) -> Option<Vec<u8>> {

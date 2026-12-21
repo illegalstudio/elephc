@@ -6,7 +6,10 @@
 //!
 //! Key details:
 //! - Matches Zend's comparison schedule, including its small-array and pivot cases.
-//! - A temporary ordinal sidecar preserves equal-element stability without boxing floats.
+//! - A temporary ordinal sidecar preserves equal-element stability without boxing floats. It
+//!   lives outside the PHP heap, so it is charged against `memory_limit` (the bridge accounting
+//!   of `bridge_memory.rs`) before it is allocated and released after it is freed. The shared
+//!   comparators cannot throw, so no exception boundary is needed.
 //! - Comparisons use the shared PHP comparator, and every target uses the same sort graph.
 
 pub(in crate::codegen_support::runtime::arrays) mod asm;
@@ -15,6 +18,7 @@ mod small;
 #[cfg(test)]
 mod tests;
 
+use super::bridge_memory::{CHARGE_SYMBOL, RELEASE_SYMBOL};
 use asm::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -48,6 +52,12 @@ fn emit_entry(a: &mut Asm<'_>, label: &str, ascending: &str, descending: &str) {
     a.cmp_imm(1, 2, Cond::Lt, &format!("{label}_done"));
     a.load(0, 16);
     a.shift(0, 3, true);
+    a.emitter.bl_c(CHARGE_SYMBOL);                                              // charge the sidecar against memory_limit; over it this dies with PHP's fatal
+    a.cmp_result(Cond::Ne, &format!("{label}_charged"));
+    a.jump("__rt_heap_allocation_failed");
+    a.label(&format!("{label}_charged"));
+    a.load(0, 16);
+    a.shift(0, 3, true);
     a.emitter.bl_c("malloc");                                                   // allocate one ordinal sidecar, without allocating boxed values
     a.save_result(32);
     a.cmp_result(Cond::Ne, &format!("{label}_allocated"));
@@ -75,6 +85,9 @@ fn emit_entry(a: &mut Asm<'_>, label: &str, ascending: &str, descending: &str) {
     // -- dispose the sidecar after every element has reached its final position --
     a.load(0, 32);
     a.emitter.bl_c("free");                                                     // release the independently allocated original-position sidecar
+    a.load(0, 16);
+    a.shift(0, 3, true);
+    a.emitter.bl_c(RELEASE_SYMBOL);                                             // give the sidecar's charge back to the PHP heap budget
     a.label(&format!("{label}_done"));
     abi::emit_load_int_immediate(a.emitter, abi::int_result_reg(a.emitter), 1);
     a.ret();

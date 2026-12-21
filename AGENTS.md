@@ -245,14 +245,14 @@ those packages, so a new pairing needs no edit in `scripts/verify-release-artifa
 ### Published crates and `shared/`
 
 The compiler is also a library (`src/api/`, see `docs/compiling/rust-library.md`) published
-to crates.io with the nine workspace crates it depends on: `builtin-contract`, `chopper`,
-`generics`, `monitoring-contract`, `pcntl`, `phar`, `probe`, `process-context` and
+to crates.io with the ten workspace crates it depends on: `builtin-contract`, `chopper`,
+`generics`, `memory-contract`, `monitoring-contract`, `pcntl`, `phar`, `probe`, `process-context` and
 `reference`. They share `[workspace.package] version` and require each other exactly through
 `[workspace.dependencies]`; `scripts/ci/set_workspace_version.py` is the only thing that
 changes that version. Every other crate stays `publish = false`.
 
 A workspace crate the compiler starts to build with (a normal, build or optional dependency of it
-or of one of those nine; dev-dependencies do not count) must be published with it, and crates.io
+or of one of those ten; dev-dependencies do not count) must be published with it, and crates.io
 accepts it only once a maintainer has registered it: reserved the name and set `release.yml` as its
 trusted publisher. The root `Cargo.toml` lists the registered crates in
 `[workspace.metadata.crates-io] registered`, and `scripts/ci/check_published_crates.py` (run by

@@ -123,20 +123,10 @@ pub unsafe extern "C" fn elephc_web_session_create_id(
     let sid_length = (*core::ptr::addr_of!(SID_LENGTH)).max(1) as usize;
     let sid_bits = *core::ptr::addr_of!(SID_BITS_PER_CHARACTER) as u32;
 
-    // nbytes = ceil(sid_length * sid_bits / 8): enough entropy to produce at
-    // least sid_length readable characters.
-    let nbytes = (sid_length * sid_bits as usize + 7) / 8;
-    let mut random_bytes = vec![0u8; nbytes.max(1)];
-    if !read_random(&mut random_bytes) {
+    let Some(readable) = random_readable_id(sid_length, sid_bits) else {
         set_cstr(core::ptr::addr_of_mut!(RET_STRING), "");
         return opt_ptr(core::ptr::addr_of!(RET_STRING));
-    }
-
-    let mut readable = bin_to_readable(&random_bytes, sid_bits);
-    // bin_to_readable can emit one character beyond sid_length on some
-    // bits/length combinations (ceiling-division rounding); truncate to the
-    // configured length so the output always matches sid_length exactly.
-    readable.truncate(sid_length);
+    };
 
     let mut id = String::with_capacity(prefix.len() + readable.len());
     id.push_str(&prefix);
@@ -144,6 +134,25 @@ pub unsafe extern "C" fn elephc_web_session_create_id(
 
     set_cstr(core::ptr::addr_of_mut!(RET_STRING), &id);
     opt_ptr(core::ptr::addr_of!(RET_STRING))
+}
+
+/// Generates a random session id suffix of exactly `length` characters in the `bits`-bit
+/// charset from `/dev/urandom`, or `None` when the entropy source is unavailable. Shared by
+/// `elephc_web_session_create_id` and the upload-progress tracker, which mints the id php
+/// would under `session.use_strict_mode` before any PHP code has set `sid_length`.
+pub(crate) fn random_readable_id(length: usize, bits: u32) -> Option<String> {
+    // nbytes = ceil(length * bits / 8): enough entropy to produce at least `length`
+    // readable characters.
+    let nbytes = (length * bits as usize + 7) / 8;
+    let mut random_bytes = vec![0u8; nbytes.max(1)];
+    if !read_random(&mut random_bytes) {
+        return None;
+    }
+    let mut readable = bin_to_readable(&random_bytes, bits);
+    // bin_to_readable can emit one character beyond `length` on some bits/length
+    // combinations (ceiling-division rounding); truncate so the output always matches.
+    readable.truncate(length);
+    Some(readable)
 }
 
 /// Validates a complete incoming session ID: length must be 1 through php-src's

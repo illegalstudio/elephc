@@ -348,6 +348,10 @@ fn run_server(
     }
     // Before any fork too: handler processes read the upload limit from this static.
     crate::uploads::set_max_file_uploads(args.max_file_uploads);
+    crate::uploads::set_upload_max_filesize(args.upload_max_filesize);
+    // Uploads are spooled into the temporary directory under names carrying the writer's pid;
+    // the master sweeps the files whose writer was killed (see the supervise loop).
+    let spool_dir = std::env::temp_dir();
     install_signal_handlers();
     // Install the fork gate before binding so a failure cannot leave a
     // stale Unix socket behind.
@@ -416,6 +420,7 @@ fn run_server(
     // Supervise: wait for any child; break on a shutdown request (SIGINT/SIGTERM).
     let mut fast_deaths: u32 = 0;
     let mut exit_code = 0;
+    let mut last_sweep = Instant::now();
     loop {
         if SHUTDOWN.load(Ordering::SeqCst) {
             break;
@@ -432,6 +437,11 @@ fn run_server(
             let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
             if pid != 0 {
                 break pid;
+            }
+            // Spooled uploads of a handler that was killed (timeout, crash) are orphans.
+            if last_sweep.elapsed() >= Duration::from_secs(1) {
+                crate::uploads::sweep_orphans(&spool_dir);
+                last_sweep = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -476,7 +486,7 @@ fn run_server(
                 if bootstrap_failed || spawned_at.elapsed() < FAST_DEATH {
                     fast_deaths += 1;
                     if fast_deaths >= MAX_FAST_DEATHS {
-                        if application.is_some() { exit_code = 1; }
+                        exit_code = 1;
                         eprintln!(
                             "elephc-web: {} workers died on startup (likely a bad --listen or a \
                              handler crashing every request); giving up",
@@ -555,6 +565,8 @@ fn run_server(
     if let ListenAddr::Unix(path) = &args.listen {
         listener::remove_unix_socket(path);
     }
+    // Every worker is reaped: whatever they still had spooled is orphaned now.
+    crate::uploads::sweep_orphans(&spool_dir);
     exit_code
 }
 
