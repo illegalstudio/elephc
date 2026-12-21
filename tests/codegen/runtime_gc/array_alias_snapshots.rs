@@ -257,3 +257,53 @@ echo json_encode(probes());
     );
     assert_eq!(out, "[true,false,150]");
 }
+
+/// `usort()` sorts the values of a hash and leaves a list, whether or not the comparator can
+/// write the hash by reference; a comparator that replaces it cannot change the result.
+#[test]
+fn test_usort_over_hash_sorts_its_values() {
+    assert_clean(
+        r#"<?php
+function plain() { $h = [5 => 2, 3 => 1]; usort($h, function ($x, $y) { return $x <=> $y; }); echo json_encode($h), "|"; }
+plain();
+function aliased() { $h = ["b" => 2, "a" => 1]; usort($h, function ($x, $y) use (&$h) { $h = []; return $x <=> $y; }); echo json_encode($h), "|"; }
+aliased();
+function param(array &$h) { usort($h, function ($x, $y) use (&$h) { $h = []; return $x <=> $y; }); echo json_encode($h), "|"; }
+$z = ["b" => 2, "a" => 1];
+param($z);
+function reuse() {
+    $h = ["b" => 2, "a" => 1];
+    usort($h, fn($x, $y) => $x <=> $y);
+    echo $h[0], $h[1], count($h);
+    foreach ($h as $k => $v) { echo ",$k=$v"; }
+    $h["z"] = 5;
+    echo json_encode($h);
+}
+reuse();
+"#,
+        "[1,2]|[1,2]|[1,2]|122,0=1,1=2{\"0\":1,\"1\":2,\"z\":5}",
+    );
+}
+
+/// A key-preserving user sort of a packed list that another name shares keeps its keys and
+/// releases the list exactly once. A comparator that captures the list keeps its layout, so
+/// the sorted copy is renumbered (documented in docs/php/types.md) without touching the
+/// storage the comparator replaced.
+#[test]
+fn test_key_preserving_user_sorts_of_shared_lists_release_once() {
+    assert_clean(
+        r#"<?php
+function shared() { $a = [4, 2, 8, 6]; $r = &$a; uasort($a, function ($x, $y) { return $x <=> $y; }); echo json_encode($a), json_encode($r), "|"; }
+shared();
+function captured() {
+    $a = [4, 2, 8, 6];
+    uasort($a, function ($x, $y) use (&$a) { unset($a[0]); $a[] = 1; return $x <=> $y; });
+    $b = [40, 20, 80, 60];
+    uksort($b, function ($x, $y) use (&$b) { $b = [1]; return $y <=> $x; });
+    echo json_encode($a), json_encode($b);
+}
+captured();
+"#,
+        "{\"1\":2,\"0\":4,\"3\":6,\"2\":8}{\"1\":2,\"0\":4,\"3\":6,\"2\":8}|[2,4,6,8][80,60,40,20]",
+    );
+}

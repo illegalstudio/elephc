@@ -25,15 +25,23 @@
 //!   hash sorts cannot take. PHP reads the array inside the call instead, so a comparator
 //!   argument that itself writes `$a` (`usort($a, make($a))` with a by-reference `make`) has its
 //!   write replaced by the sorted copy; that order is unchanged from the ordinary lowering.
+//! - The copy takes the layout the sort needs. A key-preserving sort of a packed list converts
+//!   the copy to a hash where the checker recorded that layout change, and the sorted hash then
+//!   retypes the receiver; elsewhere the list keeps its layout and is renumbered. A `usort()` of
+//!   a hash sorts `array_values()` of it, which the backend's list sort accepts, so an
+//!   unaliased frame-slot hash takes this path too.
 //! - A plain local that nothing else can reach keeps the direct in-place lowering: the copy is
 //!   only paid for when the comparator could observe or modify the array.
 
+use crate::ir::Op;
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
 use crate::names::{php_symbol_key, Name};
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType};
 
-use super::super::{lower_expr, lower_function_call, normalize_value_php_type};
+use super::super::{
+    is_indexed_array_ref_arg, lower_expr, lower_function_call, normalize_value_php_type,
+};
 use super::{ref_param_place, release_plan_local};
 
 /// Lowers a user sort whose receiver is an aliased local through a private copy, or returns
@@ -58,31 +66,89 @@ pub(super) fn lower_aliased_user_sort_call(
     let ExprKind::Variable(local) = &place_arg.kind else {
         return None;
     };
+    let receiver_type = ctx.local_type(local).codegen_repr();
+    if !matches!(receiver_type, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+        // A `mixed` receiver of `usort` takes the boxed sort, which already sorts a private
+        // copy; one of `uasort`/`uksort` is rejected by the backend before any comparator runs.
+        return None;
+    }
     let other_args_capture_receiver = args.iter().enumerate().any(|(other, arg)| {
         other != index && crate::ir_lower::expr::expr_writes_local(arg, local)
     });
-    if !ctx.has_local_slot(local)
-        || (!other_args_capture_receiver && !local_is_reachable_from_comparator(ctx, local))
+    // An int-keyed hash given to `usort` already has its own lowering, which sorts a packed copy
+    // aside while every alias keeps the hash the checker typed. Any other hash has none: the
+    // backend sorts only lists. Its copy is the hash's values, which is what PHP sorts, so it
+    // takes this path even unaliased.
+    if canonical == "usort"
+        && matches!(&receiver_type, PhpType::AssocArray { key, .. } if **key == PhpType::Int)
     {
         return None;
     }
-    // The copy keeps the receiver's layout: `usort` sorts a packed list, `uasort` and `uksort`
-    // sort a hash. A list given to a key-preserving sort is promoted to a hash in place, and a
-    // hash given to `usort` is renumbered into a list in place; both layout changes are recorded
-    // by the checker on the receiver and every name sharing its cell, not on a temporary, so
-    // those shapes keep the ordinary lowering.
-    let layout_kept = match ctx.local_type(local).codegen_repr() {
-        PhpType::Array(_) => canonical == "usort",
-        PhpType::AssocArray { .. } => canonical != "usort",
-        _ => false,
-    };
-    if !layout_kept {
+    let renumbers_hash = canonical == "usort" && matches!(receiver_type, PhpType::AssocArray { .. });
+    // The renumbered list must replace the hash in storage that widens to hold it: a frame slot
+    // does, while a reference cell, global or static slot keeps the hash type the checker gave
+    // the local, so those receivers keep the backend's compile-time refusal.
+    if renumbers_hash
+        && (ctx.ref_cell_owner_slot(local).is_some()
+            || ctx.local_uses_global_storage(local)
+            || ctx.local_kinds.get(local) == Some(&crate::ir::LocalKind::StaticLocal))
+    {
         return None;
     }
+    if !ctx.has_local_slot(local)
+        || (!other_args_capture_receiver
+            && !renumbers_hash
+            && !local_is_reachable_from_comparator(ctx, local))
+    {
+        return None;
+    }
+    // A key-preserving sort turns a packed list into a hash only where the checker recorded
+    // that layout change, for a receiver whose aliases are all known and that no comparator
+    // captures. Anywhere else the list keeps its layout and the sort renumbers it, which is the
+    // ordinary lowering's documented behavior and the comparator's typed view of the local.
+    let previous_call_site = ctx.call_site_span.replace(expr.span);
+    let promotes = canonical != "usort"
+        && is_indexed_array_ref_arg(ctx, canonical, sig, index, place_arg);
+    ctx.call_site_span = previous_call_site;
     let read = lower_expr(ctx, place_arg);
-    let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+    let (copy, value_type) = match ctx.builder.value_php_type(read.value).codegen_repr() {
+        PhpType::Array(element) if promotes => {
+            // `ArrayToHash` consumes the reference it is handed: the read is retained first,
+            // so the conversion returns a fresh hash nothing else reaches.
+            let hash_type = PhpType::AssocArray { key: Box::new(PhpType::Int), value: element };
+            let retained =
+                crate::ir_lower::ownership::acquire_if_refcounted(ctx, read, Some(place_arg.span));
+            let hash = ctx.emit_owned_value(
+                Op::ArrayToHash,
+                vec![retained.value],
+                None,
+                hash_type.clone(),
+                Op::ArrayToHash.default_effects(),
+                Some(place_arg.span),
+            );
+            (hash, hash_type)
+        }
+        PhpType::AssocArray { .. } if canonical == "usort" => {
+            // `usort` renumbers the hash: its values, in order, become the list it sorts.
+            let list_type = PhpType::Array(Box::new(PhpType::Mixed));
+            let list = super::super::emit_builtin_call_value(
+                ctx,
+                "array_values",
+                vec![read.value],
+                list_type.clone(),
+                place_arg.span,
+                None,
+            );
+            crate::ir_lower::ownership::release_if_owned(ctx, read, Some(place_arg.span));
+            (list, list_type)
+        }
+        _ => {
+            let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+            (read, value_type)
+        }
+    };
     let temp = ctx.declare_synthetic_php_local(value_type.clone());
-    ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
+    ctx.store_local(&temp, copy, value_type.clone(), Some(place_arg.span));
     let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
     let mut call_args = args.to_vec();
     call_args[index] = match &original_arg.kind {
@@ -93,7 +159,24 @@ pub(super) fn lower_aliased_user_sort_call(
         _ => variable.clone(),
     };
     let result = lower_function_call(ctx, name, &call_args, expr);
-    crate::ir_lower::stmt::lower_local_assign(ctx, local, &variable, place_arg.span);
+    if promotes {
+        // The sorted hash replaces the list in the receiver's own slot or reference cell,
+        // releasing the list. The receiver and every name sharing its cell then read it as the
+        // hash the checker recorded for this call; no comparator could see the list retyped,
+        // since the checker records no change for a receiver a comparator captures.
+        let sorted = ctx.load_local(&temp, Some(place_arg.span));
+        let sorted =
+            crate::ir_lower::ownership::acquire_if_refcounted(ctx, sorted, Some(place_arg.span));
+        ctx.store_retyped_container_local(local, sorted, value_type.clone(), Some(place_arg.span));
+        let members = ctx.array_layout_change_members(expr.span).unwrap_or_default();
+        for member in members {
+            if member != *local {
+                ctx.set_local_logical_type(&member, value_type.clone());
+            }
+        }
+    } else {
+        crate::ir_lower::stmt::lower_local_assign(ctx, local, &variable, place_arg.span);
+    }
     release_plan_local(ctx, &temp, &value_type, expr.span);
     Some(result)
 }

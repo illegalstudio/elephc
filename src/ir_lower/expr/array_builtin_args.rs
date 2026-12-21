@@ -13,7 +13,8 @@ mod packed_layout;
 
 use packed_layout::*;
 pub(super) use packed_layout::{
-    int_keyed_hash_receiver_type, plan_key_sort_args, reindex_lowered_splice_receiver,
+    int_keyed_hash_receiver_type, is_indexed_array_ref_arg,
+    plan_key_sort_args, reindex_lowered_splice_receiver,
 };
 
 /// Reports source-located storage incompatibility when boxed parameters reach a typed hash push.
