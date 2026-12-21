@@ -558,3 +558,29 @@ echo total([1, 2, 3, $argc]);
         "expected a fused signed overflow branch in the loop:\n{asm}"
     );
 }
+
+/// An accumulator updated with an inlined method call result stays a raw integer, promotes to
+/// float on overflow, and keeps the null-receiver error.
+#[test]
+fn test_lazy_accumulator_update_after_inlined_method_call() {
+    let source = r#"<?php
+final class P { public function __construct(public int $x) {} public function inc(int $d): int { return $this->x + $d; } }
+function sum(int $n, P $p): int { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $p->inc($i); } return $s; }
+function big(int $n, P $p): mixed { $s = PHP_INT_MAX - 5; for ($i = 0; $i < $n; $i++) { $s += $p->inc($i); } return $s; }
+function nul(int $n, ?P $p): mixed { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $p->inc($i); } return $s; }
+echo sum(10 * $argc, new P($argc)), "\n";
+var_dump(big(3 * $argc, new P($argc)));
+try { nul($argc, null); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#;
+    let (output, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(output.success, "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "55\nfloat(9.223372036854776E+18)\nCall to a member function inc() on null\n"
+    );
+    assert!(
+        asm.contains(FUSED_OVERFLOW_BRANCH),
+        "expected a fused signed overflow branch in the loop:\n{asm}"
+    );
+}
