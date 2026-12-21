@@ -140,12 +140,14 @@ pub(super) struct ArchiveEntry {
 }
 
 impl ArchiveEntry {
-    /// Returns the name php keys this entry under: a directory loses its trailing `/`.
-    pub(super) fn key(&self) -> &[u8] {
-        if self.directory {
-            zip_loader_name(&self.name)
-        } else {
-            &self.name
+    /// Returns the name php 8.5.10 keys this entry under in an archive of `format`: a directory
+    /// loses its trailing `/`, except that the zip loader keeps a directory named `/` as it is,
+    /// where the native loader keys it as the empty name (as [`NativeRecord::key`] does).
+    pub(super) fn key(&self, format: ArchiveFormat) -> &[u8] {
+        match (self.directory, format) {
+            (false, _) => &self.name,
+            (true, ArchiveFormat::Zip) => zip_loader_name(&self.name),
+            (true, _) => self.name.strip_suffix(b"/").unwrap_or(&self.name),
         }
     }
 }

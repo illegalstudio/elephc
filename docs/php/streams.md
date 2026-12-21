@@ -299,8 +299,8 @@ an optional ` ?>` line end, and the archive is refused when its manifest is long
 `/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
 name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
 directory, and writes store 1.1.1 when the archive holds one, as PHP does. A zip or native
-directory record is keyed without its `/`, as in PHP: `delete()` and `offsetUnset()` remove
-it. A `phar://` write onto a zip, native or tar directory record, named with or without the
+directory record is keyed without its `/`, as in PHP (a native directory named `/` is keyed
+as the empty name, a zip one stays `/`): `delete()` and `offsetUnset()` remove it. A `phar://` write onto a zip, native or tar directory record, named with or without the
 `/`, is refused as in PHP: `file_put_contents()` and `offsetSet()` fail, a write-mode
 `fopen()` returns `false`, and the directory stays. The record that counts is the one PHP's
 loader keeps (the first zip or native record of the name, the last tar one), so a zip file

@@ -175,7 +175,7 @@ pub(super) fn upsert_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8], p
 pub(super) fn get_file_metadata_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<Vec<u8>> {
     let path = std::path::Path::new(std::str::from_utf8(archive_path).ok()?);
     let archive = parse_archive_listing_path(path)?.1;
-    let entry = archive.entries.iter().find(|e| e.key() == entry_name)?;
+    let entry = archive.entries.iter().find(|e| e.key(archive.format) == entry_name)?;
     Some(entry.metadata.clone())
 }
 
@@ -193,7 +193,8 @@ pub(super) fn set_file_metadata_bytes(
         return None;
     }
     let mut archive = parse_archive_path(path)?;
-    let entry = archive.entries.iter_mut().find(|e| e.key() == entry_name)?;
+    let format = archive.format;
+    let entry = archive.entries.iter_mut().find(|e| e.key(format) == entry_name)?;
     entry.metadata.clear();
     entry.metadata.extend_from_slice(metadata);
     let rebuilt = build_archive_value(&archive)?;
@@ -223,11 +224,12 @@ pub(super) fn remove_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8]) -
     Some(())
 }
 
-/// Removes the entry php keys under `key` ([`ArchiveEntry::key`], so a directory by its name
-/// without the trailing `/`) and reports failure when there is none.
-pub(super) fn remove_entry_by_key(entries: &mut Vec<ArchiveEntry>, key: &[u8]) -> Option<()> {
-    let index = entries.iter().position(|entry| entry.key() == key)?;
-    entries.remove(index);
+/// Removes the entry of `archive` php keys under `key` ([`ArchiveEntry::key`], so a directory
+/// by its name without the trailing `/`) and reports failure when there is none.
+pub(super) fn remove_entry_by_key(archive: &mut Archive, key: &[u8]) -> Option<()> {
+    let format = archive.format;
+    let index = archive.entries.iter().position(|entry| entry.key(format) == key)?;
+    archive.entries.remove(index);
     Some(())
 }
 

@@ -234,3 +234,24 @@ pub(super) fn file_info_refuses_directories_as_php_does() {
         std::fs::remove_file(&path).unwrap();
     }
 }
+
+/// php 8.5.10's native loader keys a directory record named `/` (API 1.1.1) as the empty name,
+/// so `delete("")` and `offsetUnset("")` remove it and a reopen holds only `a.ini`, while the
+/// zip loader keeps such a name as `/`. elephc keyed the parsed native entry `/`, missed it,
+/// and answered success with the directory written back.
+#[test]
+pub(super) fn a_native_directory_named_slash_is_deleted_by_the_empty_key() {
+    let _policy = RequireHashGuard::relaxed();
+    let bytes = NativeLayout::with(&[(b"/", b"", 0)]).bytes();
+    for request in [b'd', b'u'] {
+        let path = temp_file("slash", "slash.phar");
+        std::fs::write(&path, &bytes).unwrap();
+        let archive = path.to_string_lossy().into_owned();
+        assert!(has_entry(archive.as_bytes(), b""), "{}", request as char);
+        assert!(!has_entry(archive.as_bytes(), b"/"), "{}", request as char);
+        assert_eq!(op(request, &archive, b""), b".", "{}", request as char);
+        assert!(!has_entry(archive.as_bytes(), b""), "{}: the directory must be gone", request as char);
+        assert_eq!(listed(&path), Some(vec!["a.ini".to_owned()]), "{}", request as char);
+        std::fs::remove_file(&path).unwrap();
+    }
+}
