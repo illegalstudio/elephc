@@ -2345,6 +2345,45 @@ echo file_get_contents("phar://" . $archive . "/note.txt");
     assert_eq!(out, "7|via fpc");
 }
 
+/// A literal `phar://` write stores the entry name php stores, folded and checked as runtime
+/// write URLs and reads are: `./n.txt`, `q.txt/`, `a.ini?x`, `//x.txt` and `sub/../f.txt` store
+/// `n.txt`, `q.txt`, `a.ini`, `x.txt` and `f.txt`, and `s*t.txt` is refused, so runtime reads
+/// of php's names find them (the literal write used to store the name as written). The output
+/// is php 8.5.10's with `phar.readonly=0`, except the refused `file_put_contents()`, which php
+/// answers `false` and elephc `-1`, as it does for every failed write (#3006).
+#[test]
+fn test_literal_phar_writes_store_php_entry_names() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(file_put_contents("phar://out.phar/./n.txt", "N"));
+var_dump(file_put_contents("phar://out.phar/q.txt/", "Q"));
+var_dump(file_put_contents("phar://out.phar/a.ini?x", "A"));
+var_dump(file_put_contents("phar://out.phar//x.txt", "X"));
+var_dump(@file_put_contents("phar://out.phar/s*t.txt", "S"));
+$f = fopen("phar://out.phar/sub/../f.txt", "w");
+fwrite($f, "F");
+fclose($f);
+var_dump(@fopen("phar://out.phar/s*t.txt", "w"));
+$base = "phar://out" . ".phar/";
+foreach (["n.txt", "q.txt", "a.ini", "x.txt", "f.txt", "./n.txt", "s*t.txt"] as $entry) {
+    echo $entry, " = ", var_export(@file_get_contents($base . $entry), true), "\n";
+}
+$names = [];
+foreach (new Phar("out.phar") as $file) {
+    $names[] = $file->getFilename();
+}
+sort($names);
+echo implode(",", $names), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nint(1)\nint(1)\nint(1)\nint(-1)\nbool(false)\nn.txt = 'N'\nq.txt = 'Q'\n\
+         a.ini = 'A'\nx.txt = 'X'\nf.txt = 'F'\n./n.txt = 'N'\ns*t.txt = false\n\
+         a.ini,f.txt,n.txt,q.txt,x.txt\n"
+    );
+}
+
 /// Repeated phar:// file_put_contents() calls update a native PHAR in place,
 /// preserving previously written entries instead of rewriting a single-entry archive.
 #[test]

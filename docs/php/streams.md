@@ -152,7 +152,8 @@ directory and which does not read (an include-style open, such as `parse_ini_fil
 it in PHP as the archive's stub:
 [#2978](https://github.com/illegalstudio/elephc/issues/2978)). A path with no `/` after its first segment is kept as
 written, so `phar://a.tar//a.ini` reads `a.ini` while its `stat()` finds nothing. Reads,
-writes and unlinks then check the name as PHP's `phar_path_check()` does: a name holding `*`,
+writes (a literal `phar://` write URL, resolved at compile time, included) and unlinks then
+check the name as PHP's `phar_path_check()` does: a name holding `*`,
 `\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. `stat()` looks
 the folded path up as written, without those checks, and an `include_path` search asks
 `stat()` first, as PHP does.

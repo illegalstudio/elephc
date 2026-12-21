@@ -79,6 +79,7 @@ pub use archive_api::{
 };
 pub use ffi_archive::*;
 pub use ffi_stream::*;
+pub use streams::php_write_entry_name;
 
 #[cfg(test)]
 mod tests;

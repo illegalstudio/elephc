@@ -130,7 +130,13 @@ pub(super) fn split_write_url_entry(rest: &[u8]) -> Option<(&[u8], Vec<u8>)> {
     if split == 0 {
         return None;
     }
-    let internal = php_internal_file(rest.get(split..)?);
-    let name = php_open_entry_name(&internal)?.to_vec();
-    Some((rest.get(..split)?, name))
+    Some((rest.get(..split)?, php_write_entry_name(rest.get(split..)?)?))
+}
+
+/// The entry name php's phar wrapper creates or removes for the path after the archive in a
+/// `phar://` URL (`path_with_slash`, its leading `/` included): the path folded by
+/// [`php_internal_file`], then checked by [`php_open_entry_name`]; `None` when php refuses it.
+/// The compiler applies it to a literal write URL, as the runtime does to every other.
+pub fn php_write_entry_name(path_with_slash: &[u8]) -> Option<Vec<u8>> {
+    php_open_entry_name(&php_internal_file(path_with_slash)).map(<[u8]>::to_vec)
 }
