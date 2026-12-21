@@ -193,3 +193,76 @@ echo "x\n";
     assert_eq!(out.stdout, "x\nhandler: late\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// What only a handler keeps alive is destructed at exit while both handlers are still
+/// installed, as php-src's `zend_objects_store_call_destructors` runs before the handlers are
+/// freed: each destructor's throw reaches the user exception handler and the walk goes on
+/// (`php` prints exactly this and exits 0).
+#[test]
+fn test_core_handler_captures_are_destructed_while_the_handlers_are_installed() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kdestruct{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+class QuietAtExit {
+    public function __destruct() { echo "pdestruct\n"; }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+$p = new QuietAtExit();
+set_error_handler(function (int $level, string $message) use ($a, $b, $p): bool { return true; });
+set_exception_handler(function (Throwable $e): void {
+    echo "exh: ", $e->getMessage(), " prev=", $e->getPrevious()?->getMessage() ?? "-", "\n";
+});
+register_shutdown_function(function (): void { echo "shutdown fn\n"; });
+unset($a, $b, $p);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "x\nshutdown fn\nkdestruct1\nexh: boom1 prev=-\nkdestruct2\nexh: boom2 prev=-\npdestruct\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A notice raised by the destructor of an object only the error handler keeps alive reaches
+/// that handler at exit, which is still installed then (`php` prints `eh: late`).
+#[test]
+fn test_core_error_handler_catches_a_notice_from_its_own_capture_at_exit() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NoticesAtExit {
+    public function __destruct() { echo "kdestruct\n"; trigger_error("late"); }
+}
+$k = new NoticesAtExit();
+set_error_handler(function (int $level, string $message) use ($k): bool { echo "eh: $message\n"; return true; });
+unset($k);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "x\nkdestruct\neh: late\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A destructor that keeps registering a handler capturing a new instance of its class ends,
+/// as in php, with the memory limit fatal instead of looping forever: every destructor runs once
+/// and the handler release at exit runs no PHP code.
+#[test]
+fn test_core_handler_reregistering_destructor_at_exit_terminates() {
+    let out = compile_and_run_capture(r#"<?php
+class Reregisters {
+    public function __destruct() {
+        $k = new Reregisters();
+        set_error_handler(function () use ($k) { return true; });
+    }
+}
+$k = new Reregisters();
+set_error_handler(function () use ($k) { return true; });
+unset($k);
+"#);
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+    assert!(out.stderr.contains("Allowed memory size"), "{}", out.stderr);
+}

@@ -3,7 +3,8 @@
 //!
 //! Called from:
 //! - AOT handler lowering, eval registration wrappers, and web request reset.
-//! - The CLI main epilogue, through `__rt_core_handlers_release_all`.
+//! - The CLI main epilogue, through `__rt_core_handlers_release_all`, after the shutdown
+//!   destructor walk (`super::shutdown_destructors`).
 //!
 //! Key details:
 //! - Active owners are detached together before any destructor or eval release runs.
@@ -24,37 +25,26 @@ pub(super) fn emit_handler_state(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_core_handlers_release_all`, which unwinds both handler stacks to empty at program
-/// end, as `restore_*_handler()` would, so php-src's shutdown release of the user handlers has an
-/// equivalent: what only a handler keeps alive is destructed, and no handler owner outlives it.
+/// end, as php-src's `shutdown_executor` frees the user handlers.
 ///
-/// The exception handler goes first, so a destructor that throws while the error handler is
-/// released reaches the uncaught report rather than a handler php-src would no longer call. A
-/// destructor can install a handler of either kind, so the drain repeats until every owner of
-/// both kinds is gone. A cleanup throw escapes through the pop helper's propagation.
+/// It runs after `__rt_shutdown_call_destructors` and `__rt_shutdown_mark_destructed`: every
+/// object a handler keeps alive was already destructed while both handlers were installed, and
+/// every live object is marked destructed, so this release runs no PHP code. One pass per kind,
+/// bounded by the stack depth: each pop releases the active registration and restores the one
+/// below, and a final pop releases the bottom one.
 fn emit_release_all(emitter: &mut Emitter) {
     let label = "__rt_core_handlers_release_all";
-    let again = format!("{label}_again");
     emitter.blank();
     emitter.comment("--- runtime: core_handlers_release_all ---");
     emitter.label_global(label);
     abi::emit_frame_prologue(emitter, 16);
-    emitter.label(&again);
-    for kind in ["exception", "error"] {
+    for kind in ["error", "exception"] {
         let next = format!("{label}_{kind}");
         emitter.label(&next);
         abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
         abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_stack"), 0);
         abi::emit_branch_if_int_result_nonzero(emitter, &next);
-    }
-    // The last pop can restore the bottom registration, and a destructor can register again.
-    for kind in ["exception", "error"] {
-        for symbol in fields(kind) {
-            if symbol.ends_with("_mask") {
-                continue;
-            }
-            abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &symbol, 0);
-            abi::emit_branch_if_int_result_nonzero(emitter, &again);
-        }
+        abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
     }
     abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_mask", 0);
     abi::emit_frame_restore(emitter, 16);
