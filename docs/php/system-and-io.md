@@ -639,7 +639,7 @@ flag raises `JsonException` with code 11.
 
 Encoding rules for objects:
 
-- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively.
+- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively. If the serializer returns its own receiver (`$this`), the receiver's **public** properties are walked once instead of re-entering the serializer; enum self-returns expose `name` and `value` as described above.
 - Classes that **do not** implement `JsonSerializable` are encoded as a JSON object whose keys are the **public** properties (private and protected properties are skipped), in declaration order, including inherited public properties.
 
 ### Current limitations
