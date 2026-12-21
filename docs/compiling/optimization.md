@@ -727,8 +727,16 @@ after the passes that match their shape.
 
 A `/`, `%` or `**` (or its compound assignment) whose operand may hold an array
 is preceded by a `MixedOperatorGuard` that throws the same `TypeError` before
-the numeric lowering casts the operands. Lowering pins the owned temporaries
-that may hold the array across the guard, so this pass leaves it alone.
+the numeric lowering casts the operands. Lowering pins the owned temporaries of
+both operands across the guard, except a boxed number from inner arithmetic,
+which this pass publishes as it does for `+`, `-` and `*`.
+
+The peephole pass removes a guard once neither operand can hold an array: a
+scalar or object operand, the boxed result of checked arithmetic or of a numeric
+`-`, `*` or `**`, or a boxed value that every writer proves numeric (a `mixed`
+loop counter). That leaves loops whose operands narrow to numbers with the same
+shape as before the guard existed, so the counter, loop and checked-int passes
+still match them.
 
 ### Fresh Mixed assignment transfer
 

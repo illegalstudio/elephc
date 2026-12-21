@@ -820,7 +820,8 @@ slot ends in the state one whose store never ran is already in.
 assignments) when an operand may hold an array. It throws PHP's
 `TypeError: Unsupported operand types: <left> <op> <right>` for an array operand and otherwise
 does nothing, so the numeric path that follows is unchanged. Its `I64` immediate is an
-`OperandGuardOp`.
+`OperandGuardOp`. The peephole pass deletes the guard once neither operand can hold an array,
+and the loop passes accept it as a value-only reader of a counter.
 
 `MixedMinMax` is a whole variadic `min()` / `max()` call whose arguments are neither all
 statically `int` nor all statically `float`. Its `I64` immediate is a `MinMaxRule`:
