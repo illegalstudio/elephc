@@ -530,18 +530,11 @@ fn eval_array_callable_with_receiver_owner(
             CleanupErrorPolicy::First,
             |temporary| values.release(temporary),
         );
-        match (result, cleanup) {
-            (Err(status), _) | (Ok(_), Err(status)) => {
-                if let Some(receiver) = receiver_owner.take_optional() {
-                    let _ = values.release(receiver);
-                }
-                Err(status)
+        elephc_memoir::runtime_owners::finish_rooted_cleanup(result, cleanup, |_| {
+            if let Some(receiver) = receiver_owner.take_optional() {
+                let _ = values.release(receiver);
             }
-            (Ok(callable), Ok(())) => {
-                let receiver = receiver_owner.take_optional();
-                Ok((callable, receiver))
-            }
-        }
+        }).map(|callable| (callable, receiver_owner.take_optional()))
     })
 }
 

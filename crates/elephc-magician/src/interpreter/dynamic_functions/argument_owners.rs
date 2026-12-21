@@ -234,23 +234,19 @@ pub(super) fn finish_argument_reference_owners(
             CleanupErrorPolicy::First,
             |owner| release_expr_result(owner, context, values),
         );
-        match (result, cleanup) {
-            (Err(status), _) => Err(status),
-            (Ok(()), Err(status)) => {
-                let _ = release_expr_result(value.take(), context, values);
-                let mut abandoned = RuntimeOwnerBatch::empty();
-                capture_abandoned_reference_owners(target.0.borrow_mut().as_mut(), &mut abandoned);
-                let _ = retire_eval_owner_batch(
-                    abandoned,
-                    ReleaseOrder::Reverse,
-                    CleanupErrorPolicy::Ignore,
-                    context,
-                    values,
-                );
-                Err(status)
-            }
-            (Ok(()), Ok(())) => Ok((value.take(), target.0.take())),
-        }
+        elephc_memoir::runtime_owners::finish_rooted_cleanup(result, cleanup, |_| {
+            let _ = release_expr_result(value.take(), context, values);
+            let mut abandoned = RuntimeOwnerBatch::empty();
+            capture_abandoned_reference_owners(target.0.borrow_mut().as_mut(), &mut abandoned);
+            let _ = retire_eval_owner_batch(
+                abandoned,
+                ReleaseOrder::Reverse,
+                CleanupErrorPolicy::Ignore,
+                context,
+                values,
+            );
+        })?;
+        Ok((value.take(), target.0.take()))
     })
 }
 

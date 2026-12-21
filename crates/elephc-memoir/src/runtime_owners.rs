@@ -1081,10 +1081,19 @@ pub fn finish_owner_cleanup<R, T, E, S>(
     discard: impl FnOnce(&mut S, R),
 ) -> Result<R, E> {
     let cleanup = release_in_order(owners, errors, |owner| release(state, owner));
+    finish_rooted_cleanup(result, cleanup, |value| discard(state, value))
+}
+
+/// Keeps the operation error primary and discards a successful result if retirement failed.
+pub fn finish_rooted_cleanup<R, E>(
+    result: Result<R, E>,
+    cleanup: Result<(), E>,
+    discard: impl FnOnce(R),
+) -> Result<R, E> {
     match (result, cleanup) {
         (Err(status), _) => Err(status),
         (Ok(result), Err(status)) => {
-            discard(state, result);
+            discard(result);
             Err(status)
         }
         (Ok(result), Ok(())) => Ok(result),
