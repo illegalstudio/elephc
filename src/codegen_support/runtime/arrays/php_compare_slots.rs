@@ -85,7 +85,7 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             abi::emit_symbol_address(emitter, "x1", "_mixed_sort_non_scalar_msg");
             emitter.instruction(&format!("mov x2, #{}", MIXED_SORT_NON_SCALAR_MSG.len())); // pass the diagnostic byte length to write()
             emitter.syscall(4);
-            abi::emit_exit(emitter, 1);
+            abi::emit_runtime_exit(emitter, 1);
         }
         Arch::X86_64 => {
             // -- scan every boxed Mixed slot before the sorter can mutate the array --
@@ -131,11 +131,7 @@ fn emit_mixed_sort_scalar_guard(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov edx, {}", MIXED_SORT_NON_SCALAR_MSG.len())); // pass the diagnostic byte length to write()
             emitter.instruction("mov eax, 1");                                  // select the Linux x86_64 write syscall
             emitter.instruction("syscall");                                     // write the explicit Mixed-sort diagnostic
-            abi::emit_cdylib_exit_escape(emitter);
-            emitter.instruction("call __rt_ob_flush_all");                      // flush buffered output from the aligned helper frame
-            emitter.instruction("mov edi, 1");                                  // select process failure status
-            emitter.instruction("mov eax, 231");                                // Linux x86_64 syscall 231 is exit_group
-            emitter.instruction("syscall");                                     // terminate after reporting the unsupported value
+            abi::emit_runtime_exit(emitter, 1);
         }
     }
 }

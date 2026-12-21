@@ -279,7 +279,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
-    abi::emit_exit(emitter, 0);
+    abi::emit_runtime_exit(emitter, 0);
 }
 
 /// Emits the Linux x86_64 terminal dispatcher for a registered PHP exception handler.
@@ -336,7 +336,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
-    abi::emit_exit(emitter, 0);
+    abi::emit_runtime_exit(emitter, 0);
 }
 
 #[cfg(test)]

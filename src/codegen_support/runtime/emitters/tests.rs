@@ -819,3 +819,40 @@ fn runtime_raise_sites_initialize_the_whole_throwable_payload() {
         assert!(sites > 20, "{name}: only {sites} raise sites were recognized");
     }
 }
+
+/// Every runtime helper that ends the program itself (the exit after a user exception handler,
+/// the eval bridge's fatal, the native `__debugInfo` failure, the unsupported closure rebinding
+/// and the Mixed-sort rejection) shuts the hosted PHP extensions down through
+/// `__rt_run_exit_hook` after the shutdown functions: the runtime's emitter knows no program's
+/// exit hook, so a plain `emit_exit()` there skipped RSHUTDOWN and MSHUTDOWN (#2816).
+#[test]
+fn runtime_exits_shut_the_hosted_extensions_down_on_every_target() {
+    for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        emit_runtime(&mut emitter, RuntimeFeatures::all());
+        let asm = emitter.output();
+        // The exit syscall bounds each helper's exit sequence: `exit` is 1 on macOS, `exit_group`
+        // is 94 on Linux ARM64 and 231 on Linux x86_64.
+        let (sort_reject, hook_call, exit_marker) = match (target.platform, target.arch) {
+            (Platform::MacOS, _) => ("__rt_mixed_sort_reject_non_scalar:", "bl __rt_run_exit_hook", "mov x16, #1\n"),
+            (_, Arch::AArch64) => ("__rt_mixed_sort_reject_non_scalar:", "bl __rt_run_exit_hook", "mov x8, #94\n"),
+            (_, Arch::X86_64) => ("__rt_mixed_sort_reject_non_scalar_x86:", "call __rt_run_exit_hook", "mov eax, 231\n"),
+        };
+        for label in [
+            "__rt_dispatch_uncaught_exception:",
+            "__elephc_eval_fatal:",
+            "__rt_native_debug_hook_failed:",
+            "__rt_closure_bind_unsupported:",
+            sort_reject,
+        ] {
+            let start = asm.find(label).unwrap_or_else(|| panic!("{name}: {label} is not emitted"));
+            let body = &asm[start..];
+            let end = body.find(exit_marker).unwrap_or_else(|| panic!("{name}: {label} never exits"));
+            let body = &body[..end];
+            let shutdown = body.find("__rt_shutdown_hook").unwrap_or_else(|| panic!("{name}: {label} skips the shutdown functions"));
+            let hook = body.find(hook_call).unwrap_or_else(|| panic!("{name}: {label} skips the extension shutdown"));
+            assert!(shutdown < hook, "{name}: {label} shuts the extensions down before the shutdown functions");
+        }
+    }
+}
