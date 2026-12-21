@@ -118,7 +118,9 @@ zip is a signature that cannot be read (the archive is refused), and a
 `phar.require_hash` refuses when it is unsigned. A zip's signature covers what PHP
 hashes (the bytes before the signature's local header, the central records before
 its record, and the archive comment), and the archive is refused when the
-signature is not the last central record or holds more than 64 KiB.
+signature is not the last central record or holds more than 64 KiB. As in PHP's
+tar and zip loaders, the digest is read after the signature's eight-byte head,
+whatever its length word says.
 Elephc does not model `phar.readonly`: archives are written and read as PHP does with
 `phar.readonly=0`. With PHP's default `phar.readonly=1`, PHP refuses those writes, and it
 refuses every open of a tar or zip without `.phar/stub.php` whose path holds `.phar` after

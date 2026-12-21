@@ -1038,10 +1038,12 @@ const SIGNED_ZIP: &str = concat!(
 /// signature's local header, the central records before its record, the comment), so padding
 /// between the signature's local record and the directory leaves it readable; an entry after
 /// the signature refuses the archive, whether its digest is php's or one taken over every byte
-/// but the signature's records, which elephc accepted. The archives are written by the program
-/// (`hex2bin()`), as the fixture files are text. The output is php 8.5.10's except the failed
-/// opens, where php gives the phar wrapper's cause (`phar error: entries exist after signature`,
-/// `signature cannot be verified: broken signature`) and elephc says `operation failed` (#2942).
+/// but the signature's records, which elephc accepted. php reads the digest after the signature
+/// payload's eight-byte head whatever its length word says, which elephc refused. The archives
+/// are written by the program (`hex2bin()`), as the fixture files are text. The output is php
+/// 8.5.10's except the failed opens, where php gives the phar wrapper's cause (`phar error:
+/// entries exist after signature`, `signature cannot be verified: broken signature`) and elephc
+/// says `operation failed` (#2942).
 #[test]
 fn test_parse_ini_file_checks_zip_signatures_as_php_does() {
     let out = run_fixture(
@@ -1062,7 +1064,9 @@ $after = substr($base, 0, 152) . $local . substr($base, 152, 152) . $central
 // the same, its digest taken over every byte but the signature's records instead of php's range
 $range = substr($after, 0, 57) . substr($after, 152, 39) . substr($after, 191, 69) . substr($after, 343, 51);
 $resigned = substr_replace($after, sha1($range, true), 132, 20);
-foreach (["base" => $base, "gap" => $gap, "after" => $after, "resigned" => $resigned] as $name => $bytes) {{
+// the signature payload's length word (at 128) says 0 bytes: php reads the digest after it anyway
+$len0 = substr_replace($base, pack("V", 0), 128, 4);
+foreach (["base" => $base, "gap" => $gap, "after" => $after, "resigned" => $resigned, "len0" => $len0] as $name => $bytes) {{
     file_put_contents("$name.zip", $bytes);
     show("phar://$name.zip/a.ini");
     set_include_path("phar://$name.zip" . PATH_SEPARATOR . "later");
@@ -1085,6 +1089,8 @@ false
 -- phar://resigned.zip/a.ini: [2] parse_ini_file(phar://resigned.zip/a.ini): Failed to open stream: operation failed
 false
 -- a.ini: {"x":"later_a"}
+-- phar://len0.zip/a.ini: {"a":"1"}
+-- a.ini: {"a":"1"}
 "##
     );
 }

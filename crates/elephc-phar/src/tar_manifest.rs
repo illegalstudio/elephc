@@ -372,14 +372,3 @@ pub(super) fn load_tar_manifest<'a>(
     }
     Some(manifest)
 }
-
-/// Splits a tar `.phar/signature.bin` payload into its flag and signature bytes as php reads
-/// them: everything after the eight-byte head, cut to the digest length for a hash flag.
-pub(super) fn tar_signature_parts(payload: &[u8]) -> Option<(u32, Vec<u8>)> {
-    let flag = le32(payload, 0)?;
-    let signature = payload.get(8..)?;
-    match signature_digest_len(flag) {
-        Some(len) => Some((flag, signature.get(..len)?.to_vec())),
-        None => Some((flag, signature.to_vec())),
-    }
-}

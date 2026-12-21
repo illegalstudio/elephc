@@ -409,13 +409,21 @@ fn set_native_signature_flag(data: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// Decodes a tar/zip `.phar/signature.bin` payload into its flag and signature
-/// bytes (`LE32(flag) ++ LE32(len) ++ signature`).
+/// Splits a tar/zip `.phar/signature.bin` payload (`LE32(flag) ++ LE32(len) ++ signature`)
+/// into its flag and signature as php 8.5.10's loaders read it: a payload of eight bytes or
+/// fewer cannot be read, the length word is not checked, and everything after the eight-byte
+/// head is the signature, cut to the digest length for a hash flag (php compares only those
+/// bytes) and `None` when shorter than it.
 pub(super) fn parse_signature_bin(payload: &[u8]) -> Option<(u32, Vec<u8>)> {
+    if payload.len() <= 8 {
+        return None;
+    }
     let flag = le32(payload, 0)?;
-    let len = le32(payload, 4)? as usize;
-    let end = 8usize.checked_add(len)?;
-    (end == payload.len()).then_some((flag, payload.get(8..end)?.to_vec()))
+    let signature = &payload[8..];
+    match signature_digest_len(flag) {
+        Some(len) => Some((flag, signature.get(..len)?.to_vec())),
+        None => Some((flag, signature.to_vec())),
+    }
 }
 
 /// Returns the raw `.phar/signature.bin` payload of a tar phar, if php's loader would find
@@ -587,7 +595,7 @@ pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
     let (data, _) = read_verified_archive(fs_path)?;
     match signing_format(&data, path)? {
         ArchiveFormat::Zip => parse_signature_bin(&read_zip_signature(&data)?),
-        ArchiveFormat::Tar => tar_signature_parts(&read_tar_signature(&data)?),
+        ArchiveFormat::Tar => parse_signature_bin(&read_tar_signature(&data)?),
         ArchiveFormat::NativePhar => {
             let n = data.len();
             if n < 8 || &data[n - 4..] != b"GBMB" {
@@ -671,7 +679,7 @@ pub(super) fn signature_rejection_message(
             }
         }
         ArchiveFormat::Tar => {
-            match read_tar_signature(data).and_then(|payload| tar_signature_parts(&payload)) {
+            match read_tar_signature(data).and_then(|payload| parse_signature_bin(&payload)) {
                 Some((flags, _)) => (Some(flags), false),
                 None => (None, true),
             }

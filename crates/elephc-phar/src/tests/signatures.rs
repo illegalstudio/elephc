@@ -234,7 +234,9 @@ const PHP_SIGNED_ZIP: [&str; 9] = [
 /// same bytes: padding between the signature's local record and the directory leaves the
 /// signature valid, while a `b.ini` added after the signature is refused, whether its digest is
 /// php's ("entries exist after signature") or one taken over every byte but the signature's
-/// records ("broken signature"), which elephc's verifier used to accept.
+/// records ("broken signature"), which elephc's verifier used to accept. php reads the digest
+/// after the payload's eight-byte head whatever its length word says (0, 19 or 21 for this
+/// 20-byte digest), which elephc's verifier used to refuse.
 #[test]
 pub(super) fn zip_phar_signature_covers_php_range_and_comes_last() {
     let hex: String = PHP_SIGNED_ZIP.concat();
@@ -272,8 +274,22 @@ pub(super) fn zip_phar_signature_covers_php_range_and_comes_last() {
     let range = [&after[..57], &after[152..191], &after[191..260], &after[343..394]].concat();
     let mut resigned = after.clone();
     resigned[132..152].copy_from_slice(&compute_signature(0x0002, None, &range).unwrap());
+    let length_word = |len: u32| {
+        let mut out = base.clone();
+        out[128..132].copy_from_slice(&len.to_le_bytes());
+        out
+    };
+    let (len0, len19, len21) = (length_word(0), length_word(19), length_word(21));
     for require_hash in [true, false] {
-        for (name, bytes, valid) in [("base", &base, true), ("gap", &gap, true), ("after", &after, false), ("resigned", &resigned, false)] {
+        for (name, bytes, valid) in [
+            ("base", &base, true),
+            ("gap", &gap, true),
+            ("after", &after, false),
+            ("resigned", &resigned, false),
+            ("len0", &len0, true),
+            ("len19", &len19, true),
+            ("len21", &len21, true),
+        ] {
             assert_eq!(verify_zip_phar_signature(bytes, None, false, require_hash).is_some(), valid, "{name}");
         }
     }
