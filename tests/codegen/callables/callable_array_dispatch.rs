@@ -184,3 +184,59 @@ echo \array_map(callback: 'helper', array: [4])[0], "\n";
     );
     assert_eq!(out, "helper 0\nhelper 1\nhelper 2\nhelper 3\nhelper 4\n");
 }
+
+/// Verifies a static-method callable array with a by-reference parameter keeps the method's
+/// declared return type, in arithmetic, a typed property and a typed return.
+#[test]
+fn test_static_variadic_callable_array_with_reference_parameter_keeps_return_type() {
+    let out = compile_and_run(
+        r#"<?php
+class A { static function n($a, &$x, ...$r): int { return 1 + count($r); } }
+class H { public int $p = 0; }
+$s = 0; $n = ['A', 'n']('x', $s, 1) + 1; var_dump($n);
+$h = new H; $h->p = ['A', 'n']('y', $s, 1, $argc); var_dump($h->p);
+function t(): int { $s = 0; return ['A', 'n']('z', $s); }
+var_dump(t());
+"#,
+    );
+    assert_eq!(out, "int(3)\nint(3)\nint(1)\n");
+}
+
+/// Verifies `call_user_func()` named arguments written before the callback are evaluated first
+/// and released exactly once: scalars keep no owner record, a refcounted string is released
+/// after the call.
+#[test]
+fn test_call_user_func_leading_named_arguments_are_released_once() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f($a) { return is_string($a) ? "s$a" : "i$a"; }
+function pick() { echo "p"; return 'f'; }
+function lead($v) { echo "l"; return $v; }
+echo call_user_func(a: lead(7), callback: pick()), "\n";
+echo call_user_func(a: lead(2.5), callback: pick()), "\n";
+echo call_user_func(a: lead(true), callback: pick()), "\n";
+echo call_user_func(a: lead(str_repeat("x", $argc + 2)), callback: pick()), "\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "lpi7\nlpi2.5\nlpi1\nlpsxxx\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies a `call_user_func()` named argument written before the callback runs first, so a
+/// callback variable it assigns (or first defines) is the one called, as in PHP.
+#[test]
+fn test_call_user_func_leading_named_argument_assigns_callback() {
+    let out = compile_and_run(
+        r#"<?php
+function f($a) { return "f$a"; }
+function g($a) { return "g$a"; }
+$cb = 'g'; echo call_user_func(a: $cb = 'f', callback: $cb), "\n";
+$cb = 'g'; echo call_user_func(callback: $cb, a: $cb = 'f'), "\n";
+echo call_user_func(a: $first = 'f', callback: $first), "\n";
+function t() { echo call_user_func(a: $n = 5, callback: fn($a) => $a + $n), "\n"; }
+t();
+"#,
+    );
+    assert_eq!(out, "ff\ngf\nff\n10\n");
+}

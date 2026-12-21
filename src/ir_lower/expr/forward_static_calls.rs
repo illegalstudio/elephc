@@ -197,10 +197,17 @@ fn lower_named_tail_first(
         let lowered = lower_expr(ctx, value);
         let php_type = ctx.builder.value_php_type(lowered.value);
         let temp = ctx.declare_synthetic_php_local(php_type.clone());
+        // Only a refcounted temporary needs an owner record while the callback is evaluated and
+        // a release after the call, the cases `root_owned_call_operand` roots too: a scalar or a
+        // buffer is stored as is.
+        let rooted = Ownership::php_type_needs_lifetime_tracking(&php_type)
+            && !matches!(php_type.codegen_repr(), PhpType::Buffer(_));
         store_value_into_temp(ctx, &temp, php_type, lowered, span);
-        let slot = ctx.local_slots[&temp];
-        register_owned_call_operand(ctx, slot, span);
-        slots.push(slot);
+        if rooted {
+            let slot = ctx.local_slots[&temp];
+            register_owned_call_operand(ctx, slot, span);
+            slots.push(slot);
+        }
         let value = Expr::new(ExprKind::Variable(temp), value.span);
         call_args.push(Expr::new(ExprKind::NamedArg { name: name.clone(), value: Box::new(value) }, arg.span));
     }

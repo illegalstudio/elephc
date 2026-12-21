@@ -50,6 +50,18 @@ pub(super) fn lower_expr_call_from_value(
     expr: &Expr,
 ) -> LoweredValue {
     let result_type = dynamic_callable_result_type(ctx, callee.value, expr);
+    lower_expr_call_from_value_with_result_type(ctx, callee, args, result_type, expr)
+}
+
+/// Lowers an expression call once the callable expression is already evaluated, typing the
+/// result with `result_type`, the declared return type of a callee known at compile time.
+pub(super) fn lower_expr_call_from_value_with_result_type(
+    ctx: &mut LoweringContext<'_, '_>,
+    callee: LoweredValue,
+    args: &[Expr],
+    result_type: PhpType,
+    expr: &Expr,
+) -> LoweredValue {
     let mut callee = root_descriptor_callback(ctx, callee, result_type, expr.span);
     let arg_container = lower_untyped_descriptor_invoker_arg_container_for_callable(ctx, &mut callee, args, expr.span);
     emit_callable_descriptor_invoke(ctx, callee, arg_container, false, expr.span)
