@@ -141,7 +141,7 @@ pub(super) fn check_property_assign(
     let untyped_parameter = matches!(
         &object.kind,
         crate::parser::ast::ExprKind::Variable(name)
-            if current_parameter_is_untyped(checker, name)
+            if super::super::current_parameter_is_untyped(checker, name)
     );
     // A static-name write through a call-site-specialized untyped parameter cannot dispatch a
     // reachable `__set` in this phase. Keep the merge-base refusal rather than silently
@@ -391,23 +391,6 @@ pub(super) fn check_property_array_assign(
             "Array index assignment requires an object or typed pointer",
         )),
     }
-}
-
-/// Returns whether `name` is a parameter of the current free function with no declared type.
-///
-/// A call site can specialize that parameter's flow type to one object while EIR still passes a
-/// boxed Mixed cell, so a dynamic write through it must reserve every possible receiver class.
-fn current_parameter_is_untyped(checker: &Checker, name: &str) -> bool {
-    let Some(function) = checker.current_function.as_deref() else {
-        return false;
-    };
-    let Some(decl) = checker.fn_decls.get(function) else {
-        return false;
-    };
-    let Some(index) = decl.params.iter().position(|param| param == name) else {
-        return false;
-    };
-    decl.param_types.get(index).is_none_or(Option::is_none)
 }
 
 /// Validates a write to a named property of a class instance.

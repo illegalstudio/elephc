@@ -2748,7 +2748,7 @@ fn eir_runtime_metadata_signature(signature: &FunctionSig) -> FunctionSig {
 }
 
 /// Returns true when an inferred untyped parameter has an EIR-safe concrete ABI contract.
-fn preserve_untyped_eir_param_contract(
+pub(super) fn preserve_untyped_eir_param_contract(
     owner_name: &str,
     param_index: usize,
     param_name: &str,
