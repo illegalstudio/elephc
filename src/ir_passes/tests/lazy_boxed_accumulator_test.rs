@@ -197,3 +197,23 @@ echo fiveTotals($argc);
             crate::ir::print_function(&function));
     }
 }
+
+/// An inlined method call splits the block between the load of `$s` and its update, and the
+/// accumulator still gets a raw companion.
+#[test]
+fn lazy_accumulator_update_after_inlined_method_call_gets_raw_companion() {
+    let function = optimized(
+        r#"<?php
+final class P { public function __construct(public int $x) {} public function inc(int $d): int { return $this->x + $d; } }
+function sum(int $n, P $p): int { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $p->inc($i); } return $s; }
+echo sum($argc * 10, new P($argc));
+"#,
+        "sum",
+    );
+    let text = crate::ir::print_function(&function);
+    assert!(has_companion(&function), "missing companion:\n{text}");
+    assert!(
+        function.instructions.iter().any(|inst| inst.op == Op::IOverflows),
+        "{text}"
+    );
+}
