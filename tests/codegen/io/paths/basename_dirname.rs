@@ -181,3 +181,43 @@ fn test_dirname_levels_past_root_stays_root() {
     let out = compile_and_run(r#"<?php echo dirname("/usr", 3);"#);
     assert_eq!(out, "/");
 }
+
+/// Verifies `basename()`, `dirname()` and single-component `pathinfo()` release the string they
+/// slice (#2783). A boxed `mixed` argument is cast to an owned string whose interior view the
+/// call returns, and that cast leaked once per call; `pathinfo($p, FLAG)` leaked the same way
+/// even for a `string` argument. Both `$argc` arms run, so the string and int payloads are
+/// covered, and the results stay readable after the call returns.
+#[test]
+fn test_path_slices_of_mixed_arguments_heap_debug_clean() {
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        r#"<?php
+function f($p) {
+    $b = basename($p);
+    $s = basename($p, ".php");
+    $d = dirname($p);
+    $d2 = dirname($p, 2);
+    $e = pathinfo($p, PATHINFO_EXTENSION);
+    $n = pathinfo($p, PATHINFO_FILENAME);
+    echo $b, "|", $s, "|", $d, "|", $d2, "|", $e, "|", $n, "\n";
+    return $b . ":" . $d;
+}
+function g(string $p) { return pathinfo($p, PATHINFO_BASENAME); }
+$x = (string) $argc;
+for ($k = 0; $k < 2; $k++) {
+    echo f($x === "1" ? "/a/b/c/file.php" : 3), "\n";
+}
+echo g("/x/y.txt"), "\n";
+"#,
+        &[&[], &["x"]],
+    );
+    let expected = [
+        "file.php|file|/a/b/c|/a/b|php|file\nfile.php:/a/b/c\n\
+         file.php|file|/a/b/c|/a/b|php|file\nfile.php:/a/b/c\ny.txt\n",
+        "3|3|.|.||3\n3:.\n3|3|.|.||3\n3:.\ny.txt\n",
+    ];
+    for (output, expected) in outputs.iter().zip(expected) {
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+    }
+}

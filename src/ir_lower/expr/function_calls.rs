@@ -697,21 +697,26 @@ fn emit_builtin_call_value_with_target(
                 value: lowered.value,
                 ir_type: ctx.builder.value_type(lowered.value),
             };
-            // Substring and trim calls can return interior views into their source string. When source-order
-            // evaluation transferred a pinned temporary into the final call operand, letting
-            // that pin flow through the result would either leak its base allocation forever
-            // or free an interior pointer. Persist the view before retiring the base owner so
-            // the result has an ordinary independent string lifetime.
+            // Substring, trim, basename, dirname and single-component pathinfo calls can return
+            // interior views into their source string. When source-order evaluation transferred
+            // a pinned temporary into the final call operand, or the operand is the owned string
+            // cast of a boxed `mixed` argument, letting that owner flow through the result would
+            // either leak its base allocation forever (#2783: one block per `basename($mixed)`
+            // call) or free an interior pointer. Persist the view before retiring the base owner
+            // so the result has an ordinary independent string lifetime.
             let stabilizes_evaluation_pin = matches!(
                 def.spec.semantics.lowering,
                 crate::builtins::semantics::BuiltinLowering::Runtime(
                     crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
                         | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
-                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
+                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop
+                        | crate::ir::RuntimeFnId::Basename | crate::ir::RuntimeFnId::Dirname
+                        | crate::ir::RuntimeFnId::Pathinfo)
                         | crate::ir::RuntimeCallTarget::ProfiledFunction {
                             target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
                                 | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
-                                | crate::ir::RuntimeFnId::Chop,
+                                | crate::ir::RuntimeFnId::Chop | crate::ir::RuntimeFnId::Basename
+                                | crate::ir::RuntimeFnId::Dirname | crate::ir::RuntimeFnId::Pathinfo,
                             ..
                         },
                 ),
