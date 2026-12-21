@@ -17,7 +17,6 @@ use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 use crate::codegen::abi;
 use crate::ir::Module;
-use crate::types::PhpType;
 
 const EXCEPTION_HANDLER_NODE_BYTES: i64 = 40;
 const EVAL_DYNAMIC_CONTEXT_CAPTURE: usize = 0;
@@ -141,7 +140,7 @@ fn emit_set_exception_handler_aarch64(
     emitter.instruction(&format!("b {done}"));                                  // leave the installed handler active
 
     emitter.label(no_callback);
-    emit_null_handler_value(emitter);
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context", 0);
     abi::emit_store_zero_to_symbol(
@@ -246,7 +245,7 @@ fn emit_set_exception_handler_x86_64(
     emitter.instruction(&format!("jmp {done}"));                                // leave the installed handler active
 
     emitter.label(no_callback);
-    emit_null_handler_value(emitter);
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context", 0);
     abi::emit_store_zero_to_symbol(
@@ -296,14 +295,4 @@ fn emit_get_exception_handler(module: &Module, emitter: &mut Emitter) {
 /// Emits a platform-C global label for one generated eval wrapper.
 fn label_c_global(module: &Module, emitter: &mut Emitter, name: &str) {
     emitter.label_global(&module.target.extern_symbol(name));
-}
-
-/// Stores a boxed PHP null as the active exception-handler value, as AOT
-/// `set_exception_handler(null)` does, so a cleared registration stays distinct from the
-/// never-set (all-zero) state that the program-end handler call restores over.
-fn emit_null_handler_value(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    abi::emit_load_int_immediate(emitter, result, 0);
-    crate::codegen::emit_box_current_value_as_mixed(emitter, &PhpType::Void);
-    abi::emit_store_reg_to_symbol(emitter, result, "_php_exception_handler_value", 0);
 }
