@@ -149,6 +149,7 @@ pub(crate) fn emit_stream_url_data(out: &mut String, target: Target) {
     }
     super::stream_php_filter::emit_php_filter_data(out);
     super::include_open::emit_include_open_data(out, target);
+    super::include_read::emit_include_read_data(out);
 }
 
 /// One piece of a diagnostic line built from fragments.
