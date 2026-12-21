@@ -59,6 +59,26 @@ fn emit_assertion_startup_data(out: &mut String) {
     out.push_str(".p2align 3\n");
 }
 
+/// Emits the startup colours of the highlight directives, which `highlight_*()` and
+/// `ini_get()` read until the program sets one: `_highlight_startup_texts` holds a pointer and
+/// a length per directive, in `HIGHLIGHT_DIRECTIVES` order. They come from `--ini` /
+/// `elephc.toml`, so they live in the program's data and not in the shared runtime object.
+fn emit_highlight_startup_data(out: &mut String) {
+    let texts = crate::codegen_support::startup_highlight_texts();
+    out.push_str(".p2align 3\n.globl _highlight_startup_texts\n_highlight_startup_texts:\n");
+    for (index, text) in texts.iter().enumerate() {
+        out.push_str(&format!("    .quad _highlight_startup_text_{index}\n    .quad {}\n", text.len()));
+    }
+    for (index, text) in texts.iter().enumerate() {
+        out.push_str(&format!(
+            "_highlight_startup_text_{index}:\n    .ascii \"{}\"\n",
+            escaped_bytes(text.as_bytes())
+        ));
+    }
+    // The words that follow in the program's data need their alignment back.
+    out.push_str(".p2align 3\n");
+}
+
 /// Emits the per-class "native SimpleXML storage" flag used by the user stream-wrapper
 /// dispatch: php-src assigns the stream context resource before calling `stream_open`, and a
 /// SimpleXML object rejects that write with its initialization Error.
@@ -342,6 +362,7 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".globl _throwable_interface_id\n_throwable_interface_id:\n");
     out.push_str(&format!("    .quad {}\n", throwable_interface_id));
     emit_assertion_startup_data(&mut out);
+    emit_highlight_startup_data(&mut out);
 
     out.push_str(".globl _interface_count\n_interface_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_interfaces.len()));

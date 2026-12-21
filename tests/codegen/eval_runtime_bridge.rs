@@ -98,3 +98,27 @@ foreach ($cases as $i => $code) {
          5: TypeError: levenshtein(): Argument #1 ($string1) must be of type string, int given\n"
     );
 }
+
+/// Verifies the highlighters inside `eval()` in a program that never calls them directly, so it
+/// links no tokenizer bridge: Magician installs the chopper's scan into the runtime's slots, and
+/// the output matches PHP 8.5's for a string, a stripped file and an echoed file with a `#!`
+/// line, with a clean heap at exit.
+#[test]
+fn test_eval_highlight_runs_on_the_magician_scan() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+file_put_contents(__DIR__ . "/e.php", "#!php\n<?php  // x\n 1;");
+eval($argc > 0 ? 'var_dump(highlight_string("<?php 1; /* c */", true)); var_dump(php_strip_whitespace(__DIR__ . "/e.php")); highlight_file(__DIR__ . "/e.php"); echo "\n";' : '');
+"##,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        r#"string(174) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 1</span><span style="color: #007700">; </span><span style="color: #FF8000">/* c */</span></code></pre>"
+string(9) "<?php  1;"
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php  </span><span style="color: #FF8000">// x
+ </span><span style="color: #0000BB">1</span><span style="color: #007700">;</span></code></pre>
+"#
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

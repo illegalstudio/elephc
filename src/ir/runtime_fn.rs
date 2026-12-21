@@ -508,6 +508,10 @@ pub enum RuntimeFnId {
     ElephcAssertionsEnabled,
     ElephcIniAssertGet,
     ElephcIniAssertSet,
+    /// `__elephc_ini_highlight_get()`: a copy of a `highlight.*` directive's live text.
+    ElephcIniHighlightGet,
+    /// `__elephc_ini_highlight_set()`: stores a `highlight.*` text, answering the one it replaced.
+    ElephcIniHighlightSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -1010,6 +1014,14 @@ pub enum RuntimeFnId {
     /// `parse_ini_file()`: opens a file as php's include does and parses it like
     /// `parse_ini_string()`, boxing the array or `false`.
     ParseIniFile,
+    /// `highlight_string()`: writes or returns the source coloured as `zend_highlight()` does.
+    HighlightString,
+    /// `highlight_file()`: reads a file as php's include does and highlights it.
+    HighlightFile,
+    /// `show_source()`: `highlight_file()` under its alias, which its diagnostics name.
+    ShowSource,
+    /// `php_strip_whitespace()`: the file's source without comments and with folded whitespace.
+    PhpStripWhitespace,
     /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
     /// array it builds, or `false`.
     ParseIniString,
@@ -1567,6 +1579,11 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
+            // The highlighters answer `true`, their text or `false` by the run-time `$return`, so
+            // a wrapper boxes the answer.
+            RuntimeFnId::HighlightString | RuntimeFnId::HighlightFile | RuntimeFnId::ShowSource => {
+                sig.return_type = PhpType::Mixed;
+            }
             // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
             // wrappers bind the three arguments themselves, left to right and by the caller's
             // `strict_types`, as `set_time_limit()`'s does below.
@@ -2055,6 +2072,21 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_HEAP.bits(),
             ),
+            // The highlight directive reader copies the runtime's text of one directive.
+            RuntimeFnId::ElephcIniHighlightGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The writer stores an owned copy of the new text and frees the old one; php-src
+            // registers the directives with no handler, so it never warns.
+            RuntimeFnId::ElephcIniHighlightSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
             // The writer replaces that text and the parsed value, and warns: the assert.*
             // deprecations, the refused zend.assertions change and its quantity diagnostic.
             // A user error handler may throw from those warnings.
@@ -2400,10 +2432,17 @@ impl RuntimeFnId {
             // `parse_ini_file()` also reads a file, which the process-state bits cover as they
             // do `file_get_contents()`'s: an include-style open never reaches the network, and
             // `BLOCKING_IO` is the monitored wait of the network and database operations.
+            // The highlighters write output, through output callbacks that may throw, read a
+            // file the same way, and warn; `highlight_string()` moves `error_reporting` while
+            // it runs.
             RuntimeFnId::Tempnam
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::ParseIniString
-            | RuntimeFnId::ParseIniFile => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::ParseIniFile
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2591,6 +2630,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => MonitoringPolicy::GenericTiming,
+            // The tokenizer bridge only scans the source in memory.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -2808,6 +2852,12 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
+            // The highlighters scan the source with the tokenizer bridge, whose two exports a
+            // call site publishes into the runtime's scan slots.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => &[BuiltinRequirement::Bridge("elephc_tokenizer")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharEntryOp => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3074,6 +3124,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::ParseIniString
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3154,7 +3208,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
-            | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            | RuntimeFnId::SetIncludePath
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
             // `parse_ini_string()` and `parse_ini_file()`), so a dynamically selected source of
@@ -3786,6 +3844,14 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcIniAssertGet
                 | RuntimeFnId::ElephcIniAssertSet
                 | RuntimeFnId::AssertOptions
+                // The highlight directive accessors answer a copy of the runtime's text, and the
+                // highlighters a boolean, a copy of their internal output buffer or a box of it.
+                | RuntimeFnId::ElephcIniHighlightGet
+                | RuntimeFnId::ElephcIniHighlightSet
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4381,6 +4447,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcAssertionsEnabled => "__elephc_assertions_enabled",
             RuntimeFnId::ElephcIniAssertGet => "__elephc_ini_assert_get",
             RuntimeFnId::ElephcIniAssertSet => "__elephc_ini_assert_set",
+            RuntimeFnId::ElephcIniHighlightGet => "__elephc_ini_highlight_get",
+            RuntimeFnId::ElephcIniHighlightSet => "__elephc_ini_highlight_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4738,6 +4806,10 @@ impl RuntimeFnId {
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
             RuntimeFnId::ParseIniFile => "parse_ini_file",
+            RuntimeFnId::HighlightString => "highlight_string",
+            RuntimeFnId::HighlightFile => "highlight_file",
+            RuntimeFnId::ShowSource => "show_source",
+            RuntimeFnId::PhpStripWhitespace => "php_strip_whitespace",
             RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",

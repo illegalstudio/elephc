@@ -9,6 +9,8 @@
 //! - Producers explicitly finish a diagnostic; newlines inside data never delimit it.
 //! - Volatile registers are preserved because legacy producers used a leaf writer.
 //! - Every completed diagnostic publishes cleanup before native or host callbacks can throw.
+//! - A producer marks an `E_COMPILE_WARNING` through `COMPILE_WARNING_FLAG`: level 128, the
+//!   `Warning: ` prefix, and no user handler, as php-src's `zend_error_impl()` decides.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
@@ -16,6 +18,14 @@ use crate::types::PhpType;
 
 /// Set after a direct mask change until an INI write provides a new raw spelling.
 pub(crate) const REPORTING_TEXT_INVALIDATED: &str = "__elephc_ini_reporting_changed";
+
+/// Set by a producer right before it finishes a `Warning: ` diagnostic that php raises as
+/// `E_COMPILE_WARNING`: the dispatcher consumes it, records level 128, and goes straight to
+/// the default path, because php never hands a compile warning to a user error handler.
+pub(crate) const COMPILE_WARNING_FLAG: &str = "_rt_diag_compile_warning";
+
+/// php's `E_COMPILE_WARNING` level.
+const E_COMPILE_WARNING: i64 = 128;
 
 /// A write of the current severity mask preserves PHP's configured INI spelling.
 pub(crate) fn replace_reporting_mask(emitter: &mut Emitter, register: &str, unchanged: &str) {
@@ -173,6 +183,14 @@ pub(super) fn emit_warning_dispatch(e: &mut Emitter) {
         abi::emit_jump(e, "__rt_warning_category_ready");
         e.label(next);
     }
+    // -- an E_COMPILE_WARNING keeps its `Warning: ` prefix but never reaches a handler --
+    abi::emit_load_symbol_to_reg(e, result, COMPILE_WARNING_FLAG, 0);
+    abi::emit_branch_if_int_result_zero(e, "__rt_warning_runtime_level");
+    abi::emit_store_zero_to_symbol(e, COMPILE_WARNING_FLAG, 0);
+    abi::emit_load_int_immediate(e, result, E_COMPILE_WARNING);
+    save(e, LEVEL);
+    abi::emit_jump(e, "__rt_warning_default");
+    e.label("__rt_warning_runtime_level");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_callable", 0);
     abi::emit_branch_if_int_result_zero(e, "__rt_warning_default");
     abi::emit_load_symbol_to_reg(e, result, "_php_error_handler_mask", 0);

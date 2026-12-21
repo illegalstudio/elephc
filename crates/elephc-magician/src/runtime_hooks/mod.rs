@@ -32,7 +32,8 @@ use crate::value::{RuntimeCell, RuntimeCellHandle};
 #[cfg(not(test))]
 use externs::{
     __elephc_eval_install_closure_bind_hook, __elephc_eval_install_dynamic_object_clone_hook,
-    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_value_array_new,
+    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_install_highlight_scan_hook,
+    __elephc_eval_value_array_new,
     __elephc_eval_value_array_set, __elephc_eval_value_int, __elephc_eval_value_object_from_raw,
 };
 
@@ -133,6 +134,20 @@ pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
 pub(crate) unsafe fn install_closure_bind_hook(callback: usize) {
     unsafe {
         __elephc_eval_install_closure_bind_hook(callback);
+    }
+}
+
+/// Installs the chopper's highlight scan and its release into the generated runtime, which
+/// reads them for `highlight_*()` and `php_strip_whitespace()`: an eval host links no
+/// tokenizer bridge for the direct calls to publish.
+#[cfg(not(test))]
+pub(crate) fn install_highlight_scan_hook() {
+    use elephc_chopper::syntax::php_tokenizer::highlight::{highlight_release, highlight_scan};
+    unsafe {
+        __elephc_eval_install_highlight_scan_hook(
+            highlight_scan as *const () as usize,
+            highlight_release as *const () as usize,
+        );
     }
 }
 

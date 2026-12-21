@@ -17,6 +17,8 @@
 //!   `__elephc_ini_assert_get` and moved through `__elephc_ini_assert_set`, which runs php-src's
 //!   handlers (bool parsing, deprecations, the `zend.assertions` refusal). They join
 //!   `ini_get_all()` under Core (`zend.assertions`) and `standard` (`assert.*`).
+//! - The `highlight.*` colours live in the runtime store `highlight_*()` reads, through
+//!   `__elephc_ini_highlight_get` and `__elephc_ini_highlight_set`; they are Core directives.
 //!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
@@ -129,14 +131,10 @@ pub(crate) fn directive(operation: u32) -> Stmt {
                 e_binop(e_var("option"), BinOp::StrictEq, e_str("max_execution_time")),
                 time_limit_directive(operation),
             ),
+            (option_is_one_of(&crate::codegen_support::ASSERT_DIRECTIVES), assertion_directive(operation)),
             (
-                crate::opcache_prelude::build::or_chain(
-                    crate::codegen_support::ASSERT_DIRECTIVES
-                        .iter()
-                        .map(|name| e_binop(e_var("option"), BinOp::StrictEq, e_str(name)))
-                        .collect(),
-                ),
-                assertion_directive(operation),
+                option_is_one_of(&crate::codegen_support::HIGHLIGHT_DIRECTIVES),
+                highlight_directive(operation),
             ),
             (condition, body),
         ],
@@ -192,14 +190,67 @@ fn time_limit_directive(operation: u32) -> Vec<Stmt> {
 
 /// Returns `$option`'s index in `ASSERT_DIRECTIVES`, for an option known to be one of them.
 fn assertion_index() -> Expr {
-    crate::codegen_support::ASSERT_DIRECTIVES
+    option_index(&crate::codegen_support::ASSERT_DIRECTIVES)
+}
+
+/// Returns `$option`'s index in `names`, for an option known to be one of them.
+fn option_index(names: &[&str]) -> Expr {
+    names
         .iter()
         .enumerate()
         .rev()
         .skip(1)
-        .fold(e_int(crate::codegen_support::ASSERT_DIRECTIVES.len() as i64 - 1), |rest, (index, name)| {
+        .fold(e_int(names.len() as i64 - 1), |rest, (index, name)| {
             e_ternary(e_binop(e_var("option"), BinOp::StrictEq, e_str(name)), e_int(index as i64), rest)
         })
+}
+
+/// Returns the condition that `$option` is one of `names`.
+fn option_is_one_of(names: &[&str]) -> Expr {
+    crate::opcache_prelude::build::or_chain(
+        names.iter().map(|name| e_binop(e_var("option"), BinOp::StrictEq, e_str(name))).collect(),
+    )
+}
+
+/// Routes the `highlight.*` directives to the native store `highlight_*()` reads.
+///
+/// php-src registers them with no handler, so `ini_set()` stores any text and answers the one it
+/// replaced. `ini_restore()` changes nothing: php's `zend_restore_ini_entry()` refuses an entry
+/// with no handler at run time, and only the request's end puts the startup texts back.
+fn highlight_directive(operation: u32) -> Vec<Stmt> {
+    let index = || option_index(&crate::codegen_support::HIGHLIGHT_DIRECTIVES);
+    match operation {
+        INI_GET => vec![s_return(e_call("__elephc_ini_highlight_get", vec![index()]))],
+        INI_SET => vec![s_return(e_call(
+            "__elephc_ini_highlight_set",
+            vec![index(), e_cast(CastType::String, e_var("value"))],
+        ))],
+        INI_RESTORE => vec![s_return_void()],
+        _ => unreachable!("single-directive INI operation"),
+    }
+}
+
+/// Assigns the `ini_get_all()` rows of the `highlight.*` directives into `result`: the startup
+/// text as the global value, the live one as the local value, `PHP_INI_ALL` access.
+fn highlight_rows(result: &str, details: bool) -> Vec<Stmt> {
+    let startup = crate::codegen_support::startup_highlight_texts();
+    crate::codegen_support::HIGHLIGHT_DIRECTIVES
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let local = e_call("__elephc_ini_highlight_get", vec![e_int(index as i64)]);
+            let row = if details {
+                e_array_assoc(vec![
+                    (e_str("global_value"), e_str(&startup[index])),
+                    (e_str("local_value"), local),
+                    (e_str("access"), e_int(7)),
+                ])
+            } else {
+                local
+            };
+            s_array_assign(result, e_str(name), row)
+        })
+        .collect()
 }
 
 /// Routes `zend.assertions` and the `assert.*` directives to their native store.
@@ -873,6 +924,8 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
         // the null and Core filters are both unfiltered, so both list all six.
         .chain(assertion_rows(&result, details, &[0]))
         .chain(assertion_rows(&result, details, &STANDARD_ASSERTION_INDEXES))
+        // The `highlight.*` directives are Core directives as well.
+        .chain(highlight_rows(&result, details))
         .collect(),
         vec![],
         None,

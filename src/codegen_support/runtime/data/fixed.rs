@@ -529,6 +529,9 @@ pub(crate) fn emit_runtime_data_fixed(
     for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
+    // A producer sets this word before finishing a `Warning: ` diagnostic that php raises as
+    // E_COMPILE_WARNING (a scanner warning of `highlight_*()`); the dispatcher consumes it.
+    out.push_str(&comm_directive(crate::codegen_support::runtime::COMPILE_WARNING_FLAG, 8, target));
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
@@ -551,6 +554,7 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
+    crate::codegen_support::runtime::system::emit_highlight_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));

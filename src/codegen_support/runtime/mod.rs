@@ -31,7 +31,7 @@ mod filter_regex;
 mod error_handlers;
 mod handler_state;
 mod warning_dispatch;
-pub(crate) use warning_dispatch::{replace_reporting_mask, REPORTING_TEXT_INVALIDATED};
+pub(crate) use warning_dispatch::{replace_reporting_mask, COMPILE_WARNING_FLAG, REPORTING_TEXT_INVALIDATED};
 mod emitters;
 mod bcmath;
 mod eval_bridge;
@@ -75,6 +75,10 @@ mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
 pub(crate) use system::GETOPT_REST_INDEX;
 pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
+pub(crate) use system::{
+    FLAG_BOX, FLAG_RETURN, HIGHLIGHT, HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN, KIND_FILE, KIND_SHOW,
+    KIND_SOURCE, KIND_STRIP,
+};
 #[cfg(test)]
 mod hosted_fatals;
 /// zval pack/unpack bridge helpers (elephc values ↔ PHP zval structs).
