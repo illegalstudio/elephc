@@ -274,15 +274,22 @@ pub(super) fn parse_zip_archive_with_public_key(
             &mut local_offset,
         )?;
         let (encrypted, check_byte) = zip_entry_crypto(data, p)?;
-        let payload = decode_zip_local_entry(
-            data,
-            local_offset,
-            method,
-            compressed_size,
-            uncompressed_size,
-            encrypted,
-            check_byte,
-        )?;
+        let payload = if zip_loader_name(name) == PHAR_STUB_ENTRY && name.last() == Some(&b'/') {
+            // php's `getStub()` reads a `.phar/stub.php/` directory record's stub where its
+            // loader places a directory's payload, which can start before the written bytes.
+            let start = php_zip_payload_offset(data, local_offset, name, extra_len)?;
+            decode_zip_payload(data, start, method, compressed_size, uncompressed_size, encrypted, check_byte)?
+        } else {
+            decode_zip_local_entry(
+                data,
+                local_offset,
+                method,
+                compressed_size,
+                uncompressed_size,
+                encrypted,
+                check_byte,
+            )?
+        };
         let comment_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
         if zip_loader_name(name) == PHAR_STUB_ENTRY {
             stub = payload;
@@ -483,6 +490,25 @@ pub(super) fn zip_entry_crypto(data: &[u8], central_off: usize) -> Option<(bool,
     Some((encrypted, check_byte))
 }
 
+/// Returns where php 8.5.10's zip loader (`phar_parse_zipfile()`) starts a record's payload.
+/// A file record's starts past its local header, name and local extra. A directory record's
+/// (a name ending in `/`) comes from the central record alone: past the 30-byte local header,
+/// the name without its trailing `/` (when longer than one byte) and the central extra, so it
+/// can start before the bytes written for the record.
+pub(super) fn php_zip_payload_offset(
+    data: &[u8],
+    local_offset: usize,
+    name: &[u8],
+    central_extra_len: usize,
+) -> Option<usize> {
+    let header_end = local_offset.checked_add(30)?;
+    if name.last() == Some(&b'/') {
+        return header_end.checked_add(zip_loader_name(name).len())?.checked_add(central_extra_len);
+    }
+    let local_extra_len = le16(data, local_offset.checked_add(28)?)? as usize;
+    header_end.checked_add(name.len())?.checked_add(local_extra_len)
+}
+
 /// Decodes a ZIP local file payload using sizes from its central directory.
 ///
 /// `encrypted` marks a traditional-PKWARE (ZipCrypto) entry; `check_byte` is the
@@ -499,9 +525,6 @@ pub(super) fn decode_zip_local_entry(
     encrypted: bool,
     check_byte: u8,
 ) -> Option<Vec<u8>> {
-    if uncompressed_size > MAX_PHAR_ENTRY_DECOMPRESSED_BYTES {
-        return None;
-    }
     if le32(data, local_offset)? != 0x0403_4b50 {
         return None;
     }
@@ -511,6 +534,24 @@ pub(super) fn decode_zip_local_entry(
         .checked_add(30)?
         .checked_add(local_name_len)?
         .checked_add(local_extra_len)?;
+    decode_zip_payload(data, payload_start, method, compressed_size, uncompressed_size, encrypted, check_byte)
+}
+
+/// Decodes the ZIP payload that starts at `payload_start` (its `compressed_size` stored bytes,
+/// decrypted and inflated as [`decode_zip_local_entry`] describes), refusing one that does not
+/// come to `uncompressed_size` bytes.
+pub(super) fn decode_zip_payload(
+    data: &[u8],
+    payload_start: usize,
+    method: u16,
+    compressed_size: usize,
+    uncompressed_size: usize,
+    encrypted: bool,
+    check_byte: u8,
+) -> Option<Vec<u8>> {
+    if uncompressed_size > MAX_PHAR_ENTRY_DECOMPRESSED_BYTES {
+        return None;
+    }
     let stored = data.get(payload_start..payload_start.checked_add(compressed_size)?)?;
     // Traditional ZipCrypto entries carry a 12-byte encryption header that the
     // password-derived keystream removes before the (optionally deflated) payload.

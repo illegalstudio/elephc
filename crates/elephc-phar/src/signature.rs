@@ -432,7 +432,22 @@ pub(super) fn read_tar_signature(data: &[u8]) -> Option<Vec<u8>> {
     walk_tar_manifest(data)?.signature.map(|signature| signature.payload.to_vec())
 }
 
-/// Returns the raw `.phar/signature.bin` payload from a zip phar, if present.
+/// Reads a zip `.phar/signature.bin` record's payload as php 8.5.10's zip loader does: its
+/// `uncompressed_size` bytes from [`php_zip_payload_offset`], raw whatever its method or
+/// flags say, so a directory record's is read from before the bytes written for it.
+fn zip_signature_payload<'a>(
+    data: &'a [u8],
+    local_offset: usize,
+    name: &[u8],
+    central_extra_len: usize,
+    uncompressed_size: usize,
+) -> Option<&'a [u8]> {
+    let start = php_zip_payload_offset(data, local_offset, name, central_extra_len)?;
+    data.get(start..start.checked_add(uncompressed_size)?)
+}
+
+/// Returns the raw `.phar/signature.bin` payload from a zip phar, if present, read as
+/// [`zip_signature_payload`] reads it.
 pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
     let (entry_count, central_dir_offset) = zip_eocd_info(data)?;
     let mut p = central_dir_offset;
@@ -440,7 +455,6 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
         if le32(data, p)? != 0x0201_4b50 {
             return None;
         }
-        let method = le16(data, p + 10)?;
         let mut compressed_size = le32(data, p + 20)? as usize;
         let mut uncompressed_size = le32(data, p + 24)? as usize;
         let name_len = le16(data, p + 28)? as usize;
@@ -458,16 +472,8 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
                 &mut compressed_size,
                 &mut local_offset,
             )?;
-            // The reserved signature entry is never encrypted.
-            return decode_zip_local_entry(
-                data,
-                local_offset,
-                method,
-                compressed_size,
-                uncompressed_size,
-                false,
-                0,
-            );
+            return zip_signature_payload(data, local_offset, name, extra_len, uncompressed_size)
+                .map(<[u8]>::to_vec);
         }
         p = name_start
             .checked_add(name_len)?
@@ -482,7 +488,8 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
 /// The digest covers what php 8.5.10's `phar_parse_zipfile()` hashes: the bytes before the
 /// reserved signature entry's local header, the central-directory records before its record,
 /// and the ZIP comment. Like php it refuses a signature record that is not the last central
-/// record ("entries exist after signature") and a signature payload over 64 KiB. OpenSSL
+/// record ("entries exist after signature") and a signature payload over 64 KiB, and it reads
+/// the payload as [`zip_signature_payload`] does (raw, from where php places it). OpenSSL
 /// signatures require the archive's external public key. `openssl_expected`
 /// mirrors the adjacent `<archive>.pubkey` sidecar: when it exists, an OpenSSL
 /// signature must be present and a keyless signature is rejected.
@@ -508,7 +515,6 @@ pub(super) fn verify_zip_phar_signature(
         if le32(data, p)? != 0x0201_4b50 {
             return None;
         }
-        let method = le16(data, p + 10)?;
         let mut compressed_size = le32(data, p + 20)? as usize;
         let mut uncompressed_size = le32(data, p + 24)? as usize;
         let name_len = le16(data, p + 28)? as usize;
@@ -516,7 +522,7 @@ pub(super) fn verify_zip_phar_signature(
         let entry_comment_len = le16(data, p + 32)? as usize;
         let mut local_offset = le32(data, p + 42)? as usize;
         let name_start = p.checked_add(46)?;
-        let name = data.get(name_start..name_start.checked_add(name_len)?)?;
+        let raw_name = data.get(name_start..name_start.checked_add(name_len)?)?;
         apply_zip64_central_extra(
             data,
             name_start.checked_add(name_len)?,
@@ -530,29 +536,18 @@ pub(super) fn verify_zip_phar_signature(
             .checked_add(extra_len)?
             .checked_add(entry_comment_len)?;
         // php's zip loader keys a directory entry without its trailing `/`.
-        let name = zip_loader_name(name);
+        let name = zip_loader_name(raw_name);
         if name == PHAR_STUB_ENTRY {
             has_stub = true;
         }
         if name == PHAR_SIGNATURE_ENTRY {
             // php refuses a signature over 64 KiB, and one followed by another central record.
-            if method != ZIP_METHOD_STORE
-                || signature.is_some()
-                || uncompressed_size > 0x10000
-                || index + 1 != entry_count
-            {
+            if signature.is_some() || uncompressed_size > 0x10000 || index + 1 != entry_count {
                 return None;
             }
-            let payload = decode_zip_local_entry(
-                data,
-                local_offset,
-                method,
-                compressed_size,
-                uncompressed_size,
-                false,
-                0,
-            )?;
-            let (flag, expected) = parse_signature_bin(&payload)?;
+            let payload =
+                zip_signature_payload(data, local_offset, raw_name, extra_len, uncompressed_size)?;
+            let (flag, expected) = parse_signature_bin(payload)?;
             if !is_openssl_signature_flag(flag) {
                 signature_digest_len(flag)?;
             }

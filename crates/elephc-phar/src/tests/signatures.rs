@@ -295,6 +295,119 @@ pub(super) fn zip_phar_signature_covers_php_range_and_comes_last() {
     }
 }
 
+/// The 18-byte `nu` extra field php 8.5.10's zip writer gives every local and central record.
+const PHP_NU_EXTRA: [u8; 18] = [b'n', b'u', 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Appends one record to `local` and `central` as php 8.5.10's zip writer lays it out: a local
+/// header, the name, [`PHP_NU_EXTRA`] and `data` as is, then a central record naming `method`
+/// with `central_extra` as its extra field.
+fn push_php_style_record(
+    local: &mut Vec<u8>,
+    central: &mut Vec<u8>,
+    name: &[u8],
+    data: &[u8],
+    central_extra: &[u8],
+    method: u16,
+) {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    let (size, offset) = (data.len() as u32, local.len() as u32);
+    local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    for half in [20u16, 0, method, 0, 0] {
+        local.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [crc.sum(), size, size] {
+        local.extend_from_slice(&word.to_le_bytes());
+    }
+    for half in [name.len() as u16, PHP_NU_EXTRA.len() as u16] {
+        local.extend_from_slice(&half.to_le_bytes());
+    }
+    local.extend_from_slice(name);
+    local.extend_from_slice(&PHP_NU_EXTRA);
+    local.extend_from_slice(data);
+    central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    for half in [20u16, 20, 0, method, 0, 0] {
+        central.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [crc.sum(), size, size] {
+        central.extend_from_slice(&word.to_le_bytes());
+    }
+    for half in [name.len() as u16, central_extra.len() as u16, 0, 0, 0] {
+        central.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [0u32, offset] {
+        central.extend_from_slice(&word.to_le_bytes());
+    }
+    central.extend_from_slice(name);
+    central.extend_from_slice(central_extra);
+}
+
+/// Builds a zip of stored `records` laid out as php 8.5.10's zip writer does, ending with a
+/// SHA-1 signature over php's signed range: a record named `signature_name`, `pad` zero bytes
+/// after the `nu` field of its central extra, naming `signature_method`.
+fn php_style_signed_zip(
+    records: &[(&[u8], &[u8])],
+    signature_name: &[u8],
+    pad: usize,
+    signature_method: u16,
+) -> Vec<u8> {
+    let (mut local, mut central) = (Vec::new(), Vec::new());
+    for (name, data) in records {
+        push_php_style_record(&mut local, &mut central, name, data, &PHP_NU_EXTRA, 0);
+    }
+    let digest = compute_signature(0x0002, None, &[local.as_slice(), &central].concat()).unwrap();
+    let payload = [&2u32.to_le_bytes()[..], &20u32.to_le_bytes(), &digest].concat();
+    let extra = [&PHP_NU_EXTRA[..], &vec![0; pad]].concat();
+    push_php_style_record(&mut local, &mut central, signature_name, &payload, &extra, signature_method);
+    let count = records.len() as u16 + 1;
+    let mut out = [local.as_slice(), &central, &0x0605_4b50u32.to_le_bytes()].concat();
+    for half in [0u16, 0, count, count] {
+        out.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [central.len() as u32, local.len() as u32] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// php 8.5.10's zip loader places a directory record's payload from the central record alone
+/// (`phar_parse_zipfile()`: past the local header, the name without its trailing `/` and the
+/// central extra), and reads `.phar/signature.bin`, and through `getStub()` `.phar/stub.php`,
+/// from there, the signature raw whatever method its record names. Checked with php 8.5.10 on
+/// the same bytes: a `.phar/signature.bin/` directory record whose central extra is the local
+/// one is read a byte early and refused ("broken or unsupported signature"), where elephc
+/// verified the bytes written for it; one whose central extra is a byte longer verifies; a
+/// signature record naming deflate verifies, where elephc refused it; and the stub of a
+/// `.phar/stub.php/` directory record is the byte before the written stub and all of that stub
+/// but its last byte, where elephc gave the written stub.
+#[test]
+pub(super) fn zip_directory_signature_and_stub_records_read_where_php_reads_them() {
+    let a: (&[u8], &[u8]) = (b"a.ini", b"a=1\n");
+    let stub: &[u8] = b"<?php echo 'stub'; __HALT_COMPILER(); ?>\r\n";
+    let plain = php_style_signed_zip(&[a], b".phar/signature.bin", 0, 0);
+    let directory = php_style_signed_zip(&[a], b".phar/signature.bin/", 0, 0);
+    let aligned = php_style_signed_zip(&[a], b".phar/signature.bin/", 1, 0);
+    let deflate = php_style_signed_zip(&[a], b".phar/signature.bin", 0, 8);
+    for require_hash in [true, false] {
+        for (name, bytes, valid) in [
+            ("plain", &plain, true),
+            ("directory", &directory, false),
+            ("aligned", &aligned, true),
+            ("deflate", &deflate, true),
+        ] {
+            assert_eq!(verify_zip_phar_signature(bytes, None, false, require_hash).is_some(), valid, "{name}");
+        }
+    }
+    let read = |bytes: &[u8]| parse_signature_bin(&read_zip_signature(bytes).unwrap()).unwrap();
+    assert_eq!(read(&aligned), read(&plain));
+    let directory_stub = php_style_signed_zip(&[a, (b".phar/stub.php/", stub)], b".phar/signature.bin", 0, 0);
+    let file_stub = php_style_signed_zip(&[a, (b".phar/stub.php", stub)], b".phar/signature.bin", 0, 0);
+    let shifted = [&[0u8][..], &stub[..stub.len() - 1]].concat();
+    assert_eq!(parse_zip_archive(&directory_stub).unwrap().stub, shifted);
+    assert_eq!(parse_zip_archive(&file_stub).unwrap().stub, stub);
+}
+
 /// Reconstructs the byte range a tar/zip phar signature is computed over from a
 /// parsed archive: the tar data records, or the zip locals + central + comment.
 pub(super) fn tar_zip_signed_range(arch: &Archive) -> Vec<u8> {

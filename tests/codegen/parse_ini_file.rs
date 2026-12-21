@@ -1039,11 +1039,15 @@ const SIGNED_ZIP: &str = concat!(
 /// between the signature's local record and the directory leaves it readable; an entry after
 /// the signature refuses the archive, whether its digest is php's or one taken over every byte
 /// but the signature's records, which elephc accepted. php reads the digest after the signature
-/// payload's eight-byte head whatever its length word says, which elephc refused. The archives
-/// are written by the program (`hex2bin()`), as the fixture files are text. The output is php
-/// 8.5.10's except the failed opens, where php gives the phar wrapper's cause (`phar error:
-/// entries exist after signature`, `signature cannot be verified: broken signature`) and elephc
-/// says `operation failed` (#2942).
+/// payload's eight-byte head whatever its length word says, which elephc refused. php reads a
+/// `.phar/signature.bin/` directory record's signature where its loader places a directory's
+/// payload, a byte before the written signature here (refused, where elephc read the written
+/// bytes) or at it when the central extra is a byte longer, and reads a signature record naming
+/// deflate as it is (elephc refused it). The archives are written by the program (`hex2bin()`,
+/// `pack()`), as the fixture files are text. The output is php 8.5.10's except the failed opens,
+/// where php gives the phar wrapper's cause (`phar error: entries exist after signature`,
+/// `signature cannot be verified: broken signature`, `... broken or unsupported signature`) and
+/// elephc says `operation failed` (#2942).
 #[test]
 fn test_parse_ini_file_checks_zip_signatures_as_php_does() {
     let out = run_fixture(
@@ -1066,7 +1070,33 @@ $range = substr($after, 0, 57) . substr($after, 152, 39) . substr($after, 191, 6
 $resigned = substr_replace($after, sha1($range, true), 132, 20);
 // the signature payload's length word (at 128) says 0 bytes: php reads the digest after it anyway
 $len0 = substr_replace($base, pack("V", 0), 128, 4);
-foreach (["base" => $base, "gap" => $gap, "after" => $after, "resigned" => $resigned, "len0" => $len0] as $name => $bytes) {{
+// one record laid out as the archive above lays them out, its central extra field given
+function zip_record(string &$local, string &$central, string $name, string $data, string $central_extra, int $method): void {{
+    $sizes = pack("VVV", crc32($data), strlen($data), strlen($data));
+    $offset = strlen($local);
+    $local .= "PK\x03\x04" . pack("vvvvv", 20, 0, $method, 0, 0) . $sizes . pack("vv", strlen($name), 18)
+        . $name . "nu" . pack("v", 14) . str_repeat("\0", 14) . $data;
+    $central .= "PK\x01\x02" . pack("vvvvvv", 20, 20, 0, $method, 0, 0) . $sizes
+        . pack("vvvvvVV", strlen($name), strlen($central_extra), 0, 0, 0, 0, $offset) . $name . $central_extra;
+}}
+// a.ini, then a SHA-1 signature over php's range named $name, $pad zero bytes after the nu
+// field of its central extra, naming $method
+function signed_zip(string $name, int $pad, int $method): string {{
+    $nu = "nu" . pack("v", 14) . str_repeat("\0", 14);
+    $local = "";
+    $central = "";
+    zip_record($local, $central, "a.ini", "a=1\n", $nu, 0);
+    $signature = pack("VV", 2, 20) . sha1($local . $central, true);
+    zip_record($local, $central, $name, $signature, $nu . str_repeat("\0", $pad), $method);
+    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, 2, 2, strlen($central), strlen($local), 0);
+}}
+// a directory record's payload is placed from its central record, past the name without its
+// `/` and the central extra: a byte before the signature's bytes, unless that extra is a byte
+// longer; and the signature is read as it is whatever method its record names
+$archives = ["base" => $base, "gap" => $gap, "after" => $after, "resigned" => $resigned, "len0" => $len0,
+    "dirsig" => signed_zip(".phar/signature.bin/", 0, 0), "aligned" => signed_zip(".phar/signature.bin/", 1, 0),
+    "deflate" => signed_zip(".phar/signature.bin", 0, 8)];
+foreach ($archives as $name => $bytes) {{
     file_put_contents("$name.zip", $bytes);
     show("phar://$name.zip/a.ini");
     set_include_path("phar://$name.zip" . PATH_SEPARATOR . "later");
@@ -1090,6 +1120,13 @@ false
 false
 -- a.ini: {"x":"later_a"}
 -- phar://len0.zip/a.ini: {"a":"1"}
+-- a.ini: {"a":"1"}
+-- phar://dirsig.zip/a.ini: [2] parse_ini_file(phar://dirsig.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://aligned.zip/a.ini: {"a":"1"}
+-- a.ini: {"a":"1"}
+-- phar://deflate.zip/a.ini: {"a":"1"}
 -- a.ini: {"a":"1"}
 "##
     );
