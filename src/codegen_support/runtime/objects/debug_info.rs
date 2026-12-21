@@ -390,11 +390,6 @@ fn emit_value_indent(emitter: &mut Emitter, skip_label: &str) {
 /// mode and the caller's dump resumes with its own.
 fn emit_guard_push(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
-    let result = abi::int_result_reg(emitter);
-    abi::emit_load_symbol_to_reg(emitter, result, "_debuginfo_pad", 0);
-    abi::load_at_offset(emitter, scratch, PREV_PAD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
-    abi::store_at_offset(emitter, result, PREV_PAD);
     elephc_memoir::values::diagnostic_stack::emit_save_debug_checkpoint(
         emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
     );
@@ -434,8 +429,8 @@ fn emit_guard_pop(emitter: &mut Emitter) {
     elephc_memoir::values::diagnostic_stack::emit_restore_debug_checkpoint(
         emitter, elephc_memoir::FrameOffset::new(PREV_GUARD), scratch,
     );
-    abi::load_at_offset(emitter, scratch, PREV_PAD);
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_pad", 0);
+    abi::load_at_offset(emitter, scratch, PREV_REF);
+    abi::emit_store_reg_to_symbol(emitter, scratch, "_vd_ref_prefix", 0);
     abi::load_at_offset(emitter, scratch, PREV_LINE);
     abi::emit_store_reg_to_symbol(emitter, scratch, "_debuginfo_call_line", 0);
     for (offset, symbol) in [(PREV_ZVAL, "_vd_zval"), (PREV_ZREF, "_vd_zref")] {
