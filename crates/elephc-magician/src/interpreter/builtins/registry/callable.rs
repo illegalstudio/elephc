@@ -15,6 +15,8 @@ mod array_dispatch;
 mod call_user_func;
 mod execution;
 mod forward_static_call;
+#[cfg(test)]
+pub(in crate::interpreter) use forward_static_call::eval_class_name_is_a;
 mod native_descriptor;
 mod object_dispatch;
 mod ownership;

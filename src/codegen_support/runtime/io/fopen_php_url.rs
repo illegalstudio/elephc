@@ -298,6 +298,7 @@ pub fn emit_fopen_php_url(emitter: &mut Emitter) {
     fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::PhpWrapperFds, "x0", 1, "x9", "w10");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
     NativeFdOwner::emit_transfer_at(emitter, 80);
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes (x0 = fd kept)
     emitter.instruction("b __rt_fopen_php_url_ret");                            // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --
@@ -598,6 +599,8 @@ fn emit_fopen_php_url_linux_x86_64(emitter: &mut Emitter) {
     fd_tables::emit_publish_fd_byte_immediate(emitter, FdTable::PhpWrapperFds, "rax", 1, "r9", "w10");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
     NativeFdOwner::emit_transfer_at(emitter, 0);
+    emitter.instruction("mov rdi, rax");                                        // pass the duplicate to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes (rax = fd)
     emitter.instruction("jmp __rt_fopen_php_url_ret_x86");                      // return the duplicate
 
     // -- php://filter with a runtime URL keeps the generic open path --

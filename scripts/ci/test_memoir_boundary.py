@@ -1049,6 +1049,29 @@ for symbol in [
         )
         self.assertEqual(audit_class_name_table_access("consumer.rs", source), [])
 
+    def test_runtime_owners_cannot_return_to_consumers(self):
+        """Detect physical policy even when the consumer still calls Memoir."""
+        for location, raw in (
+            ("src/codegen/lower_inst/method_intrinsics.rs", 'abi::emit_call_label(ctx.emitter, "__rt_incref")'),
+            ("src/codegen/lower_inst/receiver_place.rs", "ref_cell_state_offset("),
+            ("src/codegen_support/runtime/io/stream_select.rs", "FdTable::ReadAhead"),
+            ("src/codegen_support/runtime/system/tick_functions.rs", "CallableDescriptorShape::InstanceMethod as i64"),
+            ("src/codegen_support/runtime/io/read_ahead.rs", "const RA_DATA:"),
+            ("src/codegen_support/runtime/system/getopt.rs", "CALL_FRAME_CHAIN"),
+            ("src/codegen_support/runtime/system/tick_functions.rs", "const NODE_"),
+            ("src/codegen_support/runtime/system/shutdown_functions.rs", "const NODE_"),
+            ("src/codegen_support/runtime/system/assertions.rs", "fn release_callback("),
+            ("src/codegen_support/runtime/system/time_limit.rs", "emit_store_reg_to_symbol(a.e, pointer, TIME_LIMIT_WORDS[0]"),
+            ("src/codegen_support/runtime/system/last_error.rs", "emit_allocate_bytes_with_spare("),
+            ("crates/elephc-magician/src/interpreter/builtins/registry/callable/forward_static_call.rs", "for operand in operands"),
+        ):
+            with self.subTest(location=location):
+                contract = MIGRATED_SOURCE_CONTRACTS[location]
+                typed = "\n".join(contract["required"])
+                self.assertEqual(audit_migrated_source_contract(location, typed, contract), [])
+                findings = audit_migrated_source_contract(location, typed + "\n" + raw, contract)
+                self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
+
     def test_fopen_cannot_reload_retired_receiver_slot(self):
         """Reject the pre-Memoir receiver offsets in either native architecture."""
         location = "src/codegen_support/runtime/io/fopen.rs"

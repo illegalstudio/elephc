@@ -170,14 +170,12 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed cell storage after releasing the child
 
-
     emitter.label("__rt_mixed_free_deep_callable");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed callable descriptor pointer
 
     super::deep_cleanup::invoke(emitter, "__rt_callable_descriptor_release", "x0");
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed cell storage after releasing the descriptor
-
 
     emitter.label("__rt_mixed_free_deep_resource");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the original Mixed cell pointer from the saved slot
@@ -236,7 +234,6 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // unknown resource kind, free the box without destructor
 
-
     emitter.label("__rt_mixed_free_deep_resource_stream");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the native fd from the low payload word
 
@@ -255,9 +252,17 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
     emitter.instruction(&format!("b.hs {synthetic_target}"));                   // dispatch a synthetic descriptor outside libc
 
-    crate::buffers::fd_tables::emit_clear_fd_byte(
-        emitter, crate::buffers::fd_tables::FdTable::StreamOrigin, "x0", "x9", "x10",
-    );
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+    emitter.instruction("str x0, [sp, #8]");                                    // remember whether onClose threw
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the Mixed cell after the close hooks
+    emitter.instruction("ldr x0, [x0, #8]");                                    // reload the native fd from the low payload word
+    for table in [crate::buffers::fd_tables::FdTable::PhpWrapperFds, crate::buffers::fd_tables::FdTable::StreamOrigin] {
+        crate::buffers::fd_tables::emit_clear_fd_byte(emitter, table, "x0", "x9", "x10");
+    }
+    emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
+    emitter.instruction("ldr x9, [sp, #8]");                                    // did onClose throw?
+    emitter.instruction("cbnz x9, __rt_mixed_free_deep_box");                   // its unwind guard already closed the fd
     emitter.syscall(6);                                                         // close(fd) - AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
 
@@ -269,14 +274,12 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
         emit_release_wrapper(emitter, STREAM_WRAPPER, "__rt_user_wrapper_fclose");
     }
 
-
     emitter.label("__rt_mixed_free_deep_resource_hash");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the HashContext handle from the low payload word
 
     emitter.instruction("bl __rt_hash_ctx_free");                               // free a HashContext through the indirect crypto slot
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the context
-
 
     if features.popen_resource {
         emitter.label("__rt_mixed_free_deep_resource_popen");
@@ -288,11 +291,15 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
         emitter.instruction("b.hs __rt_mixed_free_deep_box");                   // skip release for already-closed pipe handles
 
+        // -- user filters see onClose() when a pipe is dropped without pclose(), as in PHP --
+        super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
+        emitter.instruction("cbnz x0, __rt_mixed_free_deep_box");               // onClose threw: its unwind guard already pclosed the pipe
+        emitter.instruction("ldr x0, [sp, #0]");                                // reload the Mixed cell after the close hooks
+        emitter.instruction("ldr x0, [x0, #8]");                                // reload the pipe fd from the low payload word
         emitter.instruction("bl __rt_pclose");                                  // pclose the pipe FILE* and reap the child process
 
         emitter.instruction("b __rt_mixed_free_deep_box");                      // free the mixed box after releasing the pipe
     }
-
 
     if features.directory_resource {
         emitter.label("__rt_mixed_free_deep_resource_dir");
@@ -313,14 +320,12 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
         }
     }
 
-
     emitter.label("__rt_mixed_free_deep_resource_curl");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the libcurl handle id from the low payload word
 
     emitter.instruction("bl __rt_curl_easy_free");                              // release the easy handle through the indirect curl slot
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the handle
-
 
     emitter.label("__rt_mixed_free_deep_resource_curl_multi");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the libcurl multi handle id from the low payload word
@@ -329,14 +334,12 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the handle
 
-
     emitter.label("__rt_mixed_free_deep_resource_curl_share");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the libcurl share handle id from the low payload word
 
     emitter.instruction("bl __rt_curl_share_free");                             // release the share handle through the indirect curl slot (no-op if persistent)
 
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after releasing the handle
-
 
     if features.process_resource {
         emit_release_process(emitter);
@@ -346,7 +349,6 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed string pointer
 
     emitter.instruction("bl __rt_heap_free_safe");                              // release the boxed string payload
-
 
     emitter.label("__rt_mixed_free_deep_box");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the mixed pointer after child release
@@ -410,14 +412,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box storage itself after the boxed heap-backed child has been released
 
-
     emitter.label("__rt_mixed_free_deep_callable");
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed callable descriptor pointer from the mixed payload
 
     super::deep_cleanup::invoke(emitter, "__rt_callable_descriptor_release", "rax");
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box storage itself after the descriptor has been released
-
 
     emitter.label("__rt_mixed_free_deep_resource");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the original Mixed cell pointer from the saved slot
@@ -477,7 +477,6 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // unknown resource kind, free the box without destructor
 
-
     emitter.label("__rt_mixed_free_deep_resource_stream");
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the native fd from the low payload word into the close argument
 
@@ -495,9 +494,18 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     let synthetic_target = if features.user_stream_wrapper { STREAM_WRAPPER } else { FREE_BOX };
     emitter.instruction(&format!("jae {synthetic_target}"));                    // dispatch a synthetic descriptor outside libc
 
-    crate::buffers::fd_tables::emit_clear_fd_byte(
-        emitter, crate::buffers::fd_tables::FdTable::StreamOrigin, "rdi", "r9", "r10",
-    );
+    // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
+    super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // remember whether onClose threw
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the Mixed cell after the close hooks
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // reload the native fd from the low payload word
+    for table in [crate::buffers::fd_tables::FdTable::PhpWrapperFds, crate::buffers::fd_tables::FdTable::StreamOrigin] {
+        crate::buffers::fd_tables::emit_clear_fd_byte(emitter, table, "rdi", "r9", "r10");
+    }
+    emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
+    emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // did onClose throw?
+    emitter.instruction("jne __rt_mixed_free_deep_box");                        // its unwind guard already closed the fd
+    emitter.instruction("mov rdi, rax");                                        // the retire helper returns the fd for close()
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd
@@ -510,14 +518,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
         emit_release_wrapper(emitter, STREAM_WRAPPER, "__rt_user_wrapper_fclose");
     }
 
-
     emitter.label("__rt_mixed_free_deep_resource_hash");
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the HashContext handle from the low payload word
 
     emitter.instruction("call __rt_hash_ctx_free");                             // free a HashContext through the indirect crypto slot
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the context
-
 
     if features.popen_resource {
         emitter.label("__rt_mixed_free_deep_resource_popen");
@@ -527,11 +533,16 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
         emitter.instruction("jae __rt_mixed_free_deep_box");                    // skip release for already-closed pipe handles
 
+        // -- user filters see onClose() when a pipe is dropped without pclose(), as in PHP --
+        super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
+        emitter.instruction("test rax, rax");                                   // did onClose throw?
+        emitter.instruction("jnz __rt_mixed_free_deep_box");                    // its unwind guard already pclosed the pipe
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // reload the Mixed cell after the close hooks
+        emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                    // reload the pipe fd from the low payload word
         emitter.instruction("call __rt_pclose");                                // pclose the pipe FILE* and reap the child process
 
         emitter.instruction("jmp __rt_mixed_free_deep_box");                    // free the mixed box after releasing the pipe
     }
-
 
     if features.directory_resource {
         emitter.label("__rt_mixed_free_deep_resource_dir");
@@ -550,14 +561,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
         }
     }
 
-
     emitter.label("__rt_mixed_free_deep_resource_curl");
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the libcurl handle id from the low payload word
 
     emitter.instruction("call __rt_curl_easy_free");                            // release the easy handle through the indirect curl slot
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the handle
-
 
     emitter.label("__rt_mixed_free_deep_resource_curl_multi");
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the libcurl multi handle id from the low payload word
@@ -566,14 +575,12 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the handle
 
-
     emitter.label("__rt_mixed_free_deep_resource_curl_share");
     emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the libcurl share handle id from the low payload word
 
     emitter.instruction("call __rt_curl_share_free");                           // release the share handle through the indirect curl slot (no-op if persistent)
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after releasing the handle
-
 
     if features.process_resource {
         emit_release_process(emitter);
@@ -583,7 +590,6 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed string pointer from the mixed payload before releasing it
 
     emitter.instruction("call __rt_heap_free_safe");                            // release the boxed string payload when the mixed cell owns a persisted string
-
 
     emitter.label("__rt_mixed_free_deep_box");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the mixed pointer after the optional child release helper call

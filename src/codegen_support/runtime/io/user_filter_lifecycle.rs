@@ -18,7 +18,7 @@
 
 use elephc_memoir::buffers::stream_tables;
 
-use crate::codegen_support::fd_tables;
+use crate::codegen_support::fd_tables::{self, FdTable};
 use crate::codegen_support::runtime::exceptions::guards;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -158,6 +158,17 @@ fn emit_close_fd_guard(emitter: &mut Emitter, popen: bool) {
     );
     emitter.instruction(if arm { "mov x0, x1" } else { "mov rdi, rax" });       // transfer the descriptor into the native close ABI
     fd_tables::emit_clear_closed_fd_state(emitter, if arm { "x0" } else { "rdi" });
+    if popen {
+        // -- a popen pipe goes through pclose so its FILE* is released and the child reaped --
+        if arm {
+            fd_tables::emit_load_fd_word(emitter, FdTable::PopenFiles, "x0", "x9", "x9", "x10");
+            emitter.instruction("cbnz x9, __rt_user_filter_close_unwind_pclose"); // pipe: pclose instead of a raw close
+        } else {
+            fd_tables::emit_load_fd_word(emitter, FdTable::PopenFiles, "rdi", "r9", "r9", "r10");
+            emitter.instruction("cmp r9, 0");                                   // FILE* recorded by popen (NULL for other streams)?
+            emitter.instruction("jne __rt_user_filter_close_unwind_pclose");    // pipe: pclose instead of a raw close
+        }
+    }
     if arm {
         emitter.syscall(6);
     } else {

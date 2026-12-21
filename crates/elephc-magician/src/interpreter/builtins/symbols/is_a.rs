@@ -202,7 +202,7 @@ fn eval_interface_runtime_parent_names(
 }
 
 /// Returns generated/AOT interface names visible for one class-like symbol.
-fn eval_runtime_class_interface_names<V: RuntimeValueOps>(
+pub(in crate::interpreter) fn eval_runtime_class_interface_names<V: RuntimeValueOps>(
     class_name: &str,
     values: &mut V,
 ) -> Result<Vec<String>, EvalStatus> {

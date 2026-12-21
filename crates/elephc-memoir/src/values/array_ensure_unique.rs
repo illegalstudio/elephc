@@ -107,3 +107,41 @@ fn emit_array_ensure_unique_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.label("__rt_array_ensure_unique_done");
     emitter.instruction("ret");                                                 // return to the caller with rax holding the unique indexed-array pointer
 }
+
+/// Skips a consuming split and its store-back for null or unshared arrays.
+/// The caller supplies the result register and a scratch register. Clobbers x10 or r10.
+pub fn emit_branch_if_unique(emitter: &mut impl Emitter, array_reg: &str, scratch: &str, unique: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(                                                // a null array is already unique
+                &format!("cbz {}, {}", array_reg, unique)
+            );
+            super::scalar_storage::emit_load_null_sentinel(emitter, scratch);
+            emitter.instruction(                                                // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            emitter.instruction(&format!("b.eq {}", unique));                   // the sentinel has no header to split
+            emitter.instruction(                                                // load the array refcount from its header
+                &format!("ldr w10, [{}, #-12]", array_reg)
+            );
+            emitter.instruction("cmp w10, #1");                                 // does anything besides the cell own it?
+            emitter.instruction(&format!("b.ls {}", unique));                   // a sole owner is mutated in place
+        }
+        Arch::X86_64 => {
+            emitter.instruction(                                                // a null array is already unique
+                &format!("test {}, {}", array_reg, array_reg)
+            );
+            emitter.instruction(&format!("je {}", unique));                     // skip the split for a null array
+            super::scalar_storage::emit_load_null_sentinel(emitter, scratch);
+            emitter.instruction(                                                // is this the null-container sentinel?
+                &format!("cmp {}, {}", array_reg, scratch)
+            );
+            emitter.instruction(&format!("je {}", unique));                     // the sentinel has no header to split
+            emitter.instruction(                                                // load the array refcount from its header
+                &format!("mov r10d, DWORD PTR [{} - 12]", array_reg)
+            );
+            emitter.instruction("cmp r10d, 1");                                 // does anything besides the cell own it?
+            emitter.instruction(&format!("jbe {}", unique));                    // a sole owner is mutated in place
+        }
+    }
+}

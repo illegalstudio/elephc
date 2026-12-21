@@ -141,16 +141,16 @@ use super::*;
     #[test]
     fn runtime_build_identity_tracks_source_tree_membership() {
         let build_script = include_str!("../../build.rs");
-        for source in ["src", "crates/elephc-memoir/src"] {
-            assert!(
-                build_script.contains(&format!("cargo:rerun-if-changed={source}")),
-                "runtime build identity must track membership of {source}"
-            );
-            assert!(
-                build_script.contains(&format!("hash_rust_sources(Path::new(\"{source}\"), &mut state)")),
-                "runtime build identity must hash emitter sources under {source}"
-            );
-        }
+        assert!(build_script.contains("cargo:rerun-if-changed=src"));
+        assert!(build_script.contains(r#"hash_rust_sources(Path::new("src"), &mut state)"#));
+        // Packaged builds use the registry dependency and have no local Memoir tree.
+        let (_, memoir) = build_script.split_once(
+            r#"let memoir_sources = Path::new("crates/elephc-memoir/src");"#,
+        ).expect("the local Memoir tree participates in runtime identity");
+        let body = memoir.split_once("if memoir_sources.is_dir() {").unwrap().1;
+        let local = body.split_once("\n    }").unwrap().0;
+        assert!(local.contains(r#"println!("cargo:rerun-if-changed={}", memoir_sources.display())"#));
+        assert!(local.contains("hash_rust_sources(memoir_sources, &mut state)"));
     }
 
     /// Verifies the runtime cache directory is private to its owner so another

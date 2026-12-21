@@ -838,3 +838,21 @@ echo "end\n";
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An interface dispatch checks the nullable class argument after unboxing the caller's Mixed.
+#[test]
+fn test_mixed_nullable_interface_parameter_is_checked_at_runtime() {
+    let output = compile_and_run(r#"<?php
+class X {}
+interface I { public function f(?X $a): void; }
+class C implements I {
+    public function f(?X $a): void { echo $a === null ? "null" : "object"; }
+}
+function run(I $i, mixed $v): void { $i->f($v); }
+$c = new C();
+run($c, null);
+run($c, new X());
+try { run($c, 1); } catch (TypeError $e) { echo "rejected"; }
+"#);
+    assert_eq!(output, "nullobjectrejected");
+}

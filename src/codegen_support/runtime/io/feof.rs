@@ -58,6 +58,8 @@ fn emit_feof_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rdi, r9");                                         // is this a synthetic user-wrapper fd?
     emitter.instruction("jge __rt_user_wrapper_feof");                          // dispatch into the wrapper's stream_eof instead of reading the eof-flag table
 
+    // -- unread filtered bytes mean the stream is not at EOF yet, as in PHP --
+    super::read_ahead::emit_buffered_bytes_test(emitter, "rdi", ["r10", "r11", "r9"], "__rt_feof_buffered_x86");
     fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "eax", "r10", "r11");
     emitter.instruction("ret");                                                 // return the eof flag to the caller using the standard x86_64 integer result register
     emitter.label("__rt_feof_buffered_x86");

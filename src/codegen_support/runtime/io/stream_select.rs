@@ -20,7 +20,6 @@
 use elephc_memoir::{buffers::stream_tables, values::packed_slots};
 
 use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
-use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// stream_select: select across three resource arrays, compacting each to the
 /// ready subset and returning the number of ready descriptors.
@@ -165,12 +164,7 @@ fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, s
     emitter.instruction(&format!("str x15, [sp, #{}]", fds_off));               // store the updated bitmap word
     if suffix == "r" {
         // -- unread filtered read-ahead bytes make the stream readable right away --
-        fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, "x13", "x5", "x6");
-        emitter.instruction("ldr x5, [x5]");                                    // read-ahead block of this fd (0 = never buffered)
-        emitter.instruction(&format!("cbz x5, {}", next_l));                    // nothing buffered
-        emitter.instruction("ldp x6, x7, [x5]");                                // read and end cursors
-        emitter.instruction("cmp x6, x7");                                      // unread filtered bytes?
-        emitter.instruction(&format!("b.hs {}", next_l));                       // drained: wait on the descriptor
+        elephc_memoir::buffers::read_ahead::emit_skip_drained(emitter, &next_l);
         emitter.instruction("ldr x15, [sp, #72]");                              // buffered-read bitmap
         emitter.instruction("orr x15, x15, x14");                               // mark this stream ready
         emitter.instruction("str x15, [sp, #72]");                              // publish the buffered-read bitmap
@@ -388,13 +382,7 @@ fn emit_build_fdset_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.instruction(&format!("or QWORD PTR [rbp - {}], rax", fds_off));     // set the descriptor bit
     if suffix == "r" {
         // -- unread filtered read-ahead bytes make the stream readable right away --
-        fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, "rdx", "r8", "r9");
-        emitter.instruction("mov r8, QWORD PTR [r8]");                          // read-ahead block of this fd (0 = never buffered)
-        emitter.instruction("test r8, r8");                                     // was this fd ever buffered?
-        emitter.instruction(&format!("jz {}", next_l));                         // nothing buffered
-        emitter.instruction("mov r9, QWORD PTR [r8]");                          // read cursor
-        emitter.instruction("cmp r9, QWORD PTR [r8 + 8]");                      // unread filtered bytes?
-        emitter.instruction(&format!("jae {}", next_l));                        // drained: wait on the descriptor
+        elephc_memoir::buffers::read_ahead::emit_skip_drained(emitter, &next_l);
         emitter.instruction("or QWORD PTR [rbp - 80], rax");                    // mark this stream ready
     }
     emitter.label(&next_l);

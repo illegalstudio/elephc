@@ -29,9 +29,9 @@
 use crate::{abi, Arch, Emitter, data::DataTarget};
 
 /// Byte offset of the entry-block pointer inside a table descriptor.
-const DESC_PTR: usize = 0;
+pub(super) const DESC_PTR: usize = 0;
 /// Byte offset of the capacity (in descriptors) inside a table descriptor.
-const DESC_CAP: usize = 8;
+pub(super) const DESC_CAP: usize = 8;
 /// Byte offset of the 16-byte zero entry that out-of-range reads resolve to.
 const DESC_ZERO: usize = 16;
 /// Byte offset of the per-entry stride inside a table descriptor.
@@ -87,11 +87,13 @@ pub enum FdTable {
     PhpWrapperFds,
     /// Per-descriptor stream origin and normalized PHP mode class, packed into one byte.
     StreamOrigin,
+    /// Filtered read-ahead block owned by this descriptor.
+    ReadAhead,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    const ALL: [FdTable; 16] = [
+    const ALL: [FdTable; 17] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -108,10 +110,11 @@ impl FdTable {
         FdTable::UserFilterInstances,
         FdTable::PhpWrapperFds,
         FdTable::StreamOrigin,
+        FdTable::ReadAhead,
     ];
 
     /// Returns the descriptor symbol of this table.
-    const fn symbol(self) -> &'static str {
+    pub(super) const fn symbol(self) -> &'static str {
         match self {
             FdTable::EofFlags => "_eof_flags",
             FdTable::PopenFiles => "_popen_files",
@@ -129,6 +132,7 @@ impl FdTable {
             FdTable::UserFilterInstances => "_user_filter_instances",
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
             FdTable::StreamOrigin => "_stream_origin",
+            FdTable::ReadAhead => "_stream_read_ahead",
         }
     }
 
@@ -215,7 +219,7 @@ pub fn emit_fd_table_data(
 /// to the descriptor's zero entry, so loads read the "nothing attached" default and clearing
 /// stores land harmlessly. Branch-free: one capacity compare selects the address. `fd`, `dest`
 /// and `scratch` must be distinct 64-bit general registers; flags are clobbered.
-fn emit_fd_slot_address(
+pub(super) fn emit_fd_slot_address(
     emitter: &mut impl Emitter,
     table: FdTable,
     fd: &str,
@@ -252,7 +256,7 @@ fn emit_fd_slot_address(
 /// saves the helper's argument registers and the link register itself) and the stack stays
 /// 16-byte aligned. A synthetic or negative fd yields the shared sink entry. `fd` and
 /// `dest` must be 64-bit general registers (they may be the same); flags are clobbered.
-fn emit_fd_slot_grow_address(
+pub(super) fn emit_fd_slot_grow_address(
     emitter: &mut impl Emitter,
     table: FdTable,
     fd: &str,
@@ -732,16 +736,9 @@ pub fn emit_clear_closed_fd_state(emitter: &mut impl Emitter, fd: &str) {
     );
 }
 
-/// Clears non-filter scalar state when `pclose()` retires a pipe descriptor.
-///
-/// Filter identifiers remain intact because the process-pipe path does not own user-filter
-/// lifecycle callbacks. `fd` must not be x9/x10 on AArch64 or r9/r10 on x86_64.
+/// Retires a pipe descriptor after its user-filter close hooks have run.
 pub fn emit_clear_pclosed_fd_state(emitter: &mut impl Emitter, fd: &str) {
-    emit_clear_fd_tables(
-        emitter,
-        fd,
-        &[FdTable::EofFlags, FdTable::ChunkSize, FdTable::PhpWrapperFds],
-    );
+    emit_clear_closed_fd_state(emitter, fd);
 }
 
 /// Detaches and releases the independently persisted connection host for `fd`.

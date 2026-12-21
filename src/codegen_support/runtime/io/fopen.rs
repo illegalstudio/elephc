@@ -272,6 +272,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "x0", "x9", "x10");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -531,6 +532,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     fd_tables::emit_clear_fd_byte(emitter, FdTable::EofFlags, "rax", "r10", "r11");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
     fd_tables::emit_clear_fd_byte(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor

@@ -420,10 +420,10 @@ fn test_error_mixed_rejected_at_interface_method_params() {
          function run(I $i, mixed $v): void { $i->f($v); }",
         "Method I::f parameter $a expects array, got mixed",
     );
-    expect_error(
+    // A nullable object parameter has a runtime type guard (issue #2309).
+    expect_no_error(
         "<?php class X {} interface I { public function f(?X $a): void; } \
          function run(I $i, mixed $v): void { $i->f($v); }",
-        "Method I::f parameter $a expects X|null, got mixed",
     );
 }
 

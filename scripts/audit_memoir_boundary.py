@@ -159,6 +159,114 @@ MIGRATED_OWNER_FIELDS = {
     "pcntl_foreign_callables": "RuntimeOwnerRecordMap",
 }
 MIGRATED_SOURCE_CONTRACTS = {
+    "src/codegen/lower_inst/method_intrinsics.rs": {
+        "required": (
+            "temporary_owners::emit_retain_consumed_register_argument(",
+            "temporary_owners::emit_retain_consumed_stack_argument(",
+        ),
+        "production_forbidden": ('abi::emit_call_label(ctx.emitter, "__rt_incref")',),
+    },
+    "src/codegen/lower_inst/receiver_place.rs": {
+        "required": (
+            "array_ensure_unique::emit_branch_if_unique(",
+            "state.emit_branch_if_raw(",
+        ),
+        "production_forbidden": ("ref_cell_state_offset(", "ldr w10, [{}, #-12]", "DWORD PTR [{} - 12]"),
+    },
+    "src/codegen_support/runtime/io/read_ahead.rs": {
+        "required": (
+            "elephc_memoir::buffers::read_ahead",
+        ),
+        "production_forbidden": (
+            "const RA_DATA:",
+            "bl_c(\"free\")",
+            "bl_c(\"realloc\")",
+            "__rt_decref_any",
+        ),
+    },
+    "src/codegen_support/runtime/system/getopt.rs": {
+        "required": (
+            "elephc_memoir::getopt",
+            "guard_long_options(&mut a)",
+            "release_table(a)",
+            "copy_name(a)",
+        ),
+        "production_forbidden": (
+            "CALL_FRAME_CHAIN",
+            "const GUARD_BYTES",
+            "fn take_owner(",
+            "owned_bytes::emit_allocate(",
+        ),
+    },
+    "src/codegen_support/runtime/system/tick_functions.rs": {
+        "required": (
+            "elephc_memoir::callback_queue",
+            "emit_unregister(emitter)",
+            "emit_tick_release(emitter)",
+        ),
+        "production_forbidden": (
+            "const NODE_",
+            "owned_bytes::emit_allocate(",
+            "fn emit_release_owners(",
+            "CallableDescriptorShape::InstanceMethod as",
+        ),
+    },
+    "src/codegen_support/runtime/system/shutdown_functions.rs": {
+        "required": (
+            "elephc_memoir::callback_queue",
+            "emit_shutdown_release(emitter)",
+        ),
+        "production_forbidden": (
+            "const NODE_",
+            "owned_bytes::emit_allocate(",
+        ),
+    },
+    "src/codegen_support/runtime/system/assertions.rs": {
+        "required": (
+            "elephc_memoir::assertion_owners",
+            "replace_text(&mut a",
+            "append_storage(out",
+            "defer_exception(&mut a",
+        ),
+        "production_forbidden": (
+            "fn release_callback(",
+            "fn emit_reset(",
+            "const BINDING_BYTES",
+            "comm_directive(\"_assert_",
+        ),
+    },
+    "src/codegen_support/runtime/system/time_limit.rs": {
+        "required": (
+            "elephc_memoir::persistent_text",
+            "replace_time_limit(&mut a)",
+            "clear_time_limit(&mut a)",
+        ),
+        "production_forbidden": (
+            "emit_store_reg_to_symbol(a.e, pointer, TIME_LIMIT_WORDS[0]",
+            "const TIME_LIMIT_WORDS",
+        ),
+    },
+    "src/codegen_support/runtime/system/last_error.rs": {
+        "required": (
+            "elephc_memoir::persistent_text",
+            "copy_diagnostic(&mut a",
+        ),
+        "production_forbidden": (
+            "emit_allocate_bytes_with_spare(",
+            "fn emit_clear(",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/registry/callable/forward_static_call.rs": {
+        "required": (
+            "with_collection_cells(values",
+            "consume_eval_truthiness(relation",
+        ),
+        "production_forbidden": (
+            "for operand in operands",
+            "values.release(relation)",
+            "operands.push(values.",
+        ),
+    },
     "crates/elephc-memoir/src/eval_context_slot.rs": {
         "required": (
             "const INVENTORY_CONTEXT: StaticStorage",
@@ -1026,11 +1134,12 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/stream_select.rs": {
         "required": (
+            "read_ahead::emit_skip_drained(",
             "stream_tables::emit_branch_if_not_wrapper_fd(",
             "packed_slots::emit_transfer_word_for_compaction(",
             "packed_slots::emit_drop_mixed_word_for_compaction(",
         ),
-        "production_forbidden": ("0x40000000", "__rt_decref_mixed", "emit_store_indexed_word("),
+        "production_forbidden": ("0x40000000", "__rt_decref_mixed", "emit_store_indexed_word(", "FdTable::ReadAhead"),
     },
     "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
         "required": (

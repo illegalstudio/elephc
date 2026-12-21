@@ -40,6 +40,7 @@ pub mod output_callback;
 pub mod offset_pairs;
 pub mod diagnostic_buffer;
 pub mod fd_tables;
+pub mod read_ahead;
 pub mod stream_scratch;
 pub mod stream_decode_buffer;
 pub mod stream_opened;

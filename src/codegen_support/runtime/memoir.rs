@@ -53,6 +53,13 @@ impl elephc_memoir::TargetAbi for Emitter {
     fn bl_c(&mut self, name: &str) { Emitter::bl_c(self, name); }
     /// Preserves the existing compiler syscall behavior.
     fn syscall(&mut self, macos_num: u32) { Emitter::syscall(self, macos_num); }
+    /// Branches on syscall success using the platform's error convention.
+    fn emit_syscall_success(&mut self, label: &str) {
+        if self.platform.needs_cmp_before_error_branch() {
+            self.instruction("cmp x0, #0");                                     // Linux returns a negative errno on failure
+        }
+        self.instruction(&self.platform.branch_on_syscall_success(label));       // Darwin reports failure through carry
+    }
     /// Preserves the existing compiler save exception handler behavior.
     fn save_exception_handler(&mut self) { Emitter::save_exception_handler(self); }
     /// Uses the existing target ABI for emit branch if equal wide.

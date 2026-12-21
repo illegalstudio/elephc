@@ -81,7 +81,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("ldr x0, [sp, #56]");                                   // return the published pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #128");                                    // release the frame
-    emitter.instruction("ret");                                                 // return the descriptor
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_popen_bad_fd");
     NativeHandleOwner::emit_close_at(emitter, 64, NativeHandleKind::PopenFile);

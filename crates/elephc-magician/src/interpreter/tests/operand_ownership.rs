@@ -1163,3 +1163,19 @@ fn call_array_reference_markers_balance_extraction_on_return_and_error() {
         }
     }
 }
+
+/// The relation result and all three arguments are retired even when a release fails.
+#[test]
+fn forward_static_relation_drains_operands_after_a_release_error() {
+    for failed in 0..4 {
+        let mut values = FakeOps::default();
+        values.fail_release_call = Some(failed);
+        let mut context = ElephcEvalContext::new();
+        let result = eval_class_name_is_a("KnownClass", "ParentClass", &mut context, &mut values);
+        assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+        assert_eq!(values.releases.len(), 4);
+        for (index, cell) in values.releases.iter().enumerate() {
+            assert!(!values.releases[..index].contains(cell), "owner released twice");
+        }
+    }
+}

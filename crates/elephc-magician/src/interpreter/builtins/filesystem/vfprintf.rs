@@ -63,6 +63,6 @@ pub(in crate::interpreter) fn eval_vfprintf_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     with_sprintf_array_args(array, context, values, |args, context, values| {
-        super::fprintf::eval_fprintf_result(stream, format, args, context, values)
+        super::fprintf::eval_fprintf_result("vfprintf", stream, format, args, context, values)
     })
 }

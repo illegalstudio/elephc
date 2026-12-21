@@ -287,7 +287,8 @@ fn emit_fread_linux_x86_64(emitter: &mut Emitter) {
     emit_greedy_tail_x86_64(emitter);
 
     emitter.label("__rt_fread_read_ok_x86");
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the original read count across filtering
+    abi::emit_store_reg_to_symbol(emitter, "rax", super::read_ahead::RAW_COUNT_SYMBOL, 0);
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the raw count for after a user filter's own reads
     emitter.instruction("mov rdx, rax");                                        // return the successful byte count in the x86_64 elephc string-length result register
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the reserved start pointer in the x86_64 elephc string-pointer result register
     concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed reads

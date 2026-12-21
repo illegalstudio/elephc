@@ -100,7 +100,7 @@ pub fn emit_opendir(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the published directory descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the frame
-    emitter.instruction("ret");                                                 // return the directory descriptor
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_opendir_bad_fd");
     NativeHandleOwner::emit_close_at(emitter, 32, NativeHandleKind::DirectoryStream);

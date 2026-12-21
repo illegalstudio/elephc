@@ -66,7 +66,7 @@ pub fn emit_stream_get_line(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // byte budget
     emitter.instruction("cmp x2, #0");                                          // is the budget negative?
     emitter.instruction("csel x2, xzr, x2, lt");                                // claim nothing for a negative budget
-    emitter.instruction("bl __rt_concat_publish");                              // claim the window so refill chunks land after it
+    concat_scratch::emit_publish_reservation(emitter);
 
     emitter.label("__rt_stream_get_line_loop");
     emitter.instruction("ldr x10, [sp, #56]");                                  // running total
@@ -236,7 +236,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r8d, r8d");                                        // zero claim for a negative budget
     emitter.instruction("cmp rdx, 0");                                          // is the budget negative?
     emitter.instruction("cmovl rdx, r8");                                       // claim nothing for a negative budget
-    emitter.instruction("call __rt_concat_publish");                            // claim the window so refill chunks land after it
+    concat_scratch::emit_publish_reservation(emitter);
 
     emitter.label("__rt_stream_get_line_loop_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // running total
@@ -359,7 +359,7 @@ fn emit_stream_get_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the result start pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // return the bytes read
     concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("add rsp, 48");                                         // release the frame
+    emitter.instruction("add rsp, 64");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the line slice
 }

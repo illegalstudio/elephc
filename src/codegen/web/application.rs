@@ -215,15 +215,22 @@ mod tests {
             let target = Target::parse(name).unwrap();
             let mut module = Module::new(target);
             module.data.global_names.push("probe".into());
+            let mut data = DataSection::new();
+            data.add_comm(ir_global_symbol("probe"), 8);
             let mut emitter = Emitter::new(target);
-            emit(&mut emitter, &module, &DataSection::new());
+            emit(&mut emitter, &module, &data);
             let assembly = emitter.output();
             let entry = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_shutdown_cleanup"))).unwrap();
             let shutdown = &assembly[entry..];
             let global = shutdown.find(&ir_global_symbol("probe")).unwrap();
             let end = shutdown[global..].find("__rt_cleanup_call").map_or(shutdown.len(), |at| global + at);
             let body = &shutdown[global..end];
-            assert!(!body.contains("#8]") && !body.contains("+ 8]") && !body.contains("+8]"), "{name}: {body}");
+            // The GC suppression flag is restored from the stack at offset eight.
+            // Check both the occupied and empty paths, excluding only stack operands.
+            for line in body.lines().filter(|line| !line.contains("[sp,") && !line.contains("[rsp")) {
+                assert!(!line.contains("#8]") && !line.contains("+ 8]") && !line.contains("+8]"),
+                    "{name}: unexpected second global word in {line}\n{body}");
+            }
         }
     }
 
