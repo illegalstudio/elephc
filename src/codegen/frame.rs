@@ -2107,7 +2107,11 @@ fn emit_function_local_epilogue_cleanup(
     if ctx.exception_activation_offset.is_some() && is_destructor(ctx.function) {
         // An explicit `$o->__destruct()` call reads this result, so the cleanup walker's
         // status register must not replace it, nor release the local it was moved out of.
-        let return_ty = ctx.function.return_php_type.codegen_repr();
+        let return_ty = if ctx.function.flags.by_ref_return {
+            PhpType::Pointer(None)
+        } else {
+            ctx.function.return_php_type.codegen_repr()
+        };
         let preserves_return = !matches!(return_ty, PhpType::Void | PhpType::Never);
         if preserves_return {
             push_return_value(ctx, &return_ty);

@@ -349,3 +349,55 @@ for ($i = 0; $i < 2; $i++) {
     assert_eq!(out.stdout, round.repeat(2), "stderr={}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A destructor returning a closure hands the explicit caller a usable callable, and the
+/// runtime's own destructor call releases the callable descriptor.
+#[test]
+fn test_explicit_destruct_call_returns_a_closure() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class C { public $n = 3; function __destruct() { $x = $this->n; return fn($y) => $x + $y; } }
+class D { function __destruct() { $s = str_repeat("z", 2); return function () use ($s) { return $s . "!"; }; } }
+for ($i = 0; $i < 2; $i++) {
+    $c = new C(); $f = $c->__destruct(); echo $f(4), "\n"; unset($f); unset($c);
+    $d = new D(); $g = $d->__destruct(); echo $g(), "\n"; unset($g); unset($d);
+    $c2 = new C(); unset($c2);
+    $d2 = new D(); unset($d2);
+}
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "7\nzz!\n7\nzz!\nend\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `function &__destruct()` returns float, string, mixed and tagged `int|float` values by
+/// reference to an explicit caller, and the runtime's own destructor call releases the
+/// returned reference cell. Expected output is PHP 8.5's.
+#[test]
+fn test_by_ref_destruct_returns_its_result() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class F { function &__destruct() { $f = 2.5; return $f; } }
+class S { function &__destruct() { $s = str_repeat("ab", 3); return $s; } }
+class M { public $k = 1; function &__destruct() { $m = $this->k > 0 ? "m" . str_repeat("x", 2) : 7; return $m; } }
+class N { public $k = 0; function &__destruct() { $m = $this->k > 0 ? "m" : 7; return $m; } }
+class T { public $k = 1; function &__destruct() { $t = $this->k > 0 ? 1.5 : 7; return $t; } }
+for ($i = 0; $i < 2; $i++) {
+    $f = new F(); var_dump($f->__destruct()); unset($f);
+    $s = new S(); var_dump($s->__destruct()); unset($s);
+    $m = new M(); var_dump($m->__destruct()); unset($m);
+    $n = new N(); var_dump($n->__destruct()); unset($n);
+    $t = new T(); var_dump($t->__destruct()); unset($t);
+    $t2 = new T(); unset($t2);
+    $f2 = new F(); $r = &$f2->__destruct(); $r += 1; var_dump($r); unset($r); unset($f2);
+}
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    let round = "float(2.5)\nstring(6) \"ababab\"\nstring(3) \"mxx\"\nint(7)\nfloat(1.5)\nfloat(3.5)\n";
+    assert_eq!(out.stdout, format!("{}end\n", round.repeat(2)), "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

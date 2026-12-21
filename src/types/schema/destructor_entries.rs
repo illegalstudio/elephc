@@ -24,8 +24,11 @@ impl ClassInfo {
         let owner = self.method_impl_classes.get(&key)?;
         let sig = classes.get(owner)?.methods.get(&key)?;
         let ty = sig.return_type.codegen_repr();
-        let owns_result = matches!(ty, PhpType::Str) || ty.is_refcounted();
-        (owns_result && sig.params.is_empty() && !sig.by_ref_return)
+        // A by-reference result can own a return ref-cell whatever its payload type.
+        let owns_result = sig.by_ref_return
+            || matches!(ty, PhpType::Str | PhpType::Callable)
+            || ty.is_refcounted();
+        (owns_result && sig.params.is_empty())
             .then(|| crate::names::destructor_discard_adapter_name(owner))
     }
 }

@@ -26,6 +26,7 @@ pub(crate) fn lower_destructor_discard_adapters(module: &mut Module) {
         let mut caller = sig.clone();
         caller.return_type = PhpType::Void;
         caller.declared_return = false;
+        caller.by_ref_return = false;
         adapters.insert(name, (owner.clone(), caller));
     }
     for (name, (owner, caller)) in adapters {
