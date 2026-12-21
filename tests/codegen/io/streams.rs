@@ -8216,6 +8216,29 @@ echo "done";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Every metadata payload must unwind with its wrapper, including boxed timestamp arrays.
+#[test]
+fn test_stream_metadata_arguments_retire_on_throw() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowingMetadata {
+    public function stream_metadata(string $path, int $option, mixed $value): bool {
+        throw new RuntimeException("metadata");
+    }
+}
+stream_wrapper_register("mw", ThrowingMetadata::class);
+try { chmod("mw://f", 0644); } catch (RuntimeException $e) { echo "x"; unset($e); }
+try { chown("mw://f", 1); } catch (RuntimeException $e) { echo "x"; unset($e); }
+try { chown("mw://f", "test"); } catch (RuntimeException $e) { echo "x"; unset($e); }
+try { chgrp("mw://f", 1); } catch (RuntimeException $e) { echo "x"; unset($e); }
+try { chgrp("mw://f", "test"); } catch (RuntimeException $e) { echo "x"; unset($e); }
+try { touch("mw://f"); } catch (RuntimeException $e) { echo "x"; unset($e); }
+stream_wrapper_unregister("mw");
+gc_collect_cycles();
+"#);
+    assert_eq!(out.stdout, "xxxxxx");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies flock() on a userspace-wrapper stream dispatches into the wrapper's
 /// stream_lock(), threading the lock operation through, and returns its bool
 /// result; a wrapper that does not implement stream_lock yields false.

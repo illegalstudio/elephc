@@ -269,15 +269,25 @@ impl FrameOwnerGuard {
 
     /// Takes the owner before releasing it, leaving the vacant guard available during a throw.
     pub fn emit_retire(&self, emitter: &mut impl Emitter) {
+        self.emit_retire_with(emitter, crate::cleanup::NativeOwnerRelease::Dynamic);
+    }
+
+    /// Retires a statically known boxed argument without rediscovering its heap kind.
+    pub fn emit_retire_boxed(&self, emitter: &mut impl Emitter) {
+        self.emit_retire_with(emitter, crate::cleanup::NativeOwnerRelease::Boxed);
+    }
+
+    /// Vacates the slot before a potentially reentrant release.
+    fn emit_retire_with(&self, emitter: &mut impl Emitter, release: crate::cleanup::NativeOwnerRelease) {
         let slot = self.owner_offset(emitter.arch());
         match emitter.arch() {
             Arch::AArch64 => {
                 self.emit_load(emitter, "x0");
                 emitter.emit_store_to_sp("xzr", slot);
-                emitter.emit_call_label(crate::cleanup::NativeOwnerRelease::Dynamic.entry());
+                emitter.emit_call_label(release.entry());
             }
             Arch::X86_64 => crate::frame_owners::emit_retire_local(
-                emitter, FrameOffset::new(slot), crate::cleanup::NativeOwnerRelease::Dynamic,
+                emitter, FrameOffset::new(slot), release,
             ),
         }
         self.emit_detach(emitter);

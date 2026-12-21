@@ -48,10 +48,6 @@ pub(super) fn emit_touch_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("mov x3, #{}", STREAM_META_TOUCH));// select STREAM_META_TOUCH
             ctx.emitter.instruction("ldr x4, [sp, #16]");                       // pass boxed touch metadata value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // preserve stream_metadata result across value release
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the boxed touch metadata value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // restore the stream_metadata boolean result
             ctx.emitter.instruction("add sp, sp, #48");                         // release wrapper touch scratch storage
             ctx.emitter.label(&after);
         }
@@ -89,10 +85,6 @@ pub(super) fn emit_touch_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("mov rcx, {}", STREAM_META_TOUCH));// select STREAM_META_TOUCH
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");            // pass boxed touch metadata value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve stream_metadata result across value release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the boxed touch metadata value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the stream_metadata boolean result
             ctx.emitter.instruction("add rsp, 48");                             // release wrapper touch scratch storage
             ctx.emitter.label(&after);
         }
