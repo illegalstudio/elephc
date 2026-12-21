@@ -93,6 +93,7 @@ mod method_loop_counters;
 #[path = "optimizer/checked_numeric_chain.rs"]
 mod checked_numeric_chain;
 mod integer_destinations;
+mod float_register_homes;
 mod numeric_consumers;
 mod min_max_selection;
 mod min_max_comparison_modes;
