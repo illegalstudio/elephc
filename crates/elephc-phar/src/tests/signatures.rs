@@ -378,7 +378,9 @@ fn php_style_signed_zip(
 /// the same bytes: a `.phar/signature.bin/` directory record whose central extra is the local
 /// one is read a byte early and refused ("broken or unsupported signature"), where elephc
 /// verified the bytes written for it; one whose central extra is a byte longer verifies; a
-/// signature record naming deflate verifies, where elephc refused it; and the stub of a
+/// signature record naming deflate or bzip2 verifies, where elephc refused it, and the archive
+/// lists `a.ini` with that SHA-1 signature (the whole-archive parse used to try to decode the
+/// signature record and fail, so the object listed nothing); and the stub of a
 /// `.phar/stub.php/` directory record is the byte before the written stub and all of that stub
 /// but its last byte, where elephc gave the written stub.
 #[test]
@@ -389,15 +391,23 @@ pub(super) fn zip_directory_signature_and_stub_records_read_where_php_reads_them
     let directory = php_style_signed_zip(&[a], b".phar/signature.bin/", 0, 0);
     let aligned = php_style_signed_zip(&[a], b".phar/signature.bin/", 1, 0);
     let deflate = php_style_signed_zip(&[a], b".phar/signature.bin", 0, 8);
+    let bzip2 = php_style_signed_zip(&[a], b".phar/signature.bin", 0, 12);
     for require_hash in [true, false] {
         for (name, bytes, valid) in [
             ("plain", &plain, true),
             ("directory", &directory, false),
             ("aligned", &aligned, true),
             ("deflate", &deflate, true),
+            ("bzip2", &bzip2, true),
         ] {
             assert_eq!(verify_zip_phar_signature(bytes, None, false, require_hash).is_some(), valid, "{name}");
         }
+    }
+    for (name, bytes) in [("plain", &plain), ("aligned", &aligned), ("deflate", &deflate), ("bzip2", &bzip2)] {
+        let parsed = parse_zip_archive(bytes).unwrap_or_else(|| panic!("{name} must parse"));
+        let names: Vec<&[u8]> = parsed.entries.iter().map(|entry| entry.name.as_slice()).collect();
+        assert_eq!(names, [b"a.ini".as_slice()], "{name}");
+        assert_eq!(parsed.signature_flag, Some(0x0002), "{name}");
     }
     let read = |bytes: &[u8]| parse_signature_bin(&read_zip_signature(bytes).unwrap()).unwrap();
     assert_eq!(read(&aligned), read(&plain));

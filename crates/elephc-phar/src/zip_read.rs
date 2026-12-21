@@ -230,7 +230,8 @@ pub(super) fn parse_zip_archive(data: &[u8]) -> Option<Archive> {
 
 /// Parses a zip-based PHAR and authenticates an OpenSSL signature with `public_key`, after
 /// [`zip_records`] loaded it as php's zip loader does. Like that loader it reads no local
-/// header for a directory record, which keeps no contents.
+/// header for a directory record, which keeps no contents, and does not decode the signature
+/// record, whose bytes it takes raw whatever method the record names.
 pub(super) fn parse_zip_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -265,6 +266,15 @@ pub(super) fn parse_zip_archive_with_public_key(
         let mut local_offset = le32(data, p + 42)? as usize;
         let name_start = p + 46;
         let name = data.get(name_start..name_start.checked_add(name_len)?)?;
+        if zip_loader_name(name) == PHAR_SIGNATURE_ENTRY {
+            // php's loader reads the signature raw, before its method checks, and
+            // [`zip_records`] has verified it: it is no entry, and its method can be any.
+            p = name_start
+                .checked_add(name_len)?
+                .checked_add(extra_len)?
+                .checked_add(entry_comment_len)?;
+            continue;
+        }
         // ZIP64: sentinel size/offset fields defer to the central record's extra.
         apply_zip64_central_extra(
             data,
