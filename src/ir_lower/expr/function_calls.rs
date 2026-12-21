@@ -596,6 +596,45 @@ fn emit_registry_builtin_deprecation(
     super::emit_constant_deprecation(ctx, &message, span);
 }
 
+/// Converts an int, float or bool operand of a `Str -> Str` runtime builtin to a string.
+///
+/// The `UnaryString` targets (`strtoupper()`, `strrev()`, `addslashes()`, ...) have a fixed
+/// `Str` parameter in EIR, while the argument coercion leaves scalar sources unconverted for
+/// the runtime helpers that accept any scalar. The conversion is the one `(string)` emits, so
+/// `strtoupper(1.5)` reads `"1.5"` as PHP's coercive mode does.
+fn convert_unary_string_scalar_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) {
+    if !matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::UnaryString(_)
+        )
+    ) {
+        return;
+    }
+    let Some(operand) = operands.first_mut() else {
+        return;
+    };
+    let source = ctx.builder.value_php_type(*operand).codegen_repr();
+    if !matches!(source, PhpType::Int | PhpType::Float | PhpType::Bool) {
+        return;
+    }
+    *operand = ctx
+        .emit_value(
+            Op::Cast,
+            vec![*operand],
+            Some(Immediate::CastTarget(IrType::Str)),
+            PhpType::Str,
+            Op::Cast.default_effects(),
+            Some(span),
+        )
+        .value;
+}
+
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
 pub(super) fn emit_builtin_call_value(
     ctx: &mut LoweringContext<'_, '_>,
@@ -622,6 +661,7 @@ fn emit_builtin_call_value_with_target(
         if let Some(def) = crate::builtins::registry::lookup(name) {
             emit_registry_builtin_deprecation(ctx, def, span);
             let mut operands = operands;
+            convert_unary_string_scalar_operand(ctx, def, &mut operands, span);
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
             let roots = root_non_aliasing_callback_operands(ctx, def, &mut operands, &php_type, span);
             // A builtin whose effects carry MAY_THROW can reach a codegen guard that jumps
