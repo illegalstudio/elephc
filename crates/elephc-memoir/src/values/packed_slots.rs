@@ -1216,6 +1216,47 @@ pub fn emit_rotate_tail_to_front(emitter: &mut impl Emitter, shift: &str, insert
     }
 }
 
+/// Consumes the array in the result register and appends the borrowed stack cell.
+/// The owner follows reallocations until the returned box owns its own reference.
+pub fn emit_box_appended_array(emitter: &mut impl Emitter, rotation: Option<(&str, &str)>) {
+    use crate::owner_records::{RECORD_BYTES, push_call_operand, pop_call_operand};
+    use crate::values::mixed_boxing::{emit_tagged, TagWidth};
+    const SPILL: usize = 16;
+    let (stack, address, array, child) = match emitter.arch() {
+        Arch::AArch64 => ("sp", "x11", "x0", "x1"),
+        Arch::X86_64 => ("rsp", "r11", "rdi", "rsi"),
+    };
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_temporary_stack_address(address, 0);
+    push_call_operand(emitter, address, false);
+    emitter.emit_load_temporary_stack_slot(array, RECORD_BYTES);
+    emitter.emit_load_temporary_stack_slot(child, RECORD_BYTES + SPILL);
+    emitter.emit_call_label("__rt_array_push_int");
+    emit_publish_appended_owner(emitter, RECORD_BYTES, RECORD_BYTES + 2 * SPILL);
+    if let Some((shift, insert)) = rotation {
+        emit_rotate_tail_to_front(emitter, shift, insert);
+    }
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("mov x1, x0");                                  // supply the updated array payload
+            emitter.instruction("mov x2, #0");                                  // clear the unused high word
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, rax");                                // supply the updated array payload
+            emitter.instruction("xor esi, esi");                                // clear the unused high word
+        }
+    }
+    emit_tagged(emitter, crate::ValueTag::INDEXED_ARRAY, TagWidth::Word64);
+    emitter.emit_push_reg(result);
+    emitter.emit_load_temporary_stack_slot(result, RECORD_BYTES + SPILL);
+    emitter.emit_store_zero_to_address(stack, RECORD_BYTES + SPILL);
+    emitter.emit_call_label("__rt_decref_array");
+    emitter.emit_pop_reg(result);
+    pop_call_operand(emitter);
+    emitter.emit_release_temporary_stack(SPILL);
+}
+
 /// Publishes the new packed-array address and acquires the appended word's owner.
 /// The child offset is relative to the temporary stack after spilling the result.
 pub fn emit_publish_appended_owner(emitter: &mut impl Emitter, array_slot: usize, child_slot: usize) {

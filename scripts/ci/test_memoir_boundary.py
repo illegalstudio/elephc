@@ -564,6 +564,35 @@ class MigratedSourceContractTests(unittest.TestCase):
             "consumer.rs", "memoir::replace_owner();", contract)
         self.assertEqual({finding.code for finding in findings}, {"memoir-delegation"})
 
+    def test_metadata_guard_surrounds_each_receiver(self):
+        """A missing or late argument guard on either architecture must fail."""
+        location = "src/codegen_support/runtime/io/user_wrapper_path_op.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[location]
+        publish = "METADATA_OWNER.emit_publish("
+        receiver = "PATH_OWNER.emit_publish("
+        retire = "METADATA_OWNER.emit_retire_boxed("
+        prefix = "\n".join(item for item in contract["required"] if item != receiver)
+        safe = "\n".join((publish, receiver, retire))
+        source = prefix + "\n" + safe + "\n"
+        self.assertEqual(audit_migrated_source_contract(location, source + safe, contract), [])
+        for broken in ((receiver, retire), (receiver, publish, retire), (publish, receiver)):
+            with self.subTest(broken=broken):
+                findings = audit_migrated_source_contract(location, source + "\n".join(broken), contract)
+                self.assertTrue(any(f.code == "memoir-delegation" for f in findings))
+
+    def test_property_binding_retires_each_reference_read(self):
+        """One protected binding cannot mask a later unguarded property write."""
+        for kind, binding in (("instance", "context.bind_dynamic_property_alias(identity,"),
+                              ("static", "context.bind_static_property_alias(&declaring_class,")):
+            location = f"crates/elephc-magician/src/interpreter/statements/{kind}_property_access.rs"
+            pairs = MIGRATED_SOURCE_CONTRACTS[location]["required_before_each"]
+            contract = {"required_before_each": tuple(pair for pair in pairs if pair[1] == binding)}
+            self.assertTrue(contract["required_before_each"])
+            safe = "with_consumed_eval_cell(value, " + binding + "\n"
+            self.assertEqual(audit_migrated_source_contract(location, safe * 2, contract), [])
+            findings = audit_migrated_source_contract(location, safe + binding, contract)
+            self.assertEqual([finding.code for finding in findings], ["memoir-delegation"])
+
     def test_owner_slot_reservation_precedes_every_foreign_attach(self):
         """A session constructor cannot run before its potentially allocating table reservation."""
         contract = {"required_before_each": (("reserve_slot()", "attach_session()"),)}

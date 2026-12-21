@@ -223,13 +223,16 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/system/assertions.rs": {
         "required": (
+            "acquire_callback(a, CALLBACK)",
+            "release_description(",
+            "take_exception(",
             "elephc_memoir::assertion_owners",
             "replace_text(&mut a",
             "append_storage(out",
             "defer_exception(&mut a",
         ),
         "production_forbidden": (
-            "fn release_callback(",
+            "fn release_callback(", "fn release_description(", "fn acquire_callback(", "const A_DESCRIPTOR:",
             "fn emit_reset(",
             "const BINDING_BYTES",
             "comm_directive(\"_assert_",
@@ -1034,6 +1037,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("const VTABLE_SLOT_", "vtable_slot * 8"),
     },
     "src/codegen_support/runtime/io/user_wrapper_path_op.rs": {
+        "required_before_each": (
+            ("METADATA_OWNER.emit_publish(", "PATH_OWNER.emit_publish("),
+            ("PATH_OWNER.emit_publish(", "METADATA_OWNER.emit_retire_boxed("),
+        ),
         "required": (
             "emit_load_user_wrapper_method_slot(",
             "UserWrapperMethod::Rename",
@@ -2027,7 +2034,18 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/wrappers/fiber.rs": {
-        "required": ("callables::argument_storage::emit_allocate_mixed_array(",),
+        "production_forbidden": (
+            "packed_slots::emit_store_indexed_word(",
+            "__rt_decref_mixed",
+        ),
+        "required_before_each": (
+            ("DESCRIPTOR_ARGUMENTS.emit_publish(", "callable_descriptor::emit_load_invoker_from_descriptor("),
+        ),
+        "required": (
+            "emit_copy_fiber_arguments(",
+            "DESCRIPTOR_ARGUMENTS.emit_retire_boxed(",
+            "callables::argument_storage::emit_allocate_mixed_array(",
+        ),
     },
     "src/codegen_support/runtime/warning_dispatch.rs": {
         "required": (
@@ -2038,6 +2056,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/exceptions/throw_current.rs": {
         "required": (
+            "emit_load_previous_handler(",
+            "emit_load_surviving_activation(",
             "TerminalExceptionOwners::new(",
             "owners.emit_take_and_box_arguments(",
             "owners.emit_retire_after_call(",
@@ -2503,7 +2523,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("state.emit_take(", "LocalState::emit_branch_if_uncounted("),
     },
     "src/codegen/frame.rs": {
+        "production_forbidden": (
+            'emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler"',
+            'emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler"',
+        ),
         "required": (
+            "activation_records::emit_push_static_handler(",
+            "activation_records::emit_rearm_static_handler(",
+            "activation_records::emit_pop_static_handler(",
+            "exception_state::emit_discard_exit_error(",
             "abi::emit_drain_static_owner(",
             "LocalState::new(offset)",
             "state.emit_mark_borrowed(",
@@ -2669,8 +2697,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden_regex": (r"\*identity\s*=",),
     },
+    "crates/elephc-magician/src/interpreter/builtins/registry/callable.rs": {
+        "required": ("finish_rooted_cleanup(",),
+    },
     "crates/elephc-magician/src/interpreter/dynamic_functions/argument_owners.rs": {
         "required": (
+            "finish_rooted_cleanup(",
             "RuntimeOwnerBatch",
             "Result<(Vec<EvaluatedCallArg>, RuntimeOwnerBatch), EvalStatus>",
             "retire_eval_owner_batch(",
@@ -2785,7 +2817,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "owners.stage("),
     },
     "crates/elephc-magician/src/interpreter/statements/instance_property_access.rs": {
+        "required_before_each": (
+            ("with_consumed_eval_cell(value,", "context.bind_dynamic_property_alias(identity,"),
+            ("let array = eval_reference_target_value(array_target,", "finish_eval_argument_values(result, [array],"),
+            ("let child = values.array_get(array, index)", "finish_eval_argument_values(child, [array],"),
+        ),
         "required": (
+            "finish_eval_argument_values(result, [index],",
             "Option<&StagedRuntimeOwners>", "with_magic_property_name(property_name,",
             "with_eval_cell_replacement(property,", "with_consumed_eval_cell(property,",
             "consume_eval_truthiness(result, values)",
@@ -2795,6 +2833,9 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_runtime_owners(&owner", "owner.finish(reported,"),
     },
     "crates/elephc-magician/src/interpreter/statements/static_property_access.rs": {
+        "required_before_each": (
+            ("with_consumed_eval_cell(value,", "context.bind_static_property_alias(&declaring_class,"),
+        ),
         "required": ("Option<&StagedRuntimeOwners>",),
     },
     "crates/elephc-magician/src/interpreter/output_handlers.rs": {
@@ -5329,7 +5370,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/io/stream_bucket_arch.rs": {
-        "required": ("layout::emit_load_mixed_low(",),
+        "production_forbidden": (
+            "emit_publish_appended_owner(",
+            "__rt_array_push_int",
+        ),
+        "required": (
+            "packed_slots::emit_box_appended_array(",
+            "layout::emit_load_mixed_low(",
+        ),
         "forbidden": (
             'emit_load_from_address(ctx.emitter, "x0", "x0", 8)',
             'emit_load_from_address(ctx.emitter, "rax", "rax", 8)',

@@ -519,3 +519,52 @@ pub fn emit_insert_borrowed_argument_entry(
         }
     }
 }
+
+/// Retains Fiber start cells into the descriptor vector or a spilled variadic tail.
+/// The tail specifies the source skip and the wrapper slot containing its destination.
+/// Publish the length only after all stored cells hold independent references.
+pub fn emit_copy_fiber_arguments<E: Emitter>(
+    emitter: &mut E, again: &str, done: &str, tail: Option<(usize, usize)>,
+) {
+    use crate::values::packed_slots::{emit_publish_length, emit_store_indexed_word};
+    let arm = emitter.arch() == Arch::AArch64;
+    let (fiber, index, count, array, source, scratch) = match (arm, tail.is_some()) {
+        (true, false) => ("x19", "x23", "x21", "x22", "x23", "x10"),
+        (true, true) => ("x19", "x23", "x22", "x12", "x9", "x11"),
+        (false, false) => ("r12", "rbx", "r14", "r15", "rbx", "r10"),
+        (false, true) => ("r12", "rbx", "r15", "r10", "r10", "r11"),
+    };
+    let load_array = |e: &mut E| {
+        if let Some((_, slot)) = tail {
+            if arm {
+                e.emit_load_temporary_stack_slot(array, slot);
+            } else {
+                e.load_at_offset(array, slot);
+            }
+        }
+    };
+    emitter.instruction(if arm { "mov x23, #0" } else { "xor ebx, ebx" });      // start with an empty destination
+    emitter.label(again);
+    emitter.instruction(&format!("cmp {index}, {count}"));                      // compare with the visible argument count
+    emitter.instruction(&format!("{} {done}", if arm { "b.hs" } else { "jae" }));// stop at the end of the vector
+    if let Some((skip, _)) = tail {
+        if arm {
+            emitter.instruction(&format!("add x9, x23, #{skip}"));              // skip the fixed parameters
+        } else {
+            emitter.instruction("mov r10, rbx");                                // start with the destination index
+            if skip != 0 {
+                emitter.instruction(&format!("add r10, {skip}"));               // skip the fixed parameters
+            }
+        }
+    }
+    let result = emitter.int_result_reg();
+    crate::coroutine_storage::emit_load_indexed_start_argument(emitter, result, fiber, source, scratch);
+    emitter.emit_call_label("__rt_incref");
+    load_array(emitter);
+    emit_store_indexed_word(emitter, array, index, result, if arm { "x11" } else { "r11" });
+    emitter.instruction(if arm { "add x23, x23, #1" } else { "add rbx, 1" });   // advance the destination index
+    emitter.instruction(&format!("{} {again}", if arm { "b" } else { "jmp" })); // retain the next cell
+    emitter.label(done);
+    load_array(emitter);
+    emit_publish_length(emitter, array, count);
+}

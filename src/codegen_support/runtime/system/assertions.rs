@@ -179,47 +179,8 @@ fn text_len(symbol: &str) -> usize {
         .expect("known assertion text")
 }
 
-// Frame of `__rt_assert`.
-const A_TRUTH: usize = 8;
-const A_KIND: usize = 16;
-const A_FIRST: usize = 24;
-const A_SECOND: usize = 32;
-const A_MESSAGE: usize = 40;
-const A_MESSAGE_LEN: usize = 48;
-const A_MESSAGE_OWNED: usize = 56;
-const A_DESCRIBED: usize = 64;
-const A_THROWABLE: usize = 72;
-const A_CELL: usize = 80;
-const A_TAG: usize = 88;
-const A_PAYLOAD: usize = 96;
-const A_STRICT: usize = 104;
-/// The exception the callback left, owned until it is thrown or chained.
-const A_PENDING: usize = 112;
 /// The bit of `E_WARNING` (2) in the `error_reporting` mask.
 const E_WARNING_BIT: u32 = 1;
-/// The description's length before the NUL cut: the callback receives all of it.
-const A_FULL_LEN: usize = 120;
-const A_DESCRIPTOR: usize = 128;
-const A_SCOPE: usize = 136;
-/// The call site, which the callback's own calls republish: put back once it returns.
-const A_DIAG_FILE: usize = 144;
-const A_DIAG_FILE_LEN: usize = 152;
-const A_DIAG_LINE: usize = 160;
-const A_ARGS: usize = 168;
-const A_ERROR: usize = 176;
-const A_ERROR_LEN: usize = 184;
-/// The `{pointer, length}` row of a rejected eval class's name. It shares the callback error's
-/// slots, which a rejection never reaches; the pointer is the lower word.
-const A_NAME: usize = A_ERROR_LEN;
-const A_NAME_LEN: usize = A_ERROR;
-/// The 24-byte eval bridge result of the class-name lookup: kind, value cell, throwable cell.
-/// It shares the cleanup record's area, which is linked only after the result was read.
-const A_BRIDGE: usize = A_GUARD;
-const A_BRIDGE_VALUE: usize = A_BRIDGE - 8;
-/// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
-const A_GUARD: usize = 240;
-const A_FRAME: usize = 256;
-
 // Frame of `__rt_ini_assert_get` and `__rt_assert_reset`.
 const G_DIRECTIVE: usize = 8;
 
@@ -639,28 +600,6 @@ fn cast_guarded(a: &mut Asm<'_>, cell_slot: usize, owner_slot: usize, guard_slot
     abi::emit_unlink_call_operand_owner_in_frame(a.e, guard_slot);
 }
 
-/// Releases what `__rt_assert` owns: a converted description and an owned description cell.
-/// Safe to run more than once.
-fn release_description(a: &mut Asm<'_>) {
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    let kept = a.fresh("message_kept");
-    let cell_kept = a.fresh("cell_kept");
-    a.load(t0, A_MESSAGE_OWNED);
-    a.branch_const(Cond::Eq, t0, 0, &kept);
-    a.load(ret, A_MESSAGE);
-    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
-    a.li(t0, 0);
-    a.store(t0, A_MESSAGE_OWNED);
-    a.bind(&kept);
-    a.load(ret, A_CELL);
-    a.branch_const(Cond::Eq, ret, 0, &cell_kept);
-    a.call("__rt_decref_mixed");
-    a.li(t0, 0);
-    a.store(t0, A_CELL);
-    a.bind(&cell_kept);
-}
-
 /// Loads every argument of `__rt_spl_throw_offset_type` for a rejected description, except the
 /// name row its caller puts in the third one.
 fn load_type_error_texts(a: &mut Asm<'_>) {
@@ -746,23 +685,6 @@ fn build_throwable(
     a.store_word(t2, t1, 0);
 }
 
-/// Moves the throwable the unwinder published in `_exc_value` into `A_PENDING`.
-fn take_exception(a: &mut Asm<'_>) {
-    // Clearing the symbol uses x9 (t0) as address scratch on AArch64.
-    ACTIVE_EXCEPTION.emit_take(a.e, a.ret);
-    a.store(a.ret, A_PENDING);
-}
-
-/// Appends the `Mixed` cell in the result register to the argument array in `A_ARGS`.
-fn push_argument(a: &mut Asm<'_>) {
-    let ret = a.ret;
-    let (array, value) = (a.arg(0), a.arg(1));
-    a.mov(value, ret);
-    a.load(array, A_ARGS);
-    a.call("__rt_array_push_int");
-    a.store(ret, A_ARGS);
-}
-
 /// Builds the callback's arguments in `A_ARGS` as an owned `Mixed` array, as php-src's
 /// `assert()` passes them: the file, the line, null and, for a string description, all of it,
 /// NUL bytes included.
@@ -810,29 +732,7 @@ fn call_callback(a: &mut Asm<'_>) {
         ("_php_diagnostic_file_len", A_DIAG_FILE_LEN),
         ("_php_diagnostic_line", A_DIAG_LINE),
     ];
-    a.note("-- the callback in use, else the startup assert.callback, which ASSERTG(cb) keeps --");
-    a.symbol(t1, "_assert_callback");
-    a.load_word(t0, t1, 0);
-    a.bri(Cond::Eq, t0, 0, "callback_startup");
-    a.symbol(t1, "_assert_bindings");
-    a.jmp("callback_binding");
-    a.label("callback_startup");
-    a.symbol(t1, "_assert_startup_texts");
-    a.load_word(t0, t1, 16 * CALLBACK as usize + 8);
-    a.bri(Cond::Eq, t0, 0, "callback_done");
-    a.symbol(t1, "_assert_bindings");
-    a.addi(t1, BINDING_BYTES as u32);
-    a.label("callback_binding");
-    a.load_word(t0, t1, BINDING_ERROR);
-    a.bri(Cond::Ne, t0, 0, "callback_invalid");
-    a.load_word(t0, t1, BINDING_DESCRIPTOR);
-    a.bri(Cond::Eq, t0, 0, "callback_done");
-    a.store(t0, A_DESCRIPTOR);
-    a.load_word(t0, t1, BINDING_SCOPE);
-    a.store(t0, A_SCOPE);
-    a.note("-- the call owns a retained descriptor: the callback may install another one --");
-    a.load(ret, A_DESCRIPTOR);
-    a.call("__rt_incref");
+    acquire_callback(a, CALLBACK);
     for (symbol, slot) in diagnostic_site {
         a.symbol(t1, symbol);
         a.load_word(t0, t1, 0);
