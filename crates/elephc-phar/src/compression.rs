@@ -30,10 +30,11 @@ pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
 /// `openssl_expected` reports an adjacent `<archive>.pubkey` sidecar: when set,
 /// a keyless hash signature is rejected instead of trusted (CVE-2026-128090).
 ///
-/// `archive_name` is the archive's path: as in php's `phar_open_from_fp()`, a first tar
-/// header whose checksum fails still makes a tar archive (which then fails to load) when
-/// the base name holds `.tar` followed by its end or a `.`, also under a whole-archive
-/// gzip or bzip2 layer, which keeps the original name.
+/// The whole-archive gzip/bzip2 layers and the container come from
+/// [`php_loader_container`], as for every read: as in php's `phar_open_from_fp()`, at most
+/// two layers (only `1f 8b 08` is gzip: a stub may start `1f 8b`), at least 18 bytes, a zip
+/// only on `PK\x03\x04`, and a tar when [`php_is_tar`] accepts the first header or the
+/// `.tar` in `archive_name`'s base name (a gzip or bzip2 layer keeps the original name).
 pub(super) fn parse_archive_with_public_key(
     data: &[u8],
     archive_name: &[u8],
@@ -41,33 +42,20 @@ pub(super) fn parse_archive_with_public_key(
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Archive> {
-    // A whole-archive gzip/bzip2 wrapper (e.g. `.tar.gz` / `.tar.bz2`) is decoded
-    // transparently, then the inner archive is parsed normally. As php's
-    // `phar_open_from_fp()` does, only `1f 8b 08` (deflate) is gzip: a stub may start `1f 8b`.
-    if data.starts_with(b"\x1f\x8b\x08") {
-        return parse_archive_with_public_key(
-            &decompress_gzip_stream(data)?,
-            archive_name,
+    let (bytes, container) = php_loader_container(data, archive_name)?;
+    match container {
+        PharContainer::Zip => {
+            parse_zip_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Tar => {
+            parse_tar_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Native => parse_native_phar_archive_with_public_key(
+            &bytes,
             public_key,
             openssl_expected,
             require_hash,
-        );
-    }
-    if data.starts_with(b"BZh") {
-        return parse_archive_with_public_key(
-            &decompress_bzip2_stream(data)?,
-            archive_name,
-            public_key,
-            openssl_expected,
-            require_hash,
-        );
-    }
-    if data.starts_with(b"PK\x03\x04") {
-        parse_zip_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else if php_is_tar(data, archive_name) {
-        parse_tar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else {
-        parse_native_phar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
+        ),
     }
 }
 

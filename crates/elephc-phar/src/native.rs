@@ -77,6 +77,10 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     let mut entries = Vec::new();
     for _ in 0..num_files {
         let name_len = le32(data, q)? as usize;
+        // php's `phar_parse_pharfile()`: "zero-length filename encountered".
+        if name_len == 0 {
+            return None;
+        }
         q = q.checked_add(4)?;
         let name = data.get(q..q.checked_add(name_len)?)?;
         q = q.checked_add(name_len)?;
@@ -133,7 +137,8 @@ pub(super) struct NativeRecord<'a> {
 /// loads before an entry opens or its `url_stat` answers.
 ///
 /// Every manifest record and stored-data extent is validated, so a caller that decodes one
-/// payload afterwards spends no decompression budget or allocation on the others.
+/// payload afterwards spends no decompression budget or allocation on the others; like php's
+/// loader the walk refuses a record with an empty name.
 pub(super) fn native_phar_records<'a>(
     data: &'a [u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -176,6 +181,10 @@ pub(super) fn native_phar_records<'a>(
     let mut records = Vec::new();
     for _ in 0..num_files {
         let name_len = le32(data, q)? as usize;
+        // php's `phar_parse_pharfile()`: "zero-length filename encountered".
+        if name_len == 0 {
+            return None;
+        }
         q = q.checked_add(4)?;
         let name = data.get(q..q.checked_add(name_len)?)?;
         q = q.checked_add(name_len)?;

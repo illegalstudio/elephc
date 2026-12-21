@@ -154,7 +154,11 @@ it in PHP as the archive's stub:
 written, so `phar://a.tar//a.ini` reads `a.ini` while its `stat()` finds nothing. Reads,
 writes (a literal `phar://` write URL, resolved at compile time, included) and unlinks then
 check the name as PHP's `phar_path_check()` does: a name holding `*`,
-`\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. `stat()` looks
+`\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. A write whose
+name that check leaves empty (`?x`, `?`) is refused, where PHP stores an entry with an empty
+name, after which its own loader refuses a native or zip archive
+([#3007](https://github.com/illegalstudio/elephc/issues/3007)); as in PHP's loader, a native
+manifest record with an empty name refuses the archive. `stat()` looks
 the folded path up as written, without those checks, and an `include_path` search asks
 `stat()` first, as PHP does.
 Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
@@ -226,7 +230,8 @@ Whole-archive compression is supported on tar-based `PharData`: `compress(Phar::
 and `compress(Phar::BZ2)` write a sibling `.tar.gz` / `.tar.bz2` and return a fresh
 `PharData` for it, while `decompress()` writes the plain `.tar` back; the compressed
 archives are read transparently (and are interchangeable with the PHP interpreter).
-When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
+As PHP's loader does, reads and writes alike take off at most two whole-archive gzip or
+bzip2 layers and refuse an archive with a third. When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
 to the smaller of 1024x the compressed size and 64 MiB. The same 1024x ratio and
 64 MiB absolute ceiling apply independently to every compressed native PHAR or ZIP
 entry. Native PHAR, tar, and ZIP lookup scan and authenticate the container but materialize

@@ -560,6 +560,65 @@ pub(super) fn a_stub_starting_with_an_empty_zip_end_record_is_not_a_zip() {
     assert!(matches!(signing_format(&archive, b"stub.phar"), Some(ArchiveFormat::NativePhar)));
 }
 
+/// php 8.5.10's `phar_parse_pharfile()` refuses a native manifest record with an empty name
+/// ("zero-length filename encountered"), so a signed native phar holding `a.ini` and such a
+/// record (php writes one for `phar://x.phar/?x`) does not load: php's `phar://` read and
+/// constructor fail, and an `include_path` search passes over it. elephc's loader and
+/// whole-archive parse kept the record and read `a.ini`.
+#[test]
+pub(super) fn a_native_record_with_an_empty_name_refuses_the_archive() {
+    let signed = |entries: &[(&str, &[u8])]| {
+        let mut archive = build_native_phar(entries);
+        let manifest_start = find_subslice(&archive, b"__HALT_COMPILER(); ?>\r\n").unwrap() + 23;
+        archive[manifest_start + 10..manifest_start + 14].copy_from_slice(&PHAR_HDR_SIGNATURE.to_le_bytes());
+        append_sha1_signature(&mut archive);
+        archive
+    };
+    for (stem, entries, loads) in [
+        ("named_records", &[("a.ini", &b"k=1\n"[..]), ("b.ini", &b"Z"[..])][..], true),
+        ("empty_name_record", &[("a.ini", &b"k=1\n"[..]), ("", &b"Z"[..])][..], false),
+    ] {
+        let path = temp_path(stem, "phar");
+        std::fs::write(&path, signed(entries)).unwrap();
+        let url = format!("phar://{}/a.ini", path.display());
+        assert_eq!(archive_is_valid(path.to_string_lossy().as_bytes(), false), loads, "{stem}");
+        assert_eq!(extract_url_bytes(url.as_bytes()).is_some(), loads, "{stem}");
+        assert_eq!(parse_archive_path(&path).is_some(), loads, "{stem}");
+        remove_signed_fixture(&path);
+    }
+}
+
+/// php 8.5.10's `phar_open_from_fp()` takes off at most two whole-archive gzip or bzip2 layers,
+/// so a native phar gzipped twice reads and takes a new entry, and one gzipped three times is
+/// refused, read and write alike. elephc's reads already stopped at two layers; the
+/// whole-archive parse behind its writes took off every layer, so a write could rewrite an
+/// archive php refuses.
+#[test]
+pub(super) fn a_third_whole_archive_compression_layer_refuses_writes_too() {
+    let _policy = RequireHashGuard::relaxed();
+    let gzip = |bytes: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    let two = gzip(&gzip(&build_native_phar(&[("a.ini", b"a=1\n")])));
+    let three = gzip(&two);
+    for (stem, bytes, loads) in [("two_layers", &two, true), ("three_layers", &three, false)] {
+        let path = temp_path(stem, "phar");
+        std::fs::write(&path, bytes).unwrap();
+        let url = |entry: &str| format!("phar://{}/{entry}", path.display()).into_bytes();
+        assert_eq!(extract_url_bytes(&url("a.ini")).is_some(), loads, "{stem}");
+        assert_eq!(parse_archive_path(&path).is_some(), loads, "{stem}");
+        assert_eq!(put_url_bytes(&url("b.ini"), b"b=1\n").is_some(), loads, "{stem}");
+        if loads {
+            assert_eq!(extract_url_bytes(&url("b.ini")).as_deref(), Some(&b"b=1\n"[..]), "{stem}");
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), *bytes, "{stem} must stay as it was");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
 /// php 8.5.10's zip loader reads no local header for a directory record, so a zip whose
 /// `empty/` record points past the end of the file loads (php: `count()` 2, iteration `a.ini`
 /// and `empty`, `a.ini` read). The constructor's probe already followed the loader; the

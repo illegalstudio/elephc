@@ -135,7 +135,7 @@ pub(super) fn is_virtual_dir(names: &[(Vec<u8>, bool)], dir: &[u8]) -> bool {
 }
 
 /// The container php's `phar_open_from_fp()` takes an archive for.
-enum PharContainer {
+pub(super) enum PharContainer {
     Zip,
     Tar,
     Native,
@@ -146,7 +146,7 @@ enum PharContainer {
 /// compressed layer fail, a `PK\x03\x04` start is ZIP, a first header [`php_is_tar`] accepts
 /// (by checksum, or by the `.tar` in `archive_name`'s base name) is tar, and anything else is
 /// searched as a native PHAR.
-fn php_loader_container<'d>(
+pub(super) fn php_loader_container<'d>(
     archive: &'d [u8],
     archive_name: &[u8],
 ) -> Option<(std::borrow::Cow<'d, [u8]>, PharContainer)> {

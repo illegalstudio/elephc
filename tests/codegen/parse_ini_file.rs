@@ -1131,3 +1131,48 @@ false
 "##
     );
 }
+
+/// php 8.5.10's `phar_parse_pharfile()` refuses a native manifest record with an empty name
+/// ("zero-length filename encountered", a record php writes for `phar://x.phar/?x`), so a
+/// signed native phar holding `a.ini` and such a record does not load: its `phar://` read
+/// fails, and an `include_path` search passes over it to the next directory. elephc read
+/// `a.ini` from it and stopped the search there. The archives are written by the program
+/// (`pack()`, `sha1()`); the output is php 8.5.10's except the failed open, where php gives
+/// the loader's cause and elephc says `operation failed` (#2942).
+#[test]
+fn test_parse_ini_file_passes_over_a_native_phar_with_an_empty_entry_name() {
+    let out = run_fixture(
+        r##"// a SHA-1 signed native phar of `$entries` (name => contents), laid out as php writes one
+function native_phar(array $entries): string {
+    $manifest = "";
+    $data = "";
+    foreach ($entries as $name => $contents) {
+        $name = (string) $name;
+        $manifest .= pack("V", strlen($name)) . $name
+            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
+        $data .= $contents;
+    }
+    $manifest = pack("V", count($entries)) . "\x11\x00" . pack("VVV", 0x10000, 0, 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+file_put_contents("named.phar", native_phar(["a.ini" => "k=1\n", "b.ini" => "Z"]));
+file_put_contents("empty.phar", native_phar(["a.ini" => "k=1\n", "" => "Z"]));
+foreach (["named", "empty"] as $name) {
+    show("phar://$name.phar/a.ini");
+    set_include_path("phar://$name.phar" . PATH_SEPARATOR . "later");
+    show("a.ini");
+}
+"##,
+        &[("later/a.ini", "k=from-disk\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://named.phar/a.ini: {"k":"1"}
+-- a.ini: {"k":"1"}
+-- phar://empty.phar/a.ini: [2] parse_ini_file(phar://empty.phar/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"k":"from-disk"}
+"##
+    );
+}
