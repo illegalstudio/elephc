@@ -13,6 +13,27 @@
 
 use crate::support::*;
 
+/// A recursive call passes both arrays and scalar leaves through the same boxed parameter.
+#[test]
+fn test_untyped_recursive_array_param_preserves_mixed_cells() {
+    let out = compile_and_run(
+        r#"<?php
+function depth($a): int {
+    if (!is_array($a)) { return 0; }
+    $m = 0;
+    foreach ($a as $v) { $m = max($m, depth($v)); }
+    return $m + 1;
+}
+function run(int $n): void {
+    $v0 = ['a' => ['a' => [$n], $n], $n];
+    echo depth($v0);
+}
+run($argc);
+"#,
+    );
+    assert_eq!(out, "3");
+}
+
 /// A free function with an untyped parameter called with both string and int
 /// arguments infers the parameter as `Mixed`, so `is_int` on the int argument is
 /// true (the int is boxed, not coerced to string).
@@ -231,4 +252,27 @@ walk("q");
         out,
         "integer:[\"s\",2.5];string:[\"s\",2.5];integer:[\"s\",2.5];string:[];"
     );
+}
+
+/// Scalar leaves retain their tags when recursive foreach reaches a different array layout.
+#[test]
+fn test_untyped_recursive_foreach_does_not_unbox_scalar_leaves_as_hashes() {
+    let out = compile_and_run(
+        r#"<?php
+function flat($a): array {
+    $out = [];
+    foreach ($a as $v) {
+        if (is_array($v)) { $out = array_merge($out, flat($v)); }
+        else { $out[] = $v; }
+    }
+    return $out;
+}
+function run(int $n): void {
+    $items = ['a' => ['a' => $n, 'b' => 2], 'b' => ['a' => 3, 'b' => 4]];
+    echo json_encode(flat($items));
+}
+run($argc);
+"#,
+    );
+    assert_eq!(out, "[1,2,3,4]");
 }
