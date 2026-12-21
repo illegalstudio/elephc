@@ -27,6 +27,8 @@ pub trait TargetAbi {
     fn bl_c(&mut self, name: &str);
     /// Delegates syscall emission to the host.
     fn syscall(&mut self, macos_num: u32);
+    /// Branches on syscall success using the platform's error convention.
+    fn emit_syscall_success(&mut self, label: &str);
     /// Delegates save exception handler emission to the host.
     fn save_exception_handler(&mut self);
     /// Delegates emit branch if equal wide to the authoritative target ABI.

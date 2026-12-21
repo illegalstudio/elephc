@@ -32,49 +32,18 @@
 //!   boundary, so a throwing destructor leaks neither; the exception propagates afterwards.
 
 use crate::codegen_support::callable_descriptor::{
-    CallableDescriptorShape,
     CALLABLE_DESC_KIND_CLOSURE, CALLABLE_DESC_KIND_FIRST_CLASS,
     CALLABLE_DESC_KIND_INSTANCE_METHOD, CALLABLE_DESC_KIND_OBJECT_INVOKE,
 };
 use elephc_memoir::callables::layout::{self, DescriptorField};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
-use crate::codegen_support::runtime::CleanupScope;
+
 use crate::codegen_support::{abi, emit::Emitter};
-
-/// The data words of the tick list and counter, each eight bytes.
-pub(crate) const TICK_WORDS: [&str; 3] = ["_rt_tick_head", "_rt_tick_tail", "_rt_tick_count"];
-
-const NODE_BYTES: i64 = 40;
-const NODE_NEXT: usize = 0;
-const NODE_DESCRIPTOR: usize = 8;
-const NODE_ARGUMENTS: usize = 16;
-const NODE_SCOPE: usize = 24;
-const NODE_CALLING: usize = 32;
-
-const R_DESCRIPTOR: usize = 8;
-const R_ARGUMENTS: usize = 16;
-const R_SCOPE: usize = 24;
-const REGISTER_FRAME: usize = 48;
+use elephc_memoir::callback_queue::*;
+pub(crate) use elephc_memoir::callback_queue::TICK_WORDS;
 
 const RUN_NODE: usize = 8;
 const RUN_FRAME: usize = 32;
-
-const U_DESCRIPTOR: usize = 8;
-const U_PREVIOUS: usize = 16;
-const U_NODE: usize = 24;
-const U_STATUS: usize = 32;
-const U_ARGUMENTS: usize = 40;
-const U_CALLBACK: usize = 48;
-const UNREGISTER_FRAME: usize = 80;
-/// The cleanup record of `__rt_tick_unregister`, in the two words below its slots.
-const UNREGISTER_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: UNREGISTER_FRAME - 16 };
-
-const RELEASE_NODE: usize = 8;
-const RELEASE_DESCRIPTOR: usize = 16;
-const RELEASE_ARGUMENTS: usize = 24;
-const RELEASE_FRAME: usize = 64;
-/// The cleanup record of `__rt_tick_release`, in the two words below its slots.
-const RELEASE_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: RELEASE_FRAME - 16 };
 
 const S_LEFT: usize = 8;
 const S_RIGHT: usize = 16;
@@ -90,16 +59,15 @@ const INVOKE_NAME: &[u8; 8] = b"__invoke";
 /// Emits `__rt_tick_count`, `__rt_tick_register`, `__rt_tick_run`, `__rt_tick_call`,
 /// `__rt_tick_unregister`, `__rt_callable_same_target` and `__rt_tick_release`.
 pub fn emit_tick_functions(emitter: &mut Emitter) {
-    assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE);
-    assert!(UNREGISTER_FRAME - 32 >= U_CALLBACK && RELEASE_FRAME - 32 >= RELEASE_ARGUMENTS);
+    assert!(RUN_FRAME - 16 >= RUN_NODE);
     assert!(SAME_FRAME - 16 >= S_RIGHT);
     emit_count(emitter);
-    emit_register(emitter);
+    emit_register(emitter, true);
     emit_run(emitter);
     emit_call(emitter);
     emit_unregister(emitter);
     emit_same_target(emitter);
-    emit_release(emitter);
+    emit_tick_release(emitter);
 }
 
 /// Emits `__rt_tick_count(n) -> fired`, `ZEND_TICKS`'s counter: it returns 1 and resets the
@@ -121,42 +89,6 @@ fn emit_count(emitter: &mut Emitter) {
     a.label("fire");
     abi::emit_store_zero_to_symbol(a.e, "_rt_tick_count", 0);
     a.li(ret, 1);
-    abi::emit_return(a.e);
-}
-
-/// Emits `__rt_tick_register(descriptor, boxed_arguments, scope)`, which appends one entry
-/// owning both references.
-fn emit_register(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: tick_register ---");
-    emitter.label_global("__rt_tick_register");
-    abi::emit_frame_prologue(emitter, REGISTER_FRAME);
-    let mut a = Asm::new(emitter, "__rt_tick_register");
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    for (index, slot) in [R_DESCRIPTOR, R_ARGUMENTS, R_SCOPE].into_iter().enumerate() {
-        let argument = a.arg(index);
-        a.store(argument, slot);
-    }
-    a.li(ret, NODE_BYTES);
-    elephc_memoir::buffers::owned_bytes::emit_allocate(a.e);
-    a.li(t0, 0);
-    a.store_word(t0, ret, NODE_NEXT);
-    a.store_word(t0, ret, NODE_CALLING);
-    for (slot, field) in [(R_DESCRIPTOR, NODE_DESCRIPTOR), (R_ARGUMENTS, NODE_ARGUMENTS), (R_SCOPE, NODE_SCOPE)] {
-        a.load(t0, slot);
-        a.store_word(t0, ret, field);
-    }
-    a.note("-- append: the first entry is also the head --");
-    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_tick_tail", 0);
-    a.bri(Cond::Ne, t1, 0, "link");
-    abi::emit_store_reg_to_symbol(a.e, ret, "_rt_tick_head", 0);
-    a.jmp("linked");
-    a.label("link");
-    a.store_word(ret, t1, NODE_NEXT);
-    a.label("linked");
-    abi::emit_store_reg_to_symbol(a.e, ret, "_rt_tick_tail", 0);
-    abi::emit_frame_restore(a.e, REGISTER_FRAME);
     abi::emit_return(a.e);
 }
 
@@ -229,90 +161,6 @@ fn call_body(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_decref_mixed");
 }
 
-/// Emits `__rt_tick_unregister(descriptor) -> running`, which removes the first entry whose
-/// callable equals the borrowed descriptor. It skips a running match and returns 1 when it met
-/// one, so the caller raises php-src's `Error`; otherwise it returns 0.
-fn emit_unregister(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: tick_unregister ---");
-    emitter.label_global("__rt_tick_unregister");
-    abi::emit_frame_prologue(emitter, UNREGISTER_FRAME);
-    let mut a = Asm::new(emitter, "__rt_tick_unregister");
-    let [t0, t1, node, successor, ..] = a.t;
-    let ret = a.ret;
-    let descriptor = a.arg(0);
-    a.store(descriptor, U_DESCRIPTOR);
-    a.li(t0, 0);
-    a.store(t0, U_PREVIOUS);
-    a.store(t0, U_STATUS);
-    abi::emit_load_symbol_to_reg(a.e, node, "_rt_tick_head", 0);
-    a.label("next");
-    a.bri(Cond::Eq, node, 0, "done");
-    a.store(node, U_NODE);
-    let (left, right) = (a.arg(0), a.arg(1));
-    a.load_word(left, node, NODE_DESCRIPTOR);
-    a.load(right, U_DESCRIPTOR);
-    a.call("__rt_callable_same_target");
-    a.load(node, U_NODE);
-    a.bri(Cond::Eq, ret, 0, "skip");
-    a.load_word(t0, node, NODE_CALLING);
-    a.bri(Cond::Eq, t0, 0, "remove");
-    a.note("-- a running match stays, and the caller raises php-src's Error --");
-    a.li(t0, 1);
-    a.store(t0, U_STATUS);
-    a.label("skip");
-    a.store(node, U_PREVIOUS);
-    a.load_word(node, node, NODE_NEXT);
-    a.jmp("next");
-
-    a.label("remove");
-    a.note("-- unlink first: releasing the owners may run destructors --");
-    a.load_word(successor, node, NODE_NEXT);
-    a.load(t1, U_PREVIOUS);
-    a.bri(Cond::Ne, t1, 0, "link_previous");
-    abi::emit_store_reg_to_symbol(a.e, successor, "_rt_tick_head", 0);
-    a.jmp("unlinked");
-    a.label("link_previous");
-    a.store_word(successor, t1, NODE_NEXT);
-    a.label("unlinked");
-    a.load(node, U_NODE);
-    abi::emit_load_symbol_to_reg(a.e, successor, "_rt_tick_tail", 0);
-    a.br(Cond::Ne, successor, node, "released");
-    a.load(t1, U_PREVIOUS);
-    abi::emit_store_reg_to_symbol(a.e, t1, "_rt_tick_tail", 0);
-    a.label("released");
-    a.note("-- the owners move to the frame and the raw block is freed before any destructor --");
-    a.load(node, U_NODE);
-    a.load_word(t0, node, NODE_ARGUMENTS);
-    a.store(t0, U_ARGUMENTS);
-    a.load_word(t0, node, NODE_DESCRIPTOR);
-    a.store(t0, U_CALLBACK);
-    a.mov(ret, node);
-    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
-    UNREGISTER_CLEANUP.begin(a.e);
-    emit_release_owners(&mut a, UNREGISTER_CLEANUP, U_ARGUMENTS, U_CALLBACK);
-    UNREGISTER_CLEANUP.finish(a.e);
-    a.bri(Cond::Eq, ret, 0, "done");
-    abi::emit_frame_restore(a.e, UNREGISTER_FRAME);
-    abi::emit_jump(a.e, "__rt_throw_current");
-
-    a.label("done");
-    a.load(ret, U_STATUS);
-    abi::emit_frame_restore(a.e, UNREGISTER_FRAME);
-    abi::emit_return(a.e);
-}
-
-/// Releases the argument box and then the descriptor a removed entry owned, each inside the
-/// cleanup boundary `scope` the caller began, so a destructor that throws in the first still
-/// lets the second run. The scope's `finish()` reports whether one of them threw.
-fn emit_release_owners(a: &mut Asm<'_>, scope: CleanupScope, arguments: usize, descriptor: usize) {
-    let ret = a.ret;
-    a.load(ret, arguments);
-    scope.call(a.e, "__rt_decref_mixed", false);
-    a.load(ret, descriptor);
-    scope.call(a.e, "__rt_callable_descriptor_release", false);
-}
-
 /// Emits `__rt_callable_same_target(left, right) -> equal`, php-src's `zend_fcc_equals()` over
 /// two callable descriptors.
 ///
@@ -360,7 +208,7 @@ fn emit_same_target(emitter: &mut Emitter) {
     layout::emit_load_descriptor_field(a.e, word, left_copy, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "names");
     a.load_word(word, word, INVOCATION_SHAPE);
-    a.bri(Cond::Ne, word, CallableDescriptorShape::InstanceMethod as i64, "names");
+    a.bri(Cond::Ne, word, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64, "names");
     a.label("receiver");
     layout::emit_load_runtime_capture_word(a.e, word, left_copy, 0, 0);
     layout::emit_load_runtime_capture_word(a.e, other_word, right_copy, 0, 0);
@@ -420,7 +268,7 @@ fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, wor
     layout::emit_load_descriptor_field(a.e, word, descriptor, DescriptorField::Invocation);
     a.bri(Cond::Eq, word, 0, "different");
     a.load_word(kind, word, INVOCATION_SHAPE);
-    a.bri(Cond::Ne, kind, CallableDescriptorShape::InstanceMethod as i64, "different");
+    a.bri(Cond::Ne, kind, CALLABLE_DESC_KIND_INSTANCE_METHOD as i64, "different");
     a.load_word(kind, word, INVOCATION_METHOD_LENGTH);
     a.bri(Cond::Ne, kind, INVOKE_NAME.len() as i64, "different");
     a.load_word(kind, word, INVOCATION_METHOD);
@@ -428,59 +276,6 @@ fn emit_closure_check(a: &mut Asm<'_>, descriptor: &str, kind: &'static str, wor
     a.li(word, i64::from_le_bytes(*INVOKE_NAME));
     a.br(Cond::Ne, kind, word, "different");
     a.label(&callable);
-}
-
-/// Emits `__rt_tick_release`, which drops every tick function without calling it and resets
-/// the counter, as php-src's request shutdown does. The CLI epilogue calls it after the
-/// script's own variables are released, and `--web` between requests.
-///
-/// Each entry is unlinked, and the list's tail cleared with its last entry, before the owners
-/// are released, so a destructor that registers a tick function starts a list the loop then
-/// drops too. A destructor that throws does not stop the release: the exception propagates
-/// once the list is empty.
-fn emit_release(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: tick_release ---");
-    emitter.label_global("__rt_tick_release");
-    abi::emit_frame_prologue(emitter, RELEASE_FRAME);
-    let mut a = Asm::new(emitter, "__rt_tick_release");
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    RELEASE_CLEANUP.begin(a.e);
-    a.label("next");
-    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_tick_head", 0);
-    a.bri(Cond::Eq, t0, 0, "done");
-    a.note("-- the entry stays in the frame: a symbol store may borrow a temporary as scratch --");
-    a.store(t0, RELEASE_NODE);
-    a.load_word(t1, t0, NODE_NEXT);
-    abi::emit_store_reg_to_symbol(a.e, t1, "_rt_tick_head", 0);
-    a.load(t0, RELEASE_NODE);
-    a.load_word(t1, t0, NODE_NEXT);
-    a.bri(Cond::Ne, t1, 0, "unlinked");
-    a.note("-- the last entry leaves an empty list, which a registration then starts afresh --");
-    abi::emit_store_zero_to_symbol(a.e, "_rt_tick_tail", 0);
-    a.label("unlinked");
-    a.load(t0, RELEASE_NODE);
-    a.load_word(t1, t0, NODE_ARGUMENTS);
-    a.store(t1, RELEASE_ARGUMENTS);
-    a.load_word(t1, t0, NODE_DESCRIPTOR);
-    a.store(t1, RELEASE_DESCRIPTOR);
-    a.mov(ret, t0);
-    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
-    emit_release_owners(&mut a, RELEASE_CLEANUP, RELEASE_ARGUMENTS, RELEASE_DESCRIPTOR);
-    a.jmp("next");
-    a.label("done");
-    for symbol in TICK_WORDS {
-        abi::emit_store_zero_to_symbol(a.e, symbol, 0);
-    }
-    RELEASE_CLEANUP.finish(a.e);
-    a.bri(Cond::Eq, ret, 0, "released");
-    a.note("-- an escaping destructor propagates once every entry is released --");
-    abi::emit_frame_restore(a.e, RELEASE_FRAME);
-    abi::emit_jump(a.e, "__rt_throw_current");
-    a.label("released");
-    abi::emit_frame_restore(a.e, RELEASE_FRAME);
-    abi::emit_return(a.e);
 }
 
 #[cfg(test)]
@@ -492,7 +287,7 @@ mod tests {
     /// invocation boundary, the release helpers and the rethrow path.
     #[test]
     fn tick_helpers_are_emitted_on_all_targets() {
-        for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).expect("supported target");
             let mut emitter = Emitter::new(target);
             emit_tick_functions(&mut emitter);

@@ -119,6 +119,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
+    io::emit_stream_write_notice(emitter);
     elephc_memoir::values::mixed_transfer::emit_conversion_callbacks(emitter);
     io::emit_wrapper_result_adapters(emitter);
     io::emit_stream_close_mode(emitter);

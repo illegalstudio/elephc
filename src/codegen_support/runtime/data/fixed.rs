@@ -88,6 +88,7 @@ pub(crate) fn emit_runtime_data_fixed(
     if features.process_resource {
         elephc_memoir::values::mixed_free_deep::PROC_RELEASE.append(&mut out, &target);
     }
+    out.push_str(&comm_directive(crate::codegen_support::runtime::io::READ_AHEAD_RAW_COUNT_SYMBOL, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
     elephc_memoir::data::append_string_scratch_capacity(&mut out, heap_size);
 

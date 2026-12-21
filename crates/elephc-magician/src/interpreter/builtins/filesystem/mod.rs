@@ -175,6 +175,8 @@ pub(in crate::interpreter) use user_wrapper_streams::*;
 pub(crate) use user_wrapper_streams::retire_eval_resource;
 #[cfg(not(test))]
 pub(crate) use user_wrapper_directories::shutdown_default_directory;
+
+pub(in crate::interpreter) use write_failure::eval_stream_write_outcome;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_filesystem_call;
 pub(in crate::interpreter) use values_dispatch::eval_filesystem_values_result;
 pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result};

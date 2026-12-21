@@ -26,14 +26,8 @@ use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// The data symbols of the recorded error, every one an eight-byte word.
-pub(crate) const LAST_ERROR_WORDS: [&str; 6] = [
-    "_rt_last_error_type",
-    "_rt_last_error_message",
-    "_rt_last_error_message_len",
-    "_rt_last_error_file",
-    "_rt_last_error_file_len",
-    "_rt_last_error_line",
-];
+pub(crate) use elephc_memoir::persistent_text::LAST_ERROR_WORDS;
+use elephc_memoir::persistent_text::{copy_diagnostic, emit_clear};
 
 /// The array keys and the file name php-src reports when there is none.
 pub(crate) const LAST_ERROR_TEXTS: [(&str, &str); 5] = [
@@ -61,8 +55,6 @@ const G_HASH: usize = 8;
 const G_RESULT: usize = 16;
 const GET_FRAME: usize = 32;
 
-const CLEAR_FRAME: usize = 16;
-
 /// Emits `__rt_last_error_record`, `__rt_error_clear_last` and `__rt_error_get_last`.
 pub fn emit_last_error(emitter: &mut Emitter) {
     assert!(RECORD_FRAME - 16 >= R_COPY && GET_FRAME - 16 >= G_RESULT);
@@ -81,10 +73,8 @@ fn emit_record(emitter: &mut Emitter) {
     emitter.comment("--- runtime: last_error record ---");
     emitter.label_global("__rt_last_error_record");
     abi::emit_frame_prologue(emitter, RECORD_FRAME);
-    let memcpy = emitter.target.extern_symbol("memcpy");
     let mut a = Asm::new(emitter, "__rt_last_error_record");
     let [t0, ..] = a.t;
-    let ret = a.ret;
     for (index, slot) in [R_TYPE, R_MESSAGE, R_MESSAGE_LEN, R_FILE, R_FILE_LEN, R_LINE].into_iter().enumerate() {
         let argument = a.arg(index);
         a.store(argument, slot);
@@ -104,45 +94,13 @@ fn emit_record(emitter: &mut Emitter) {
         (R_MESSAGE, R_MESSAGE_LEN, "_rt_last_error_message", "_rt_last_error_message_len"),
         (R_FILE, R_FILE_LEN, "_rt_last_error_file", "_rt_last_error_file_len"),
     ] {
-        a.note("-- keep an owned copy: the caller's bytes do not outlive the diagnostic --");
-        a.load(ret, length);
-        elephc_memoir::frame_owners::emit_allocate_bytes_with_spare(
-            a.e, elephc_memoir::FrameOffset::new(R_COPY),
-        );
-        let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
-        a.mov(destination, ret);
-        a.load(from, source);
-        a.load(count, length);
-        a.call(&memcpy);
-        a.load(t0, R_COPY);
-        abi::emit_store_reg_to_symbol(a.e, t0, symbol, 0);
-        a.load(t0, length);
-        abi::emit_store_reg_to_symbol(a.e, t0, symbol_len, 0);
+        copy_diagnostic(&mut a, source, length, R_COPY, symbol, symbol_len);
     }
     a.load(t0, R_TYPE);
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_last_error_type", 0);
     a.load(t0, R_LINE);
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_last_error_line", 0);
     abi::emit_frame_restore(a.e, RECORD_FRAME);
-    abi::emit_return(a.e);
-}
-
-/// Emits `__rt_error_clear_last`, which frees the copies and forgets the error.
-fn emit_clear(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: error_clear_last ---");
-    emitter.label_global("__rt_error_clear_last");
-    abi::emit_frame_prologue(emitter, CLEAR_FRAME);
-    let a = Asm::new(emitter, "__rt_error_clear_last");
-    for symbol in ["_rt_last_error_message", "_rt_last_error_file"] {
-        let block = a.ret;
-        abi::emit_load_symbol_to_reg(a.e, block, symbol, 0);
-        elephc_memoir::buffers::owned_bytes::emit_release_safe(a.e, block);
-    }
-    for symbol in LAST_ERROR_WORDS {
-        abi::emit_store_zero_to_symbol(a.e, symbol, 0);
-    }
-    abi::emit_frame_restore(a.e, CLEAR_FRAME);
     abi::emit_return(a.e);
 }
 

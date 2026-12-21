@@ -28,48 +28,24 @@
 //!   It also releases an uncaught exception that was already reported, so a later throw does
 //!   not chain it as its previous exception.
 
-use elephc_memoir::{buffers::owned_bytes, exception_state::{ACTIVE_EXCEPTION, HANDLER_CHAIN}};
+use elephc_memoir::exception_state::{ACTIVE_EXCEPTION, HANDLER_CHAIN};
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
-
-/// The data words of the queue, each eight bytes.
-pub(crate) const SHUTDOWN_WORDS: [&str; 4] = [
-    "_rt_shutdown_head",
-    "_rt_shutdown_tail",
-    "_rt_shutdown_running",
-    "_rt_shutdown_hook",
-];
-
-const NODE_BYTES: i64 = 32;
-const NODE_NEXT: usize = 0;
-const NODE_DESCRIPTOR: usize = 8;
-const NODE_ARGUMENTS: usize = 16;
-const NODE_SCOPE: usize = 24;
-
-const R_DESCRIPTOR: usize = 8;
-const R_ARGUMENTS: usize = 16;
-const R_SCOPE: usize = 24;
-const REGISTER_FRAME: usize = 48;
+use elephc_memoir::callback_queue::*;
+pub(crate) use elephc_memoir::callback_queue::SHUTDOWN_WORDS;
 
 const RUN_HANDLER: usize = 8;
-const RUN_DESCRIPTOR: usize = 16;
-const RUN_ARGUMENTS: usize = 24;
-const RUN_SCOPE: usize = 32;
-const RUN_NODE: usize = 40;
 const RUN_FRAME: usize = 64;
-
-const RELEASE_NODE: usize = 8;
-const RELEASE_FRAME: usize = 32;
 
 /// Emits `__rt_shutdown_hook`, `__rt_shutdown_register`, `__rt_shutdown_run` and
 /// `__rt_shutdown_release`.
 pub fn emit_shutdown_functions(emitter: &mut Emitter) {
-    assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE && RELEASE_FRAME - 16 >= RELEASE_NODE);
+    assert!(RUN_FRAME - 16 >= RUN_NODE);
     emit_hook(emitter);
-    emit_register(emitter);
+    emit_register(emitter, false);
     emit_run(emitter);
-    emit_release(emitter);
+    emit_shutdown_release(emitter);
 }
 
 /// Emits `__rt_shutdown_hook(force)`, the entry every exit path calls: it tail-calls the runner
@@ -97,43 +73,6 @@ fn emit_hook(emitter: &mut Emitter) {
     }
 }
 
-/// Emits `__rt_shutdown_register(descriptor, boxed_arguments, scope)`, which appends one node
-/// owning both references and publishes the runner in `_rt_shutdown_hook`.
-fn emit_register(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: shutdown_register ---");
-    emitter.label_global("__rt_shutdown_register");
-    abi::emit_frame_prologue(emitter, REGISTER_FRAME);
-    let mut a = Asm::new(emitter, "__rt_shutdown_register");
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    for (index, slot) in [R_DESCRIPTOR, R_ARGUMENTS, R_SCOPE].into_iter().enumerate() {
-        let argument = a.arg(index);
-        a.store(argument, slot);
-    }
-    a.li(ret, NODE_BYTES);
-    owned_bytes::emit_allocate(a.e);
-    a.li(t0, 0);
-    a.store_word(t0, ret, NODE_NEXT);
-    for (slot, field) in [(R_DESCRIPTOR, NODE_DESCRIPTOR), (R_ARGUMENTS, NODE_ARGUMENTS), (R_SCOPE, NODE_SCOPE)] {
-        a.load(t0, slot);
-        a.store_word(t0, ret, field);
-    }
-    a.note("-- append: the first node is also the head --");
-    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_shutdown_tail", 0);
-    a.bri(Cond::Ne, t1, 0, "link");
-    abi::emit_store_reg_to_symbol(a.e, ret, "_rt_shutdown_head", 0);
-    a.jmp("linked");
-    a.label("link");
-    a.store_word(ret, t1, NODE_NEXT);
-    a.label("linked");
-    abi::emit_store_reg_to_symbol(a.e, ret, "_rt_shutdown_tail", 0);
-    a.symbol(t0, "__rt_shutdown_run");
-    abi::emit_store_reg_to_symbol(a.e, t0, "_rt_shutdown_hook", 0);
-    abi::emit_frame_restore(a.e, REGISTER_FRAME);
-    abi::emit_return(a.e);
-}
-
 /// Emits `__rt_shutdown_run(force)`, which drains the queue in registration order.
 ///
 /// With `force` zero it returns at once when shutdown already started; with `force` set it
@@ -144,7 +83,7 @@ fn emit_run(emitter: &mut Emitter) {
     emitter.label_global("__rt_shutdown_run");
     abi::emit_frame_prologue(emitter, RUN_FRAME);
     let mut a = Asm::new(emitter, "__rt_shutdown_run");
-    let [t0, t1, ..] = a.t;
+    let [t0, ..] = a.t;
     let force = a.arg(0);
     a.bri(Cond::Ne, force, 0, "start");
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_shutdown_running", 0);
@@ -166,27 +105,7 @@ fn emit_run(emitter: &mut Emitter) {
     a.call("__rt_decref_any");
 
     a.label("next");
-    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_shutdown_head", 0);
-    a.bri(Cond::Eq, t0, 0, "drained");
-    a.note("-- the node stays in the frame: a symbol store may borrow a temporary as scratch --");
-    a.store(t0, RUN_NODE);
-    a.load_word(t1, t0, NODE_NEXT);
-    abi::emit_store_reg_to_symbol(a.e, t1, "_rt_shutdown_head", 0);
-    a.bri(Cond::Ne, t1, 0, "popped");
-    abi::emit_store_zero_to_symbol(a.e, "_rt_shutdown_tail", 0);
-    a.label("popped");
-    a.load(t0, RUN_NODE);
-    for (field, slot) in [(NODE_DESCRIPTOR, RUN_DESCRIPTOR), (NODE_ARGUMENTS, RUN_ARGUMENTS), (NODE_SCOPE, RUN_SCOPE)] {
-        a.load_word(t1, t0, field);
-        a.store(t1, slot);
-    }
-    let block = a.ret;
-    a.mov(block, t0);
-    owned_bytes::emit_release_safe(a.e, block);
-    let (descriptor, arguments, scope) = (a.arg(0), a.arg(1), a.arg(2));
-    a.load(descriptor, RUN_DESCRIPTOR);
-    a.load(arguments, RUN_ARGUMENTS);
-    a.load(scope, RUN_SCOPE);
+    pop_shutdown(&mut a);
     a.call("__rt_callable_invoke_owned_descriptor_args");
     a.note("-- the callback's return value, in the result register, is discarded --");
     a.call("__rt_decref_mixed");
@@ -197,42 +116,6 @@ fn emit_run(emitter: &mut Emitter) {
     HANDLER_CHAIN.emit_publish(a.e, t0);
     a.label("done");
     abi::emit_frame_restore(a.e, RUN_FRAME);
-    abi::emit_return(a.e);
-}
-
-/// Emits `__rt_shutdown_release`, which drops every queued callback without calling it and
-/// rearms the queue. `--web` uses it between requests.
-fn emit_release(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: shutdown_release ---");
-    emitter.label_global("__rt_shutdown_release");
-    abi::emit_frame_prologue(emitter, RELEASE_FRAME);
-    let mut a = Asm::new(emitter, "__rt_shutdown_release");
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    a.label("next");
-    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_shutdown_head", 0);
-    a.bri(Cond::Eq, t0, 0, "done");
-    a.note("-- the node stays in the frame: a symbol store may borrow a temporary as scratch --");
-    a.store(t0, RELEASE_NODE);
-    a.load_word(t1, t0, NODE_NEXT);
-    abi::emit_store_reg_to_symbol(a.e, t1, "_rt_shutdown_head", 0);
-    a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_ARGUMENTS);
-    a.call("__rt_decref_mixed");
-    a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_DESCRIPTOR);
-    a.call("__rt_callable_descriptor_release");
-    a.load(ret, RELEASE_NODE);
-    owned_bytes::emit_release_safe(a.e, ret);
-    a.jmp("next");
-    a.label("done");
-    for symbol in SHUTDOWN_WORDS {
-        if symbol != "_rt_shutdown_hook" {
-            abi::emit_store_zero_to_symbol(a.e, symbol, 0);
-        }
-    }
-    abi::emit_frame_restore(a.e, RELEASE_FRAME);
     abi::emit_return(a.e);
 }
 

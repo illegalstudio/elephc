@@ -48,8 +48,14 @@ echo $items["key"];
             .split_once("@endfn name={main}")
             .expect("main end marker")
             .0;
-        let (construction, arguments) = main.split_once("op=load_array_elem_ref_cell")
+        let (before_lookup, lookup) = main.split_once("op=load_array_elem_ref_cell")
             .expect("managed element lookup follows source-array construction");
+        // The boxed receiver is rooted before lookup, independently of construction.
+        let (construction, receiver) = before_lookup.rsplit_once("op=push_call_operand_owner")
+            .expect("receiver is pinned before the element can run a diagnostic");
+        assert_eq!(receiver.matches("publish temporary call operand owner").count(), 1, "{name}");
+        assert!(!receiver.contains("detach temporary call operand owner"), "{name}");
+        let arguments = format!("{receiver}{lookup}");
         for operation in ["publish", "detach"] {
             let marker = format!("{operation} temporary call operand owner");
             assert_eq!(construction.matches(&marker).count(), 1,
@@ -131,10 +137,16 @@ write_ref($outer[0]["k"]);
             "{name}: the second reference must reload after the first publishes its COW result"
         );
 
-        let inner = references
-            .iter()
-            .find(|(_, reference)| receiver_load(reference).op == Op::LoadRefCell)
-            .expect("nested inner reference");
+        // A nested Mixed receiver is selected for COW and acquired before lookup.
+        let inner = references.last().expect("nested inner reference");
+        let acquire = receiver_load(inner.1);
+        assert_eq!(acquire.op, Op::Acquire, "{name}");
+        let selection = receiver_load(acquire);
+        assert_eq!(selection.immediate, Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::PrepareArrayReferenceReceiver,
+        )), "{name}");
+        let reload = receiver_load(selection);
+        assert_eq!(reload.op, Op::LoadRefCell, "{name}");
         let outer = references[..references
             .iter()
             .position(|candidate| candidate.0 == inner.0)

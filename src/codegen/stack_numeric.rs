@@ -381,7 +381,13 @@ impl Proof<'_> {
         if boxed && ordinary_stores != 1 && !scoped_pin {
             return false;
         }
-        stores.into_iter().all(|slot| self.slot(slot))
+        // Each proof populates the cleanup map, even if another destination rejects this
+        // producer. Short-circuiting in hash iteration order changes emitted cleanup code.
+        let mut safe = true;
+        for slot in stores {
+            safe &= self.slot(slot);
+        }
+        safe
     }
 
     /// Allows only same-block numeric observations, transparent retains/borrows and one destination.

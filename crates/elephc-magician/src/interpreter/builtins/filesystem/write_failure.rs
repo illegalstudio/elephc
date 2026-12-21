@@ -43,8 +43,10 @@ pub(in crate::interpreter) fn eval_stream_write_outcome(
         };
         let message = unsafe {
             // strerror returns a static, NUL-terminated message for any errno value.
-            std::ffi::CStr::from_ptr(libc::strerror(errno)).to_string_lossy().into_owned()
+            elephc_memoir::runtime_bytes::copy_c_string(libc::strerror(errno))
+                .unwrap_or_else(|| b"Unknown error".to_vec())
         };
+        let message = String::from_utf8_lossy(&message);
         values.warning(&format!(
             "Notice: {name}(): {verb} of {attempted} bytes failed with errno={errno} {message}\n"
         ))?;

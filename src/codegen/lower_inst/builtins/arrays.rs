@@ -343,7 +343,7 @@ fn emit_splice_replacement_insert(
     if replacement.owns_temporary_array() {
         splice_storage::emit_free_replacement_shell(ctx.emitter);
     }
-    receiver.store_back(ctx, array, receiver_ty)?;
+    receiver.store_back_after_growth(ctx, array, receiver_ty)?;
     splice_storage::emit_finish_staging(ctx.emitter);
     Ok(())
 }

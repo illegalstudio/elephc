@@ -55,11 +55,7 @@ pub(super) fn or(a: &mut Asm<'_>, dst: &str, src: &str) {
 
 /// `dst &= src`.
 pub(super) fn and(a: &mut Asm<'_>, dst: &str, src: &str) {
-    if x86(a) {
-        a.e.instruction(&format!("and {dst}, {src}"));                          // keep the common bits
-    } else {
-        a.e.instruction(&format!("and {dst}, {dst}, {src}"));                   // keep the common bits
-    }
+    a.and(dst, src);
 }
 
 /// `dst ^= src`.

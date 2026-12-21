@@ -19,7 +19,9 @@
 //!   clears that record on entry and after a user-wrapper call, so a negative user-wrapper
 //!   total still becomes `false` but never reuses an earlier `fwrite()` failure's notice.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+
+use super::fwrite::WRITE_ERRNO_SYMBOL;
 use elephc_memoir::buffers::owned_bytes;
 
 /// Emits `__rt_fputcsv` for the current target.
@@ -168,7 +170,12 @@ pub fn emit_fputcsv(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fd_write");                                    // one wrapper-aware write
     emitter.instruction("mov x26, x0");                                         // keep the written byte count
     owned_bytes::emit_release(emitter, "x24");
-    emitter.instruction("mov x0, x26");                                         // return the written byte count
+    // -- a failed raw write (recorded by __rt_fwrite) turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "x10", WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("cbz x10, __rt_fputcsv_return");                        // no recorded failure: return the write result as is
+    emitter.instruction("mov x26, #-1");                                        // negative result: the lowering emits the notice and boxes false
+    emitter.label("__rt_fputcsv_return");
+    emitter.instruction("mov x0, x26");                                         // return the written byte count (or -1)
     emitter.instruction("ldp x19, x20, [sp, #0]");                              // restore callee-saved x19/x20
     emitter.instruction("ldp x21, x22, [sp, #16]");                             // restore callee-saved x21/x22
     emitter.instruction("ldp x23, x24, [sp, #32]");                             // restore callee-saved x23/x24
@@ -332,7 +339,13 @@ fn emit_fputcsv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fd_write");                                  // one wrapper-aware write
     emitter.instruction("mov r15, rax");                                        // keep the written byte count
     owned_bytes::emit_release(emitter, "r13");
-    emitter.instruction("mov rax, r15");                                        // return the written byte count
+    // -- a failed raw write (recorded by __rt_fwrite) turns the record into PHP's notice + false --
+    abi::emit_load_symbol_to_reg(emitter, "r10", WRITE_ERRNO_SYMBOL, 0);
+    emitter.instruction("test r10, r10");                                       // did the raw write fail for real?
+    emitter.instruction("jz __rt_fputcsv_return_x86");                          // no recorded failure: return the write result as is
+    emitter.instruction("mov r15, -1");                                         // negative result: the lowering emits the notice and boxes false
+    emitter.label("__rt_fputcsv_return_x86");
+    emitter.instruction("mov rax, r15");                                        // return the written byte count (or -1)
     emitter.instruction("add rsp, 24");                                         // release the fd/eol slots
     emitter.instruction("pop r15");                                             // restore callee-saved r15
     emitter.instruction("pop r14");                                             // restore callee-saved r14

@@ -406,6 +406,7 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
 fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     emitter.comment("clear request-scoped stream tables before the heap arena is reclaimed");
     elephc_memoir::buffers::stream_tables::emit_request_state_clear(emitter);
+    abi::emit_call_label(emitter, "__rt_ra_release_all");
     let include_iconv_options = emitter.target.platform == crate::codegen::platform::Platform::MacOS;
     elephc_memoir::buffers::fd_tables::emit_clear_all_fd_tables(
         emitter,

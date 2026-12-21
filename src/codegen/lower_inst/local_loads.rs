@@ -276,11 +276,8 @@ pub(in crate::codegen) fn coerce_loaded_local_to_result_type(
         // tag word is the cell's second half), so the concrete view needs no conversion.
         (PhpType::TaggedScalar, PhpType::Int | PhpType::Bool) => Ok(()),
         (PhpType::TaggedScalar, PhpType::Void | PhpType::Never) => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             Ok(())
         }
         // A `?ptr<T>` source keeps its union, so address 0 is PHP null.

@@ -257,6 +257,40 @@ mod tests {
                 Arch::X86_64 => ("js __rt_mixed_free_deep_box", "call r9"),
             };
             assert!(arm.find(sentinel).unwrap() < arm.find(call).unwrap(), "{name}");
+
+        }
+    }
+
+    /// A throwing onClose() already closed the descriptor in its unwind guard (pclose for a
+    /// pipe), so the implicit release must branch past its own close on the reported throw
+    /// instead of closing a descriptor number that may have been reused; a stream still
+    /// retires its read-ahead block, EOF flag and chunk size first.
+    #[test]
+    fn a_throwing_close_hook_skips_the_second_close() {
+        for shapes in LADDERS {
+            let arch = shapes.arch;
+            let wide = emit_for(shapes, RuntimeFeatures::all());
+            let (stream_skip, popen_skip, close) = if arch == Arch::AArch64 {
+                ("cbnz x9, __rt_mixed_free_deep_box\n", "cbnz x0, __rt_mixed_free_deep_box\n", "svc #")
+            } else {
+                ("jne __rt_mixed_free_deep_box\n", "jnz __rt_mixed_free_deep_box\n", "call close\n")
+            };
+            // -- a dropped stream still retires its read-ahead state, then skips only the close --
+            let body = &wide[wide.find("__rt_mixed_free_deep_resource_stream:").unwrap()..];
+            let hook = body.find("__rt_user_filter_close_fd").expect("close hook");
+            let retire = hook + body[hook..].find("__rt_ra_retire_fd").expect("retire");
+            for marker in ["_php_wrapper_fds", "_stream_origin"] {
+                assert!(body[hook..retire].contains(marker), "{arch:?}: stale {marker} on descriptor reuse");
+            }
+            let guard = hook + body[hook..].find(stream_skip).expect("throw check");
+            let closed = hook + body[hook..].find(close).expect("native close");
+            assert!(retire < guard && guard < closed, "{arch:?}: stream arm must retire, then skip the close after a throw");
+            // -- a dropped pipe was already pclosed by the unwind guard --
+            let body = &wide[wide.find("__rt_mixed_free_deep_resource_popen:").unwrap()..];
+            let hook = body.find("__rt_user_filter_close_fd").expect("close hook");
+            let guard = hook + body[hook..].find(popen_skip).expect("throw check");
+            let closed = body.find("__rt_pclose").expect("pclose");
+            assert!(hook < guard && guard < closed, "{arch:?}: popen arm must skip pclose after a throw");
         }
     }
 }
