@@ -320,3 +320,23 @@ fn internal_class_scalar_union_is_bound_only_in_strict_mode() {
         assert_eq!(bindings, expected, "strict_types={strict}");
     }
 }
+
+/// A virtual call whose receiver can select an override that redeclares the method keeps
+/// main's member-by-member union check instead of one `ScalarParamBind`: the per-class guard
+/// table only carries single-scalar records, so the binding would convert for the declaring
+/// method whatever class the receiver selects. A method no class overrides is still bound.
+#[test]
+fn scalar_union_parameter_of_an_overridden_method_is_not_bound() {
+    let module = super::lower_source(
+        r#"<?php
+class A { function m(?string $s) { var_dump($s); } }
+class B extends A { function m(mixed $s) { var_dump($s); } }
+class C { function m(int|float $n) { var_dump($n); } }
+function viaOverridden(A $a, mixed $v) { $a->m($v); }
+function viaSingle(C $c, mixed $v) { $c->m($v); }
+viaOverridden(new B(), "7"); viaSingle(new C(), "7");
+"#,
+    );
+    assert_eq!(scalar_bindings(&module, "viaOverridden"), 0, "B can be selected at run time");
+    assert_eq!(scalar_bindings(&module, "viaSingle"), 1, "no class overrides C::m");
+}
