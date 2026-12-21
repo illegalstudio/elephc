@@ -1019,3 +1019,72 @@ open mine://payload: {\"b\":\"from_phar\"}\nstring(4) \"a=1\n\"\n\
 open mine://payload: {\"b\":\"from_phar\"}\nstring(4) \"a=1\n\"\n"
     );
 }
+
+/// A zip data archive holding `a.ini` and a SHA-1 `.phar/signature.bin`, as php 8.5.10's
+/// `PharData` writes it (the local records end at 152, where the central directory starts).
+const SIGNED_ZIP: &str = concat!(
+    "504b03040000000800006c4c955d15d7e5a8040000000400000005001200612e696e696e750e0084",
+    "5bb5fca4010000000000000000613d310a504b030400000008000000002100c64b31db1c0000001c",
+    "000000130012002e706861722f7369676e61747572652e62696e6e750e00ff12d941000000000000",
+    "0000000002000000140000008470718a5e73a9b10c3d43cbaa9ad4e9bd5d3485504b010200000000",
+    "000800006c4c955d15d7e5a80400000004000000050012000000000000000000000000000000612e",
+    "696e696e750e00845bb5fca4010000000000000000504b0102000000000008000000002100c64b31",
+    "db1c0000001c0000001300120000000000000000000000390000002e706861722f7369676e617475",
+    "72652e62696e6e750e00ff12d94100000000000000000000504b0506000000000200020098000000",
+    "980000000000",
+);
+
+/// A signed zip opens when its signature covers what php 8.5.10 hashes (the bytes before the
+/// signature's local header, the central records before its record, the comment), so padding
+/// between the signature's local record and the directory leaves it readable; an entry after
+/// the signature refuses the archive, whether its digest is php's or one taken over every byte
+/// but the signature's records, which elephc accepted. The archives are written by the program
+/// (`hex2bin()`), as the fixture files are text. The output is php 8.5.10's except the failed
+/// opens, where php gives the phar wrapper's cause (`phar error: entries exist after signature`,
+/// `signature cannot be verified: broken signature`) and elephc says `operation failed` (#2942).
+#[test]
+fn test_parse_ini_file_checks_zip_signatures_as_php_does() {
+    let out = run_fixture(
+        &format!(
+            r##"// a.ini, then a SHA-1 .phar/signature.bin, as php 8.5.10's PharData writes them: the local
+// records end at 152, where the central directory starts; the digest is at 132..152
+$base = hex2bin("{signed}");
+// PAD! between the signature's local record and the directory, whose offset (the end record's,
+// at 324 once moved) grows by 4: php's signed range does not reach these bytes
+$gap = substr($base, 0, 152) . "PAD!" . substr($base, 152);
+$gap = substr_replace($gap, pack("V", 156), 324, 4);
+// b.ini after the signature: its local record before the directory, its central record last
+$data = "b=1\n";
+$local = "PK\x03\x04" . pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($data), 4, 4, 5, 0) . "b.ini" . $data;
+$central = "PK\x01\x02" . pack("vvvvvvVVVvvvvvVV", 20, 20, 0, 0, 0, 0, crc32($data), 4, 4, 5, 0, 0, 0, 0, 0, 152) . "b.ini";
+$after = substr($base, 0, 152) . $local . substr($base, 152, 152) . $central
+    . "PK\x05\x06" . pack("vvvvVVv", 0, 0, 3, 3, 203, 191, 0);
+// the same, its digest taken over every byte but the signature's records instead of php's range
+$range = substr($after, 0, 57) . substr($after, 152, 39) . substr($after, 191, 69) . substr($after, 343, 51);
+$resigned = substr_replace($after, sha1($range, true), 132, 20);
+foreach (["base" => $base, "gap" => $gap, "after" => $after, "resigned" => $resigned] as $name => $bytes) {{
+    file_put_contents("$name.zip", $bytes);
+    show("phar://$name.zip/a.ini");
+    set_include_path("phar://$name.zip" . PATH_SEPARATOR . "later");
+    show("a.ini");
+}}
+"##,
+            signed = SIGNED_ZIP,
+        ),
+        &[("later/a.ini", "x=later_a\n")],
+    );
+    assert_eq!(
+        out,
+        r##"-- phar://base.zip/a.ini: {"a":"1"}
+-- a.ini: {"a":"1"}
+-- phar://gap.zip/a.ini: {"a":"1"}
+-- a.ini: {"a":"1"}
+-- phar://after.zip/a.ini: [2] parse_ini_file(phar://after.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+-- phar://resigned.zip/a.ini: [2] parse_ini_file(phar://resigned.zip/a.ini): Failed to open stream: operation failed
+false
+-- a.ini: {"x":"later_a"}
+"##
+    );
+}

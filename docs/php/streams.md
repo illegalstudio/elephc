@@ -115,7 +115,10 @@ refuses them, elephc reads them (below). As PHP's zip and tar loaders key a
 directory entry without its trailing `/`, a `.phar/signature.bin/` directory in a
 zip is a signature that cannot be read (the archive is refused), and a
 `.phar/stub.php/` directory makes the archive an executable phar, which
-`phar.require_hash` refuses when it is unsigned.
+`phar.require_hash` refuses when it is unsigned. A zip's signature covers what PHP
+hashes (the bytes before the signature's local header, the central records before
+its record, and the archive comment), and the archive is refused when the
+signature is not the last central record or holds more than 64 KiB.
 Elephc does not model `phar.readonly`: archives are written and read as PHP does with
 `phar.readonly=0`. With PHP's default `phar.readonly=1`, PHP refuses those writes, and it
 refuses every open of a tar or zip without `.phar/stub.php` whose path holds `.phar` after

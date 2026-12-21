@@ -471,8 +471,10 @@ pub(super) fn read_zip_signature(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Authenticates a ZIP PHAR signature before any entry is exposed.
 ///
-/// The digest covers local records, central-directory records, and the ZIP
-/// comment while excluding the reserved signature entry and EOCD record. OpenSSL
+/// The digest covers what php 8.5.10's `phar_parse_zipfile()` hashes: the bytes before the
+/// reserved signature entry's local header, the central-directory records before its record,
+/// and the ZIP comment. Like php it refuses a signature record that is not the last central
+/// record ("entries exist after signature") and a signature payload over 64 KiB. OpenSSL
 /// signatures require the archive's external public key. `openssl_expected`
 /// mirrors the adjacent `<archive>.pubkey` sidecar: when it exists, an OpenSSL
 /// signature must be present and a keyless signature is rejected.
@@ -490,11 +492,11 @@ pub(super) fn verify_zip_phar_signature(
     let comment_start = eocd.checked_add(22)?;
     let comment = data.get(comment_start..comment_start.checked_add(comment_len)?)?;
     let mut p = central_dir_offset;
-    let mut signature: Option<(usize, usize, usize, u32, Vec<u8>)> = None;
+    let mut signature: Option<(usize, usize, u32, Vec<u8>)> = None;
     // `phar.require_hash` applies to executable phars; a plain zip data archive
     // without `.phar/stub.php` is a PharData container and stays readable.
     let mut has_stub = false;
-    for _ in 0..entry_count {
+    for index in 0..entry_count {
         if le32(data, p)? != 0x0201_4b50 {
             return None;
         }
@@ -525,7 +527,12 @@ pub(super) fn verify_zip_phar_signature(
             has_stub = true;
         }
         if name == PHAR_SIGNATURE_ENTRY {
-            if method != ZIP_METHOD_STORE || signature.is_some() {
+            // php refuses a signature over 64 KiB, and one followed by another central record.
+            if method != ZIP_METHOD_STORE
+                || signature.is_some()
+                || uncompressed_size > 0x10000
+                || index + 1 != entry_count
+            {
                 return None;
             }
             let payload = decode_zip_local_entry(
@@ -541,18 +548,11 @@ pub(super) fn verify_zip_phar_signature(
             if !is_openssl_signature_flag(flag) {
                 signature_digest_len(flag)?;
             }
-            let local_name_len = le16(data, local_offset.checked_add(26)?)? as usize;
-            let local_extra_len = le16(data, local_offset.checked_add(28)?)? as usize;
-            let local_end = local_offset
-                .checked_add(30)?
-                .checked_add(local_name_len)?
-                .checked_add(local_extra_len)?
-                .checked_add(compressed_size)?;
-            signature = Some((local_offset, local_end, p, flag, expected));
+            signature = Some((local_offset, p, flag, expected));
         }
         p = central_end;
     }
-    let Some((local_start, local_end, central_start, flag, expected)) = signature else {
+    let Some((local_start, central_start, flag, expected)) = signature else {
         // A sidecar requires an OpenSSL signature: an unsigned archive must not
         // be accepted just because the signature entry was removed. The same
         // applies to phar.require_hash.
@@ -562,25 +562,13 @@ pub(super) fn verify_zip_phar_signature(
             Some(())
         };
     };
-    let central_end = p;
-    if local_end > central_dir_offset || central_end > eocd {
+    if p > eocd {
         return None;
     }
-    let mut signed = Vec::with_capacity(data.len().saturating_sub(local_end - local_start));
+    let directory = data.get(central_dir_offset..central_start)?;
+    let mut signed = Vec::with_capacity(local_start + directory.len() + comment.len());
     signed.extend_from_slice(data.get(..local_start)?);
-    signed.extend_from_slice(data.get(local_end..central_dir_offset)?);
-    signed.extend_from_slice(data.get(central_dir_offset..central_start)?);
-    let signature_central_end = {
-        let name_len = le16(data, central_start.checked_add(28)?)? as usize;
-        let extra_len = le16(data, central_start.checked_add(30)?)? as usize;
-        let comment_len = le16(data, central_start.checked_add(32)?)? as usize;
-        central_start
-            .checked_add(46)?
-            .checked_add(name_len)?
-            .checked_add(extra_len)?
-            .checked_add(comment_len)?
-    };
-    signed.extend_from_slice(data.get(signature_central_end..central_end)?);
+    signed.extend_from_slice(directory);
     signed.extend_from_slice(comment);
     if is_openssl_signature_flag(flag) {
         rsa_openssl_verify(&signed, &expected, public_key?, flag)

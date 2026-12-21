@@ -213,6 +213,72 @@ pub(super) fn tar_phar_rejects_entries_appended_after_signature() {
     std::fs::remove_file(path).ok();
 }
 
+/// A zip data archive holding `a.ini` and a SHA-1 `.phar/signature.bin`, as php 8.5.10's
+/// `PharData` writes it: the local records end at 152, where the central directory starts, the
+/// digest is at 132..152 and the end record at 304.
+const PHP_SIGNED_ZIP: [&str; 9] = [
+    "504b03040000000800006c4c955d15d7e5a8040000000400000005001200612e696e696e750e0084",
+    "5bb5fca4010000000000000000613d310a504b030400000008000000002100c64b31db1c0000001c",
+    "000000130012002e706861722f7369676e61747572652e62696e6e750e00ff12d941000000000000",
+    "0000000002000000140000008470718a5e73a9b10c3d43cbaa9ad4e9bd5d3485504b010200000000",
+    "000800006c4c955d15d7e5a80400000004000000050012000000000000000000000000000000612e",
+    "696e696e750e00845bb5fca4010000000000000000504b0102000000000008000000002100c64b31",
+    "db1c0000001c0000001300120000000000000000000000390000002e706861722f7369676e617475",
+    "72652e62696e6e750e00ff12d94100000000000000000000504b0506000000000200020098000000",
+    "980000000000",
+];
+
+/// A zip phar's signature covers what php 8.5.10's `phar_parse_zipfile()` hashes (the bytes
+/// before the signature's local header, the central records before its record, the comment)
+/// and must be the last central record, each archive checked with php's `phar://` read on the
+/// same bytes: padding between the signature's local record and the directory leaves the
+/// signature valid, while a `b.ini` added after the signature is refused, whether its digest is
+/// php's ("entries exist after signature") or one taken over every byte but the signature's
+/// records ("broken signature"), which elephc's verifier used to accept.
+#[test]
+pub(super) fn zip_phar_signature_covers_php_range_and_comes_last() {
+    let hex: String = PHP_SIGNED_ZIP.concat();
+    let base: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let mut gap = [&base[..152], b"PAD!", &base[152..]].concat();
+    gap[324..328].copy_from_slice(&156u32.to_le_bytes());
+    let data = b"b=1\n";
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    let mut local = 0x0403_4b50u32.to_le_bytes().to_vec();
+    for half in [20u16, 0, 0, 0, 0] {
+        local.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [crc.sum(), 4, 4] {
+        local.extend_from_slice(&word.to_le_bytes());
+    }
+    local.extend_from_slice(&[5, 0, 0, 0]);
+    local.extend_from_slice(b"b.ini");
+    local.extend_from_slice(data);
+    let mut central = 0x0201_4b50u32.to_le_bytes().to_vec();
+    for half in [20u16, 20, 0, 0, 0, 0] {
+        central.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [crc.sum(), 4, 4] {
+        central.extend_from_slice(&word.to_le_bytes());
+    }
+    central.extend_from_slice(&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 152, 0, 0, 0]);
+    central.extend_from_slice(b"b.ini");
+    let mut end = 0x0605_4b50u32.to_le_bytes().to_vec();
+    end.extend_from_slice(&[0, 0, 0, 0, 3, 0, 3, 0]);
+    end.extend_from_slice(&203u32.to_le_bytes());
+    end.extend_from_slice(&191u32.to_le_bytes());
+    end.extend_from_slice(&[0, 0]);
+    let after = [&base[..152], &local[..], &base[152..304], &central[..], &end[..]].concat();
+    let range = [&after[..57], &after[152..191], &after[191..260], &after[343..394]].concat();
+    let mut resigned = after.clone();
+    resigned[132..152].copy_from_slice(&compute_signature(0x0002, None, &range).unwrap());
+    for require_hash in [true, false] {
+        for (name, bytes, valid) in [("base", &base, true), ("gap", &gap, true), ("after", &after, false), ("resigned", &resigned, false)] {
+            assert_eq!(verify_zip_phar_signature(bytes, None, false, require_hash).is_some(), valid, "{name}");
+        }
+    }
+}
+
 /// Reconstructs the byte range a tar/zip phar signature is computed over from a
 /// parsed archive: the tar data records, or the zip locals + central + comment.
 pub(super) fn tar_zip_signed_range(arch: &Archive) -> Vec<u8> {
