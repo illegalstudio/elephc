@@ -545,7 +545,8 @@ fn descriptor_call_needs_arg_container(sig: &FunctionSig) -> bool {
 /// Lowers a static-method callable-array call to a variadic method through the descriptor
 /// invoker's argument container, which binds the regular parameters and collects the tail.
 /// A by-reference parameter takes the signature-unknown container, whose runtime binder reads
-/// the descriptor's passing modes and binds a variable argument in place.
+/// the descriptor's passing modes and binds a variable argument in place; the result keeps the
+/// method's declared return type either way.
 fn lower_static_method_descriptor_container_call(
     ctx: &mut LoweringContext<'_, '_>,
     receiver: &StaticReceiver,
@@ -560,7 +561,10 @@ fn lower_static_method_descriptor_container_call(
     };
     let descriptor = lower_first_class_callable(ctx, &target, expr);
     if sig.ref_params.iter().any(|is_ref| *is_ref) {
-        return super::descriptor_calls::lower_expr_call_from_value(ctx, descriptor, args, expr);
+        let result_type = descriptor_invoker_result_type(Some(sig));
+        return super::descriptor_calls::lower_expr_call_from_value_with_result_type(
+            ctx, descriptor, args, result_type, expr,
+        );
     }
     lower_call_user_func_descriptor_invoke_from_value(ctx, descriptor, args, Some(sig), expr, false)
 }
