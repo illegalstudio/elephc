@@ -9,6 +9,8 @@
 //! - The adapter calls `__destruct()` as an expression statement, so ordinary call lowering
 //!   releases the result the runtime would otherwise leak; explicit calls keep the method's
 //!   own return ABI.
+//! - The runtime passes only the receiver, so the adapter omits the hidden `func_get_args()`
+//!   collector and its call to `__destruct()` supplies an empty one.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +29,7 @@ pub(crate) fn lower_destructor_discard_adapters(module: &mut Module) {
         caller.return_type = PhpType::Void;
         caller.declared_return = false;
         caller.by_ref_return = false;
+        crate::func_args::strip_hidden_args_collector(&mut caller);
         adapters.insert(name, (owner.clone(), caller));
     }
     for (name, (owner, caller)) in adapters {

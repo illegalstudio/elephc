@@ -2117,7 +2117,7 @@ fn emit_function_local_epilogue_cleanup(
             push_return_value(ctx, &return_ty);
         }
         destructor_cleanup::emit_detach_returned_local(ctx, skip_return_slot, runtime_return_slot);
-        destructor_cleanup::emit_call(ctx);
+        destructor_cleanup::emit_call(ctx, preserves_return.then_some(&return_ty));
         if preserves_return {
             pop_return_value(ctx, &return_ty);
         }
@@ -2532,7 +2532,7 @@ fn push_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 }
 
 /// Restores a typed return value preserved by `push_return_value`.
-fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+pub(super) fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));

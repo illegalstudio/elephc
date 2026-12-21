@@ -28,7 +28,10 @@ pub(in crate::codegen) fn is_destructor(function: &Function) -> bool {
 }
 
 /// Calls the complete cleanup walker on normal return and propagates throws after removing its activation.
-pub(super) fn emit_call(ctx: &mut FunctionContext<'_>) {
+///
+/// `saved_return` is the result type preserved on the stack across the walker. Its owner was
+/// already detached from the frame, so a throwing walker releases it before propagating.
+pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, saved_return: Option<&PhpType>) {
     let entry = ctx.epilogue_label.as_deref().unwrap().strip_suffix("_epilogue").unwrap();
     let callback = format!("{entry}__cdylib_exception_cleanup");
     let arm = ctx.emitter.target.arch == Arch::AArch64;
@@ -36,9 +39,27 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, &callback);
     let done = ctx.next_label("destructor_cleanup_complete");
     abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    if let Some(ty) = saved_return {
+        emit_release_saved_return(ctx, ty);
+    }
     super::emit_exception_activation_pop(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(&done);
+}
+
+/// Releases the stack-saved result an abandoned destructor return no longer hands to its caller.
+fn emit_release_saved_return(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+    super::pop_return_value(ctx, ty);
+    let result = abi::int_result_reg(ctx.emitter);
+    if ctx.function.flags.by_ref_return {
+        let payload = ctx.function.return_php_type.codegen_repr();
+        abi::emit_release_local_ref_cell_preserving_exception(ctx.emitter, result, &payload);
+    } else if *ty == PhpType::Str {
+        let (ptr, _) = abi::string_result_regs(ctx.emitter);
+        abi::emit_unary_cleanup_preserving_exception(ctx.emitter, "__rt_heap_free_safe", ptr);
+    } else {
+        abi::emit_decref_preserving_exception(ctx.emitter, ty);
+    }
 }
 
 /// Clears the local whose value this return path moved into the result, so the walker skips it.

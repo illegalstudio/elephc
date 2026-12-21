@@ -28,7 +28,11 @@ impl ClassInfo {
         let owns_result = sig.by_ref_return
             || matches!(ty, PhpType::Str | PhpType::Callable)
             || ty.is_refcounted();
-        (owns_result && sig.params.is_empty())
+        // `func_num_args()`/`func_get_args()` add a hidden collector the runtime never fills;
+        // the adapter drops it and lets its own call pass an empty one.
+        let mut source_sig = sig.clone();
+        crate::func_args::strip_hidden_args_collector(&mut source_sig);
+        (owns_result && source_sig.params.is_empty())
             .then(|| crate::names::destructor_discard_adapter_name(owner))
     }
 }

@@ -401,3 +401,52 @@ echo "end\n";
     assert_eq!(out.stdout, format!("{}end\n", round.repeat(2)), "stderr={}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A local's destructor throwing while `__destruct()` returns discards the saved result
+/// instead of leaking it, both for an explicit call and for the runtime's own destructor
+/// call. Expected output is PHP 8.5's.
+#[test]
+fn test_destruct_result_released_when_local_cleanup_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class T { function __destruct() { throw new Exception("t"); } }
+class S { function __destruct() { $t = new T(); $s = str_repeat("ab", 3); return $s; } }
+class A { function __destruct() { $t = new T(); $a = [str_repeat("c", 2)]; return $a; } }
+for ($i = 0; $i < 2; $i++) {
+    $s = new S();
+    try { var_dump($s->__destruct()); } catch (Exception $e) { echo "explicit:", $e->getMessage(), "\n"; }
+    try { unset($s); } catch (Exception $e) { echo "implicit:", $e->getMessage(), "\n"; }
+    $a = new A();
+    try { var_dump($a->__destruct()); } catch (Exception $e) { echo "explicit:", $e->getMessage(), "\n"; }
+    try { unset($a); } catch (Exception $e) { echo "implicit:", $e->getMessage(), "\n"; }
+}
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    let round = "explicit:t\nimplicit:t\n".repeat(2);
+    assert_eq!(out.stdout, format!("{}end\n", round.repeat(2)), "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A destructor that reads `func_num_args()` carries a hidden argument collector, yet its
+/// owned result is still released when the runtime destroys the object, and an explicit
+/// call still returns it. Expected output is PHP 8.5's.
+#[test]
+fn test_destruct_with_func_args_releases_its_result() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class S { function __destruct() { echo func_num_args(), "|"; $s = str_repeat("ab", 3); return $s; } }
+class G { function __destruct() { echo count(func_get_args()), "|"; $a = [str_repeat("c", 2)]; return $a; } }
+for ($i = 0; $i < 2; $i++) {
+    $s = new S(); var_dump($s->__destruct()); unset($s);
+    $g = new G(); var_dump($g->__destruct()); unset($g);
+}
+echo "\nend\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    let round = "0|string(6) \"ababab\"\n0|0|array(1) {\n  [0]=>\n  string(2) \"cc\"\n}\n0|";
+    assert_eq!(out.stdout, format!("{}\nend\n", round.repeat(2)), "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
