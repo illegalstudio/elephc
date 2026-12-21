@@ -4704,33 +4704,19 @@ fn print_r_property_key(class_info: &ClassInfo, class_name: &str, prop_name: &st
 /// Renders the declared type name PHP prints inside `uninitialized(...)` for a
 /// typed property read before its first write.
 ///
-/// PHP echoes the SOURCE type text; `ClassInfo` only retains the resolved
-/// `PhpType`, so this reconstructs the canonical spelling for the shapes a
-/// property declaration can actually take. Unions and intersections collapse to
-/// `mixed` — a property can only be uninitialized when it is typed and
-/// default-less, and the walker's `uninitialized(...)` line is the only consumer.
+/// PHP echoes the type through the same `zend_type_to_string()` it uses for the
+/// property `TypeError`, so this shares `serprop_type_name`: a nullable or union
+/// type keeps its spelling (`?int`, `string|int`) instead of collapsing to
+/// `mixed` (#2798).
 fn var_dump_property_type_name(prop_ty: &PhpType) -> String {
-    match prop_ty {
-        PhpType::Int => "int".to_string(),
-        PhpType::Float => "float".to_string(),
-        PhpType::Str => "string".to_string(),
-        PhpType::Bool => "bool".to_string(),
-        PhpType::False => "false".to_string(),
-        PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
-        PhpType::Iterable => "iterable".to_string(),
-        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
-        PhpType::Object(class_name) if !class_name.is_empty() => class_name.clone(),
-        PhpType::Object(_) => "object".to_string(),
-        _ => "mixed".to_string(),
-    }
+    serprop_type_name(prop_ty)
 }
 
 /// Renders the declared property type text PHP prints in a hydration `TypeError`
 /// (`Cannot assign <value> to property C::$p of type <T>`).
 ///
-/// Unlike `var_dump_property_type_name`, which collapses unions to `mixed`, this keeps
-/// the nullable scalar spelling PHP uses (`?int`) and joins wider unions with `|`, so the
-/// message matches reference PHP for the shapes a typed property can declare.
+/// It keeps the nullable scalar spelling PHP uses (`?int`) and joins wider unions with `|`,
+/// so the message matches reference PHP for the shapes a typed property can declare.
 fn serprop_type_name(prop_ty: &PhpType) -> String {
     match prop_ty {
         PhpType::Union(members) => {

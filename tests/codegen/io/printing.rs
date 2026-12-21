@@ -906,3 +906,30 @@ echo "ok\n";
         "object(A)#1 (3) {\n  [\"d\"]=>\n  NULL\n  [\"e\"]=>\n  NULL\n  [\"f\"]=>\n  int(1)\n}\nok\n"
     );
 }
+
+/// Verifies the rest of #2798: an untyped property set to `null` in the constructor or inherited
+/// from a parent dumps as `NULL` through `var_dump()`, `var_export()` and `json_encode()`, and an
+/// uninitialized nullable or union typed property names its declared type (`?int`, `string|int`)
+/// instead of `mixed`, as PHP's `zend_type_to_string()` spells it.
+#[test]
+fn test_var_dump_null_properties_and_uninitialized_union_types() {
+    let out = compile_and_run(
+        r#"<?php
+class F {}
+class P { public $d; }
+class C extends P { public $c; public function __construct() { $this->c = null; } }
+class U { public ?int $u; public int|string $v; public ?F $f; public F|int|null $w; public $d; }
+var_dump(new C);
+var_dump(new U);
+var_export(new C);
+echo "\n", json_encode(new C), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(C)#1 (2) {\n  [\"d\"]=>\n  NULL\n  [\"c\"]=>\n  NULL\n}\n\
+         object(U)#1 (1) {\n  [\"u\"]=>\n  uninitialized(?int)\n  [\"v\"]=>\n  uninitialized(string|int)\n  \
+         [\"f\"]=>\n  uninitialized(?F)\n  [\"w\"]=>\n  uninitialized(F|int|null)\n  [\"d\"]=>\n  NULL\n}\n\
+         \\C::__set_state(array(\n   'd' => NULL,\n   'c' => NULL,\n))\n{\"d\":null,\"c\":null}\n"
+    );
+}
