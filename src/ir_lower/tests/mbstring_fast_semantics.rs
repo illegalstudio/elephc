@@ -10,6 +10,32 @@
 //! - UTF-8 case mapping answered by the native case helpers leaves it disabled too, but
 //!   only while nothing else in the program needs the bridge.
 
+/// Emits managed parameter and property capture references on every supported target.
+#[test]
+fn mbstring_managed_capture_references_codegen_on_all_supported_targets() {
+    let source = r#"<?php
+function capture(mixed &$matches): bool { return mb_ereg('a', 'a', $matches); }
+function run(mixed $matches): void { capture($matches); }
+class CaptureBox { public mixed $value = null; }
+run(null);
+$box = new CaptureBox();
+$alias =& $box->value;
+mb_ereg('a', 'a', $alias);
+"#;
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(name).unwrap(),
+        );
+        crate::ir_passes::optimize_module(&mut module);
+        crate::ir::validate_module(&module).expect("managed capture IR must remain valid");
+        crate::codegen::generate_user_asm_from_ir(&module, false, true)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    }
+}
+
 /// Length-only regex specialization keeps state and invalid-result guards on every target.
 #[test]
 fn mb_fast_semantics_count_guards_cover_all_targets() {

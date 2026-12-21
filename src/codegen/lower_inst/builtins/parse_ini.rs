@@ -209,7 +209,7 @@ fn constant_rows(ctx: &FunctionContext<'_>) -> Vec<(String, IniConstant)> {
             let value = if name == "PHP_BINARY" {
                 IniConstant::Binary
             } else {
-                classify(ctx, value, 0)?
+                classify(ctx, &value.kind, 0)?
             };
             Some((name.clone(), value))
         })
@@ -244,10 +244,10 @@ fn classify(ctx: &FunctionContext<'_>, value: &ExprKind, depth: usize) -> Option
                 return Some(IniConstant::Binary);
             }
             let (value, _) = ctx.module.global_constants.get(name.as_str())?;
-            classify(ctx, value, depth + 1)
+            classify(ctx, &value.kind, depth + 1)
         }
         other => {
-            let context = ConstDefaultContext { module: ctx.module, current_class: None };
+            let context = ConstDefaultContext::new(ctx.module, None);
             let expression = Expr::new(other.clone(), crate::span::Span::synthetic());
             let resolved = resolved_literal_default(resolve_const_default(&expression, &context)?)?;
             if matches!(resolved, ExprKind::ConstRef(_)) {

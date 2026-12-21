@@ -105,7 +105,8 @@ method sets one option.
 | `define("FEATURE")` | `--define` |
 | `ini("memory_limit", "256M")` | `--ini` |
 | `heap_size(bytes)` | `--heap-size` |
-| `strict_php(true)` | `--strict-php` |
+| `php_only(true)` | `--php-only` |
+| `semantic_profile(SemanticProfile::all())` | `--strict` |
 | `strict_locals(true)` | `--strict-locals` |
 | `link_library(name)`, `link_path(dir)`, `framework(name)` | `-l`, `-L`, `--framework` |
 | `export_constant(name)` | `--export-constant` |
@@ -133,6 +134,10 @@ method sets one option.
 `--null-repr` and `--regalloc` are codegen experiments with no library option, and the
 presentation flags (`--quiet`, `--color`, `--ascii`) have nothing to control: a library
 compilation prints nothing.
+
+Import `SemanticProfile` and `StrictFeature` from `elephc::semantics` to select
+individual guarantees. For example, `SemanticProfile::all().with(StrictFeature::Locals, false)`
+matches `--strict --no-strict-locals`.
 
 ### The project manifest
 

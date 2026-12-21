@@ -247,6 +247,7 @@ fn expr_refs_zip(expr: &Expr) -> bool {
             expr_refs_zip(value) || instanceof_target_refs_zip(target)
         }
         ExprKind::Negate(inner)
+        | ExprKind::UnaryPlus(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)
         | ExprKind::Throw(inner)
@@ -653,6 +654,7 @@ mod tests {
     fn zip_detection_covers_php_name_positions() {
         for source in [
             "<?php zip_read($zip);",
+            "<?php echo +zip_entry_filesize($entry);",
             "<?php namespace App; zip_open();",
             "<?php use ZipArchive as Info; new Info();",
             "<?php use function zip_open as open; open();",

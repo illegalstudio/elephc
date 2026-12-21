@@ -1,0 +1,11 @@
+[package]
+name = "elephc-semantics"
+version.workspace = true
+edition = "2021"
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+description = "Shared semantic profiles for the elephc compiler and eval runtime"
+
+[lib]
+crate-type = ["rlib"]

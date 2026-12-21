@@ -27,12 +27,12 @@ mod codegen {
     mod cli;
     mod deterministic_emit;
     mod repl;
-    mod strict_php;
+    mod php_only;
     mod testing;
     mod testing_command;
     mod testing_generic_functions;
     mod testing_generics;
-    mod strict_php_source_guards;
+    mod php_only_source_guards;
     mod lfc;
     mod benchmarks;
     mod operators;

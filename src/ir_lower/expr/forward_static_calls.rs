@@ -105,7 +105,7 @@ fn lower_forwarding_call(
     if !array_form && ctx.current_class.is_none() {
         return ForwardStaticCall::Lowered(lower_without_class_scope(ctx, args, expr));
     }
-    let positional = positional_wrapper_args(array_form, args, expr.span);
+    let positional = positional_wrapper_args(array_form, args, expr.span, ctx.semantic_profile);
     if let Some(PositionalWrapperArgs { args, arguments_first: true }) = &positional {
         return ForwardStaticCall::Lowered(lower_arguments_first(ctx, args, expr));
     }
@@ -136,16 +136,17 @@ fn positional_wrapper_args(
     array_form: bool,
     args: &[Expr],
     call_span: crate::span::Span,
+    profile: elephc_semantics::SemanticProfile,
 ) -> Option<PositionalWrapperArgs> {
     use crate::types::call_args::PlannedRegularArg;
-    if !crate::types::call_args::has_named_args(args)
+    if !crate::types::call_args::has_named_args(args, profile)
         || args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
     {
         return None;
     }
     let name = if array_form { "forward_static_call_array" } else { "forward_static_call" };
     let sig = crate::types::builtin_call_sig(name)?;
-    let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(&sig, args, call_span, false, false, profile).ok()?;
     let Some(PlannedRegularArg::Source { source_index: callback_index, expr: callback }) =
         plan.regular_args.first()
     else {
@@ -291,7 +292,7 @@ fn lower_without_class_scope(
         "Error",
         "Cannot call forward_static_call() when no class scope is active",
         expr.span,
-        fallback_expr_type(expr),
+        fallback_expr_type(expr, ctx.semantic_profile),
     )
 }
 
@@ -397,7 +398,7 @@ fn call_through_forwarding_descriptor(
         vec![called_class.value],
         Some(Immediate::ProfiledData {
             data,
-            strict_php: crate::strict_php::is_enabled(),
+            profile: crate::source::EvalSourceProfile::new(crate::php_only::is_enabled(), ctx.semantic_profile),
         }),
         PhpType::Callable,
         Op::CallableValueNew.default_effects(),

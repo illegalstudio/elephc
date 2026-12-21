@@ -195,10 +195,13 @@ pub mod resolver;
 /// Physical source-file classification and per-file language profiles.
 #[doc(hidden)]
 pub mod source;
-/// Source span tracking.
-/// `--strict-php` mode state and PHP-compatibility audit pass.
 #[doc(hidden)]
-pub mod strict_php;
+pub mod ast_visit;
+/// Shared semantic-profile types and compiler policy adapters.
+pub mod semantics;
+/// PHP-compatibility audit pass and `--php-only` mode state.
+#[doc(hidden)]
+pub mod php_only;
 #[doc(hidden)]
 pub use elephc_chopper::syntax::string_bytes;
 /// Canonical HTTP-request superglobal set and shared type helper.

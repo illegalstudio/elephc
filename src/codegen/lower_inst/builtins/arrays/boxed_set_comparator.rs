@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::codegen_support::runtime::{
-    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_CHECKED_COMPARISON, SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
     SET_VALUES_IGNORED,
 };
 use crate::ir::RuntimeFnId;
@@ -190,7 +190,8 @@ fn lower_comparator(ctx: &mut FunctionContext<'_>, inst: &Instruction, form: &Se
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 5), KEY_DESCRIPTOR);
     abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
     abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), 64);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), form.mode);
+    let mode = form.mode | if inst.strict_comparisons() { SET_CHECKED_COMPARISON } else { 0 };
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), mode);
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),

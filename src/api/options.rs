@@ -28,6 +28,7 @@ use super::compile::Mode;
 use super::diagnostic::{CompileFailure, Diagnostic, FailureKind, Severity};
 use crate::cli::{self, BuildCombination, CliConfig};
 use crate::codegen::{Emit, Instrumentation, NullRepr};
+use crate::semantics::{SemanticProfile, StrictFeature};
 
 /// The heap the command line reserves when no size is given: PHP's default `memory_limit`.
 const DEFAULT_HEAP_SIZE: usize = 134_217_728;
@@ -232,8 +233,8 @@ pub struct CompileOptions {
     defines: Vec<String>,
     ini: Vec<(String, String)>,
     heap_size: Option<usize>,
-    strict_php: bool,
-    strict_locals: bool,
+    php_only: bool,
+    semantic_profile: SemanticProfile,
     link_libraries: Vec<String>,
     link_paths: Vec<String>,
     frameworks: Vec<String>,
@@ -254,7 +255,6 @@ pub struct CompileOptions {
     apm: bool,
     apm_collector: Option<String>,
     apm_transactions: Vec<String>,
-    strict_opcache: bool,
     report_generics: bool,
     bridges: Bridges,
     cache_dir: Option<PathBuf>,
@@ -277,8 +277,8 @@ impl Default for CompileOptions {
             defines: Vec::new(),
             ini: Vec::new(),
             heap_size: None,
-            strict_php: false,
-            strict_locals: false,
+            php_only: false,
+            semantic_profile: SemanticProfile::PERMISSIVE,
             link_libraries: Vec::new(),
             link_paths: Vec::new(),
             frameworks: Vec::new(),
@@ -299,7 +299,6 @@ impl Default for CompileOptions {
             apm: false,
             apm_collector: None,
             apm_transactions: Vec::new(),
-            strict_opcache: false,
             report_generics: false,
             bridges: Bridges::Auto,
             cache_dir: None,
@@ -374,16 +373,27 @@ impl CompileOptions {
         self
     }
 
-    /// Accepts only standard PHP, refusing elephc's extensions (`--strict-php`).
-    pub fn strict_php(mut self, enabled: bool) -> Self {
-        self.strict_php = enabled;
+    /// Requires standard PHP syntax in tagged PHP source (`--php-only`).
+    pub fn php_only(mut self, enabled: bool) -> Self {
+        self.php_only = enabled;
+        self
+    }
+
+    /// Alias for [`Self::php_only`] for existing library callers.
+    pub fn strict_php(self, enabled: bool) -> Self {
+        self.php_only(enabled)
+    }
+
+    /// Sets the strict semantic guarantees. `SemanticProfile::all()` matches `--strict`.
+    pub fn semantic_profile(mut self, profile: SemanticProfile) -> Self {
+        self.semantic_profile = profile;
         self
     }
 
     /// Makes an incompatible local retype (an int local later assigned a string) a compile
     /// error instead of a warning (`--strict-locals`).
     pub fn strict_locals(mut self, enabled: bool) -> Self {
-        self.strict_locals = enabled;
+        self.semantic_profile = self.semantic_profile.with(StrictFeature::Locals, enabled);
         self
     }
 
@@ -514,7 +524,7 @@ impl CompileOptions {
 
     /// Makes `opcache_invalidate()` throw when it targets compiled code (`--strict-opcache`).
     pub fn strict_opcache(mut self, enabled: bool) -> Self {
-        self.strict_opcache = enabled;
+        self.semantic_profile = self.semantic_profile.with(StrictFeature::Opcache, enabled);
         self
     }
 
@@ -700,7 +710,6 @@ impl CompileOptions {
             counters: self.counters,
             instrument,
             heap_debug: self.heap_debug,
-            strict_opcache: self.strict_opcache,
             emit_ir,
             null_repr: NullRepr::default(),
             emit_asm,
@@ -722,8 +731,8 @@ impl CompileOptions {
             extra_link_paths: self.link_paths.clone(),
             extra_frameworks: self.frameworks.clone(),
             defines: self.defines.iter().cloned().collect(),
-            strict_php: self.strict_php,
-            strict_locals: self.strict_locals,
+            php_only: self.php_only,
+            semantic_profile: self.semantic_profile,
             web,
             web_isolation,
             web_application,
@@ -793,7 +802,9 @@ mod tests {
         ("--web", "web"),
         ("--web-isolation", "web_isolation"),
         ("--web-lifecycle", "web_application_lifecycle"),
-        ("--strict-php", "strict_php"),
+        ("--php-only", "php_only"),
+        ("--strict", "semantic_profile(SemanticProfile::all())"),
+        ("--no-strict-<feature>", "SemanticProfile::with(feature, false)"),
         ("--strict-locals", "strict_locals"),
         ("--check", "Mode::Check"),
         ("--emit-ir", "Mode::Ir"),
@@ -850,7 +861,8 @@ mod tests {
     #[test]
     fn every_build_flag_has_an_option() {
         let mut documented = Vec::new();
-        for line in crate::cli::COMPILE_HELP.lines() {
+        let help = crate::cli::compile_help_text();
+        for line in help.lines() {
             let trimmed = line.trim_start();
             if line.len() - trimmed.len() != 2 || !trimmed.starts_with('-') {
                 continue;
@@ -865,12 +877,32 @@ mod tests {
         assert!(documented.len() > 40, "the help parser found only {documented:?}");
         let missing: Vec<&String> = documented
             .iter()
-            .filter(|flag| !BUILD_FLAG_COVERAGE.iter().any(|(known, _)| known == flag))
+            .filter(|flag| {
+                !BUILD_FLAG_COVERAGE.iter().any(|(known, _)| known == flag)
+                    && flag.strip_prefix("--").and_then(StrictFeature::from_flag).is_none()
+            })
             .collect();
         assert!(
             missing.is_empty(),
             "build flags without a library option or a reason: {missing:?}"
         );
+    }
+
+    /// The library and CLI resolve the same profile when a strict guarantee is disabled.
+    #[test]
+    fn strict_options_match_the_cli() {
+        let cli = crate::cli::parse_compile_args(
+            &["elephc", "main.php", "--php-only", "--strict", "--no-strict-locals"]
+                .map(str::to_string),
+        );
+        let config = CompileOptions::new()
+            .php_only(true)
+            .semantic_profile(SemanticProfile::all())
+            .strict_locals(false)
+            .to_cli_config("main.php".to_string(), Mode::Check)
+            .expect("valid strict options");
+        assert!(config.php_only && cli.php_only);
+        assert_eq!(config.semantic_profile, cli.semantic_profile);
     }
 
     /// Monitoring, web and APM options reach the configuration as the matching flags do.

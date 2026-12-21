@@ -84,11 +84,11 @@ class SetWorkspaceVersionTest(unittest.TestCase):
         self.assertEqual(tool.main(["v1.2"]), 2)
 
     def test_the_checkout_declares_its_published_crates(self) -> None:
-        """The real manifest names the compiler and its nine published crates at one version."""
+        """The real manifest names the compiler and its ten published crates at one version."""
         root = Path(__file__).resolve().parents[2]
         manifest = (root / "Cargo.toml").read_text()
         crates = tool.published_crates(manifest)
-        self.assertEqual(len(crates), 10, crates)
+        self.assertEqual(len(crates), 11, crates)
         version = tool.current_version(manifest)
         lock = (root / "Cargo.lock").read_text()
         for name in crates:
