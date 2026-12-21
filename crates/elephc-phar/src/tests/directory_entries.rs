@@ -1,7 +1,8 @@
 //! Purpose:
-//! Regression tests for ZIP and native PHAR directory records, which the archive model stores
-//! with their trailing `/` and php keys without it: `delete()` and `offsetUnset()` remove them,
-//! writes onto them are refused, and a ZIP bzip2 record still lists.
+//! Regression tests for directory records, which the zip and native archive model stores with
+//! their trailing `/` and php keys without it: `delete()` and `offsetUnset()` remove them,
+//! writes and write-mode opens onto a zip, native or tar one are refused while a file record
+//! php keeps over a later directory of its name stays writable, and a ZIP bzip2 record lists.
 //!
 //! Called from:
 //! - `cargo test -p elephc-phar` through Rust's test harness.
@@ -14,6 +15,7 @@
 
 use super::manifest_listing::listed;
 use super::native_loader::NativeLayout;
+use super::tar_loader::{record, seal, tar, ustar_header};
 use super::*;
 
 /// Sends one entry-op request (`op`, the archive path, the name) and returns its answer.
@@ -60,20 +62,77 @@ pub(super) fn directory_records_are_deleted_by_their_key() {
     }
 }
 
+/// Opens a write stream on the literal target `archive`/`entry` and on the runtime `url`, as
+/// `fopen("phar://...", "w")` does, and returns both descriptors (`usize::MAX` when refused).
+/// A descriptor that opened is finalized, which releases its slot.
+fn write_opens(archive: &str, entry: &str, url: &str) -> [usize; 2] {
+    // SAFETY: each pointer comes from a live byte slice of the paired length.
+    let opened = unsafe {
+        [
+            elephc_phar_stream_open_entry(archive.as_ptr(), archive.len(), entry.as_ptr(), entry.len()),
+            elephc_phar_stream_open_url(url.as_ptr(), url.len()),
+        ]
+    };
+    for fd in opened.into_iter().filter(|&fd| fd != usize::MAX) {
+        elephc_phar_stream_finalize(fd);
+    }
+    opened
+}
+
 /// php 8.5.10 refuses a `phar://` write onto a directory record, named with or without its
-/// `/`, and leaves the archive as it was. elephc folded the name to the key, found no stored
-/// entry of that name, and added a file beside the directory.
+/// `/`, and leaves the archive as it was; `fopen()` in a write mode fails there too. elephc
+/// folded the name to the key, found no stored zip or native entry of that name, and added a
+/// file beside the directory; a tar directory, which the parsed entry list leaves out, became
+/// a file; and a write-mode open succeeded, failing only at `fclose()`.
 #[test]
 pub(super) fn writes_onto_a_directory_are_refused() {
     let _policy = RequireHashGuard::relaxed();
-    for (file, bytes, dir) in archives_with_a_directory() {
+    let with_tar = archives_with_a_directory().into_iter().chain([(
+        "dirs.tar",
+        tar(&[
+            record(seal(ustar_header(b"a.ini", b'0', 4)), b"k=1\n"),
+            record(seal(ustar_header(b"empty/", b'5', 0)), b""),
+        ]),
+        "empty",
+    )]);
+    for (file, bytes, dir) in with_tar {
         let path = temp_file("write", file);
         std::fs::write(&path, &bytes).unwrap();
         let archive = path.to_string_lossy().into_owned();
         for name in [dir.to_owned(), format!("{dir}/")] {
             let url = format!("phar://{archive}/{name}");
             assert_eq!(put_url_bytes(url.as_bytes(), b"X"), None, "{file} {name}");
+            assert_eq!(write_opens(&archive, dir, &url), [usize::MAX; 2], "{file} {name}: the open must fail");
             assert_eq!(std::fs::read(&path).unwrap(), bytes, "{file} {name}: the archive must stay as it was");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+/// php 8.5.10's zip loader keeps the first record of a key, so a file `a.ini` followed by a
+/// directory `a.ini/` loads as the file, and a stream write or `offsetSet()` of `a.ini`
+/// replaces it; with the directory first, the write is refused. elephc refused the write
+/// whenever any directory record had that key.
+#[test]
+pub(super) fn a_zip_file_record_stays_writable_over_a_later_directory_of_its_name() {
+    let _policy = RequireHashGuard::relaxed();
+    let file_first = build_zip(&[("a.ini", b"old", false), ("a.ini/", b"", false)]);
+    let dir_first = build_zip(&[("a.ini/", b"", false), ("a.ini", b"old", false)]);
+    for (file, bytes, writable) in [("file_first.zip", file_first, true), ("dir_first.zip", dir_first, false)] {
+        let path = temp_file("first", file);
+        std::fs::write(&path, &bytes).unwrap();
+        let archive = path.to_string_lossy().into_owned();
+        let url = format!("phar://{archive}/a.ini");
+        assert_eq!(put_url_bytes(url.as_bytes(), b"X"), writable.then_some(1), "{file}");
+        if writable {
+            assert_eq!(extract_url_bytes(url.as_bytes()).as_deref(), Some(&b"X"[..]), "{file}");
+            let mut request = b"s".to_vec();
+            request.extend_from_slice(archive.as_bytes());
+            request.extend_from_slice(b"\0a.ini\0Y");
+            assert_eq!(entry_op(&request), b".a.ini", "{file}: offsetSet answers the stored name");
+            assert_eq!(extract_url_bytes(url.as_bytes()).as_deref(), Some(&b"Y"[..]), "{file}: offsetSet");
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{file}: the archive must stay as it was");
         }
         std::fs::remove_file(&path).unwrap();
     }

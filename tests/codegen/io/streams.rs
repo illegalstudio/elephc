@@ -2973,6 +2973,100 @@ foreach (["d.phar", "u.phar", "w.phar", "w.zip"] as $file) {
     );
 }
 
+/// php 8.5.10 refuses a literal `phar://` write onto a native, zip or tar directory record,
+/// named with or without its `/`: `file_put_contents()` and a write-mode `fopen()` fail and
+/// the directory stays, while a file beside it is still written. elephc's literal
+/// `file_put_contents()` returned the byte count after the refused archive write, a
+/// write-mode `fopen()` opened a stream that failed only at `fclose()`, and a tar directory,
+/// which the parsed entry list leaves out, became a file. The directories are checked with
+/// `offsetExists()`, as `is_dir()` does not answer `phar://` paths yet (#2964) and a tar
+/// listing leaves directories out (#3002). The output is
+/// php 8.5.10's, with a refused write compared to 0 (#3006).
+#[test]
+fn test_literal_phar_writes_onto_directories_fail_as_php_does() {
+    let out = compile_and_run(
+        r#"<?php
+// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
+// is a directory)
+function native_phar(array $names): string {
+    $manifest = "";
+    $data = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $manifest .= pack("V", strlen($name)) . $name
+            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
+        $data .= $contents;
+    }
+    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+// a stored zip of `$names` (name => contents)
+function zip_archive(array $names): string {
+    $local = "";
+    $central = "";
+    foreach ($names as $name => $contents) {
+        $name = (string) $name;
+        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
+        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
+        $local .= "PK\x03\x04" . $head . $name . $contents;
+    }
+    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
+}
+// one ustar record of type `$type` ("0" a file, "5" a directory)
+function tar_record(string $name, string $type, string $contents): string {
+    $header = str_pad($name, 100, "\0") . str_pad("0000644", 8, "\0") . str_repeat("\0", 16)
+        . sprintf("%011o", strlen($contents)) . "\0" . str_repeat("\0", 12) . "        " . $type
+        . str_repeat("\0", 100) . "ustar\0" . "00" . str_repeat("\0", 247);
+    $sum = 0;
+    for ($i = 0; $i < 512; $i++) {
+        $sum += ord($header[$i]);
+    }
+    $header = substr_replace($header, sprintf("%06o", $sum) . "\0 ", 148, 8);
+    $padding = (512 - strlen($contents) % 512) % 512;
+    return $header . $contents . str_repeat("\0", $padding);
+}
+function written(int $result): string {
+    return $result > 0 ? "written" : "refused";
+}
+function opened($stream): string {
+    return $stream === false ? "refused" : "opened";
+}
+file_put_contents("w.phar", native_phar(["a.ini" => "k=1\n", "dir/" => ""]));
+file_put_contents("w.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => ""]));
+file_put_contents("w.tar", tar_record("a.ini", "0", "k=1\n") . tar_record("empty/", "5", "") . str_repeat("\0", 1024));
+echo "native ", written(@file_put_contents("phar://w.phar/dir", "X")), " ",
+    written(@file_put_contents("phar://w.phar/dir/", "X")), " ",
+    opened(@fopen("phar://w.phar/dir", "w")), " ",
+    written(file_put_contents("phar://w.phar/b.ini", "b=1\n")), "\n";
+echo "zip ", written(@file_put_contents("phar://w.zip/empty", "X")), " ",
+    written(@file_put_contents("phar://w.zip/empty/", "X")), " ",
+    opened(@fopen("phar://w.zip/empty/", "w")), "\n";
+echo "tar ", written(@file_put_contents("phar://w.tar/empty", "X")), " ",
+    written(@file_put_contents("phar://w.tar/empty/", "X")), " ",
+    opened(@fopen("phar://w.tar/empty", "w")), "\n";
+$p = new Phar("w.phar");
+$z = new PharData("w.zip");
+$t = new PharData("w.tar");
+echo "dirs ", var_export(isset($p["dir"]), true), " ", var_export(isset($z["empty"]), true), " ",
+    var_export(isset($t["empty"]), true), "\n";
+$native = "w" . ".phar";
+echo "b.ini ", file_get_contents("phar://" . $native . "/b.ini");
+foreach (["w.phar", "w.zip", "w.tar"] as $file) {
+    unlink($file);
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "native refused refused refused written\n\
+         zip refused refused refused\n\
+         tar refused refused refused\n\
+         dirs true true true\n\
+         b.ini b=1\n"
+    );
+}
+
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime
 /// writer as ArrayAccess assignment for native PHAR and tar containers.
 #[test]

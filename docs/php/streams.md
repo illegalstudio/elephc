@@ -296,7 +296,11 @@ an optional ` ?>` line end, and the archive is refused when its manifest is long
 name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
 directory, and writes store 1.1.1 when the archive holds one, as PHP does. A zip or native
 directory record is keyed without its `/`, as in PHP: `delete()` and `offsetUnset()` remove
-it, and a `phar://` write onto it, named with or without the `/`, is refused. Only the first
+it. A `phar://` write onto a zip, native or tar directory record, named with or without the
+`/`, is refused as in PHP: `file_put_contents()` and `offsetSet()` fail, a write-mode
+`fopen()` returns `false`, and the directory stays. The record that counts is the one PHP's
+loader keeps (the first zip or native record of the name, the last tar one), so a zip file
+followed by a directory of its name stays writable. Only the first
 record of a repeated name is kept, as in PHP's manifest. An entry whose bytes run past the
 end of the file is read up to that end when it is uncompressed in a signed archive, as PHP
 reads it, and fails otherwise. Listing, `getStub()`, the metadata and `getSignature()` answer

@@ -376,8 +376,7 @@ pub fn put_entry_bytes(
     } else {
         empty_archive_for_path(path)
     };
-    // php refuses a write onto a directory of the manifest, which stays as it is.
-    if archive.entries.iter().any(|entry| entry.directory && entry.key() == entry_name) {
+    if write_target_is_directory(archive_path.as_bytes(), entry_name) {
         return None;
     }
     upsert_entry(&mut archive.entries, entry_name, payload);
@@ -395,6 +394,19 @@ pub fn put_url_bytes(url: &[u8], payload: &[u8]) -> Option<usize> {
     let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
     put_entry_bytes(archive_path, &entry_name, payload)
+}
+
+/// Reports whether php 8.5.10 refuses a write of `entry_name` into the archive at
+/// `archive_path` because its manifest keys a directory under that name: `phar_get_entry_info()`
+/// finds the record and the new entry cannot be added over it, so `fopen()`,
+/// `file_put_contents()` and `offsetSet()` fail and the directory stays. The record is the one
+/// php's loader keeps: the first zip or native record of the key, the last tar one. A virtual
+/// directory has no record, and php writes a file of that name. False when the archive is
+/// missing or does not load.
+pub(super) fn write_target_is_directory(archive_path: &[u8], entry_name: &[u8]) -> bool {
+    load_manifest_names(archive_path)
+        .and_then(|names| names.into_iter().find(|(key, _)| key == entry_name))
+        .is_some_and(|(_, directory)| directory)
 }
 
 /// Removes one entry from an archive on disk.
