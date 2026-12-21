@@ -181,3 +181,26 @@ run($argc);
     );
     assert_eq!(out, "[1,2,3,4][1,2,3,4][1,2,3,4]3");
 }
+
+/// A conditional copy can expose scalar leaves even when the first call passed nested hashes.
+#[test]
+fn test_untyped_recursive_foreach_conditional_copy() {
+    let out = compile_and_run(
+        r#"<?php
+function flatten($a): array {
+    if (is_array($a)) {
+        $b = $a;
+        $out = [];
+        foreach ($b as $v) {
+            if (is_array($v)) { $out = array_merge($out, flatten($v)); }
+            else { $out[] = $v; }
+        }
+        return $out;
+    }
+    return [];
+}
+echo json_encode(flatten(['a' => ['a' => $argc, 'b' => 2], 'b' => ['a' => 3, 'b' => 4]]));
+"#,
+    );
+    assert_eq!(out, "[1,2,3,4]");
+}
