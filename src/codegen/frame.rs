@@ -892,6 +892,11 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // The objects only a tick function's arguments or receiver keep alive are destructed after
     // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
     abi::emit_call_label(ctx.emitter, "__rt_tick_release");
+    // php-src releases the user error and exception handlers at shutdown: unwind both stacks so
+    // what only a handler keeps alive is destructed here and no handler owner outlives the run.
+    if module_registers_core_handlers(ctx.module) {
+        abi::emit_call_label(ctx.emitter, "__rt_core_handlers_release_all");
+    }
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);
@@ -993,6 +998,13 @@ pub(super) fn emit_extern_callback_release_routine(emitter: &mut Emitter, data: 
     }
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
+}
+
+/// Whether the program can register a user error or exception handler, which is also when the
+/// runtime emits the handler stacks (`set_*_handler()` in the module, or eval code).
+fn module_registers_core_handlers(module: &Module) -> bool {
+    let features = &module.required_runtime_features;
+    features.handler_state || features.eval_bridge
 }
 
 /// Destroys the objects that only a reference cycle keeps alive once every root is released.

@@ -154,3 +154,42 @@ echo "done";
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Handlers still registered when the program ends are released at shutdown, as php-src frees
+/// them (#2808): a string callback, a stacked closure and an exception handler leave no live
+/// block, and an object only a handler's closure captures is destructed after the script's
+/// output (`php` prints `x`, then `kept`).
+#[test]
+fn test_core_handlers_left_registered_at_exit_are_released() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class KeptByHandler {
+    public function __destruct() { echo "kept\n"; }
+}
+set_error_handler("strlen");
+$owner = new KeptByHandler();
+set_error_handler(function (int $level, string $message) use ($owner): bool { return true; });
+set_exception_handler(function (Throwable $error): void { echo "exception\n"; });
+unset($owner);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "x\nkept\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A handler that runs while the script's globals are destructed at exit is still registered
+/// then, as in php-src, which frees the handlers only after the destructors.
+#[test]
+fn test_core_error_handler_still_runs_for_a_global_destructor_at_exit() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class WarnsAtExit {
+    public function __destruct() { trigger_error("late", E_USER_NOTICE); }
+}
+$w = new WarnsAtExit();
+set_error_handler(function (int $level, string $message): bool { echo "handler: $message\n"; return true; });
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "x\nhandler: late\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
