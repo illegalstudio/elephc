@@ -139,6 +139,7 @@ fn compute_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
             names.insert(class_name);
         }
     }
+    names.extend(runtime_dispatched_static_method_class_names(module));
     for class_name in referenced_class_data_names(module) {
         if module.class_infos.contains_key(&class_name) {
             names.insert(class_name);

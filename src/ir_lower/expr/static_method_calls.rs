@@ -535,6 +535,32 @@ pub(super) fn magic_static_call_dispatch_args(
     ])
 }
 
+/// Returns whether a static-method descriptor call must hand its arguments to the invoker as
+/// one container: the descriptor invoker collects a variadic tail from the visible arguments
+/// itself, so arguments packed into the variadic array in EIR would arrive as one element.
+/// By-reference parameters keep the per-argument `ExprCall` path, which binds them in place.
+fn descriptor_call_needs_arg_container(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some() && !sig.ref_params.iter().any(|is_ref| *is_ref)
+}
+
+/// Lowers a static-method callable-array call to a variadic method through the descriptor
+/// invoker's argument container, which binds the regular parameters and collects the tail.
+fn lower_static_method_descriptor_container_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    sig: &FunctionSig,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    let target = CallableTarget::StaticMethod {
+        receiver: receiver.clone(),
+        method: method.to_string(),
+    };
+    let descriptor = lower_first_class_callable(ctx, &target, expr);
+    lower_call_user_func_descriptor_invoke_from_value(ctx, descriptor, args, Some(sig), expr, false)
+}
+
 /// Lowers a static-method callable-array call through a descriptor invoker.
 pub(super) fn lower_static_method_descriptor_call(
     ctx: &mut LoweringContext<'_, '_>,
@@ -544,6 +570,9 @@ pub(super) fn lower_static_method_descriptor_call(
     expr: &Expr,
 ) -> LoweredValue {
     let sig = static_method_implementation_signature(ctx, receiver, method).cloned();
+    if let Some(variadic_sig) = sig.as_ref().filter(|sig| descriptor_call_needs_arg_container(sig)) {
+        return lower_static_method_descriptor_container_call(ctx, receiver, method, variadic_sig, args, expr);
+    }
     let wrapper_sig = sig
         .as_ref()
         .map(crate::codegen::callable_dispatch::static_method_runtime_wrapper_sig);

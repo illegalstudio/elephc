@@ -84,6 +84,17 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         }
         super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
+    // `call_user_func*()` with a named `callback:` or `args:` becomes positional first, so each
+    // callback lowering below sees the callback and the argument array where it expects them.
+    let named_args;
+    let (canonical, args) = match super::forward_static_calls::positional_call_user_func(ctx, canonical, args, expr) {
+        super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            named_args = positional;
+            (equivalent, named_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
+    };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
