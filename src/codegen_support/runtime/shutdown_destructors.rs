@@ -14,10 +14,12 @@
 //!   the heap-debug report does, and pick live objects (heap kind 4) whose destructor has not
 //!   run yet (kind bit 14 clear, refcount bit 31 clear).
 //! - The calling walk pins the object it destructs, so its tile stays a valid boundary while
-//!   PHP code runs, and releases the previous pin only once the next object is pinned. Objects
-//!   a destructor allocates past the cursor are reached too, as php-src reaches new handles.
-//! - A destructor's throw goes to the user exception handler, which stays installed, and the
-//!   walk goes on, as php-src does; with no handler it is an ordinary uncaught exception.
+//!   PHP code runs, and releases the previous pin after the destructor, in its own cleanup
+//!   scope. Objects a destructor allocates past the cursor are reached too, as php-src reaches
+//!   new handles.
+//! - Each scope's throw goes to the user exception handler on its own, and the walk goes on, as
+//!   php-src does; with no handler it is an ordinary uncaught exception. The handler is detached
+//!   while it runs, so a throw escaping it is reported as uncaught (exit 255), as in php-src.
 
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
 use crate::codegen_support::platform::Arch;
@@ -29,22 +31,33 @@ use crate::codegen_support::{abi, emit::Emitter};
 const SCAN: usize = 8;
 const PIN: usize = 16;
 const OBJECT: usize = 24;
+const RELEASED: usize = 32;
 const WALK_FRAME: usize = 64;
 /// The cleanup record of `__rt_shutdown_call_destructors`, in the two words below its slots.
 const WALK_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: WALK_FRAME - 16 };
 
-const H_DESCRIPTOR: usize = 8;
-const H_EXCEPTION: usize = 16;
-const H_CELL: usize = 24;
-const H_ARRAY: usize = 32;
-const H_FRAME: usize = 48;
+/// The exception handler's four registration words, detached while it runs.
+const HANDLER_FIELDS: [&str; 4] = [
+    "_php_exception_handler_value",
+    "_php_exception_handler_callable",
+    "_php_exception_handler_context",
+    "_php_exception_handler_context_release",
+];
+/// Frame slots of the detached registration, in `HANDLER_FIELDS` order.
+const H_DETACHED: [usize; 4] = [8, 16, 24, 32];
+/// Frame slots of a registration the handler installed while it ran.
+const H_INSTALLED: [usize; 4] = [40, 48, 56, 64];
+const H_EXCEPTION: usize = 72;
+const H_CELL: usize = 80;
+const H_ARRAY: usize = 88;
+const H_FRAME: usize = 112;
 
 /// Kind-word bit set once an object's destructor ran, or must never run.
 const DESTRUCTED_BIT: u32 = 14;
 
 /// Emits the two heap walks and the returning exception-handler call.
 pub(super) fn emit_shutdown_destructors(emitter: &mut Emitter) {
-    assert!(WALK_FRAME - 32 >= OBJECT && H_FRAME - 16 >= H_ARRAY);
+    assert!(WALK_FRAME - 32 >= RELEASED && H_FRAME - 16 >= H_ARRAY);
     emit_call_destructors(emitter);
     emit_mark_destructed(emitter);
     emit_exception_handler_call(emitter);
@@ -91,6 +104,11 @@ fn emit_next_object(a: &mut Asm<'_>) {
 
 /// Emits `__rt_shutdown_call_destructors`, which runs the destructor of every live object once,
 /// in heap order, while the user handlers are still installed.
+///
+/// Each step pins the object, runs its destructor under its own cleanup scope, then releases
+/// the previous pin under another one: a destructor the release reaches (an object only the
+/// previous one held) throws separately, so each throw reaches the exception handler alone, in
+/// the order php-src's handle-ordered walk raises them.
 fn emit_call_destructors(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: shutdown_call_destructors ---");
@@ -110,12 +128,6 @@ fn emit_call_destructors(emitter: &mut Emitter) {
     a.store(ret, OBJECT);
     a.call("__rt_incref");
     WALK_CLEANUP.begin(a.e);
-    a.load(ret, PIN);
-    a.bri(Cond::Eq, ret, 0, "unpinned");
-    WALK_CLEANUP.call(a.e, "__rt_decref_any", false);
-    a.label("unpinned");
-    a.load(ret, OBJECT);
-    a.store(ret, PIN);
     let object = a.arg(0);
     a.load(object, OBJECT);
     WALK_CLEANUP.call(a.e, "__rt_call_object_destructor", true);
@@ -130,32 +142,52 @@ fn emit_call_destructors(emitter: &mut Emitter) {
     a.e.instruction(&clear);                                                    // clear the refcount's destruction-in-progress bit
     a.store_word(t1, t0, 0);
     WALK_CLEANUP.finish(a.e);
-    a.bri(Cond::Eq, ret, 0, "next");
-    a.jmp("threw");
+    emit_route_throw(&mut a, "destructed");
+    a.label("destructed");
+    a.note("-- the current object holds the next pin; release the previous one on its own --");
+    a.load(t0, PIN);
+    a.load(ret, OBJECT);
+    a.store(ret, PIN);
+    a.bri(Cond::Eq, t0, 0, "next");
+    a.store(t0, RELEASED);
+    WALK_CLEANUP.begin(a.e);
+    a.load(ret, RELEASED);
+    WALK_CLEANUP.call(a.e, "__rt_decref_any", false);
+    WALK_CLEANUP.finish(a.e);
+    emit_route_throw(&mut a, "next");
 
     a.label("done");
-    a.load(ret, PIN);
-    a.bri(Cond::Eq, ret, 0, "return");
+    a.load(t0, PIN);
+    a.bri(Cond::Eq, t0, 0, "return");
+    a.store(t0, RELEASED);
     a.li(t0, 0);
     a.store(t0, PIN);
     WALK_CLEANUP.begin(a.e);
-    a.load(ret, OBJECT);
+    a.load(ret, RELEASED);
     WALK_CLEANUP.call(a.e, "__rt_decref_any", false);
     WALK_CLEANUP.finish(a.e);
-    a.bri(Cond::Eq, ret, 0, "return");
+    emit_route_throw(&mut a, "return");
 
-    a.label("threw");
-    a.note("-- a destructor threw: the user exception handler takes it and the walk goes on --");
-    abi::emit_load_symbol_to_reg(a.e, t0, "_php_exception_handler_callable", 0);
-    a.bri(Cond::Eq, t0, 0, "uncaught");
-    a.call("__rt_exception_handler_call_current");
-    a.jmp("next");
     a.label("uncaught");
     abi::emit_frame_restore(a.e, WALK_FRAME);
     abi::emit_jump(a.e, "__rt_throw_current");
     a.label("return");
     abi::emit_frame_restore(a.e, WALK_FRAME);
     abi::emit_return(a.e);
+}
+
+/// Emits the step after a cleanup scope's `finish`: with no pending throw it goes on to
+/// `resume`; a throw goes to the user exception handler and then to `resume`, or, with no
+/// handler installed, out of the walk as an uncaught exception.
+fn emit_route_throw(a: &mut Asm<'_>, resume: &str) {
+    let [t0, ..] = a.t;
+    let ret = a.ret;
+    a.bri(Cond::Eq, ret, 0, resume);
+    a.note("-- a destructor threw: the user exception handler takes it and the walk goes on --");
+    abi::emit_load_symbol_to_reg(a.e, t0, "_php_exception_handler_callable", 0);
+    a.bri(Cond::Eq, t0, 0, "uncaught");
+    a.call("__rt_exception_handler_call_current");
+    a.jmp(resume);
 }
 
 /// Emits `__rt_shutdown_mark_destructed`, which marks every live object destructed without
@@ -186,20 +218,26 @@ fn emit_mark_destructed(emitter: &mut Emitter) {
 /// Emits `__rt_exception_handler_call_current`, which calls the installed user exception
 /// handler with the Throwable in `_exc_value`, releases it and returns.
 ///
-/// The handler stays installed, as in php-src, so the next destructor's throw reaches it too;
-/// the descriptor is retained across the call in case the handler replaces itself.
+/// As php-src's `zend_user_exception_handler`, the registration is detached while the handler
+/// runs: a throw escaping the handler finds no handler and ends the program as an uncaught
+/// exception (php reports it fatally and exits 255) instead of calling the handler again. When
+/// the handler returns, its registration is put back, unless it installed a new one: then the
+/// new one stays and the detached one is released.
 fn emit_exception_handler_call(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: exception_handler_call_current ---");
     emitter.label_global("__rt_exception_handler_call_current");
     abi::emit_frame_prologue(emitter, H_FRAME);
     let mut a = Asm::new(emitter, "__rt_exception_handler_call_current");
-    let [t0, ..] = a.t;
+    let [t0, t1, ..] = a.t;
     let ret = a.ret;
     let [tag, low, high] = a.boxed;
-    abi::emit_load_symbol_to_reg(a.e, ret, "_php_exception_handler_callable", 0);
-    a.store(ret, H_DESCRIPTOR);
-    a.call("__rt_incref");
+    a.note("-- detach the registration for the duration of the call --");
+    for (symbol, slot) in HANDLER_FIELDS.into_iter().zip(H_DETACHED) {
+        abi::emit_load_symbol_to_reg(a.e, t0, symbol, 0);
+        a.store(t0, slot);
+        abi::emit_store_zero_to_symbol(a.e, symbol, 0);
+    }
     abi::emit_load_symbol_to_reg(a.e, ret, "_exc_value", 0);
     a.store(ret, H_EXCEPTION);
     abi::emit_store_zero_to_symbol(a.e, "_exc_value", 0);
@@ -227,17 +265,42 @@ fn emit_exception_handler_call(emitter: &mut Emitter) {
     a.load(ret, H_ARRAY);
     a.call("__rt_decref_any");
     a.note("-- call the handler through its uniform invoker and drop what it returns --");
-    a.load(first, H_DESCRIPTOR);
+    a.load(first, H_DETACHED[1]);
     a.load(second, H_CELL);
     a.load_word(t0, first, CALLABLE_DESC_INVOKER_OFFSET);
     abi::emit_call_reg(a.e, t0);
     a.call("__rt_decref_mixed");
     a.load(ret, H_CELL);
     a.call("__rt_decref_mixed");
-    a.load(ret, H_DESCRIPTOR);
-    a.call("__rt_callable_descriptor_release");
     a.load(ret, H_EXCEPTION);
     a.call("__rt_decref_any");
+    a.note("-- put the registration back unless the handler installed a new one --");
+    a.note("-- symbol accesses may borrow a temporary as scratch: they go through the result register --");
+    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_FIELDS[1], 0);
+    a.mov(t1, ret);
+    abi::emit_load_symbol_to_reg(a.e, ret, HANDLER_FIELDS[0], 0);
+    a.add(ret, t1);
+    a.bri(Cond::Ne, ret, 0, "replaced");
+    for (symbol, slot) in HANDLER_FIELDS.into_iter().zip(H_DETACHED) {
+        a.load(ret, slot);
+        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
+    }
+    a.jmp("return");
+    a.label("replaced");
+    a.note("-- keep the new registration; release the detached one through the shared release --");
+    for ((symbol, detached), installed) in HANDLER_FIELDS.into_iter().zip(H_DETACHED).zip(H_INSTALLED) {
+        abi::emit_load_symbol_to_reg(a.e, ret, symbol, 0);
+        a.store(ret, installed);
+        a.load(ret, detached);
+        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
+    }
+    a.li(ret, 0);
+    a.call("__rt_core_exception_handler_release");
+    for (symbol, installed) in HANDLER_FIELDS.into_iter().zip(H_INSTALLED) {
+        a.load(ret, installed);
+        abi::emit_store_reg_to_symbol(a.e, ret, symbol, 0);
+    }
+    a.label("return");
     abi::emit_frame_restore(a.e, H_FRAME);
     abi::emit_return(a.e);
 }
@@ -247,8 +310,8 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Every target pins an object before it releases the previous pin and before it calls the
-    /// destructor under the cleanup boundary, and hands a throw to the user exception handler.
+    /// Every target pins an object and runs its destructor before it releases the previous pin,
+    /// routing each scope's throw to the user exception handler on its own.
     #[test]
     fn shutdown_walk_pins_before_destructing_on_all_targets() {
         for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
@@ -258,9 +321,9 @@ mod tests {
             let walk = asm.split_once("__rt_shutdown_call_destructors:").unwrap().1;
             let walk = walk.split_once("__rt_shutdown_mark_destructed:").unwrap().0;
             let position = |needle: &str| walk.find(needle).unwrap_or_else(|| panic!("{name}: {needle}"));
-            assert!(position("__rt_incref") < position("__rt_decref_any"), "{name}");
-            assert!(position("__rt_decref_any") < position("__rt_call_object_destructor"), "{name}");
+            assert!(position("__rt_incref") < position("__rt_call_object_destructor"), "{name}");
             assert!(position("__rt_call_object_destructor") < position("__rt_exception_handler_call_current"), "{name}");
+            assert!(position("__rt_exception_handler_call_current") < position("__rt_decref_any"), "{name}: the previous pin goes after the destructor's throw is routed");
             assert!(walk.contains("__rt_throw_current"), "{name}: no handler leaves an uncaught throw");
             let mark = asm.split_once("__rt_shutdown_mark_destructed:").unwrap().1;
             let mark = mark.split_once("__rt_exception_handler_call_current:").unwrap().0;

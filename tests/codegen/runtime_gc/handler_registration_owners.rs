@@ -266,3 +266,81 @@ unset($k);
     assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
     assert!(out.stderr.contains("Allowed memory size"), "{}", out.stderr);
 }
+
+/// An exception handler that throws while it handles a destructor's throw at exit is detached
+/// for the call, as php-src's `zend_user_exception_handler` does: it runs once, and its own
+/// throw is reported as uncaught with exit status 255 (`php` prints `h boom1`, then the fatal).
+#[test]
+fn test_core_exception_handler_throwing_at_exit_runs_once_and_is_fatal() {
+    let out = compile_and_run_capture(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kdestruct{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+set_error_handler(function (int $level, string $message) use ($a, $b): bool { return true; });
+set_exception_handler(function (Throwable $e): void { echo "h ", $e->getMessage(), "\n"; throw new RuntimeException("again"); });
+unset($a, $b);
+echo "x\n";
+"#);
+    assert_eq!(out.status.code(), Some(255), "{}", out.stderr);
+    assert_eq!(out.stdout, "x\nkdestruct1\nh boom1\n", "{}", out.stderr);
+    assert!(out.stderr.contains("Uncaught RuntimeException: again"), "{}", out.stderr);
+}
+
+/// A handler that installs a new exception handler while it runs at exit keeps the new one for
+/// the next destructor's throw, and the old registration is released (`php` prints `first boom1`,
+/// `second boom2`, `second boom3`).
+#[test]
+fn test_core_exception_handler_replaced_during_an_exit_throw_keeps_the_new_one() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowsAtExit {
+    public function __construct(public int $n) {}
+    public function __destruct() { echo "kdestruct{$this->n}\n"; throw new Exception("boom{$this->n}"); }
+}
+$a = new ThrowsAtExit(1);
+$b = new ThrowsAtExit(2);
+$c = new ThrowsAtExit(3);
+set_error_handler(function (int $level, string $message) use ($a, $b, $c): bool { return true; });
+set_exception_handler(function (Throwable $e): void {
+    echo "first ", $e->getMessage(), "\n";
+    set_exception_handler(function (Throwable $e): void { echo "second ", $e->getMessage(), "\n"; });
+});
+unset($a, $b, $c);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "x\nkdestruct1\nfirst boom1\nkdestruct2\nsecond boom2\nkdestruct3\nsecond boom3\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The destructor that releasing the previous walk step's pin reaches (Q, which only the
+/// already destructed P held) and the next object's own destructor (R) throw separately at
+/// exit: the exception handler gets each throw on its own, unchained, in php's order
+/// (`php` prints `exh: r prev=-`, then `exh: q prev=-`).
+#[test]
+fn test_core_exit_destructor_throws_reach_the_handler_one_by_one() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class P { public $q; public function __destruct() { echo "pd\n"; restore_error_handler(); } }
+class Q { public function __destruct() { echo "qd\n"; throw new Exception("q"); } }
+class R { public function __destruct() { echo "rd\n"; throw new Exception("r"); } }
+$p = new P;
+$r = new R;
+$p->q = new Q;
+set_error_handler(function (int $level, string $message) use ($p): bool { return true; });
+set_exception_handler(function (Throwable $e) use ($r): void {
+    echo "exh: ", $e->getMessage(), " prev=", $e->getPrevious()?->getMessage() ?? "-", "\n";
+});
+unset($p, $r);
+echo "x\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "x\npd\nrd\nexh: r prev=-\nqd\nexh: q prev=-\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
