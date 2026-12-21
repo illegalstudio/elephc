@@ -29,22 +29,6 @@ use crate::types::{PhpType, TypeEnv};
 
 use super::Checker;
 
-/// Returns whether `name` is a parameter of the current free function with no declared type.
-///
-/// Call-site specialization contributes a flow type while EIR still passes a boxed cell.
-fn current_parameter_is_untyped(checker: &Checker, name: &str) -> bool {
-    let Some(function) = checker.current_function.as_deref() else {
-        return false;
-    };
-    let Some(decl) = checker.fn_decls.get(function) else {
-        return false;
-    };
-    let Some(index) = decl.params.iter().position(|param| param == name) else {
-        return false;
-    };
-    decl.param_types.get(index).is_none_or(Option::is_none)
-}
-
 /// Statement-level type checking for the Checker context.
 impl Checker {
     /// Dispatches to assignment or control-flow checking based on statement kind.
