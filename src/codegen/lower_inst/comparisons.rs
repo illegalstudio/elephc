@@ -561,12 +561,24 @@ fn emit_mixed_numeric_object_compare(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // ordinary objects already have PHP object identity
-            ctx.emitter.instruction(&format!("b.ne {checked}"));                // only callable descriptors need their object handle checked
+            ctx.emitter.instruction(&format!("b.eq {callable}"));               // only callable descriptors need their object handle checked
+            ctx.emitter.instruction("mov x0, x1");                              // borrow the unboxed object for its class enum kind
+            abi::emit_call_label(ctx.emitter, "__rt_obj_is_enum");              // x0 = non-zero for a native or eval enum case (x1 is kept)
+            ctx.emitter.instruction(&format!("cbnz x0, {non_object}"));         // an enum case is never loosely equal to a number
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
+            ctx.emitter.instruction(&format!("b {checked}"));                   // ordinary objects keep their numeric conversion
+            ctx.emitter.label(&callable);
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "x1", non_object);
         }
         Arch::X86_64 => {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // ordinary objects already have PHP object identity
-            ctx.emitter.instruction(&format!("jne {checked}"));                 // only callable descriptors need their object handle checked
+            ctx.emitter.instruction(&format!("je {callable}"));                 // only callable descriptors need their object handle checked
+            abi::emit_call_label(ctx.emitter, "__rt_obj_is_enum");              // rax = non-zero for a native or eval enum case (rdi is kept)
+            ctx.emitter.instruction("test rax, rax");                           // is the object an enum case?
+            ctx.emitter.instruction(&format!("jnz {non_object}"));              // an enum case is never loosely equal to a number
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
+            ctx.emitter.instruction(&format!("jmp {checked}"));                 // ordinary objects keep their numeric conversion
+            ctx.emitter.label(&callable);
             crate::codegen_support::callable_descriptor::emit_require_object_handle(ctx.emitter, "rdi", non_object);
         }
     }

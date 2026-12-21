@@ -798,15 +798,26 @@ fn emit_object_numeric_warning(emitter: &mut Emitter, left_object: bool) {
             let (object, tag) = if left_object { (32, 24) } else { (56, 48) };
             emitter.instruction(&format!("ldr x0, [sp, #{tag}]"));              // identify the value form before any warning can run PHP
             elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                                 // only descriptors can represent non-object callables
-            emitter.instruction(&format!("b.ne {checked}"));                    // ordinary objects keep their numeric conversion
+            emitter.instruction(&format!("b.eq {callable}"));                   // callable descriptors need their object handle checked
+            emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the object for its class enum kind
+            emitter.instruction("bl __rt_obj_is_enum");                         // x0 = non-zero for a native or eval enum case
+            emitter.instruction("cbnz x0, __rt_mle_false");                     // an enum case is never loosely equal to a number
+            emitter.instruction(&format!("b {checked}"));                       // ordinary objects keep their numeric conversion
+            emitter.label(callable);
             emitter.instruction(&format!("ldr x0, [sp, #{object}]"));           // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "x0", "__rt_mle_false");
         }
         Arch::X86_64 => {
             let (object, tag) = if left_object { (40, 32) } else { (64, 56) };
-            emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {tag}]")); // load the concrete object or callable tag
+            emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {tag}]"));  // load the concrete object or callable tag
             elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::CALLABLE); // only descriptors can represent non-object callables
-            emitter.instruction(&format!("jne {checked}"));                     // ordinary objects keep their numeric conversion
+            emitter.instruction(&format!("je {callable}"));                     // callable descriptors need their object handle checked
+            emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {object}]")); // borrow the object for its class enum kind
+            abi::emit_call_label(emitter, "__rt_obj_is_enum"); // rax = non-zero for a native or eval enum case
+            emitter.instruction("test rax, rax");                               // is the object an enum case?
+            emitter.instruction("jnz __rt_mle_false");                          // an enum case is never loosely equal to a number
+            emitter.instruction(&format!("jmp {checked}"));                     // ordinary objects keep their numeric conversion
+            emitter.label(callable);
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {object}]")); // borrow the descriptor for the allocation-free handle lookup
             crate::codegen_support::callable_descriptor::emit_require_object_handle(emitter, "rax", "__rt_mle_false");
         }
