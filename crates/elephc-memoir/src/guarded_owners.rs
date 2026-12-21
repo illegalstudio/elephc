@@ -250,16 +250,16 @@ impl FrameOwnerGuard {
     }
 
     /// Locates the guarded owner relative to the architecture's native frame base.
-    fn owner_offset(&self, arch: Arch) -> FrameOffset {
-        FrameOffset::new(match arch {
+    fn owner_offset(&self, arch: Arch) -> usize {
+        match arch {
             Arch::AArch64 => self.arm_stack + GUARD_OWNER,
             Arch::X86_64 => self.x86_frame - GUARD_OWNER,
-        })
+        }
     }
 
     /// Borrows the receiver from its live guard for callback dispatch.
     pub fn emit_load(&self, emitter: &mut impl Emitter, destination: &str) {
-        emitter.load_at_offset(destination, self.owner_offset(emitter.arch()).bytes());
+        crate::frame_owners::emit_load_runtime_slot(emitter, destination, self.owner_offset(emitter.arch()));
     }
 
     /// Returns cleanup responsibility to the caller after a callback completes.
@@ -269,11 +269,17 @@ impl FrameOwnerGuard {
 
     /// Takes the owner before releasing it, leaving the vacant guard available during a throw.
     pub fn emit_retire(&self, emitter: &mut impl Emitter) {
-        crate::frame_owners::emit_retire_local(
-            emitter,
-            self.owner_offset(emitter.arch()),
-            crate::cleanup::NativeOwnerRelease::Dynamic,
-        );
+        let slot = self.owner_offset(emitter.arch());
+        match emitter.arch() {
+            Arch::AArch64 => {
+                self.emit_load(emitter, "x0");
+                emitter.emit_store_to_sp("xzr", slot);
+                emitter.emit_call_label(crate::cleanup::NativeOwnerRelease::Dynamic.entry());
+            }
+            Arch::X86_64 => crate::frame_owners::emit_retire_local(
+                emitter, FrameOffset::new(slot), crate::cleanup::NativeOwnerRelease::Dynamic,
+            ),
+        }
         self.emit_detach(emitter);
     }
 }

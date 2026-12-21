@@ -689,9 +689,9 @@ fn build_throwable(
 
 /// Moves the throwable the unwinder published in `_exc_value` into `A_PENDING`.
 fn take_exception(a: &mut Asm<'_>) {
-    let t0 = a.t[0];
-    ACTIVE_EXCEPTION.emit_take(a.e, t0);
-    a.store(t0, A_PENDING);
+    // Clearing the symbol uses x9 (t0) as address scratch on AArch64.
+    ACTIVE_EXCEPTION.emit_take(a.e, a.ret);
+    a.store(a.ret, A_PENDING);
 }
 
 /// Appends the `Mixed` cell in the result register to the argument array in `A_ARGS`.
@@ -1268,6 +1268,20 @@ fn callback_call_body(emitter: &mut Emitter) {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::{Arch, Platform, Target};
+
+    /// Saving a callback exception must survive the address scratch used to clear its slot.
+    #[test]
+    fn assertion_callback_saves_the_exception_payload_on_arm64() {
+        for name in ["linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_assertions(&mut emitter);
+            let asm = emitter.output();
+            let body = asm.split_once("__rt_assert:\n").unwrap().1
+                .split_once("__rt_assert_options:\n").unwrap().0;
+            let save = format!("stur x0, [x29, #-{A_PENDING}]");
+            assert_eq!(body.matches(&save).count(), 2, "{name}");
+        }
+    }
 
     /// `assert.bail` ends the program from the runtime, whose emitter knows no program's exit
     /// hook: its exits, with or without a hidden callback report, still shut the hosted PHP
