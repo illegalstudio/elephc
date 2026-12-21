@@ -206,3 +206,54 @@ sortg();
         "1,2,3|s1,s2,s3,s4,s5|{\"3\":2,\"5\":1,\"9\":3}|{\"a\":1,\"b\":2,\"c\":3}|1,3,5,9",
     );
 }
+
+/// `isset()`, `empty()` and `??` on a typed local, property or static property inside a
+/// function evaluate a subscript that grows the receiver by reference before they probe it,
+/// including when the growth reallocates the hash (#2776).
+#[test]
+fn test_isset_empty_and_coalesce_fetch_typed_receiver_after_subscript() {
+    assert_clean(
+        r#"<?php
+function addk(array &$m): string { $m["k"] = 1; return "k"; }
+function addmany(array &$m): string { for ($i = 0; $i < 200; $i++) { $m["key$i"] = $i; } return "key150"; }
+function addn(array &$m): int { $m[1][2] = 5; return 2; }
+function probes(): array {
+    $a = ["a" => 1]; $b = ["a" => 1]; $c = ["a" => 1]; $d = ["a" => 1]; $n = [[1], [1]];
+    return [
+        isset($a[addk($a)]), isset($b[addmany($b)]), empty($c[addmany($c)]),
+        $d[addmany($d)] ?? "none", isset($n[1][addn($n)]), empty($n[1][addn($n)]),
+    ];
+}
+echo json_encode(probes()), "|";
+class Cache {
+    private array $c = ["z" => 0];
+    public static array $s = ["z" => 0];
+    function load(string $k): string { for ($i = 0; $i < 40; $i++) { $this->c["p$i"] = $i; } $this->c[$k] = "v"; return $k; }
+    static function sload(string $k): string { for ($i = 0; $i < 40; $i++) { self::$s["p$i"] = $i; } self::$s[$k] = "v"; return $k; }
+    function probes(): array {
+        return [isset($this->c[$this->load("a")]), empty($this->c[$this->load("b")]), $this->c[$this->load("c")] ?? "none"];
+    }
+    static function sprobes(): array { return [isset(self::$s[self::sload("a")]), empty(self::$s[self::sload("b")])]; }
+}
+echo json_encode((new Cache())->probes()), json_encode(Cache::sprobes());
+"#,
+        "[true,true,false,150,true,false]|[true,false,\"v\"][true,false]",
+    );
+}
+
+/// The packed-list form of the probes above: a subscript that appends to the list it indexes
+/// is evaluated before the list is fetched (#2776).
+#[test]
+fn test_isset_empty_and_coalesce_fetch_list_after_growing_subscript() {
+    let out = compile_and_run(
+        r#"<?php
+function addl(array &$m): int { for ($i = 0; $i < 200; $i++) { $m[] = $i + 1; } return 150; }
+function probes(): array {
+    $a = [1]; $b = [1]; $c = [1];
+    return [isset($a[addl($a)]), empty($b[addl($b)]), $c[addl($c)] ?? "none"];
+}
+echo json_encode(probes());
+"#,
+    );
+    assert_eq!(out, "[true,false,150]");
+}

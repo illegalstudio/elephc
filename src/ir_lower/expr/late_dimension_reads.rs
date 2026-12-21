@@ -40,10 +40,16 @@ pub(super) fn stage_late_receiver_read(
     index: &Expr,
     expr: &Expr,
 ) -> Option<StagedDimensionRead> {
+    // One walk gathers each subscript with the span of the read it belongs to, outermost
+    // first. Only the outermost level is `expr`: a caller may pass an `expr` whose receiver is
+    // not `array` (a receiver it already staged into a hidden local), so the inner spans come
+    // from `array` itself.
     let mut indices = vec![index];
+    let mut spans = vec![expr.span];
     let mut root = array;
     while let ExprKind::ArrayAccess { array: inner, index: inner_index } = &root.kind {
         indices.push(inner_index);
+        spans.push(root.span);
         root = inner;
     }
     if indices.iter().all(|index| subscript_is_stable(index)) {
@@ -82,12 +88,6 @@ pub(super) fn stage_late_receiver_read(
         locals.push((local, value_type));
     }
     let mut rebuilt = root.clone();
-    let mut spans = Vec::with_capacity(indices.len());
-    let mut level = expr;
-    while let ExprKind::ArrayAccess { array: inner, .. } = &level.kind {
-        spans.push(level.span);
-        level = inner;
-    }
     // `spans` runs outermost first, like `indices`; `staged` runs innermost first.
     for (staged_index, span) in staged.into_iter().zip(spans.into_iter().rev()) {
         rebuilt = Expr::new(
