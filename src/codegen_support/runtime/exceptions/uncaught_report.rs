@@ -599,7 +599,6 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.blank();
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
-    emitter.instruction("bl __rt_debuginfo_pre_report");                        // var_dump: PHP has already printed the nested value's indent
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
     emitter.instruction("cbz x9, __rt_debuginfo_report_value_ready");           // keep the existing null fallback for an absent thrown value
     emitter.instruction("ldr x9, [x9]");                                        // inspect only the class word of the private eight-byte marker
@@ -1063,8 +1062,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.blank();
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
-    emitter.instruction("and rsp, -16");                                        // the tail jump from __rt_throw_current may arrive 8-off: realign before the call
-    emitter.instruction("call __rt_debuginfo_pre_report");                      // var_dump: PHP has already printed the nested value's indent
+    emitter.instruction("and rsp, -16");                                        // the tail jump from __rt_throw_current may arrive 8-off: realign for the report calls
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
     emitter.instruction("test r10, r10");                                       // keep the existing null fallback for an absent thrown value
     emitter.instruction("jz __rt_debuginfo_report_value_ready");                // no object header is available to inspect
