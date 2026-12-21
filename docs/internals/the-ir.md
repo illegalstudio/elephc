@@ -813,7 +813,14 @@ slot ends in the state one whose store never ran is already in.
 | `IBitAnd`, `IBitOr`, `IBitXor`, `IShl`, `IShrA` | `I64`, `I64` | `I64` | pure |
 | `FAdd`, `FSub`, `FMul`, `FDiv`, `FPow`, `FNeg` | `F64` operands | `F64` | pure or libcall |
 | `MixedNumericBinop(add\|sub\|mul)` | mixed/union operands | mixed/scalar | `reads_heap`, maybe `alloc_heap`, `may_warn`, `may_fatal`, `may_deopt` |
+| `MixedOperatorGuard(div\|mod\|pow)` | the two operands of a `/`, `%` or `**` that may hold an array; each a raw scalar or a boxed Mixed cell | none | `reads_heap`, `alloc_heap`, `may_throw` |
 | `MixedMinMax(rule)` | two operands for a pair rule, three or more for a fold rule; each a raw `int`/`float` or a boxed Mixed cell | owned Mixed copy of the winner | `reads_heap`, `alloc_heap`, `refcount_op`, `may_deopt` |
+
+`MixedOperatorGuard` precedes the numeric lowering of a `/`, `%` or `**` (and their compound
+assignments) when an operand may hold an array. It throws PHP's
+`TypeError: Unsupported operand types: <left> <op> <right>` for an array operand and otherwise
+does nothing, so the numeric path that follows is unchanged. Its `I64` immediate is an
+`OperandGuardOp`.
 
 `MixedMinMax` is a whole variadic `min()` / `max()` call whose arguments are neither all
 statically `int` nor all statically `float`. Its `I64` immediate is a `MinMaxRule`:

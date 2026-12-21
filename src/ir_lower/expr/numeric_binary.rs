@@ -197,6 +197,7 @@ fn lower_numeric_binary_values(
             return result;
         }
     }
+    guard_array_operands(ctx, lhs, op, rhs, expr);
     let numeric_ty = numeric_binary_result_type(
         op,
         lhs.ir_type,
@@ -577,6 +578,44 @@ pub(super) fn lower_mixed_numeric_binary(
     );
     unpin_in_flight_owners(ctx, pins, expr.span);
     result
+}
+
+/// Emits the array guard of a `/`, `%` or `**` whose operand may hold an array (#2810).
+///
+/// PHP refuses an array operand of these operators with `TypeError: Unsupported operand types:
+/// <left> <op> <right>` before converting anything, while their numeric lowering casts each
+/// operand to a number and would answer `[1] / 2` with `float(0)`. The guard runs first and
+/// leaves the numeric path unchanged. Owned temporaries that may hold the array are pinned
+/// across it, so an unwinding `TypeError` releases them, as for `+`, `-` and `*`.
+fn guard_array_operands(
+    ctx: &mut LoweringContext<'_, '_>,
+    lhs: LoweredValue,
+    op: &BinOp,
+    rhs: LoweredValue,
+    expr: &Expr,
+) {
+    let guarded = match op {
+        BinOp::Div => crate::ir::OperandGuardOp::Div,
+        BinOp::Mod => crate::ir::OperandGuardOp::Mod,
+        BinOp::Pow => crate::ir::OperandGuardOp::Pow,
+        _ => return,
+    };
+    let array_operands: Vec<crate::ir::ValueId> = [lhs.value, rhs.value]
+        .into_iter()
+        .filter(|value| may_hold_array_value(ctx, *value))
+        .collect();
+    if array_operands.is_empty() {
+        return;
+    }
+    let pins = pin_in_flight_owners(ctx, &array_operands, expr.span);
+    ctx.emit_void(
+        Op::MixedOperatorGuard,
+        vec![lhs.value, rhs.value],
+        Some(Immediate::I64(guarded.immediate())),
+        Op::MixedOperatorGuard.default_effects(),
+        Some(expr.span),
+    );
+    unpin_in_flight_owners(ctx, pins, expr.span);
 }
 
 /// Returns whether an operand may hold a PHP array at run time. A checked integer operation, and a

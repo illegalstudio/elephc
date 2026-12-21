@@ -725,6 +725,11 @@ and it hands a `?int` operand over with its tag, so the message says `null`.
 Operators whose operands are proven numeric are left alone, which is why it runs
 after the passes that match their shape.
 
+A `/`, `%` or `**` (or its compound assignment) whose operand may hold an array
+is preceded by a `MixedOperatorGuard` that throws the same `TypeError` before
+the numeric lowering casts the operands. Lowering pins the owned temporaries
+that may hold the array across the guard, so this pass leaves it alone.
+
 ### Fresh Mixed assignment transfer
 
 `FreshMixedTransfer` (`src/ir_passes/fresh_mixed_transfer.rs`) is registered with

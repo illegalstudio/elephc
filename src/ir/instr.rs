@@ -641,6 +641,38 @@ impl MinMaxRule {
     }
 }
 
+/// The arithmetic operator an `Op::MixedOperatorGuard` checks, carried as its `I64` immediate.
+///
+/// PHP refuses an array operand of `/`, `%` and `**` with
+/// `TypeError: Unsupported operand types: <left> <op> <right>` before any numeric conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i64)]
+pub enum OperandGuardOp {
+    /// `/` and `/=`.
+    Div = 0,
+    /// `%` and `%=`.
+    Mod = 1,
+    /// `**` and `**=`.
+    Pow = 2,
+}
+
+impl OperandGuardOp {
+    /// Decodes the `I64` immediate of an `Op::MixedOperatorGuard` instruction.
+    pub const fn from_immediate(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Div),
+            1 => Some(Self::Mod),
+            2 => Some(Self::Pow),
+            _ => None,
+        }
+    }
+
+    /// Returns the `I64` immediate that encodes this operator.
+    pub const fn immediate(self) -> i64 {
+        self as i64
+    }
+}
+
 /// Runtime arithmetic operation carried by `Op::MixedNumericBinop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MixedNumericOp {
@@ -1294,6 +1326,12 @@ pub enum Op {
     FPow,
     FNeg,
     MixedNumericBinop,
+    /// Throws PHP's `TypeError: Unsupported operand types` when either operand of `/`, `%` or
+    /// `**` holds an array, and otherwise does nothing; the numeric operation follows it.
+    ///
+    /// Operands are the operator's two raw or boxed operands, which are only read. The `I64`
+    /// immediate is an [`OperandGuardOp`]. It has no result.
+    MixedOperatorGuard,
     /// Selects the PHP `min()`/`max()` of its operands and returns the winner as an owned
     /// Mixed value.
     ///
@@ -2093,6 +2131,9 @@ impl Op {
             // (which saves and restores the concat cursor around any number-to-string leg)
             // and boxes a copy of the winner, retaining a string, array or object payload.
             MixedMinMax => E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
+            // Naming an object operand for the message reads its class; the TypeError is
+            // allocated only on the throwing path.
+            MixedOperatorGuard => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW,
             IterCurrentValueRef | GeneratorYield | GeneratorYieldFrom | GeneratorReturn => {
                 E::READS_HEAP | E::WRITES_HEAP | E::MAY_DEOPT
             }
@@ -2306,6 +2347,7 @@ impl Op {
             FPow => "fpow",
             FNeg => "fneg",
             MixedNumericBinop => "mixed_numeric_binop",
+            MixedOperatorGuard => "mixed_operator_guard",
             MixedMinMax => "mixed_min_max",
             StrIncDec => "str_inc_dec",
             ICmp => "icmp",

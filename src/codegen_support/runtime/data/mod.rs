@@ -231,8 +231,9 @@ pub(crate) const OBJECT_NOT_ARRAY_SUFFIX: &str = " as array";
 /// under `-` or `*`, raise `Unsupported operand types: <left> <op> <right>`, each operand named as
 /// `get_debug_type()` names it, measured against 8.5 with both operands in variables.
 pub(crate) const UNSUPPORTED_OPERANDS_PREFIX: &str = "Unsupported operand types: ";
-/// The operator between the two operand names, three bytes each, indexed by the helper's opcode.
-pub(crate) const UNSUPPORTED_OPERANDS_OPS: &str = " +  -  * ";
+/// The operator between the two operand names, one 4-byte slot per helper opcode: `+`, `-`, `*`,
+/// then `/`, `%` and `**` (#2810). Each spelling is 3 bytes long, padded, except ` ** `.
+pub(crate) const UNSUPPORTED_OPERANDS_OPS: &str = " +   -   *   /   %   ** ";
 /// Prefix for PHP's catchable Exception when an object's class forbids serialization.
 ///
 /// `serialize()` on a Reflection object throws `Serialization of 'ReflectionMethod' is not

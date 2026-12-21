@@ -800,6 +800,9 @@ fn validate_instruction_immediate(
         MixedNumericBinop => require_immediate(inst_id, inst, "mixed numeric op", |imm| {
             matches!(imm, Imm::MixedNumericOp(_))
         }),
+        MixedOperatorGuard => require_immediate(inst_id, inst, "guarded arithmetic operator", |imm| {
+            matches!(imm, Imm::I64(op) if crate::ir::OperandGuardOp::from_immediate(*op).is_some())
+        }),
         ICheckedNumericChainToInt => {
             require_immediate(inst_id, inst, "checked numeric chain", |imm| {
                 matches!(imm, Imm::CheckedNumericChain(chain) if !chain.operations().is_empty()
@@ -995,6 +998,9 @@ fn validate_opcode_rules(
         ICheckedNumericChainToInt => check_checked_numeric_chain(function, inst_id, inst),
         FAdd | FSub | FMul | FDiv | FPow => check_binary(function, inst_id, inst, IrType::F64, "F64"),
         MixedNumericBinop => check_count(inst_id, inst, 2, "2"),
+        // Raw scalars or boxed Mixed cells, like `MixedNumericBinop`; the backend lends a raw
+        // operand to the runtime entry in a stack cell.
+        MixedOperatorGuard => check_count(inst_id, inst, 2, "2"),
         // Each operand is a raw int/float scalar or a boxed Mixed cell; the backend dispatches
         // on the operand's EIR type. The rule immediate pins the exact arity (two for a pair
         // rule, three or more for a fold rule).

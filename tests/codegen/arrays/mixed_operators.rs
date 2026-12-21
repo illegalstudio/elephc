@@ -1,7 +1,7 @@
 //! Purpose:
-//! Regression coverage for PHP's `+`, `-` and `*` over operands whose static type is `mixed` and
-//! that hold arrays at run time: `array + array` is the union, any other array operand raises
-//! `TypeError: Unsupported operand types`.
+//! Regression coverage for PHP's `+`, `-`, `*`, `/`, `%` and `**` over operands whose static type
+//! is `mixed` and that hold arrays at run time: `array + array` is the union, any other array
+//! operand raises `TypeError: Unsupported operand types`.
 //!
 //! Called from:
 //! - The native codegen suite's array module.
@@ -271,4 +271,60 @@ foreach ([[1, 2], 7, 2.5] as $a) {
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, format!("{array}{int}{float}"));
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// `/`, `%` and `**`, and their compound assignments, refuse an array operand with the same
+/// `TypeError` as `+`, `-` and `*` (#2810) instead of casting it to a number, also when the
+/// result is unused inside a `try`; numeric `mixed` operands keep their results.
+#[test]
+fn test_mixed_division_modulo_and_power_refuse_an_array_operand() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+final class Point {}
+function d(mixed $a, mixed $b): mixed { return $a / $b; }
+function m(mixed $a, mixed $b): mixed { return $a % $b; }
+function p(mixed $a, mixed $b): mixed { return $a ** $b; }
+function half(mixed $a): mixed { return $a / 2; }
+function list3(): mixed { return [1, 2, 3]; }
+$cases = [
+    fn () => d([1], 2), fn () => d(4, [1]), fn () => m([1], 2), fn () => m(4, [1]),
+    fn () => p([1], 2), fn () => p(2, [1]), fn () => d(new Point(), ["k" => 1]),
+    fn () => m(null, [1]), fn () => p([1], [2]), fn () => half([1]), fn () => list3() % 2,
+    function () { $x = 10; $x /= list3(); return $x; },
+    function () { $x = list3(); $x %= 3; return $x; },
+    function () { $x = 2; $x **= list3(); return $x; },
+];
+foreach ($cases as $case) {
+    try { $case(); echo "no error\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$a = $argc > 0 ? [1] : 1;
+try { $a / 2; echo "unused: no error\n"; } catch (TypeError $e) { echo "unused: ", $e->getMessage(), "\n"; }
+try { 2 ** $a; echo "unused: no error\n"; } catch (TypeError $e) { echo "unused: ", $e->getMessage(), "\n"; }
+echo json_encode(d(7, 2)), json_encode(d("8", 4)), json_encode(m(7, 3)), json_encode(p(2, 10)), json_encode(p(2.0, -1)), "\n";
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Unsupported operand types: array / int\n\
+         Unsupported operand types: int / array\n\
+         Unsupported operand types: array % int\n\
+         Unsupported operand types: int % array\n\
+         Unsupported operand types: array ** int\n\
+         Unsupported operand types: int ** array\n\
+         Unsupported operand types: Point / array\n\
+         Unsupported operand types: null % array\n\
+         Unsupported operand types: array ** array\n\
+         Unsupported operand types: array / int\n\
+         Unsupported operand types: array % int\n\
+         Unsupported operand types: int / array\n\
+         Unsupported operand types: array % int\n\
+         Unsupported operand types: int ** array\n\
+         unused: Unsupported operand types: array / int\n\
+         unused: Unsupported operand types: int ** array\n\
+         3.52110240.5\n",
+        "{}",
+        output.stderr
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
