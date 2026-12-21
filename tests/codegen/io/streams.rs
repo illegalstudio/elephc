@@ -2816,6 +2816,90 @@ foreach (["broken.tar", "broken.tar.gz", "broken.bin", "second.tar", "empty.zip"
     );
 }
 
+/// php 8.5.10 lists an entry whose payload does not read and keeps the stub: a signed native
+/// phar whose last entry runs past the end of the file (that entry then reads up to that end),
+/// one whose entry is flagged gzip over bytes that are not, and a zip whose last payload is
+/// written short all count two entries, and only the bad entry's read fails. A native phar
+/// that repeats a name keeps its first record. elephc's listing decoded every payload, so the
+/// first three opened with no entries and the default stub, and the last listed the name
+/// twice. The archives are written by the program; the output is php 8.5.10's.
+#[test]
+fn test_phar_listing_keeps_entries_whose_payload_does_not_read() {
+    let out = compile_and_run(
+        r#"<?php
+// a SHA-1 signed native phar of `$records` ([name, stored bytes, declared size, flags]), `$cut`
+// bytes cut from its end before the signature
+function native_phar(array $records, int $cut): string {
+    $manifest = "";
+    $data = "";
+    foreach ($records as $record) {
+        $manifest .= pack("V", strlen($record[0])) . $record[0]
+            . pack("VVVVVV", $record[2], 0, strlen($record[1]), crc32($record[1]), $record[3], 0);
+        $data .= $record[1];
+    }
+    $manifest = pack("V", count($records)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
+    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
+    $phar = substr($phar, 0, strlen($phar) - $cut);
+    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
+}
+// a zip of stored `$entries` (name => contents) whose last payload is written `$short` bytes short
+function zip_archive(array $entries, int $short): string {
+    $local = "";
+    $central = "";
+    $last = count($entries) - 1;
+    $i = 0;
+    foreach ($entries as $name => $contents) {
+        $name = (string) $name;
+        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
+        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
+        $written = $i == $last ? substr($contents, 0, strlen($contents) - $short) : $contents;
+        $local .= "PK\x03\x04" . $head . $name . $written;
+        $i++;
+    }
+    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($entries), count($entries), strlen($central), strlen($local), 0);
+}
+// the entry reads of `$file`
+function reads(string $file): void {
+    echo ", a ", json_encode(@file_get_contents("phar://$file/a.ini"));
+    $b = @file_get_contents("phar://$file/b.ini");
+    echo ", b ", $b === false ? "false" : bin2hex($b), "\n";
+}
+$a = ["a.ini", "k=from-phar\n", 12, 0x1a4];
+$natives = [
+    "cut.phar" => native_phar([$a, ["b.ini", str_repeat("j", 40), 40, 0x1a4]], 35),
+    "notgzip.phar" => native_phar([$a, ["b.ini", "notgzip", 7, 0x1a4 | 0x1000]], 0),
+    "twice.phar" => native_phar([["a.ini", "first\n", 6, 0x1a4], ["a.ini", "second\n", 7, 0x1a4]], 0),
+];
+foreach ($natives as $file => $bytes) {
+    file_put_contents($file, $bytes);
+    $p = new Phar($file);
+    echo $file, ": count ", count($p), ",";
+    foreach ($p as $name => $info) {
+        echo " ", basename($name);
+    }
+    echo ", stub ", json_encode($p->getStub());
+    reads($file);
+    unlink($file);
+}
+file_put_contents("short.zip", zip_archive(["a.ini" => "k=from-zip\n", "b.ini" => "j=2\n"], 2));
+$d = new PharData("short.zip");
+echo "short.zip: count ", count($d), ",";
+foreach ($d as $name => $info) {
+    echo " ", basename($name);
+}
+reads("short.zip");
+unlink("short.zip");
+"#,
+    );
+    assert_eq!(
+        out,
+        "cut.phar: count 2, a.ini b.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"k=from-phar\\n\", b 6a6a6a6a6a2a53ac39164618a95b0301eaa27193744b97718f0200000047424d42\n\
+         notgzip.phar: count 2, a.ini b.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"k=from-phar\\n\", b false\n\
+         twice.phar: count 1, a.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"first\\n\", b false\n\
+         short.zip: count 2, a.ini b.ini, a \"k=from-zip\\n\", b false\n"
+    );
+}
+
 /// `Phar::addFromString()` and `PharData::addFromString()` use the same runtime
 /// writer as ArrayAccess assignment for native PHAR and tar containers.
 #[test]

@@ -78,6 +78,7 @@ mod entry_ops;
 mod entry_paths;
 mod extraction;
 mod fixtures;
+mod manifest_listing;
 mod metadata;
 mod mutation;
 mod native_loader;

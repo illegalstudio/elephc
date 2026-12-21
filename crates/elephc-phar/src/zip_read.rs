@@ -225,18 +225,21 @@ fn zip_local_header_matches(data: &[u8], record: &ZipRecord<'_>) -> bool {
 /// hidden from the entry listing.
 #[cfg(test)]
 pub(super) fn parse_zip_archive(data: &[u8]) -> Option<Archive> {
-    parse_zip_archive_with_public_key(data, None, false, false)
+    parse_zip_archive_with_public_key(data, None, false, false, PayloadReads::Required)
 }
 
 /// Parses a zip-based PHAR and authenticates an OpenSSL signature with `public_key`, after
 /// [`zip_records`] loaded it as php's zip loader does. Like that loader it reads no local
 /// header for a directory record, which keeps no contents, and does not decode the signature
-/// record, whose bytes it takes raw whatever method the record names.
+/// record, whose bytes it takes raw whatever method the record names. A record whose payload
+/// does not read or decode refuses the archive under [`PayloadReads::Required`] and keeps an
+/// empty payload under [`PayloadReads::Optional`], as php's loader reads no payload.
 pub(super) fn parse_zip_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
+    reads: PayloadReads,
 ) -> Option<Archive> {
     zip_records(data, public_key, openssl_expected, require_hash)?;
     let eocd = find_zip_eocd(data)?;
@@ -289,13 +292,15 @@ pub(super) fn parse_zip_archive_with_public_key(
         let payload = if directory && zip_loader_name(name) == PHAR_STUB_ENTRY {
             // php's `getStub()` reads a `.phar/stub.php/` directory record's stub where its
             // loader places a directory's payload, which can start before the written bytes.
-            let start = php_zip_payload_offset(data, local_offset, name, extra_len)?;
-            decode_zip_payload(data, start, method, compressed_size, uncompressed_size, encrypted, check_byte)?
+            let payload = php_zip_payload_offset(data, local_offset, name, extra_len).and_then(|start| {
+                decode_zip_payload(data, start, method, compressed_size, uncompressed_size, encrypted, check_byte)
+            });
+            reads.settle(payload)?
         } else if directory {
             // php's loader reads no local header for a directory record, nor any contents.
             Vec::new()
         } else {
-            decode_zip_local_entry(
+            reads.settle(decode_zip_local_entry(
                 data,
                 local_offset,
                 method,
@@ -303,7 +308,7 @@ pub(super) fn parse_zip_archive_with_public_key(
                 uncompressed_size,
                 encrypted,
                 check_byte,
-            )?
+            ))?
         };
         let comment_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
         if zip_loader_name(name) == PHAR_STUB_ENTRY {

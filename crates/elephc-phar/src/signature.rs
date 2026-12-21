@@ -318,7 +318,13 @@ pub(super) fn sign_archive_openssl_with_algorithm(
         .unwrap_or(&signing_public_key);
     match signing_format(&data, path)? {
         ArchiveFormat::Zip => {
-            let archive = parse_zip_archive_with_public_key(&data, Some(verification_key), false, false)?;
+            let archive = parse_zip_archive_with_public_key(
+                &data,
+                Some(verification_key),
+                false,
+                false,
+                PayloadReads::Required,
+            )?;
             let signed = sign_zip_archive(
                 &archive.entries,
                 &archive.metadata,
@@ -340,7 +346,13 @@ pub(super) fn sign_archive_openssl_with_algorithm(
             write_path(path, &signed)
         }
         ArchiveFormat::NativePhar => {
-            parse_native_phar_archive_with_public_key(&data, Some(verification_key), false, false)?;
+            parse_native_phar_archive_with_public_key(
+                &data,
+                Some(verification_key),
+                false,
+                false,
+                PayloadReads::Required,
+            )?;
             let mut out = strip_signature_trailer(&data).to_vec();
             set_native_signature_flag(&mut out)?;
             let sig = rsa_openssl_sign(&out, key_pem, flag)?;
@@ -588,7 +600,7 @@ pub(super) fn verify_zip_phar_signature(
 /// the `.phar/signature.bin` entry.
 pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
     let fs_path = std::path::Path::new(std::str::from_utf8(path).ok()?);
-    let (data, _) = read_verified_archive(fs_path)?;
+    let (data, _) = parse_archive_listing_path(fs_path)?;
     match signing_format(&data, path)? {
         ArchiveFormat::Zip => parse_signature_bin(&read_zip_signature(&data)?),
         ArchiveFormat::Tar => parse_signature_bin(&read_tar_signature(&data)?),

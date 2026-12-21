@@ -91,6 +91,31 @@ pub(super) fn set_require_hash(require: bool) {
     REQUIRE_HASH.with(|cell| cell.set(require));
 }
 
+/// Whether a whole-archive parse needs every entry's payload, or reads what php answers from
+/// the manifest alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PayloadReads {
+    /// Every payload must read and decode: the archive is about to be rewritten, and an entry
+    /// whose bytes do not read cannot be carried over.
+    Required,
+    /// An entry whose payload does not read or decode keeps an empty payload: listing, the
+    /// stub, metadata and the signature, which php answers from the manifest while only that
+    /// entry's read fails.
+    Optional,
+}
+
+impl PayloadReads {
+    /// Returns the decoded `payload`, or under [`PayloadReads::Optional`] an empty one in place
+    /// of a payload that did not read; `None` refuses the archive.
+    pub(super) fn settle(self, payload: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        match (payload, self) {
+            (Some(payload), _) => Some(payload),
+            (None, PayloadReads::Optional) => Some(Vec::new()),
+            (None, PayloadReads::Required) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PharCompression {
     None,

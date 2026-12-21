@@ -22,14 +22,14 @@ use super::*;
 /// manifest length falls short of the manifest, how many bytes are cut from the end of the
 /// file, and whether an SHA-1 signature follows.
 #[derive(Clone)]
-struct NativeLayout {
-    stub: &'static [u8],
-    api: [u8; 2],
-    alias: &'static [u8],
-    records: Vec<(&'static [u8], &'static [u8], u32)>,
-    manifest_shortfall: u32,
-    truncate: usize,
-    signed: bool,
+pub(super) struct NativeLayout {
+    pub(super) stub: &'static [u8],
+    pub(super) api: [u8; 2],
+    pub(super) alias: &'static [u8],
+    pub(super) records: Vec<(&'static [u8], &'static [u8], u32)>,
+    pub(super) manifest_shortfall: u32,
+    pub(super) truncate: usize,
+    pub(super) signed: bool,
 }
 
 impl Default for NativeLayout {
@@ -49,7 +49,7 @@ impl Default for NativeLayout {
 
 impl NativeLayout {
     /// Returns this layout with `records` after `a.ini`.
-    fn with(records: &[(&'static [u8], &'static [u8], u32)]) -> Self {
+    pub(super) fn with(records: &[(&'static [u8], &'static [u8], u32)]) -> Self {
         let mut layout = Self::default();
         layout.records.extend_from_slice(records);
         layout
@@ -57,7 +57,7 @@ impl NativeLayout {
 
     /// Writes the archive: stub, manifest length, manifest, stored bytes, then the signature
     /// trailer over what precedes it.
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         let mut manifest = (self.records.len() as u32).to_le_bytes().to_vec();
         manifest.extend_from_slice(&self.api);
         let flags = if self.signed { PHAR_HDR_SIGNATURE } else { 0 };
@@ -110,6 +110,10 @@ fn native_cases() -> Vec<NativeCase> {
     let truncated_signed = NativeLayout { signed: true, ..truncated.clone() }.bytes();
     // php reads a signed archive's entry past its data from the signature trailer that follows.
     let past_data = [&b"j="[..], &truncated_signed[truncated_signed.len() - 28..][..2]].concat();
+    // An uncompressed entry of a signed archive that runs past the end of the file reads up to
+    // that end: its five written bytes and the trailer.
+    let past_end = NativeLayout { truncate: 35, signed: true, ..NativeLayout::with(&[(b"b.ini", &[b'j'; 40], 40)]) }.bytes();
+    let to_end = past_end[past_end.len() - 33..].to_vec();
     let refused = |file, archive| NativeCase { file, archive, entry: "a.ini", read: None, stat: URL_STAT_MISSING, opens: false };
     let loads = |file, archive| NativeCase { file, archive, entry: "a.ini", read: a.clone(), stat: URL_STAT_FILE, opens: true };
     vec![
@@ -130,6 +134,7 @@ fn native_cases() -> Vec<NativeCase> {
         loads("truncated.phar", truncated.bytes()),
         NativeCase { file: "truncated_b.phar", archive: truncated.bytes(), entry: "b.ini", read: None, stat: URL_STAT_FILE, opens: true },
         NativeCase { file: "truncated_signed.phar", archive: truncated_signed, entry: "b.ini", read: Some(past_data), stat: URL_STAT_FILE, opens: true },
+        NativeCase { file: "past_end_signed.phar", archive: past_end, entry: "b.ini", read: Some(to_end), stat: URL_STAT_FILE, opens: true },
     ]
 }
 
@@ -137,7 +142,8 @@ fn native_cases() -> Vec<NativeCase> {
 /// `__HALT_COMPILER();` in any case and an optional ` ?>` line end, the API version must be
 /// at least 1.0.0, the manifest's declared length bounds every record, the alias must be
 /// valid, an uncompressed entry's two sizes must match, and an entry's stored bytes are read
-/// only when it opens. Each case reads and stats one `phar://` URL and constructs the archive.
+/// only when it opens (an uncompressed one past the end of a signed archive's file up to that
+/// end). Each case reads and stats one `phar://` URL and constructs the archive.
 #[test]
 pub(super) fn native_archives_load_as_php_loads_them() {
     let _policy = RequireHashGuard::relaxed();

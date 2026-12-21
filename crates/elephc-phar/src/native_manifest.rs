@@ -41,14 +41,15 @@ pub(super) struct NativeManifest<'a> {
 }
 
 /// One record of a native PHAR manifest: the name as stored (a directory's trailing `/`
-/// included), whether php takes it for a directory, its stored bytes (`None` when they run
-/// past the end of the file), the flags and uncompressed size its payload decodes with, its
-/// CRC-32, whether php takes that CRC as already checked (a signed archive), and its
-/// metadata. The slices borrow the archive.
+/// included), whether php takes it for a directory, its stored bytes (cut at the end of the
+/// file, `complete` telling whether all of them are there), the flags and uncompressed size
+/// its payload decodes with, its CRC-32, whether php takes that CRC as already checked (a
+/// signed archive), and its metadata. The slices borrow the archive.
 pub(super) struct NativeRecord<'a> {
     pub(super) name: &'a [u8],
     pub(super) directory: bool,
-    pub(super) stored: Option<&'a [u8]>,
+    pub(super) stored: &'a [u8],
+    pub(super) complete: bool,
     pub(super) flags: u32,
     pub(super) uncompressed: usize,
     pub(super) crc32: u32,
@@ -212,7 +213,8 @@ pub(super) fn native_manifest<'a>(
         records.push(NativeRecord {
             name,
             directory,
-            stored: data.get(offset..end),
+            stored: &data[offset.min(data.len())..end.min(data.len())],
+            complete: end <= data.len(),
             flags,
             uncompressed,
             crc32,

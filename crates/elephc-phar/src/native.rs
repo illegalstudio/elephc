@@ -15,7 +15,7 @@ use super::*;
 /// (and any trailing ` ?>\r\n`); the global metadata is the manifest's metadata field.
 #[cfg(test)]
 pub(super) fn parse_native_phar_archive(data: &[u8]) -> Option<Archive> {
-    parse_native_phar_archive_with_public_key(data, None, false, false)
+    parse_native_phar_archive_with_public_key(data, None, false, false, PayloadReads::Required)
 }
 
 /// Parses a native PHAR and authenticates an OpenSSL trailer with `public_key`: the manifest
@@ -23,27 +23,36 @@ pub(super) fn parse_native_phar_archive(data: &[u8]) -> Option<Archive> {
 ///
 /// `openssl_expected` reports the adjacent `<archive>.pubkey` sidecar; when set,
 /// a keyless hash signature is rejected instead of trusted. `require_hash`
-/// mirrors `phar.require_hash`: when true, an unsigned archive is rejected. An entry whose
-/// stored bytes run past the end of the file or do not decode refuses the archive.
+/// mirrors `phar.require_hash`: when true, an unsigned archive is rejected. Only the first
+/// record of a name ([`NativeRecord::key`]) is kept, as php's manifest keeps it. An entry
+/// whose stored bytes run past the end of the file or do not decode refuses the archive under
+/// [`PayloadReads::Required`] and keeps an empty payload under [`PayloadReads::Optional`].
 pub(super) fn parse_native_phar_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
+    reads: PayloadReads,
 ) -> Option<Archive> {
     let manifest = native_manifest(data, public_key, openssl_expected, require_hash)?;
-    let entries = manifest
-        .records
-        .iter()
-        .map(|record| {
-            Some(ArchiveEntry {
-                name: record.name.to_vec(),
-                payload: decode_phar_payload(record.stored?, record.flags, record.uncompressed)?,
-                compression: phar_compression_from_flags(record.flags),
-                metadata: record.metadata.to_vec(),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let mut keys = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for record in &manifest.records {
+        // php's `zend_hash_add_mem()` drops a later record of a name already in the manifest.
+        if !keys.insert(record.key()) {
+            continue;
+        }
+        let payload = record
+            .complete
+            .then(|| decode_phar_payload(record.stored, record.flags, record.uncompressed))
+            .flatten();
+        entries.push(ArchiveEntry {
+            name: record.name.to_vec(),
+            payload: reads.settle(payload)?,
+            compression: phar_compression_from_flags(record.flags),
+            metadata: record.metadata.to_vec(),
+        });
+    }
     Some(Archive {
         entries,
         format: ArchiveFormat::NativePhar,
@@ -70,8 +79,9 @@ pub(super) fn native_phar_records<'a>(
 
 /// Authenticates and scans a native PHAR while decoding only `entry`, the first record php
 /// keys under that name ([`NativeRecord::key`]), after [`native_manifest`] validated the whole
-/// manifest. A directory, or an entry whose stored bytes run past the end of the file, does
-/// not read, as in php.
+/// manifest. A directory does not read. An entry whose stored bytes run past the end of the
+/// file reads, as php reads it, up to that end when it is uncompressed (its CRC-32 then fails
+/// unless the archive is signed), and not at all when it is compressed.
 pub(super) fn parse_native_phar_entry_with_public_key(
     data: &[u8],
     entry: &[u8],
@@ -84,7 +94,13 @@ pub(super) fn parse_native_phar_entry_with_public_key(
     if record.directory {
         return None;
     }
-    let payload = decode_phar_payload(record.stored?, record.flags, record.uncompressed)?;
+    let payload = if record.complete {
+        decode_phar_payload(record.stored, record.flags, record.uncompressed)?
+    } else if record.flags & (PHAR_FLAG_GZIP | PHAR_FLAG_BZIP2) == 0 {
+        record.stored.to_vec()
+    } else {
+        return None;
+    };
     // php's first read of an entry of an unsigned phar checks its CRC-32 (`phar_postprocess_file()`).
     (record.crc_checked || crc32(&payload) == record.crc32).then_some(payload)
 }
@@ -150,10 +166,11 @@ pub(super) fn upsert_entry(entries: &mut Vec<ArchiveEntry>, entry_name: &[u8], p
 }
 
 /// Returns the serialized per-file metadata for `entry_name`, or `None` if the
-/// archive cannot be read or has no such entry.
+/// archive cannot be read or has no such entry. An entry whose payload does not read keeps
+/// its metadata ([`parse_archive_listing_path`]).
 pub(super) fn get_file_metadata_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<Vec<u8>> {
     let path = std::path::Path::new(std::str::from_utf8(archive_path).ok()?);
-    let archive = parse_archive_path(path)?;
+    let archive = parse_archive_listing_path(path)?.1;
     let entry = archive.entries.iter().find(|e| e.name == entry_name)?;
     Some(entry.metadata.clone())
 }

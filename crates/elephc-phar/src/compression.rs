@@ -23,7 +23,29 @@ pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
     parse_archive_with_public_key(data, b"", None, false, false)
 }
 
-/// Parses archive bytes while authenticating an OpenSSL signature with `public_key`.
+/// Parses archive bytes as [`parse_archive_with_payload_reads`] does with every payload
+/// required, for tests.
+#[cfg(test)]
+pub(super) fn parse_archive_with_public_key(
+    data: &[u8],
+    archive_name: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Archive> {
+    parse_archive_with_payload_reads(
+        data,
+        archive_name,
+        public_key,
+        openssl_expected,
+        require_hash,
+        PayloadReads::Required,
+    )
+}
+
+/// Parses archive bytes while authenticating an OpenSSL signature with `public_key`, with
+/// `reads` deciding whether a ZIP or native entry whose payload does not read refuses the
+/// archive (tar entries are stored raw and checked by the tar loader).
 ///
 /// The key is threaded through whole-archive compression so a `.tar.gz` or
 /// `.tar.bz2` archive authenticates the inner PHAR before exposing entries.
@@ -35,17 +57,18 @@ pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
 /// two layers (only `1f 8b 08` is gzip: a stub may start `1f 8b`), at least 18 bytes, a zip
 /// only on `PK\x03\x04`, and a tar when [`php_is_tar`] accepts the first header or the
 /// `.tar` in `archive_name`'s base name (a gzip or bzip2 layer keeps the original name).
-pub(super) fn parse_archive_with_public_key(
+pub(super) fn parse_archive_with_payload_reads(
     data: &[u8],
     archive_name: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
+    reads: PayloadReads,
 ) -> Option<Archive> {
     let (bytes, container) = php_loader_container(data, archive_name)?;
     match container {
         PharContainer::Zip => {
-            parse_zip_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash)
+            parse_zip_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash, reads)
         }
         PharContainer::Tar => {
             parse_tar_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash)
@@ -55,6 +78,7 @@ pub(super) fn parse_archive_with_public_key(
             public_key,
             openssl_expected,
             require_hash,
+            reads,
         ),
     }
 }
@@ -80,17 +104,37 @@ pub(super) fn read_verified_archive_with_policy(
     path: &std::path::Path,
     require_hash: bool,
 ) -> Option<(Vec<u8>, Archive)> {
+    read_archive_snapshot(path, require_hash, PayloadReads::Required)
+}
+
+/// Reads an archive for what php answers from its manifest alone (entry names, the stub,
+/// global and per-entry metadata, the signature) under the thread's `phar.require_hash`
+/// policy: it loads as [`parse_archive_path`] loads it, but an entry whose payload does not
+/// read or decode keeps an empty payload ([`PayloadReads::Optional`]), as php lists such an
+/// entry and fails only its read. Never rewrite the archive from the result.
+pub(super) fn parse_archive_listing_path(path: &std::path::Path) -> Option<(Vec<u8>, Archive)> {
+    read_archive_snapshot(path, require_hash(), PayloadReads::Optional)
+}
+
+/// Reads and authenticates one archive snapshot with an explicit require-hash policy and
+/// payload policy, returning the bytes with the parsed archive.
+fn read_archive_snapshot(
+    path: &std::path::Path,
+    require_hash: bool,
+    reads: PayloadReads,
+) -> Option<(Vec<u8>, Archive)> {
     let data = std::fs::read(path).ok()?;
     // PHP checks for the sidecar's existence, not whether it parses: a stray or
     // malformed `<archive>.pubkey` still means OpenSSL verification is expected.
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    let archive = parse_archive_with_public_key(
+    let archive = parse_archive_with_payload_reads(
         &data,
         path.as_os_str().as_encoded_bytes(),
         public_key.as_ref(),
         openssl_expected,
         require_hash,
+        reads,
     )?;
     Some((data, archive))
 }

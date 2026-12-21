@@ -294,8 +294,15 @@ an optional ` ?>` line end, and the archive is refused when its manifest is long
 100 MiB or shorter than it declares, its API version is below 1.0.0, its stored alias holds
 `/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
 name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
-directory, and writes store 1.1.1 when the archive holds one, as PHP does. An entry whose
-bytes run past the end of the file fails alone when it is read. A manifest without entries
+directory, and writes store 1.1.1 when the archive holds one, as PHP does. Only the first
+record of a repeated name is kept, as in PHP's manifest. An entry whose bytes run past the
+end of the file is read up to that end when it is uncompressed in a signed archive, as PHP
+reads it, and fails otherwise. Listing, `getStub()`, the metadata and `getSignature()` answer
+from the manifest as PHP does, so an entry whose payload does not read (a native one past the
+end of the file or flagged as compressed over bytes that are not, a zip one written short)
+is still listed and only its read fails; a write to such an archive is refused, where PHP
+copies that entry's stored bytes ([#3009](https://github.com/illegalstudio/elephc/issues/3009)).
+A manifest without entries
 reads as an empty archive, where PHP refuses one it did not just write: Elephc rereads the
 archive for every operation and writes such a manifest itself. Listing a zip or native PHAR still names a
 directory with its trailing `/` and skips tar directory records, and a zip that repeats a

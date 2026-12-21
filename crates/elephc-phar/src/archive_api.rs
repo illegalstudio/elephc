@@ -337,10 +337,11 @@ fn extract_archive_entry(
 ///
 /// The output is a packed sequence of `u64 little-endian length` followed by
 /// raw entry-name bytes. This keeps the C ABI simple while letting generated
-/// code build a PHP string array without knowing the archive format.
+/// code build a PHP string array without knowing the archive format. An entry whose payload
+/// does not read is still listed ([`parse_archive_listing_path`]), as php lists it.
 pub fn entry_names_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let archive_path = std::str::from_utf8(archive_path).ok()?;
-    let entries = parse_archive_path(std::path::Path::new(archive_path))?.entries;
+    let entries = parse_archive_listing_path(std::path::Path::new(archive_path))?.1.entries;
     let mut out = Vec::new();
     for entry in entries {
         let name_len = u64::try_from(entry.name.len()).ok()?;
@@ -450,16 +451,18 @@ pub fn set_archive_compression(archive_path: &[u8], compression_code: usize) -> 
     Some(())
 }
 
-/// Reads an archive's serialized global metadata blob (empty when unset).
+/// Reads an archive's serialized global metadata blob (empty when unset), also when an entry's
+/// payload does not read ([`parse_archive_listing_path`]).
 pub(super) fn get_metadata_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let path = std::str::from_utf8(archive_path).ok()?;
-    Some(parse_archive_path(std::path::Path::new(path))?.metadata)
+    Some(parse_archive_listing_path(std::path::Path::new(path))?.1.metadata)
 }
 
-/// Reads an archive's stub bytes (empty when unset / default).
+/// Reads an archive's stub bytes (empty when unset / default), also when an entry's payload
+/// does not read ([`parse_archive_listing_path`]).
 pub(super) fn get_stub_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let path = std::str::from_utf8(archive_path).ok()?;
-    Some(parse_archive_path(std::path::Path::new(path))?.stub)
+    Some(parse_archive_listing_path(std::path::Path::new(path))?.1.stub)
 }
 
 /// Sets an archive's global metadata, preserving all entries and the stub.
