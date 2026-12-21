@@ -60,7 +60,7 @@ Both implement `DateTimeInterface`. `DateTime` mutates the object in place and r
 |---|---|
 | `__construct(string $datetime = "now", ?DateTimeZone $timezone = null)` | Build from `"now"` or a date/time string such as `"2024-01-15 10:30:45"`. With a `$timezone`, the wall-clock string is interpreted in that zone (unless the string carries its own), and that zone becomes the display zone. |
 | `getTimestamp(): int` | UNIX timestamp. |
-| `setTimestamp(int $ts): static` | Set the moment from a UNIX timestamp. |
+| `setTimestamp(int $ts): static` | Set the moment from a UNIX timestamp; the microseconds are reset to 0. |
 | `getMicrosecond(): int` | Sub-second component (0–999999). |
 | `setMicrosecond(int $us): static` | Set the sub-second component; surfaced by the `u`/`v` format specifiers. |
 | `setDate(int $y, int $m, int $d): static` | Replace the calendar date, keeping the time of day. |
