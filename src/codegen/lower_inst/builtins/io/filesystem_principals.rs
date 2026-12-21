@@ -268,10 +268,6 @@ pub(super) fn lower_chmod_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Ins
             );                                                                  // select STREAM_META_ACCESS
             ctx.emitter.instruction("ldr x4, [sp, #16]");                       // pass boxed mode as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // preserve stream_metadata result across value release
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the boxed mode value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // restore the stream_metadata boolean result
             ctx.emitter.instruction("add sp, sp, #32");                         // release scratch after wrapper chmod
             ctx.emitter.label(&after);
         }
@@ -307,10 +303,6 @@ pub(super) fn lower_chmod_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Ins
             );                                                                  // select STREAM_META_ACCESS
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");            // pass boxed mode as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve stream_metadata result across value release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the boxed mode value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the stream_metadata boolean result
             ctx.emitter.instruction("add rsp, 32");                             // release scratch after wrapper chmod
             ctx.emitter.label(&after);
         }
@@ -355,10 +347,6 @@ pub(super) fn emit_owner_group_name_wrapper_dispatch(
             ctx.emitter.instruction(&format!("mov x3, #{}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("ldr x4, [sp, #0]");                        // pass boxed principal as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // preserve stream_metadata result across value release
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the boxed principal value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // restore the stream_metadata boolean result
             ctx.emitter.instruction("add sp, sp, #32");                         // release name scratch and preserved path
             ctx.emitter.label(&after);
         }
@@ -391,10 +379,6 @@ pub(super) fn emit_owner_group_name_wrapper_dispatch(
             ctx.emitter.instruction(&format!("mov rcx, {}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 0]");             // pass boxed principal as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // preserve stream_metadata result across value release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // reload the boxed principal value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // restore the stream_metadata boolean result
             ctx.emitter.instruction("add rsp, 32");                             // release name scratch and preserved path
             ctx.emitter.label(&after);
         }
@@ -442,10 +426,6 @@ pub(super) fn emit_owner_group_wrapper_dispatch(ctx: &mut FunctionContext<'_>, o
             ctx.emitter.instruction(&format!("mov x3, #{}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("ldr x4, [sp, #16]");                       // pass boxed principal as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // preserve stream_metadata result across value release
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the boxed principal value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // restore the stream_metadata boolean result
             ctx.emitter.instruction("add sp, sp, #32");                         // release wrapper metadata scratch storage
             ctx.emitter.label(&after);
         }
@@ -485,10 +465,6 @@ pub(super) fn emit_owner_group_wrapper_dispatch(ctx: &mut FunctionContext<'_>, o
             ctx.emitter.instruction(&format!("mov rcx, {}", option));           // pass owner/group metadata option
             ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");            // pass boxed principal as mixed value
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve stream_metadata result across value release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the boxed principal value
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the stream_metadata boolean result
             ctx.emitter.instruction("add rsp, 32");                             // release wrapper metadata scratch storage
             ctx.emitter.label(&after);
         }

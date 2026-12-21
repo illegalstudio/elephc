@@ -32,6 +32,8 @@ use elephc_memoir::guarded_owners::FrameOwnerGuard;
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
+// Only stream_metadata transfers a boxed fourth argument to this helper.
+const METADATA_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(96, 128);
 const PATH_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(64, 96);
 const RENAME_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(64, 80);
 
@@ -59,9 +61,9 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_path_op ---");
     emitter.label_global("__rt_user_wrapper_path_op");
 
-    // Frame: 96 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
-    //   len, [sp,#32] slot, [sp,#40] a3, [sp,#48] a4, [sp,#64..96] owner guard.
-    emitter.instruction("sub sp, sp, #96");                                     // helper frame for the path-op dispatch
+    // Frame: 128 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
+    //   len, [sp,#32] slot, [sp,#40] a3, [sp,#48] a4, [sp,#64..96] receiver guard and another 32 bytes for metadata.
+    emitter.instruction("sub sp, sp, #128");                                    // helper frame for the path-op dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the path pointer across the helper calls
@@ -70,6 +72,13 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #40]");                                   // save the wrapper method's extra arg 3
     emitter.instruction("str x4, [sp, #48]");                                   // save the wrapper method's extra arg 4
 
+    emitter.instruction(&format!("cmp x2, #{}", stream_tables::UserWrapperMethod::StreamMetadata.slot()));// only metadata transfers a boxed argument
+    emitter.instruction("b.ne __rt_uwpo_scan_ready");                           // skip the guard for scalar options
+    emitter.instruction("mov x0, x4");                                          // transfer the metadata cell to the guard
+    METADATA_OWNER.emit_publish(emitter);
+    emitter.instruction("ldr x0, [sp, #16]");                                   // restore the path for scheme lookup
+    emitter.instruction("ldr x1, [sp, #24]");                                   // restore the path for scheme lookup
+    emitter.label("__rt_uwpo_scan_ready");
     // -- scan the path for the "://" scheme separator (x0=ptr, x1=len) --
     emitter.instruction(&format!("mov x9, #{}", MIN_WRAPPER_SCHEME_LEN));       // scheme scan index: a one-letter scheme is never a wrapper
     emitter.label("__rt_uwpo_scan");
@@ -96,7 +105,7 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_uwpo_check");
     emitter.instruction("mov x11, #0");                                         // wrapper slot index
     emitter.label("__rt_uwpo_slot");
-    emitter.instruction(&format!("cmp x11, #{}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp x11, #{}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));// checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("b.ge __rt_uwpo_false");                                // no registered wrapper matched the scheme → false
     stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "x12", "x11", "x10");
     stream_tables::emit_load_registration_field(emitter, "x13", "x12", stream_tables::RegistrationField::NamePointer);
@@ -162,8 +171,15 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwpo_ret");
+    emitter.instruction("ldr x9, [sp, #32]");                                   // recover the operation slot
+    emitter.instruction(&format!("cmp x9, #{}", stream_tables::UserWrapperMethod::StreamMetadata.slot()));// only metadata transfers a boxed argument
+    emitter.instruction("b.ne __rt_uwpo_released");                             // skip the guard for scalar options
+    emitter.instruction("str x0, [sp, #40]");                                   // preserve the boolean during metadata retirement
+    METADATA_OWNER.emit_retire_boxed(emitter);
+    emitter.instruction("ldr x0, [sp, #40]");                                   // restore the callback result
+    emitter.label("__rt_uwpo_released");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #128");                                    // release the helper frame
     emitter.instruction("ret");                                                 // return the bool result
 }
 
@@ -174,15 +190,22 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_user_wrapper_path_op");
 
     // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] slot, [rbp-32] a3,
-    //   [rbp-40] a4, [rbp-96..rbp-64] owner guard.
+    //   [rbp-40] a4, [rbp-96..rbp-64] receiver guard and another 32 bytes for metadata.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 96");                                         // spill slots and owner guard for the path dispatch
+    emitter.instruction("sub rsp, 128");                                        // spill slots and owner guard for the path dispatch
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the path length across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the vtable slot index
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the wrapper method's extra arg 3
     emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save the wrapper method's extra arg 4
+    emitter.instruction(&format!("cmp QWORD PTR [rbp - 24], {}", stream_tables::UserWrapperMethod::StreamMetadata.slot()));// only metadata transfers a boxed argument
+    emitter.instruction("jne __rt_uwpo_scan_ready_x86");                        // skip the guard for scalar options
+    emitter.instruction("mov rax, r8");                                         // transfer the metadata cell to the guard
+    METADATA_OWNER.emit_publish(emitter);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the path for scheme lookup
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the path for scheme lookup
+    emitter.label("__rt_uwpo_scan_ready_x86");
     emitter.instruction("mov rax, rdi");                                        // path pointer → scan base register
     emitter.instruction("mov rdx, rsi");                                        // path length → scan bound register
 
@@ -212,7 +235,7 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_uwpo_check_x86");
     emitter.instruction("xor r11, r11");                                        // wrapper slot index
     emitter.label("__rt_uwpo_slot_x86");
-    emitter.instruction(&format!("cmp r11, {}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                         // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp r11, {}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));// checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("jge __rt_uwpo_false_x86");                             // no registered wrapper matched the scheme → false
     stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "r12", "r11", "r10");
     stream_tables::emit_load_registration_field(emitter, "r13", "r12", stream_tables::RegistrationField::NamePointer);
@@ -286,7 +309,13 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwpo_ret_x86");
-    emitter.instruction("add rsp, 96");                                         // release the helper frame
+    emitter.instruction(&format!("cmp QWORD PTR [rbp - 24], {}", stream_tables::UserWrapperMethod::StreamMetadata.slot()));// only metadata transfers a boxed argument
+    emitter.instruction("jne __rt_uwpo_released_x86");                          // skip the guard for scalar options
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the boolean during metadata retirement
+    METADATA_OWNER.emit_retire_boxed(emitter);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // restore the callback result
+    emitter.label("__rt_uwpo_released_x86");
+    emitter.instruction("add rsp, 128");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the bool result
 }
@@ -352,7 +381,7 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_uwrn_check");
     emitter.instruction("mov x11, #0");                                         // wrapper slot index
     emitter.label("__rt_uwrn_slot");
-    emitter.instruction(&format!("cmp x11, #{}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp x11, #{}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));// checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("b.ge __rt_uwrn_false");                                // no registered wrapper matched the scheme → false
     stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "x12", "x11", "x10");
     stream_tables::emit_load_registration_field(emitter, "x13", "x12", stream_tables::RegistrationField::NamePointer);
@@ -403,7 +432,7 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // from len → first string-arg pair
     emitter.instruction("ldr x3, [sp, #32]");                                   // to ptr → second string-arg pair
     emitter.instruction("ldr x4, [sp, #40]");                                   // to len → second string-arg pair
-    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwrn_boxed", UserWrapperMethod::Rename.slot())); // an undeclared return type arrives boxed
+    emitter.instruction(&format!("tbnz x13, #{}, __rt_uwrn_boxed", UserWrapperMethod::Rename.slot()));// an undeclared return type arrives boxed
     emitter.instruction("blr x11");                                             // invoke the wrapper's rename method
     emitter.instruction("b __rt_uwrn_called");                                  // the declared shape needs no conversion
     emitter.label("__rt_uwrn_boxed");
@@ -470,7 +499,7 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_uwrn_check_x86");
     emitter.instruction("xor r11, r11");                                        // wrapper slot index
     emitter.label("__rt_uwrn_slot_x86");
-    emitter.instruction(&format!("cmp r11, {}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));                                         // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
+    emitter.instruction(&format!("cmp r11, {}", stream_tables::WRAPPER_REGISTRATION_CAPACITY));// checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
     emitter.instruction("jge __rt_uwrn_false_x86");                             // no registered wrapper matched the scheme → false
     stream_tables::emit_registration_entry_address(stream_tables::USER_WRAPPERS, emitter, "r12", "r11", "r10");
     stream_tables::emit_load_registration_field(emitter, "r13", "r12", stream_tables::RegistrationField::NamePointer);
@@ -524,7 +553,7 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // from len → first string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // to ptr → second string-arg pair
     emitter.instruction("mov r8, QWORD PTR [rbp - 32]");                        // to len → second string-arg pair
-    emitter.instruction(&format!("bt r9, {}", UserWrapperMethod::Rename.slot())); // an undeclared return type arrives boxed
+    emitter.instruction(&format!("bt r9, {}", UserWrapperMethod::Rename.slot()));// an undeclared return type arrives boxed
     emitter.instruction("jc __rt_uwrn_boxed_x86");                              // the mask bit selects the boxed path
     emitter.instruction("call r11");                                            // invoke the wrapper's rename method
     emitter.instruction("jmp __rt_uwrn_called_x86");                            // the declared shape needs no conversion
