@@ -6843,6 +6843,8 @@ stream_filter_append($nestedFilterStream, "nested.read", STREAM_FILTER_READ);
 $large = fopen("php://memory", "r+");
 fwrite($large, "beg" . str_repeat("a", 70000) . "end");
 rewind($large);
+// Deliver the whole input in one callback, beyond the 64 KiB scratch buffer.
+stream_set_chunk_size($large, 80000);
 stream_filter_append($large, "large.read", STREAM_FILTER_READ);
 echo fread($large, 80000);
 fclose($large);
@@ -6865,6 +6867,8 @@ class ThrowingReadFilter {
 stream_filter_register("throws.read", "ThrowingReadFilter");
 $file = fopen("php://memory", "r+");
 fwrite($file, str_repeat("X", 70000));
+// Exercise the large allocation on every throw even with chunked read-ahead.
+stream_set_chunk_size($file, 80000);
 stream_filter_append($file, "throws.read", STREAM_FILTER_READ);
 for ($index = 0; $index < 16; $index++) {
     rewind($file);

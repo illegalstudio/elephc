@@ -547,3 +547,19 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the bool result
 }
+
+/// Both wrapper guards publish at sp+88 and must take the same word on all ARM64 targets.
+#[test]
+fn wrapper_path_guards_use_the_published_stack_slot() {
+    use crate::codegen_support::platform::Target;
+    for name in ["linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+        for emit in [emit_user_wrapper_path_op, emit_user_wrapper_rename] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit(&mut emitter);
+            let asm = emitter.output();
+            assert!(asm.contains("str x0, [sp, #88]"), "{name}");
+            assert_eq!(asm.matches("ldr x0, [sp, #88]").count(), 4, "{name}");
+            assert_eq!(asm.matches("str xzr, [sp, #88]").count(), 2, "{name}");
+        }
+    }
+}
