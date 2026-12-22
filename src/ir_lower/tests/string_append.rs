@@ -35,13 +35,13 @@ fn consuming_string_append_lowers_and_optimizes_all_targets() {
     }
 }
 
-/// Parameters, reference bindings, opaque RHS calls and ordinary concat keep existing ownership.
+/// Parameters, reference bindings, calls taking the destination and ordinary concat keep existing ownership.
 #[test]
 fn consuming_string_append_rejects_unproved_ownership_or_rhs() {
     for source in [
         "<?php function update(string $s,int $n):string{for($i=0;$i<$n;$i++){$s.='x';}return$s;}echo update('a',$argc);",
         "<?php $s='a';$r=&$s;for($i=0;$i<$argc;$i++){$s.='x';}echo$r;",
-        "<?php function part():string{return 'x';}$s='';for($i=0;$i<$argc;$i++){$s.=part();}echo$s;",
+        "<?php function part(string $x):string{return 'x';}$s='';for($i=0;$i<$argc;$i++){$s.=part($s);}echo$s;",
         "<?php $s='';for($i=0;$i<$argc;$i++){$t=$s.'x';}echo$t;",
         "<?php $s='a';$f=function()use($s){$s.='x';return$s;};echo$f();",
     ] {

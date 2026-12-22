@@ -67,6 +67,26 @@ pub(crate) fn expr_may_write_local(expr: &Expr, name: &str) -> bool {
         })
 }
 
+/// Returns true when `expr` reads `name` anywhere outside a closure body, or may write it.
+pub(super) fn expr_mentions_or_writes_local(expr: &Expr, name: &str) -> bool {
+    expr_any(expr, &|node| matches!(&node.kind, ExprKind::Variable(variable) if variable == name))
+        || expr_may_write_local(expr, name)
+}
+
+/// Returns true when `expr` assigns, increments or decrements the variable `name` itself.
+pub(crate) fn expr_assigns_variable(expr: &Expr, name: &str) -> bool {
+    expr_any(expr, &|node| match &node.kind {
+        ExprKind::Assignment { target, .. } => {
+            matches!(&target.kind, ExprKind::Variable(variable) if variable == name)
+        }
+        ExprKind::PreIncrement(target)
+        | ExprKind::PostIncrement(target)
+        | ExprKind::PreDecrement(target)
+        | ExprKind::PostDecrement(target) => target == name,
+        _ => false,
+    })
+}
+
 /// Returns true when the local can be written other than through its own name: a reference
 /// binding, program-global storage (reached by `global` and `$GLOBALS` from any function), or a
 /// function-static slot (reached by a recursive call).

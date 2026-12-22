@@ -1,6 +1,6 @@
 //! Purpose:
-//! Exercises local strings lent to calls without a copy, including every shape
-//! that must keep the copying path.
+//! Exercises local strings lent to calls without a copy and in-place appends of compound right
+//! sides, including every shape that must keep the copying path.
 //!
 //! Called from:
 //! - The runtime GC codegen integration suite.
@@ -80,6 +80,59 @@ run($argc);
     );
     assert_clean_in_both_modes(source, expected);
 }
+
+/// Compound right sides of `.=` produce php's bytes, whether or not they append in place.
+#[test]
+fn test_compound_string_append_keeps_php_semantics() {
+    let source = r#"<?php
+function tag(int $n): string { return "<" . $n . ">"; }
+function cat(string $x): string { return $x . "!"; }
+function boom(int $n): string { throw new RuntimeException("boom" . $n); }
+final class Named { public function __construct(private int $n) {} public function __toString(): string { return "N" . $this->n; } }
+function run(int $argc): void {
+    $s = "a" . $argc;
+    for ($i = 0; $i < 4; $i++) { $s .= "item" . ($i + $argc) . ";"; }
+    echo $s, "\n";
+    $s .= tag($argc);
+    $s .= $argc + 1;
+    $s .= $argc / 4;
+    $s .= $argc > 0;
+    $s .= null;
+    $s .= new Named($argc);
+    $s .= $argc > 0 ? tag(2) : "no";
+    echo $s, "\n";
+    $t = "x" . $argc;
+    $t .= $t;
+    echo $t, "\n";
+    $t .= cat($t);
+    echo $t, "\n";
+    $t .= substr($t, 0, 3);
+    echo $t, "\n";
+    $t .= rtrim($t);
+    echo $t, "\n";
+    $t .= ($t = "x" . $argc);
+    echo $t, "\n";
+    $t .= "-" . strlen($t);
+    echo $t, "\n";
+    try { $t .= "never" . boom($argc); } catch (RuntimeException $e) { echo $e->getMessage(), " "; }
+    echo $t, "\n";
+    $u = "u";
+    $ref = &$u;
+    $u .= "v" . $argc;
+    echo $u, $ref, "\n";
+    $n = $argc;
+    $n .= "s" . $argc;
+    echo $n, "\n";
+    $arr = ["k" . $argc];
+    $arr[0] .= "z" . $argc;
+    echo $arr[0], "\n";
+    $w = "0123456789" . $argc;
+    $w .= "[" . $w[1] . "]";
+    echo $w, "\n";
+    $grow = "";
+    for ($i = 0; $i < 200; $i++) { $grow .= tag($i) . "," . ($i * 2); }
+    echo strlen($grow), " ", substr($grow, -20), "\n";
+}
 run($argc);
 "#;
     let expected = concat!(
@@ -121,6 +174,19 @@ echo sv($argc + 1), "\n";
         "seed|seedseed|seedend\n",
     );
     assert_clean_in_both_modes(source, expected);
+}
+
+/// A concat whose right side assigns the plain variable on its left reads the new value.
+#[test]
+fn test_concat_reads_a_variable_its_right_side_assigned() {
+    let source = r#"<?php
+function run(int $argc): void {
+$t = str_repeat("x1", $argc+3);
+$t .= ($t = "y" . $argc);
+echo $t, "\n";
+$u = str_repeat("x1", $argc+3);
+$v = $u . ($u = "y" . $argc);
+echo $v, "\n";
 }
 run($argc);
 "#;
