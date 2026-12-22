@@ -223,6 +223,11 @@ pub(super) fn stabilize_loop_storage(
                 || evidence.references.iter().any(|reference| reference == name)
                 || backedges.references.iter().any(|reference| reference == name)))
     });
+    // A declared `int`, `float`, `string` or `bool` local never holds `null`: each store binds to
+    // the declared type or is refused (`Checker::bind_declared_scalar_local`). That check applies
+    // only while the local keeps its declared storage, so no contract may retype it. A declared
+    // `?T` holding a raw scalar is not such a binding and keeps its contract.
+    contracts.retain(|(name, _)| checker.declared_scalar_binding(name, &snapshot).is_none());
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {

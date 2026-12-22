@@ -346,6 +346,10 @@ for ($i = 0; $i < 3; $i++) {
 }
 ```
 
+A local declared `int`, `float`, `bool` or `string` never gets a contract. Its stores
+bind to the declared type and refuse `null`, and that check applies only while the local
+keeps its declared storage.
+
 The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).

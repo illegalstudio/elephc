@@ -4106,3 +4106,32 @@ echo f(false);
         "Property access requires an object or typed pointer",
     );
 }
+
+/// A loop keeps the assignment check of a local declared `int`, `float`, `bool` or `string`: a
+/// store typed to admit `null` is refused there as it is outside a loop. The loop's null-store
+/// contract retyped the local as `mixed` first, which dropped the check.
+#[test]
+fn test_error_loop_nullable_store_into_declared_scalar_local() {
+    for (body, expected) in [
+        (
+            "int $t = 5; for ($i = 0; $i < 3; $i++) { $t = $i % 2 ? null : $i; }",
+            "cannot reassign $t from int to int|float|null",
+        ),
+        (
+            "float $t = 1.5; foreach ([1, 2] as $x) { $t = $x > 1 ? null : 2.5; }",
+            "cannot reassign $t from float to float|null",
+        ),
+        (
+            "bool $t = true; $i = 0; while ($i < 3) { $t = $i > 1 ? null : false; $i++; }",
+            "cannot reassign $t from bool to",
+        ),
+        (
+            "string $t = \"a\"; $i = 0; do { $t = text($i); $i++; } while ($i < 3);",
+            "cannot reassign $t from string to string|null",
+        ),
+    ] {
+        let functions = "function text(int $i): ?string { return $i % 2 ? null : \"s\"; }";
+        expect_error(&format!("<?php {functions} {body}"), expected);
+        expect_error(&format!("<?php {functions} function f(): void {{ {body} }} f();"), expected);
+    }
+}

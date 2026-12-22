@@ -759,3 +759,22 @@ var_dump($s);
         out.stderr
     );
 }
+
+/// A local declared `?string` or `?float` admits `null`, so a nullable store in a loop still
+/// reads back: only a non-nullable scalar declaration is left out of the null-store contract.
+#[test]
+fn test_loop_nullable_value_store_into_declared_nullable_local() {
+    let out = compile_and_run(
+        r#"<?php
+function maybe_text(int $i): ?string { return $i % 2 ? null : "s" . $i; }
+function maybe_float(int $i): ?float { return $i % 2 ? null : $i + 0.5; }
+function text() { ?string $t = "a"; for ($i = 0; $i < 2; $i++) { var_dump($t); $t = maybe_text($i); } var_dump($t); }
+function float_value() { ?float $t = 1.5; $i = 0; while ($i < 2) { var_dump($t); $t = maybe_float($i); $i++; } var_dump($t); }
+text(); float_value();
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"a\"\nstring(2) \"s0\"\nNULL\nfloat(1.5)\nfloat(0.5)\nNULL\n"
+    );
+}
