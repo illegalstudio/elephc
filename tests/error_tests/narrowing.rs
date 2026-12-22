@@ -708,3 +708,27 @@ fn test_guard_alternatives_are_not_narrowed_to_one_member() {
         assert!(error.contains(message), "{body}: {error}");
     }
 }
+
+/// A loop that a `break` or a `goto` can leave, whose condition never fails, or whose local an
+/// alias can rewrite, proves nothing about the value after it. Neither does one operand of a `&&`
+/// condition, since the other may be the one that failed.
+#[test]
+fn test_loop_exit_condition_needs_to_be_the_only_way_out() {
+    for body in [
+        "$i = 0; do { $v = lists($i++); if ($i === 1) { break; } } while ($v === false); return need($v);",
+        "$i = 0; do { $v = lists($i++); switch ($i) { case 1: break 2; } } while ($v === false); return need($v);",
+        "$i = 0; do { $v = lists($i++); if ($i === 1) { goto out; } } while ($v === false); out: return need($v);",
+        "$i = 0; do { $v = lists($i++); } while ($v === false && $i < 5); return need($v);",
+        "$i = 0; do { $v = lists($i++); if ($i > 3) { break; } } while (true); return need($v);",
+        "$i = 0; $v = lists(0); $r = &$v; do { $v = lists($i++); } while ($v === false); $r = false; return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { if ($i === 1) { break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false && $i < 2; $v = lists(++$i)) { } return need($v);",
+        "for ($i = 0, $v = lists(0); ; $v = lists(++$i)) { if ($i === 1) { break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { while (true) { if ($i > 1) { break 2; } break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $i < 2; $v = lists(++$i)) { if ($v === false) { continue; } } return need($v);",
+    ] {
+        let source = format!("<?php function lists(int $i): array|false {{ return $i > 1 ? [1] : false; }} function need(array $a): int {{ return count($a); }} function f(): int {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $a expects array"), "{body}: {error}");
+    }
+}

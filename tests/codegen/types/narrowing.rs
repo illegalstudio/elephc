@@ -1455,3 +1455,47 @@ nullnullxxxnullx0|-1xx[]nullxx\n\
 nullnullxxxnullx0|-1xx[]nullxx\n\
 nullnullxxxnullx0|-1xx[]nullxx\n\
 ";
+
+/// Verifies a `do`-`while` and a `for` left only through their condition keep what the false
+/// condition proves, as a `while` does (#2861): over `continue`, a `for` update, a condition that
+/// assigns, a nested loop's `break 2` and a `goto` back to the loop.
+#[test]
+fn test_do_while_and_for_exit_conditions_narrow_the_code_after_them() {
+    let source = r#"<?php
+class A { public int $n = 3; }
+function lists(int $i): array|false { return $i > 1 ? [1, $i] : false; }
+function text(int $i): ?string { return $i > 1 ? "s$i" : null; }
+function size(array $a): int { return count($a); }
+function wrap(string $s): string { return "<$s>"; }
+function plain(): int { $i = 0; do { $v = lists($i++); } while ($v === false); return size($v); }
+function truthy(?string $x): string { $i = 0; do { $x = text($i++); } while (!$x); return wrap($x); }
+function made(?A $a): int { do { if ($a === null) { $a = new A; } } while (!$a); return $a->n; }
+function skips(mixed $v): array { $n = 0; do { if ($n++ < 2) { continue; } $v = [$n]; } while (!is_array($v)); return $v; }
+function either(): string { $i = 0; do { $v = text($i++); } while ($v === null || $i < 4); return wrap($v) . $i; }
+function updates(): int { for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { if ($i === 0) { continue; } } return size($v); }
+function assigns(): int { for ($i = 0; ($v = lists($i)) === false; $i++) { } return size($v); }
+function grows(mixed $v): array { for (; !is_array($v); $v = [$v]) { } $v[] = 1; return $v; }
+function outer(int $k): string {
+    for ($i = 0; $i < 3; $i++) {
+        $j = 0;
+        do { $v = lists($j++); if ($j === $k) { continue 2; } if ($j === $k + 5) { break 2; } } while ($v === false);
+        return "r" . size($v);
+    }
+    return "e";
+}
+function jumps(int $k): string { $i = 0; again: $i++; do { $v = text($i++); if ($k-- > 0) { goto again; } } while ($v === null); return wrap($v); }
+for ($i = 0; $i < 2; $i++) {
+    echo plain(), truthy(null), truthy("x"), made(null), made(new A), json_encode(skips(5)), json_encode(skips([8])), either(), "|";
+    echo updates(), assigns(), json_encode(grows(4)), json_encode(grows([5, 6])), outer(1), outer(9), jumps(0), jumps(2), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, LOOP_EXITS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the loop-exit program above.
+const LOOP_EXITS: &str = "\
+2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
+";

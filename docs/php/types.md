@@ -342,6 +342,17 @@ After a nullable integer receives a non-null fallback, ordinary reads and by-val
 
 An incoming `?int &$value` reference keeps the caller's tagged integer/null storage. A guarded `++` or `--` works while its result fits in an integer; overflow raises an explicit runtime storage error. PHP would promote that result to float, which this reference representation cannot hold. Use `mixed &$value` when an update must support float promotion.
 
+A loop that ends only when its condition fails keeps what the false condition proves, for `while`, `do`-`while` and `for`:
+
+```php
+do {
+    $line = next_line();      // string|null
+} while ($line === null);
+echo strlen($line);           // string
+```
+
+A `break` or `goto` out of the loop, an always-true condition, or a reference alias of the variable removes that proof.
+
 Narrowing is not tracked across a reassignment of the variable inside the branch. The assignment itself is checked against the variable's own type, the one it had before the guard, so the standard fallback idiom compiles even though the narrowed view and the assigned value have nothing in common:
 
 ```php
