@@ -251,7 +251,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("PDOStatement", "pdostatement", Class, Pdo, Prelude),
     class!("Phar", "phar", Class, Phar, CheckerInjected),
     class!("PharData", "phardata", Class, Phar, CheckerInjected),
-    class!("finfo", "finfo", Class, Fileinfo, Prelude, cloneable: false),
+    class!("finfo", "finfo", Class, Fileinfo, Prelude, cloneable: false, visible_methods: &["__construct", "file", "buffer", "set_flags"]),
     class!("FTP\\Connection", "ftp\\connection", Class, Ftp, Prelude, since: Php81, cloneable: false, hidden_properties: &["__elephc_session", "__elephc_minting"], visible_methods: &[]),
     class!("PharFileInfo", "pharfileinfo", Class, Phar, CheckerInjected),
     class!("php_user_filter", "php_user_filter", Class, Standard, CheckerInjected),
