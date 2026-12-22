@@ -514,6 +514,7 @@ fn lower_planned_source_arg_value(
             source.expr(),
             true,
             None,
+            sig,
             &variadic_array_type(sig),
         )
         .value

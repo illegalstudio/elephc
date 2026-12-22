@@ -637,6 +637,9 @@ fn check_types_pass(
             errors.extend(error.flatten());
         }
     }
+    if let Err(error) = checker.promote_pending_spread_variadics() {
+        errors.extend(error.flatten());
+    }
     // After every function has a signature and every direct call has been seen, so the pass can
     // tell a function the program only ever reaches dynamically from one a call site taught real
     // parameter types to (issue #576).

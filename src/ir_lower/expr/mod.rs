@@ -114,6 +114,7 @@ pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, Sca
 pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
 mod dynamic_spreads;
+mod spread_scalar_tail;
 mod dynamic_constructors;
 use dynamic_constructors::*;
 mod named_args;

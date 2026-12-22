@@ -59,7 +59,7 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
         next_positional_key += 1;
         let expr = spread_element_expr_for_ir(prefix_temp, prefix_idx, None, false, span);
         let value = lower_expr(ctx, &expr);
-        let value = coerce_variadic_tail_value(ctx, value, &array_ty, span);
+        let value = coerce_declared_variadic_value(ctx, sig, value, &array_ty, span);
         ctx.emit_void(
             Op::HashSet,
             vec![hash.value, key.value, value.value],
@@ -82,7 +82,7 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
         let value = source_values[source.source_index()]
             .expect("named spread variadic source was not evaluated");
         let value = lowered_value_from_id(ctx, value);
-        let value = coerce_variadic_tail_value(ctx, value, &array_ty, source.expr().span);
+        let value = coerce_declared_variadic_value(ctx, sig, value, &array_ty, source.expr().span);
         ctx.emit_void(
             Op::HashSet,
             vec![hash.value, key.value, value.value],

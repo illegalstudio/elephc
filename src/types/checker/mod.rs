@@ -482,6 +482,9 @@ pub(crate) struct Checker {
     /// flight, so the driver repeats the idempotent variadic-container promotion after all free
     /// functions have signatures.
     pub eval_native_callables_reachable: bool,
+    /// Functions that received an unpack which may hold names while their own body was being
+    /// checked; the driver moves their scalar variadic to named storage afterwards.
+    pub pending_spread_variadics: std::collections::BTreeSet<String>,
     /// Types recorded for `return <expr>;` statements at the moment each one was checked,
     /// keyed by the statement node's address in the AST plus its span.
     ///

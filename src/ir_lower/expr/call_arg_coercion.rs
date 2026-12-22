@@ -3107,6 +3107,11 @@ pub(super) fn lower_args_with_signature_options_for_capture(
             ctx, sig, operands, Some(&sources), false, &object_checks,
         );
     }
+    if !capture_values && super::spread_scalar_tail::runtime_bound_element(ctx, sig, args).is_some() {
+        if let Some(operands) = dynamic_spreads::lower_boxed_spread_args(ctx, sig, args, "", false) {
+            return operands;
+        }
+    }
     if let Some(operands) = lower_positional_spread_args_with_signature(
         ctx, sig, args, None, capture_values, capture_output_index.as_ref(), unrecorded_sources,
     ) {

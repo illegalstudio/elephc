@@ -407,6 +407,11 @@ impl Checker {
                 if let Some(variadic_index) = param_types
                     .iter()
                     .position(|(param_name, _)| param_name == variadic_name)
+                    // Lowering converts the elements of an unpacked array to a declared scalar,
+                    // names included, so that collector keeps an array type.
+                    .filter(|_| {
+                        !Self::has_only_spread_variadic_names(args, stored_sig, regular_param_count)
+                    })
                 {
                     if param_types[variadic_index].1 != PhpType::Iterable {
                         param_types[variadic_index].1 = PhpType::Iterable;
@@ -417,6 +422,26 @@ impl Checker {
         }
 
         Ok(changed.then_some(param_types))
+    }
+}
+
+impl Checker {
+    /// Returns whether every name that can reach the declared scalar variadic of `sig` comes
+    /// from an unpacked runtime array: `args` hold no associative literal to unpack and no
+    /// named argument the regular parameters do not declare.
+    fn has_only_spread_variadic_names(
+        args: &[Expr],
+        sig: &FunctionSig,
+        regular_param_count: usize,
+    ) -> bool {
+        crate::types::param_binding::runtime_scalar_variadic_element(sig).is_some()
+            && !args.iter().any(|arg| match &arg.kind {
+                ExprKind::Spread(source) => matches!(source.kind, ExprKind::ArrayLiteralAssoc(_)),
+                ExprKind::NamedArg { name, .. } => !sig.params[..regular_param_count]
+                    .iter()
+                    .any(|(param, _)| param == name),
+                _ => false,
+            })
     }
 }
 

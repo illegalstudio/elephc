@@ -1077,7 +1077,7 @@ pub(super) fn lower_array_key_hash_promotion(
 /// dispatches the key tag at runtime: integer keys stay on indexed storage and
 /// string keys promote the destination to a hash. This is the Mixed-key analogue
 /// of `lower_array_key_hash_promotion`, which promotes known hash-key writes.
-pub(super) fn lower_mixed_key_array_set(
+pub(in crate::ir_lower) fn lower_mixed_key_array_set(
     ctx: &mut LoweringContext<'_, '_>,
     array: &str,
     array_value: LoweredValue,

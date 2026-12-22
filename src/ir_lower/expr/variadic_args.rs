@@ -58,6 +58,7 @@ pub(super) fn lower_named_variadic_tail_array(
             source.expr(),
             by_ref_variadic,
             Some(source_values[source.source_index()]),
+            sig,
             &array_ty,
         );
         ctx.emit_void(
@@ -120,6 +121,7 @@ pub(super) fn lower_named_variadic_tail_hash(
             source.expr(),
             by_ref_variadic,
             Some(source_values[source.source_index()]),
+            sig,
             &PhpType::Array(Box::new(value_ty.clone())),
         );
         ctx.emit_void(
@@ -181,7 +183,7 @@ pub(super) fn lower_variadic_tail_array(
         );
     }
     for item in tail {
-        let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
+        let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, sig, &array_ty);
         ctx.emit_void(
             Op::ArrayPush,
             vec![array.value, value.value],
@@ -242,6 +244,7 @@ pub(super) fn lower_variadic_tail_source_value(
     expr: &Expr,
     by_ref_variadic: bool,
     prelowered: Option<crate::ir::ValueId>,
+    sig: &FunctionSig,
     array_ty: &PhpType,
 ) -> LoweredValue {
     if by_ref_variadic {
@@ -279,7 +282,30 @@ pub(super) fn lower_variadic_tail_source_value(
     let value = prelowered
         .map(|value| lowered_value_from_id(ctx, value))
         .unwrap_or_else(|| lower_expr(ctx, expr));
-    coerce_variadic_tail_value(ctx, value, array_ty, expr.span)
+    coerce_declared_variadic_value(ctx, sig, value, array_ty, expr.span)
+}
+
+/// Converts a directly passed variadic value to the declared scalar before it is stored.
+///
+/// `array<T>` storage converts on its own when the value is pushed. Storage moved to
+/// `array<mixed>`, so that it can hold names, would keep the argument's own type: `f(1)` must
+/// still collect a `float` for `float ...$r`.
+pub(super) fn coerce_declared_variadic_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    value: LoweredValue,
+    array_ty: &PhpType,
+    span: crate::span::Span,
+) -> LoweredValue {
+    let boxed = matches!(array_ty.codegen_repr(), PhpType::Array(stored) if *stored == PhpType::Mixed);
+    let declared = crate::types::param_binding::runtime_scalar_variadic_element(sig)
+        .filter(|element| boxed && ctx.builder.value_php_type(value.value).codegen_repr() != *element);
+    let value = match declared {
+        Some(PhpType::Bool) => lower_truthy_bool(ctx, value, Some(span)),
+        Some(element) => coerce_value_for_temp(ctx, value, &element, span),
+        None => value,
+    };
+    coerce_variadic_tail_value(ctx, value, array_ty, span)
 }
 
 /// Returns whether the synthetic variadic parameter slot is by-reference.

@@ -141,6 +141,28 @@ pub(crate) fn runtime_scalar_guard_param(
     Some(declared)
 }
 
+/// Returns the scalar a declared by-value variadic (`int ...$r`) converts each of its elements
+/// to, or `None` for any other collector (`?T`, unions, `mixed`, undeclared, by reference).
+///
+/// The declaration is read rather than the storage, which moves to `array<mixed>` (or its
+/// `iterable` marker) when the collector can receive names.
+pub(crate) fn runtime_scalar_variadic_element(sig: &crate::types::FunctionSig) -> Option<PhpType> {
+    use crate::parser::ast::TypeExpr;
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    if sig.ref_params.get(index).copied().unwrap_or(false)
+        || !matches!(sig.params[index].1, PhpType::Array(_) | PhpType::Iterable)
+    {
+        return None;
+    }
+    match crate::types::signatures::variadic_source_element_type_expr(sig)? {
+        TypeExpr::Int => Some(PhpType::Int),
+        TypeExpr::Float => Some(PhpType::Float),
+        TypeExpr::Bool => Some(PhpType::Bool),
+        TypeExpr::Str => Some(PhpType::Str),
+        _ => None,
+    }
+}
+
 /// Returns whether an argument of static type `actual` can hold a value PHP rejects for a
 /// declared scalar parameter, so the runtime check must run.
 ///

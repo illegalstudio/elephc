@@ -1648,6 +1648,8 @@ pub enum Op {
     /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
     /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
     /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
+    /// A `p` flag after the mode letter checks a variadic element: operand 1 is its 1-based
+    /// argument number (`I64`), printed where `<prefix>` holds [`SCALAR_PARAM_GUARD_POSITION`].
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
@@ -1774,6 +1776,10 @@ pub enum Op {
     EnsureOwned,
     Nop,
 }
+
+/// Where the prefix of an `Op::ScalarParamGuard` with the `p` flag prints the argument number
+/// its second operand holds.
+pub const SCALAR_PARAM_GUARD_POSITION: char = '\u{1a}';
 
 /// Whether an `Op::ScalarParamGuard` immediate (`"<mode>\u{1f}<prefix>\u{1f}<suffix>"`) carries
 /// a receiver-selected override table (`\u{1e}o` after the suffix). Its receiver is then the

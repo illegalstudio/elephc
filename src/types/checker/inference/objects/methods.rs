@@ -429,6 +429,7 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let method_key = php_symbol_key(method);
+        self.promote_spread_method_variadics(&method_key, args, env);
         let sig = self
             .interfaces
             .get(interface_name)
@@ -596,6 +597,7 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         self.require_valid_unresolved_call_argument_order(args, &format!("Method {class_name}::{method}"))?;
         let method_key = php_symbol_key(method);
+        self.promote_spread_method_variadics(&method_key, args, env);
         if self.enums.contains_key(class_name)
             && args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
             && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
@@ -1206,6 +1208,7 @@ impl Checker {
         let description = named_class.map(|class| format!("Static method {class}::{method}"))
             .unwrap_or_else(|| "Static method call".to_string());
         self.require_valid_unresolved_call_argument_order(args, &description)?;
+        self.promote_spread_method_variadics(&php_symbol_key(method), args, env);
         // `Box::of(5)` on a generic class, BEFORE the receiver is resolved against the class
         // table: a template is stripped from the program, so the table has no entry for it and
         // the ordinary path reports it as an undefined class.

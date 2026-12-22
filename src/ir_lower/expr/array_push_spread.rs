@@ -276,7 +276,7 @@ fn append_value(
 }
 
 /// Raises PHP's dynamic unpack TypeError when a staged source is not iterable.
-fn require_iterable(
+pub(super) fn require_iterable(
     ctx: &mut LoweringContext<'_, '_>, condition: LoweredValue, source_slot: &str, span: Span,
 ) {
     let valid = ctx.builder.create_named_block("push.unpack.iterable", Vec::new());

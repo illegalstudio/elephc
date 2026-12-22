@@ -201,6 +201,7 @@ impl Checker {
             }
         }
 
+        self.promote_spread_function_variadic(name, args, caller_env)?;
         if let Some(mut sig) = self.functions.get(name).cloned() {
             if let Some(reason) = sig.deprecation.as_deref() {
                 let message = if reason.is_empty() {
@@ -892,7 +893,9 @@ impl Checker {
             }
         }
 
-        self.resolve_function_signature(name, &decl, param_types)
+        let return_type = self.resolve_function_signature(name, &decl, param_types)?;
+        self.promote_spread_function_variadic(name, args, caller_env)?;
+        Ok(self.functions.get(name).map_or(return_type, |sig| sig.return_type.clone()))
     }
 }
 

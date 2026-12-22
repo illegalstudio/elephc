@@ -188,6 +188,14 @@ pub(super) fn lower_positional_spread_args_with_signature(
     }
     ctx.scalar_guard_deferral = previous_deferral;
 
+    let spread_storage = ctx.builder.value_php_type(spread_value.value);
+    let converted_element = super::spread_scalar_tail::converted_tail_element(sig, &spread_storage);
+    if converted_element.is_some() && regular_param_count > spread_idx {
+        // Converting the tail can throw: check the regular parameters first, as PHP's
+        // parameter-order binding does, and root what they hold.
+        check_bound_operands_before_default(ctx, sig, &mut operands, args[spread_idx].span);
+    }
+
     if sig.variadic.is_some() {
         let tail_offset = regular_param_count.saturating_sub(spread_idx);
         let actual_count = positional_spread_actual_count_expr(
@@ -212,6 +220,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
                 args[spread_idx].span,
             );
             lower_expr(ctx, &tail)
+        } else if let Some(element) = &converted_element {
+            super::spread_scalar_tail::lower_converted_tail(
+                ctx, sig, element, &spread_expr, tail_offset, spread_idx + 1,
+            )
         } else {
             lower_positional_spread_tail(
                 ctx,

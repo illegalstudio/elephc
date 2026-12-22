@@ -398,6 +398,68 @@ pub(super) fn override_groups(
             return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
         }
     };
+    let label = guard_callee_label(ctx, description);
+    let default = OverrideGroup {
+        accept: false,
+        classes: Vec::new(),
+        prefix: guard_message_prefix(&label, sig, index, declared),
+        site: param_decl_site(description, index),
+    };
+    let mut groups: Vec<OverrideGroup> = Vec::new();
+    for (name, selected, selected_description) in selectable_methods(ctx, description, class, is_static)? {
+        let outcome = match plain_scalar_guard_param(selected, index) {
+            // PHP requires an override's parameter to accept everything the overridden one
+            // does, so a different guarded scalar cannot occur; stay unchecked if it does.
+            Some(other) if other != declared => return None,
+            Some(_) => OverrideGroup {
+                accept: false,
+                classes: Vec::new(),
+                prefix: guard_message_prefix(
+                    &guard_callee_label(ctx, &selected_description),
+                    selected,
+                    index,
+                    declared,
+                ),
+                site: param_decl_site(&selected_description, index),
+            },
+            None => OverrideGroup { accept: true, classes: Vec::new(), prefix: String::new(), site: None },
+        };
+        add_override_group(&mut groups, &default, outcome, name);
+    }
+    // Only a receiver the guard can read selects a group at run time.
+    if !groups.is_empty() && dispatch_receiver(ctx).is_none() {
+        return None;
+    }
+    Some(groups)
+}
+
+/// Adds receiver class `class` to the group with `outcome`, unless it is the `default` one.
+fn add_override_group(
+    groups: &mut Vec<OverrideGroup>,
+    default: &OverrideGroup,
+    outcome: OverrideGroup,
+    class: &str,
+) {
+    if outcome == *default {
+        return;
+    }
+    match groups.iter_mut().find(|group| {
+        group.accept == outcome.accept && group.prefix == outcome.prefix && group.site == outcome.site
+    }) {
+        Some(group) => group.classes.push(class.to_string()),
+        None => groups.push(OverrideGroup { classes: vec![class.to_string()], ..outcome }),
+    }
+}
+
+/// Lists, by class name, the receiver classes the current call can see at or below `class`,
+/// each with the method PHP selects for it and that method's guard description. Empty when the
+/// called method is private, `None` when `description` names no method.
+fn selectable_methods<'c>(
+    ctx: &'c LoweringContext<'_, '_>,
+    description: &str,
+    class: &str,
+    is_static: bool,
+) -> Option<Vec<(&'c String, &'c FunctionSig, String)>> {
     let (_, method) = description.rsplit_once("::")?;
     let method_key = crate::names::php_symbol_key(method);
     let class_key = crate::names::php_symbol_key(class);
@@ -418,14 +480,7 @@ pub(super) fn override_groups(
     if private {
         return Some(Vec::new());
     }
-    let label = guard_callee_label(ctx, description);
-    let default = OverrideGroup {
-        accept: false,
-        classes: Vec::new(),
-        prefix: guard_message_prefix(&label, sig, index, declared),
-        site: param_decl_site(description, index),
-    };
-    let mut groups: Vec<OverrideGroup> = Vec::new();
+    let mut methods = Vec::new();
     let mut names = ctx.classes.keys().collect::<Vec<_>>();
     names.sort();
     for name in names {
@@ -441,38 +496,9 @@ pub(super) fn override_groups(
             continue;
         };
         let selected_description = method_guard_description(ctx, name, method, is_static);
-        let outcome = match plain_scalar_guard_param(selected, index) {
-            // PHP requires an override's parameter to accept everything the overridden one
-            // does, so a different guarded scalar cannot occur; stay unchecked if it does.
-            Some(other) if other != declared => return None,
-            Some(_) => OverrideGroup {
-                accept: false,
-                classes: Vec::new(),
-                prefix: guard_message_prefix(
-                    &guard_callee_label(ctx, &selected_description),
-                    selected,
-                    index,
-                    declared,
-                ),
-                site: param_decl_site(&selected_description, index),
-            },
-            None => OverrideGroup { accept: true, classes: Vec::new(), prefix: String::new(), site: None },
-        };
-        if outcome == default {
-            continue;
-        }
-        match groups.iter_mut().find(|group| {
-            group.accept == outcome.accept && group.prefix == outcome.prefix && group.site == outcome.site
-        }) {
-            Some(group) => group.classes.push(name.clone()),
-            None => groups.push(OverrideGroup { classes: vec![name.clone()], ..outcome }),
-        }
+        methods.push((name, selected, selected_description));
     }
-    // Only a receiver the guard can read selects a group at run time.
-    if !groups.is_empty() && dispatch_receiver(ctx).is_none() {
-        return None;
-    }
-    Some(groups)
+    Some(methods)
 }
 
 /// The receiver operand and table encoding of the current call's dispatch, if it has one.
@@ -615,8 +641,142 @@ pub(super) fn guard_scalar_param(
             diagnostic_span,
             complete: false,
             dispatch_receiver,
+            position: None,
         },
     )
+}
+
+/// Emits the check of one element unpacked into the declared scalar variadic of `sig`.
+///
+/// `position` holds the element's 1-based argument number, which PHP's message prints without
+/// a parameter name (`f(): Argument #3 must be of type int, string given`). The caller keeps
+/// `value` published, so a refusal releases nothing here. Returns the converted scalar for
+/// `int` and `float`; an accepted `string` or `bool` element still needs its conversion.
+pub(super) fn guard_variadic_element(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    declared: &PhpType,
+    value: LoweredValue,
+    position: crate::ir::ValueId,
+    span: Span,
+) -> Option<LoweredValue> {
+    let callable = ctx.call_description.clone().unwrap_or_default();
+    let named = variadic_element_group(ctx, &callable, sig, declared);
+    let groups = variadic_override_groups(ctx, sig, declared);
+    let (dispatch, dispatch_receiver) = match dispatch_receiver(ctx) {
+        Some((kind, receiver)) if !groups.is_empty() => (encode_override_groups(kind, &groups), receiver),
+        _ => (String::new(), None),
+    };
+    let prefix = named.prefix;
+    let suffix = format!(
+        " given, called in {} on line {}{dispatch}",
+        ctx.source_path().unwrap_or("unknown"),
+        span.line,
+    );
+    let declaration = named.site.filter(|_| *declared == PhpType::Int);
+    emit_scalar_guard(
+        ctx, value, declared, &prefix, &suffix, span,
+        ScalarGuardEmit {
+            release_on_refusal: false,
+            also_release: Vec::new(),
+            diagnostic_span: declaration.unwrap_or(span),
+            complete: false,
+            dispatch_receiver,
+            position: Some(position),
+        },
+    )
+}
+
+/// How a refused element of the scalar variadic of `sig` is reported when `callee` is called.
+fn variadic_element_group(
+    ctx: &LoweringContext<'_, '_>,
+    callee: &str,
+    sig: &FunctionSig,
+    declared: &PhpType,
+) -> OverrideGroup {
+    OverrideGroup {
+        accept: false,
+        classes: Vec::new(),
+        prefix: format!(
+            "{}(): Argument #{} must be of type {}, ",
+            guard_callee_label(ctx, callee),
+            crate::ir::SCALAR_PARAM_GUARD_POSITION,
+            crate::types::diagnostic_names::php_type_name(declared),
+        ),
+        site: crate::types::signatures::variadic_param_index(sig)
+            .and_then(|index| param_decl_site(callee, index)),
+    }
+}
+
+/// Groups the receiver classes whose selected method binds the elements of the scalar variadic
+/// of `sig` differently from the method the call names: `accept` for one whose collector is
+/// not the same scalar (`mixed`, `?string`, undeclared), the others under their own name.
+fn variadic_override_groups(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    declared: &PhpType,
+) -> Vec<OverrideGroup> {
+    let (class, is_static) = match &ctx.call_guard_dispatch {
+        Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
+            (class.trim_start_matches('\\'), *is_static)
+        }
+        _ => return Vec::new(),
+    };
+    let description = ctx.call_description.as_deref().unwrap_or_default();
+    let default = variadic_element_group(ctx, description, sig, declared);
+    let mut groups = Vec::new();
+    for (name, selected, callee) in selectable_methods(ctx, description, class, is_static).unwrap_or_default() {
+        let outcome = if crate::types::param_binding::runtime_scalar_variadic_element(selected).as_ref()
+            == Some(declared)
+        {
+            variadic_element_group(ctx, &callee, selected, declared)
+        } else {
+            OverrideGroup { accept: true, classes: Vec::new(), prefix: String::new(), site: None }
+        };
+        add_override_group(&mut groups, &default, outcome, name);
+    }
+    groups
+}
+
+/// Emits whether the receiver selects an override whose variadic takes more than the scalar
+/// `declared`, so its elements must reach it unconverted. `None` when no such override exists.
+pub(super) fn wider_variadic_override(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    declared: &PhpType,
+    span: Span,
+) -> Option<LoweredValue> {
+    let classes = variadic_override_groups(ctx, sig, declared)
+        .into_iter()
+        .find(|group| group.accept)?
+        .classes;
+    let receiver = dispatch_receiver(ctx)?.1;
+    let mut wider: Option<LoweredValue> = None;
+    for class in classes {
+        let selected = match receiver {
+            // An override never narrows the parameter, so a subclass of `class` is wider too.
+            Some(receiver) => {
+                let class = ctx.intern_class_name(&class);
+                ctx.emit_value(
+                    Op::InstanceOf, vec![receiver], Some(Immediate::Data(class)), PhpType::Bool,
+                    Op::InstanceOf.default_effects(), Some(span),
+                )
+            }
+            None => lower_expr(ctx, &Expr::new(ExprKind::BinaryOp {
+                left: Box::new(Expr::new(ExprKind::ClassConstant { receiver: StaticReceiver::Static }, span)),
+                op: BinOp::StrictEq,
+                right: Box::new(Expr::new(ExprKind::StringLiteral(class), span)),
+            }, span)),
+        };
+        wider = Some(match wider {
+            Some(earlier) => ctx.emit_value(
+                Op::IBitOr, vec![earlier.value, selected.value], None, PhpType::Bool,
+                Op::IBitOr.default_effects(), Some(span),
+            ),
+            None => selected,
+        });
+    }
+    wider
 }
 
 /// Per-site options of [`emit_scalar_guard`].
@@ -633,6 +793,8 @@ pub(crate) struct ScalarGuardEmit {
     pub(crate) complete: bool,
     /// The receiver a per-class override table in `suffix` reads, passed as the last operand.
     pub(crate) dispatch_receiver: Option<crate::ir::ValueId>,
+    /// The argument number `prefix` prints at `SCALAR_PARAM_GUARD_POSITION` (a variadic element).
+    pub(crate) position: Option<crate::ir::ValueId>,
 }
 
 /// Emits one `Op::ScalarParamGuard` checking `value` against the declared scalar `declared`
@@ -667,12 +829,15 @@ pub(crate) fn emit_scalar_guard(
     releases.extend(options.also_release.iter().copied());
     let release = if releases.is_empty() { "" } else { "r" };
     let complete = if options.complete { "c" } else { "" };
-    // Operand 0 is the checked value; with the `r` flag the rest are released on refusal,
-    // except a receiver the per-class table reads, which comes last.
+    let numbered = if options.position.is_some() { "p" } else { "" };
+    // Operand 0 is the checked value, operand 1 the `p` flag's argument number; with the `r`
+    // flag the rest are released on refusal, except a receiver the per-class table reads,
+    // which comes last.
     let mut guard_operands = vec![value.value];
+    guard_operands.extend(options.position);
     guard_operands.extend(releases);
     guard_operands.extend(options.dispatch_receiver);
-    let encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
+    let encoded = format!("{mode}{release}{complete}{numbered}\u{1f}{prefix}\u{1f}{suffix}");
     let data = ctx.intern_string(&encoded);
     if matches!(declared, PhpType::Int | PhpType::Float) {
         let converted = ctx.emit_value(

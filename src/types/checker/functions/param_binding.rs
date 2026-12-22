@@ -374,8 +374,8 @@ impl Checker {
     }
 
     /// Records a spread whose elements bind to a declared scalar parameter at or after
-    /// `param_idx`, or to an `array` contract there: they are checked at run time from their
-    /// values, so the call stays observable.
+    /// `param_idx`, to an `array` contract there, or to a declared scalar variadic: they are
+    /// checked at run time from their values, so the call stays observable.
     pub(crate) fn record_spread_scalar_guard_arg_site(
         &mut self,
         sig: &crate::types::FunctionSig,
@@ -383,10 +383,12 @@ impl Checker {
         regular_param_count: usize,
         span: Span,
     ) {
-        if (param_idx..regular_param_count).any(|index| {
-            crate::types::param_binding::runtime_scalar_guard_param(sig, index).is_some()
-                || Self::by_value_array_boundary_param(sig, index)
-        }) {
+        if crate::types::param_binding::runtime_scalar_variadic_element(sig).is_some()
+            || (param_idx..regular_param_count).any(|index| {
+                crate::types::param_binding::runtime_scalar_guard_param(sig, index).is_some()
+                    || Self::by_value_array_boundary_param(sig, index)
+            })
+        {
             self.record_scalar_guard_arg_site(span);
         }
     }

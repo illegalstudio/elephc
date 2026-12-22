@@ -23,6 +23,9 @@
 //!   value the instruction leaves is its own result.
 //! - A `c` mode flag marks a complete message (`Typed local $t expects int`, a declared scalar
 //!   local's refusal): the throw uses it as is, without the refused value's type name.
+//! - A `p` mode flag marks a variadic element: operand 1 is its 1-based argument number, only
+//!   known at run time, which the refusal prints where the prefix holds
+//!   `crate::ir::SCALAR_PARAM_GUARD_POSITION`.
 //! - A virtual call whose overrides bind the parameter differently carries a per-class table
 //!   after the message suffix and its receiver as the last operand (or reads the late-bound
 //!   called class). Only the cold path reads it: the receiver's class selects the message of
@@ -142,9 +145,11 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     let flags: String = mode.chars().skip(1).collect();
     let complete = flags.contains('c');
     let receiver_operand = crate::ir::scalar_param_guard_reads_receiver(&encoded);
+    // `p`: operand 1 is the runtime argument number the prefix's placeholder stands for.
+    let position = flags.contains('p').then(|| inst.operands[1]);
     let releases: Vec<crate::ir::ValueId> = if flags.contains('r') {
         let end = inst.operands.len() - usize::from(receiver_operand);
-        inst.operands[1..end].to_vec()
+        inst.operands[1 + usize::from(position.is_some())..end].to_vec()
     } else {
         Vec::new()
     };
@@ -155,7 +160,8 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     if !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
         if rule.accepts_static(&loaded) {
             if let Some((target, _)) = numeric {
-                emit_static_numeric_conversion(ctx, &loaded, target, &prefix, &suffix, complete);
+                let refusal = Refusal { prefix: &prefix, suffix: &suffix, releases: &[], complete, position };
+                emit_static_numeric_conversion(ctx, &loaded, target, refusal)?;
                 return store_if_result(ctx, inst);
             }
             return Ok(());
@@ -196,7 +202,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             }
             return Ok(());
         }
-        super::exceptions::emit_type_error(ctx, &refusal_message(&prefix, given, &suffix, complete));
+        emit_static_refusal(ctx, given, Refusal { prefix: &prefix, suffix: &suffix, releases: &[], complete, position })?;
         return Ok(());
     }
 
@@ -215,7 +221,8 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             None => Vec::new(),
         };
         // -- the method the call names (and every receiver class that selects it) --
-        emit_refusal_check(ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete)?;
+        let refusal = Refusal { prefix: &prefix, suffix: &suffix, releases: &releases, complete, position };
+        emit_refusal_check(ctx, inst, value, rule, numeric, &done, refusal)?;
         for (group, label) in dispatch.iter().flat_map(|dispatch| &dispatch.groups).zip(&labels) {
             ctx.emitter.label(label);
             if group.accept {
@@ -228,9 +235,8 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             if group.site.is_some() {
                 site_inst.span = group.site;
             }
-            emit_refusal_check(
-                ctx, &site_inst, value, rule, numeric, &done, &group.prefix, &suffix, &releases, complete,
-            )?;
+            let refusal = Refusal { prefix: &group.prefix, ..refusal };
+            emit_refusal_check(ctx, &site_inst, value, rule, numeric, &done, refusal)?;
         }
         Ok(())
     })?;
@@ -240,8 +246,32 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     Ok(())
 }
 
-/// Emits the cold-path check (conversion, acceptance or `TypeError`) for one message prefix.
-#[allow(clippy::too_many_arguments)]
+/// What a guard throws, and releases first, when it refuses its value.
+#[derive(Clone, Copy)]
+struct Refusal<'a> {
+    prefix: &'a str,
+    suffix: &'a str,
+    /// Owned operands no cleanup root covers.
+    releases: &'a [crate::ir::ValueId],
+    /// `prefix` is the whole message.
+    complete: bool,
+    /// The argument number `prefix`'s placeholder stands for (a variadic element).
+    position: Option<crate::ir::ValueId>,
+}
+
+/// Throws the refusal of a value whose type name `given` is known at compile time.
+fn emit_static_refusal(ctx: &mut FunctionContext<'_>, given: &str, refusal: Refusal<'_>) -> Result<()> {
+    if refusal.position.is_some() {
+        // The argument number is only known at run time: compose the message there.
+        emit_word(ctx, given.as_bytes());
+        return emit_refusal_with_name(ctx, refusal);
+    }
+    let message = refusal_message(refusal.prefix, given, refusal.suffix, refusal.complete);
+    super::exceptions::emit_type_error(ctx, &message);
+    Ok(())
+}
+
+/// Emits the cold-path check (conversion, acceptance or `TypeError`) for one refusal message.
 fn emit_refusal_check(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -249,16 +279,13 @@ fn emit_refusal_check(
     rule: Rule,
     numeric: Option<(Numeric, bool)>,
     done: &str,
-    prefix: &str,
-    suffix: &str,
-    releases: &[crate::ir::ValueId],
-    complete: bool,
+    refusal: Refusal<'_>,
 ) -> Result<()> {
     match numeric {
-        Some((target, strict)) => emit_numeric_cold_check(
-            ctx, inst, value, target, strict, done, prefix, suffix, releases, complete,
-        ),
-        None => emit_cold_check(ctx, inst, value, rule, done, prefix, suffix, releases, complete),
+        Some((target, strict)) => {
+            emit_numeric_cold_check(ctx, inst, value, target, strict, done, refusal)
+        }
+        None => emit_cold_check(ctx, inst, value, rule, done, refusal),
     }
 }
 
@@ -426,10 +453,8 @@ fn emit_static_numeric_conversion(
     ctx: &mut FunctionContext<'_>,
     loaded: &PhpType,
     target: Numeric,
-    prefix: &str,
-    suffix: &str,
-    complete: bool,
-) {
+    refusal: Refusal<'_>,
+) -> Result<()> {
     let refuse = ctx.next_label("scalar_param_guard_static_refuse");
     let done = ctx.next_label("scalar_param_guard_static_done");
     match (loaded, target) {
@@ -468,8 +493,9 @@ fn emit_static_numeric_conversion(
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&refuse);
     let given = if matches!(loaded, PhpType::Str) { "string" } else { "float" };
-    super::exceptions::emit_type_error(ctx, &refusal_message(prefix, given, suffix, complete));
+    emit_static_refusal(ctx, given, refusal)?;
     ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Binds a string (pointer in the Mixed unbox payload register, length in the string length
@@ -596,7 +622,9 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
             return Ok(());
         }
         PhpType::Str if !param.strict => {
-            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Int, &prefix, " given", false);
+            let refusal =
+                Refusal { prefix: &prefix, suffix: " given", releases: &[], complete: false, position: None };
+            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Int, refusal)?;
             return Ok(());
         }
         PhpType::Void => "null",
@@ -1092,10 +1120,7 @@ fn emit_numeric_cold_check(
     target: Numeric,
     strict: bool,
     done: &str,
-    prefix: &str,
-    suffix: &str,
-    releases: &[crate::ir::ValueId],
-    complete: bool,
+    refusal: Refusal<'_>,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
     let refuse = ctx.next_label("scalar_param_guard_refuse");
@@ -1108,7 +1133,7 @@ fn emit_numeric_cold_check(
     // operands only the refusal would release stay linked as cleanup owners meanwhile, so
     // that exception releases them too; every exit below unlinks them first.
     let protected: &[crate::ir::ValueId] =
-        if target == Numeric::Int && !strict { releases } else { &[] };
+        if target == Numeric::Int && !strict { refusal.releases } else { &[] };
     let accepted = ctx.next_label("scalar_param_guard_accepted");
     if target == Numeric::Int && !strict {
         // The precision deprecation names the parameter's line (the instruction's span).
@@ -1180,7 +1205,7 @@ fn emit_numeric_cold_check(
     ctx.emitter.label(&refuse);
     emit_unlink_operand_owners(ctx, protected.len());
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, releases, complete)?;
+    emit_refusal_with_name(ctx, refusal)?;
     Ok(())
 }
 
@@ -1309,10 +1334,7 @@ fn emit_cold_check(
     value: crate::ir::ValueId,
     rule: Rule,
     done: &str,
-    prefix: &str,
-    suffix: &str,
-    releases: &[crate::ir::ValueId],
-    complete: bool,
+    refusal: Refusal<'_>,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
     let name_label = ctx.next_label("scalar_param_guard_name");
@@ -1348,7 +1370,7 @@ fn emit_cold_check(
     }
     ctx.emitter.label(&name_label);
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, releases, complete)?;
+    emit_refusal_with_name(ctx, refusal)?;
     Ok(())
 }
 
@@ -1487,6 +1509,14 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     releases: &[crate::ir::ValueId],
     complete: bool,
 ) -> Result<()> {
+    emit_refusal_with_name(ctx, Refusal { prefix, suffix, releases, complete, position: None })
+}
+
+/// Throws `refusal` for the type name in the string result registers, as
+/// [`emit_throw_with_name`] documents. With a `position`, the prefix's placeholder prints that
+/// operand's value (the argument number of a variadic element).
+fn emit_refusal_with_name(ctx: &mut FunctionContext<'_>, refusal: Refusal<'_>) -> Result<()> {
+    let Refusal { prefix, suffix, releases, complete, position } = refusal;
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let (second_ptr, second_len) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x3", "x4"),
@@ -1513,9 +1543,22 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
         return Ok(());
     }
     // -- message: prefix . type name . suffix, persisted, then thrown as TypeError --
-    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    let numbered = position.zip(prefix.split_once(crate::ir::SCALAR_PARAM_GUARD_POSITION));
+    let head = numbered.map_or(prefix, |(_, (head, _))| head);
+    if let Some((position, _)) = numbered {
+        // -- message: format the runtime argument number as the first right operand --
+        ctx.load_value_to_result(position)?;
+        abi::emit_call_label(ctx.emitter, "__rt_itoa");
+        abi::emit_reg_move(ctx.emitter, second_ptr, ptr_reg);
+        abi::emit_reg_move(ctx.emitter, second_len, len_reg);
+    }
+    let (head_label, head_len) = ctx.data.add_string(head.as_bytes());
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &head_label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, head_len as i64);
+    if let Some((_, (_, tail))) = numbered {
+        abi::emit_call_label(ctx.emitter, "__rt_concat");
+        super::enums::emit_concat_current_string_with_static_suffix(ctx, tail);
+    }
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_ptr, 0);
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_len, 8);
     abi::emit_call_label(ctx.emitter, "__rt_concat");

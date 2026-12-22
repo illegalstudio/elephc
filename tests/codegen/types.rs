@@ -55,6 +55,8 @@ mod mixed_object_boundaries;
 mod mixed_array_param_boundaries;
 #[path = "types/declare_groups.rs"]
 mod declare_groups;
+#[path = "types/spread_scalar_variadics.rs"]
+mod spread_scalar_variadics;
 #[path = "types/strict_types.rs"]
 mod strict_types;
 #[path = "types/named_arguments/mod.rs"]

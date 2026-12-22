@@ -142,6 +142,7 @@ impl Checker {
             packed_loop_counter: None,
             eval_barrier_active: false,
             eval_native_callables_reachable: false,
+            pending_spread_variadics: Default::default(),
             flow_typed_returns: HashMap::new(),
             null_probe_scope_is_top_level: false,
             pending_null_probe_roots: Vec::new(),

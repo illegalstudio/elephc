@@ -594,6 +594,8 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 
 ### Known incompatibilities with PHP
 
+- Arrays unpacked into a declared scalar variadic are converted element by element when the callee is known at compile time. Two cases keep the elements unconverted: a call dispatched at run time through a callable value (`call_user_func_array('f', $values)`, a call through a `callable` parameter), and a nullable or union element type (`?string ...$r`).
+
 - An element write on a local (`$a[k] = v`) fetches its receiver after the key and the value, as PHP does, whenever those operands can visibly write it: an assignment to the receiver or to an element of it, a by-reference argument or capture, `eval()`/`extract()`/`parse_str()`, or an explicit call when the receiver is a reference, a global or a static. A write made only by an implicit hook (a `__get`, `offsetGet` or `__toString` method, or a destructor) that reaches the receiver through `global`, `$GLOBALS` or a reference is not detected, and the element is written into the array the variable held before that operand ran.
 
 - `stream_get_meta_data()` reports the canonical `uri` `"php://memory"` / `"php://temp"` for those streams; PHP echoes the URL as written (`"php://temp/maxmemory:64"`, `"PHP://MEMORY"`). Ordinary file streams report an empty `uri`, and `tmpfile()` reports mode `"r+"` where PHP reports `"r+b"`.
