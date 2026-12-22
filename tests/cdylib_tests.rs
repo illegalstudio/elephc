@@ -784,6 +784,56 @@ int main(void) {
 }
 "#;
 
+const HIGHLIGHT_CHARGE_EXPORT_PHP: &str = r#"<?php
+#[Export]
+function highlight_source(string $source): string {
+    return highlight_string($source, true);
+}
+
+#[Export]
+function output_state(int $base): int {
+    return $base + ob_get_level() * 100000 + error_reporting();
+}
+"#;
+
+const HIGHLIGHT_CHARGE_HOST_C: &str = r#"
+#include "libhighlight_charge.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void) {
+    if (elephc_init() != ELEPHC_STATUS_OK) return 1;
+    int64_t before = output_state(0);
+    char *out = NULL;
+    size_t out_len = 0;
+    if (highlight_source("<?php ;;;", 9, &out, &out_len) != ELEPHC_STATUS_OK || !out ||
+        !strstr(out, ";;;")) return 2;
+    elephc_free(out);
+
+    size_t dense_len = 6 + ((size_t)1 << 21);
+    char *dense = malloc(dense_len);
+    if (!dense) return 6;
+    memcpy(dense, "<?php ", 6);
+    memset(dense + 6, ';', dense_len - 6);
+    out = NULL;
+    out_len = 0;
+    if (highlight_source(dense, dense_len, &out, &out_len) != ELEPHC_STATUS_ALLOCATION_FAILURE ||
+        elephc_last_status() != ELEPHC_STATUS_ALLOCATION_FAILURE || out != NULL ||
+        out_len != 0) return 3;
+    free(dense);
+    if (output_state(0) != before || elephc_last_status() != ELEPHC_STATUS_OK) return 4;
+
+    if (highlight_source("<?php ;;;", 9, &out, &out_len) != ELEPHC_STATUS_OK || !out ||
+        !strstr(out, ";;;")) return 5;
+    elephc_free(out);
+    puts("HOST-ALIVE");
+    elephc_shutdown();
+    return 0;
+}
+"#;
+
 const NAMESPACED_EXPORT_PHP: &str = r#"<?php
 namespace Demo;
 
@@ -1525,6 +1575,44 @@ fn test_cdylib_buffer_allocation_fatals_keep_host_alive() {
     assert!(
         run.status.success(),
         "buffer-allocation C host failed (exit {:?}):\nstdout:\n{}\nstderr:\n{}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
+}
+
+/// A highlight scan whose `memory_limit` charge the host refuses inside the library boundary
+/// returns the allocation-failure status, as a heap allocation over the limit does, instead of
+/// success with an empty highlight. The unwind takes the internal output buffer and restores
+/// `error_reporting`, and the next export highlights normally.
+#[test]
+fn test_cdylib_refused_highlight_charge_is_an_allocation_failure() {
+    let dir = make_test_dir("elephc_cdylib_highlight_charge");
+    fs::write(dir.join("highlight_charge.php"), HIGHLIGHT_CHARGE_EXPORT_PHP).unwrap();
+
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "--ini", "memory_limit=16M", "highlight_charge.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(
+        output.status.success(),
+        "highlight-charge cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = compile_linked_c_host(
+        &dir,
+        HIGHLIGHT_CHARGE_HOST_C,
+        "highlight-charge-host",
+        "highlight_charge",
+    );
+    let run = Command::new(&host)
+        .output()
+        .expect("failed to run the highlight-charge C host");
+    assert!(
+        run.status.success(),
+        "highlight-charge C host failed (exit {:?}):\nstdout:\n{}\nstderr:\n{}",
         run.status.code(),
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)

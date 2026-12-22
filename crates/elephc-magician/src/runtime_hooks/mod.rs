@@ -145,16 +145,21 @@ fn charge_highlight_scan(bytes: usize) -> Option<Box<dyn std::any::Any>> {
 }
 
 /// Scans `len` bytes at `source` into the chopper's highlight snapshot, charged against the
-/// program's `memory_limit` until the runtime releases it.
+/// program's `memory_limit` until the runtime releases it; a refused charge answers null and
+/// writes its byte count through `refused`.
 ///
 /// # Safety
-/// A nonempty source must point to `len` readable bytes for the duration of the call.
+/// A nonempty source must point to `len` readable bytes for the duration of the call, and a
+/// non-null `refused` to one writable word.
 #[cfg(not(test))]
 unsafe extern "C" fn eval_highlight_scan(
     source: *const u8,
     len: usize,
+    refused: *mut usize,
 ) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
-    unsafe { elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_highlight_scan) }
+    unsafe {
+        elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_highlight_scan, refused)
+    }
 }
 
 /// Installs the chopper's charged highlight scan and its release into the generated runtime,

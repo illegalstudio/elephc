@@ -15,7 +15,9 @@
 //!   the tokenizer bridge's `elephc_tokenizer_highlight_scan` / `_release` into `SCAN_FN` /
 //!   `RELEASE_FN`; Magician installs its own scanner there for `eval()`. The scan's words are
 //!   `[id, pos, len, kind]` per token, then `[pos, severity, message, length]` per warning
-//!   (`elephc_chopper::syntax::php_tokenizer::highlight`).
+//!   (`elephc_chopper::syntax::php_tokenizer::highlight`). The scanner takes the source, its
+//!   length and a word it fills with the byte count of a refused `memory_limit` charge; that
+//!   refusal leaves through `__rt_heap_allocation_failed`, like a heap allocation over the limit.
 //! - The directives are indexed as `HIGHLIGHT_DIRECTIVES` lists them, which is also the colour
 //!   index a token kind names: `_highlight_texts` holds an owned copy of each text the program
 //!   set (a zero pointer reads the startup text from the program's `_highlight_startup_texts`).
@@ -122,6 +124,9 @@ const OUT: usize = 248;
 /// The cleanup record: the previous activation, the callback, its data (this frame's
 /// pointer), two unused words and the GC owner visitor.
 const GUARD: usize = 296;
+/// The word the scanner fills with the byte count of a refused `memory_limit` charge; beyond
+/// the single-instruction slot range, so it is reached through its address.
+const REFUSED: usize = 304;
 const FRAME: usize = 320;
 
 /// No `ValueError` is pending.

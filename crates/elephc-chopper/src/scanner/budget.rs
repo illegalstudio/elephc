@@ -37,26 +37,26 @@ pub struct ScanBudget {
     chunks: RefCell<Vec<Box<dyn Any>>>,
     /// Charged bytes not yet taken.
     credit: Cell<usize>,
-    /// Whether the host refused a charge.
-    refused: Cell<bool>,
+    /// The charge the host refused, or zero while it has refused none.
+    refused: Cell<usize>,
 }
 
 impl ScanBudget {
     /// Creates an empty budget over the host's charge function.
     pub fn new(charge: ChargeFn) -> Self {
-        Self { charge, chunks: RefCell::new(Vec::new()), credit: Cell::new(0), refused: Cell::new(false) }
+        Self { charge, chunks: RefCell::new(Vec::new()), credit: Cell::new(0), refused: Cell::new(0) }
     }
 
     /// Takes `bytes` from the charged credit, charging at least one more chunk first when the
     /// credit is short. Answers false, and keeps answering false, once the host refused.
     pub fn take(&self, bytes: usize) -> bool {
-        if self.refused.get() {
+        if self.refused() {
             return false;
         }
         if bytes > self.credit.get() {
             let chunk = bytes.max(CHUNK);
             let Some(owner) = (self.charge)(chunk) else {
-                self.refused.set(true);
+                self.refused.set(chunk);
                 return false;
             };
             self.chunks.borrow_mut().push(owner);
@@ -68,6 +68,11 @@ impl ScanBudget {
 
     /// Reports whether the host refused a charge.
     pub fn refused(&self) -> bool {
+        self.refused.get() != 0
+    }
+
+    /// Returns the byte count of the charge the host refused, or zero while it has refused none.
+    pub fn refused_bytes(&self) -> usize {
         self.refused.get()
     }
 }
@@ -186,6 +191,19 @@ mod tests {
         assert_eq!(LIVE.with(Cell::get), 0);
     }
 
+    /// Verifies the highlight scan skips the TOKEN_PARSE validation passes, whose errors it
+    /// discards and whose heredoc index would be a token-sized allocation outside the budget,
+    /// while the plain scan still runs them.
+    #[test]
+    fn the_highlight_scan_skips_token_parse_validation() {
+        for source in [&b"<?php __halt_compiler x;"[..], b"<?php $a = <<<EOT\n  a\n b\n  EOT;\n"] {
+            let (_, errors, _) = crate::scanner::lex::scan(source);
+            assert!(!errors.is_empty(), "{}", String::from_utf8_lossy(source));
+            let (_, errors, _) = crate::scanner::lex::scan_highlight(source, None);
+            assert!(errors.is_empty(), "{}: {errors:?}", String::from_utf8_lossy(source));
+        }
+    }
+
     /// Verifies a refused charge stops the list, keeps refusing, and gives back what it took.
     #[test]
     fn a_refused_charge_stops_the_list() {
@@ -197,6 +215,7 @@ mod tests {
                 list.push(value);
             }
             assert!(budget.refused());
+            assert!(budget.refused_bytes() >= CHUNK);
             assert!(list.len() * 8 <= CHUNK);
             assert!(!budget.take(1));
         }

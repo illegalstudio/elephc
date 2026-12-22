@@ -177,6 +177,9 @@ struct Lexer<'a, C> {
     /// Whether the rest after `__halt_compiler();` becomes one `T_INLINE_HTML`, as
     /// ext/tokenizer's loop does; Zend's own `lex_scan()` loop keeps scanning PHP.
     halt_cutoff: bool,
+    /// Whether the TOKEN_PARSE validation passes run after the scan. The highlight scan, which
+    /// discards lexical errors, skips them and the token-sized index they build.
+    validate: bool,
     tokens: ScanList<'a, Token>,
     errors: ScanList<'a, LexError>,
     warnings: ScanList<'a, LexWarning>,
@@ -224,6 +227,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             halt: None,
             halt_done: false,
             halt_cutoff: true,
+            validate: true,
             tokens: ScanList::new(budget),
             errors: ScanList::new(budget),
             warnings: ScanList::new(budget),
@@ -254,7 +258,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
                 self.i = before + 1;
             }
         }
-        if !C::ACTIVE && !self.runtime {
+        if !C::ACTIVE && !self.runtime && self.validate {
             self.validate_heredocs();
             self.validate_halt_compiler();
         }
@@ -1515,13 +1519,14 @@ pub(crate) fn scan(source: &[u8]) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>
 }
 
 /// Scans PHP tokens as Zend's `lex_scan()` loop in `zend_highlight()` and `zend_strip()` does:
-/// like [`scan`], except that the source after `__halt_compiler();` is scanned as PHP. Its lists
-/// are charged against `budget` when one is given; a refused budget leaves them cut short.
+/// like [`scan`], except that the source after `__halt_compiler();` is scanned as PHP and the
+/// TOKEN_PARSE validation passes are skipped, since highlighting raises no lexical error. Its
+/// lists are charged against `budget` when one is given; a refused budget leaves them cut short.
 pub(crate) fn scan_highlight(
     source: &[u8],
     budget: Option<&ScanBudget>,
 ) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
-    let mut lexer = Lexer { halt_cutoff: false, ..Lexer::new(source, (), budget) };
+    let mut lexer = Lexer { halt_cutoff: false, validate: false, ..Lexer::new(source, (), budget) };
     lexer.run();
     lexer.into_lists()
 }

@@ -139,12 +139,12 @@ pub struct HighlightScan {
 /// Builds a flat scan of `source` as `zend_highlight()` and `zend_strip()` read it, charging
 /// the scanner's lists and then the snapshot through `charge` before they are made.
 ///
-/// Answers `None` when the source exceeds the tokenizer's size limit or the host refused a
-/// charge; every charged byte is then given back.
-fn build(source: &[u8], charge: ChargeFn) -> Option<HighlightScan> {
+/// Fails with the byte count of the charge the host refused, or with zero when the source
+/// exceeds the tokenizer's size limit; every charged byte is then given back.
+fn build(source: &[u8], charge: ChargeFn) -> Result<HighlightScan, usize> {
     // Declared first, so the scanner's lists are freed before their charge is given back.
     let scanned = ScanBudget::new(charge);
-    let output = tokenize_highlight_within(source, &scanned).ok()?;
+    let output = tokenize_highlight_within(source, &scanned).map_err(|_| scanned.refused_bytes())?;
     let words = output.tokens.len() * 4 + output.warnings.len() * 4;
     let texts: usize = output.warnings.iter().map(|warning| warning.message.len()).sum();
     let kept = ScanBudget::new(charge);
@@ -153,7 +153,7 @@ fn build(source: &[u8], charge: ChargeFn) -> Option<HighlightScan> {
         + output.warnings.len() * size_of::<Box<[u8]>>()
         + texts;
     if !kept.take(footprint) {
-        return None;
+        return Err(kept.refused_bytes());
     }
     let mut storage = Vec::with_capacity(words);
     for token in &output.tokens {
@@ -165,7 +165,7 @@ fn build(source: &[u8], charge: ChargeFn) -> Option<HighlightScan> {
         storage.extend([warning.pos as i64, warning.severity, message.as_ptr() as i64, message.len() as i64]);
         messages.push(message);
     }
-    Some(HighlightScan {
+    Ok(HighlightScan {
         words: storage.as_ptr(),
         token_count: output.tokens.len() as i64,
         warning_count: messages.len() as i64,
@@ -179,17 +179,33 @@ fn build(source: &[u8], charge: ChargeFn) -> Option<HighlightScan> {
 /// through the host's `charge` function before it is made.
 ///
 /// Answers null after a panic, for a null source with a nonzero length, for a source over the
-/// tokenizer's size limit, or when the host refused a charge.
+/// tokenizer's size limit, or when the host refused a charge. Only for a refused charge does it
+/// also write the refused byte count through a non-null `refused`, so the caller can fail as a
+/// heap allocation over `memory_limit` does.
 ///
 /// # Safety
-/// A nonempty source must point to `len` readable bytes for the duration of the call.
-pub unsafe fn highlight_scan(source: *const u8, len: usize, charge: ChargeFn) -> *mut HighlightScan {
+/// A nonempty source must point to `len` readable bytes for the duration of the call, and a
+/// non-null `refused` to one writable word.
+pub unsafe fn highlight_scan(
+    source: *const u8,
+    len: usize,
+    charge: ChargeFn,
+    refused: *mut usize,
+) -> *mut HighlightScan {
     catch_unwind(AssertUnwindSafe(|| {
         if source.is_null() && len != 0 {
             return std::ptr::null_mut();
         }
         let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, len) } };
-        build(bytes, charge).map_or(std::ptr::null_mut(), |scan| Box::into_raw(Box::new(scan)))
+        match build(bytes, charge) {
+            Ok(scan) => Box::into_raw(Box::new(scan)),
+            Err(bytes) => {
+                if bytes != 0 && !refused.is_null() {
+                    unsafe { refused.write(bytes) };
+                }
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -265,7 +281,7 @@ mod tests {
     #[test]
     fn snapshot_words_follow_the_scanner_tokens() {
         let source = b"<?php echo 1;";
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free) };
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free, std::ptr::null_mut()) };
         assert!(!scan.is_null());
         let (tokens, warnings) = words(scan);
         let expected: Vec<[i64; 4]> = super::super::tokenize_highlight(source)
@@ -359,7 +375,7 @@ mod tests {
     #[test]
     fn warnings_carry_message_severity_and_position() {
         let source = b"<?php $a = \"\\400\";";
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free) };
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free, std::ptr::null_mut()) };
         let (tokens, warnings) = words(scan);
         assert_eq!(warnings.len(), 1);
         let (pos, severity, message) = &warnings[0];
@@ -372,13 +388,16 @@ mod tests {
 
     /// Verifies a live snapshot stays charged for at least its words, that releasing it gives
     /// every byte back, and that a limit below the scanner's lists refuses the scan with nothing
-    /// left charged: a source of many one-byte tokens cannot allocate past the host's limit.
+    /// left charged and the refused size reported: a source of many one-byte tokens cannot
+    /// allocate past the host's limit.
     #[test]
     fn the_scan_is_charged_against_the_host_limit() {
         let source = [b"<?php ".as_slice(), &[b';'; 100_000]].concat();
         LIMIT.with(|limit| limit.set(usize::MAX));
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted) };
+        let mut refused = 0usize;
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted, &mut refused) };
         assert!(!scan.is_null());
+        assert_eq!(refused, 0);
         let (tokens, _) = words(scan);
         assert_eq!(tokens.len(), 100_001);
         assert!(LIVE.with(Cell::get) >= tokens.len() * 4 * size_of::<i64>());
@@ -386,8 +405,9 @@ mod tests {
         assert_eq!(LIVE.with(Cell::get), 0);
 
         LIMIT.with(|limit| limit.set(1 << 20));
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted) };
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted, &mut refused) };
         assert!(scan.is_null());
+        assert!(refused >= crate::scanner::CHUNK, "the refused charge is reported: {refused}");
         assert_eq!(LIVE.with(Cell::get), 0);
         LIMIT.with(|limit| limit.set(usize::MAX));
     }
@@ -395,12 +415,14 @@ mod tests {
     /// Verifies an empty source scans to no tokens and a null source with a length is refused.
     #[test]
     fn empty_and_null_sources() {
-        let scan = unsafe { highlight_scan(std::ptr::null(), 0, free) };
+        let scan = unsafe { highlight_scan(std::ptr::null(), 0, free, std::ptr::null_mut()) };
         assert!(!scan.is_null());
         let (tokens, warnings) = words(scan);
         assert!(tokens.is_empty() && warnings.is_empty());
         unsafe { highlight_release(scan) };
-        assert!(unsafe { highlight_scan(std::ptr::null(), 3, free) }.is_null());
+        let mut refused = 0usize;
+        assert!(unsafe { highlight_scan(std::ptr::null(), 3, free, &mut refused) }.is_null());
+        assert_eq!(refused, 0, "a refused source is not a refused charge");
         unsafe { highlight_release(std::ptr::null_mut()) };
     }
 }

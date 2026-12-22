@@ -54,7 +54,7 @@ const TAG_STRING: i64 = 1;
 /// Emits the entry point and its cleanup callback.
 pub(super) fn emit(emitter: &mut Emitter) {
     assert!(GUARD - 48 >= OUT && OUT - 16 >= CALLER && CALLER - 16 >= HOLD && HOLD - 8 >= PREV_SPACE);
-    assert!(FRAME - 16 >= GUARD && FRAME % 16 == 0);
+    assert!(REFUSED - 8 >= GUARD && FRAME - 16 >= REFUSED && FRAME % 16 == 0);
     emitter.blank();
     emitter.comment("--- runtime: highlight ---");
     emitter.label_global(HIGHLIGHT);
@@ -252,7 +252,9 @@ fn string_source(a: &mut Asm<'_>) {
 }
 
 /// Scans the source through the published scanner and loads the scan's words and counts; an
-/// unpublished scanner or a refused source leaves no token.
+/// unpublished scanner or a refused source leaves no token. A `memory_limit` charge the host
+/// refused (only inside a library boundary; an executable stops in the charge itself) takes
+/// the exit of a heap allocation over the limit, with the cleanup record still linked.
 fn scan(a: &mut Asm<'_>) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
@@ -260,12 +262,22 @@ fn scan(a: &mut Asm<'_>) {
     a.symbol(t0, SCAN_FN);
     a.load_word(t0, t0, 0);
     a.bri(Cond::Eq, t0, 0, "scanned");
-    let (source, length) = (a.arg(0), a.arg(1));
+    let (source, length, refused) = (a.arg(0), a.arg(1), a.arg(2));
+    a.area(refused, REFUSED);
+    a.li(t1, 0);
+    a.store_word(t1, refused, 0);
     a.load(source, SOURCE);
     a.load(length, SOURCE_LEN);
     abi::emit_call_reg(a.e, t0);
     a.store(ret, SCAN);
-    a.bri(Cond::Eq, ret, 0, "scanned");
+    a.bri(Cond::Ne, ret, 0, "scan_kept");
+    a.note("-- no scan: a refused charge fails as a heap allocation over memory_limit does --");
+    a.area(t1, REFUSED);
+    a.load_word(t1, t1, 0);
+    a.bri(Cond::Eq, t1, 0, "scanned");
+    a.mov(ret, t1);
+    abi::emit_jump(a.e, "__rt_heap_allocation_failed");
+    a.label("scan_kept");
     a.load_word(t1, ret, 0);
     a.store(t1, WORDS);
     a.load_word(t1, ret, 8);

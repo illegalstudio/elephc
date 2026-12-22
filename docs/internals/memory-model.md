@@ -1707,7 +1707,9 @@ highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
 `php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
 links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
 scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and
-the snapshot before it is built, kept until the runtime releases it. Other
+the snapshot before it is built, kept until the runtime releases it. A charge refused inside a
+library boundary answers a null scan with the refused size, and `__rt_highlight` leaves through
+`__rt_heap_allocation_failed` with it, as a heap allocation over the limit does. Other
 bridges are not charged; the URI prelude compensates for its own bridge by charging the retained
 path footprint in hidden PHP arrays (see `docs/php/uri.md`).
 
