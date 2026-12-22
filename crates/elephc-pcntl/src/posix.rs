@@ -104,6 +104,12 @@ pub extern "C" fn elephc_posix_getpgrp() -> i64 {
     i64::from(unsafe { libc::getpgrp() })
 }
 
+/// Returns the real user id of the calling process.
+#[no_mangle]
+pub extern "C" fn elephc_posix_getuid() -> i64 {
+    i64::from(unsafe { libc::getuid() })
+}
+
 /// Moves one process into a process group and records errno on failure.
 #[no_mangle]
 pub extern "C" fn elephc_posix_setpgid(process_id: i64, process_group_id: i64) -> libc::c_int {
@@ -249,6 +255,7 @@ mod tests {
     fn identity_queries_match_libc() {
         assert_eq!(elephc_posix_geteuid(), i64::from(unsafe { libc::geteuid() }));
         assert_eq!(elephc_posix_getpgrp(), i64::from(unsafe { libc::getpgrp() }));
+        assert_eq!(elephc_posix_getuid(), i64::from(unsafe { libc::getuid() }));
     }
 
     /// Accepts PHP numeric strings that fit `int` and refuses overflowing or malformed ones.

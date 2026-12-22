@@ -10,6 +10,26 @@
 use super::super::*;
 use super::support::*;
 
+/// Exercises direct and callable Magician dispatch for the real user id independently of AOT.
+#[test]
+fn execute_program_dispatches_posix_getuid() {
+    let program = parse_fragment(
+        br#"echo posix_getuid(); echo ':';
+echo \PoSiX_GeTuId(); echo ':';
+echo call_user_func('posix_getuid');
+return function_exists('posix_getuid');"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    let uid = unsafe { libc::getuid() };
+    assert_eq!(values.output, format!("{uid}:{uid}:{uid}"));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
 #[test]
 fn execute_program_dispatches_posix_getpid() {
