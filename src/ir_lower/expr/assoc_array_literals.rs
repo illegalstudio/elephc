@@ -390,6 +390,8 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         ExprKind::ArrayLiteralAssoc(inner_pairs) => {
             assoc_array_literal_type_for_ir(ctx, inner_pairs, value)
         }
+        // `@expr` has the type of `expr`, as in the indexed literal typer.
+        ExprKind::ErrorSuppress(inner) => assoc_array_literal_value_type_for_ir_unboxed(ctx, inner),
         ExprKind::Variable(name) => ir_array_storage_type(
             local_values::projected_local_value_type(ctx, name, value.span).or_else(|| ctx.local_types
                 .get(name)

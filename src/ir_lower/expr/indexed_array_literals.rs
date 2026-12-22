@@ -1085,6 +1085,9 @@ fn array_literal_element_type_for_ir_unboxed(
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_value_type_for_ir(ctx, receiver, name, item)
         }
+        // `@expr` has the type of `expr`. The syntactic fallback would answer `int` for a
+        // silenced variable or element read and cast the value to it.
+        ExprKind::ErrorSuppress(inner) => array_literal_element_type_for_ir_unboxed(ctx, inner),
         ExprKind::Variable(name) => ir_array_storage_type(
             local_values::projected_local_value_type(ctx, name, item.span).or_else(|| ctx.local_types
                 .get(name)
