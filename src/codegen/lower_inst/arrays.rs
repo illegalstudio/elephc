@@ -1887,6 +1887,10 @@ pub(super) fn lower_array_get_runtime_mixed(
     warn_on_missing: bool,
     for_write: bool,
 ) -> Result<()> {
+    // The helper warns about a missing key itself, so the source line must be current before it.
+    if warn_on_missing {
+        super::core_builtins::publish_diagnostic_site(ctx, inst);
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             super::hashes::materialize_hash_key_aarch64(ctx, key)?;

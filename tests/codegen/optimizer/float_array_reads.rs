@@ -170,3 +170,19 @@ run($argc + 3);
 "#), "{}", out.stdout);
     assert!(format!("{}{}", out.stdout, out.stderr).contains("Undefined array key 13"), "{}{}", out.stdout, out.stderr);
 }
+
+/// A miss on a boxed element read names the line of the read, not of the previous statement.
+#[test]
+fn test_boxed_element_miss_warning_names_its_own_line() {
+    check(
+        r#"<?php
+function f(int $n) {
+    $a = [1.5, "s"];
+    var_dump($n);
+    var_dump($a[$n], $a[$n] + 1.5);
+}
+f($argc + 4);
+"#,
+        "int(5)\n\nWarning: Undefined array key 5 in FILE on line 5\n\nWarning: Undefined array key 5 in FILE on line 5\nNULL\nfloat(1.5)\n",
+    );
+}
