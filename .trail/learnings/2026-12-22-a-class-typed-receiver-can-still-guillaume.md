@@ -3,7 +3,7 @@ title: "A class-typed receiver can still be null, so the property-read null guar
 author: Guillaume
 date: 2026-12-22
 branch: worktree-wobbly-giggling-wilkes
-cost: { minutes: 150, tokens: 758086 }
+cost: { minutes: 168, tokens: 806192 }
 id: l-2adc11c2
 scope: repo
 status: active
@@ -24,6 +24,7 @@ touches:
 ## Decided
 - The null-receiver guard on a property read is skipped only when the receiver is the method's own `$this`. A value typed as a class is not proof it is non-null.
 - AArch64 integer constants are loaded with the shortest sequence (single wide move, bitmask `mov`, or the shorter `movz`/`movn` chain). The rematerialization cost model uses the same plan, so the two cannot drift.
+- A change to an emitter helper that many emitters call is checked with the full `cargo test --lib -p elephc` (about 6 minutes of test time), before pushing.
 
 ## Tried and ruled out
 - Dropping the guard for any non-nullable class type: a missed array element read of an object-typed array yields the in-band null sentinel in a class-typed value, and the guard is what turns that into php's warning plus null.
@@ -39,3 +40,8 @@ In the code:
 - `aarch64_int_load_plan`, `int_materialization_cost` in src/codegen_support/abi/immediate.rs
 - `lower_float_binop` in src/codegen/lower_inst/floats.rs
 - Sentinels: NULL_SENTINEL 0x7ffffffffffffffe (one bitmask mov), uninitialized 0x7ffffffffffffffd (movn + movk)
+- Unit tests far from the change pin exact instruction text. Changing how integer immediates are loaded broke two pins in unrelated emitters, and moving static throws into a runtime routine broke ten in the lowering tests. Name filters on the changed area passed in both cases.
+- A superseded CI run is cancelled and its logs can no longer be read, so the local full run is the only record of what failed.
+
+- `emit_load_int_immediate` in src/codegen_support/abi/values.rs; pins in src/codegen_support/runtime/strings/resource_type_name.rs and src/codegen_support/source_method_adapters.rs
+- `emit_static_exception_at` in src/codegen/lower_inst/exceptions.rs; pins in src/ir_lower/tests/mixed_throw_errors.rs and shared_property_reads.rs
