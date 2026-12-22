@@ -122,9 +122,8 @@ pub(super) fn lower_new_dynamic_planned_value(
     let name_value = ctx.load_local(&name_temp, Some(expr.span));
     // The late-bound opcode takes positional operands only; the generic one carries names and
     // unpacks in a container that the constructor binds at run time.
-    let names_or_unpacks = args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args);
     let fallback = match static_family {
-        Some(family) if !names_or_unpacks => {
+        Some(family) if !args_have_names_or_unpacks(args) => {
             super::scoped_values::lower_late_static_new(ctx, name_value, family, args, expr)
         }
         _ => super::object_construction::lower_new_dynamic_generic(ctx, name_value, args, expr),
@@ -140,6 +139,12 @@ pub(super) fn lower_new_dynamic_planned_value(
     ctx.restore_initialized_slots(joined_initialized);
     retire_owned_call_operand(ctx, ctx.local_slots[&name_temp], expr.span);
     take_owned_temp(ctx, &result_temp, expr.span)
+}
+
+/// Returns true when the arguments need a constructor signature to bind: a name or an unpack
+/// cannot be passed as a plain positional operand.
+pub(super) fn args_have_names_or_unpacks(args: &[Expr]) -> bool {
+    args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args)
 }
 
 /// Returns the PHP-visible name `class_name` answers by-name lookups for, when it owns one

@@ -74,7 +74,13 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
-    let known_spread_type = indexed_spread_source_type(ctx, inner);
+    // At the variadic boundary the whole source becomes the callee's tail, and the boxed slice
+    // copies either storage: a collector parameter may hold a hash behind `array<mixed>`.
+    let known_spread_type = indexed_spread_source_type(ctx, inner).filter(|_| {
+        !(sig.variadic.is_some()
+            && spread_idx >= regular_param_count
+            && spreads_mixed_collector(ctx, inner))
+    });
     let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
         .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
     if known_spread_type.is_none()
@@ -658,6 +664,14 @@ pub(super) fn indexed_spread_source_type(
     } else {
         None
     }
+}
+
+/// Returns whether `expr` reads the current function's own collector of `mixed` values.
+fn spreads_mixed_collector(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Variable(name)
+        if ctx.is_by_value_variadic(name)
+            && matches!(ctx.local_type(name).codegen_repr(), PhpType::Array(element)
+                if element.codegen_repr() == PhpType::Mixed))
 }
 
 /// Returns `array<V>` for `array_values($a)` of a local `$a` stored as an int-keyed hash.

@@ -82,3 +82,21 @@ foreach ($merged_config as $key => $value) {
     echo $key . "=" . $value . " ";
 }
 echo "\n";
+
+// Unpack into the constructor of the late-bound class: string keys reach the variadic too
+class Tags {
+    public string $list = "";
+
+    public function __construct(string $prefix, ...$tags) {
+        foreach ($tags as $key => $tag) {
+            $this->list .= $prefix . $key . "=" . $tag . " ";
+        }
+    }
+
+    public static function make(array $args): static {
+        return new static(...$args);
+    }
+}
+
+echo "tags: " . Tags::make(["#", "php", "native"])->list . "\n";
+echo "tags: " . Tags::make(["#", "lang" => "php"])->list . "\n";

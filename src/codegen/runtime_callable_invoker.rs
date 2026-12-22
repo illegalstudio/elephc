@@ -36,6 +36,7 @@ mod by_reference;
 mod defaults;
 mod mbstring;
 mod owned_value_args;
+mod packed_collector;
 mod public_args;
 mod reference_args;
 pub(super) mod reference_return;
@@ -3445,7 +3446,8 @@ fn invoker_variadic_elem_ty(sig: &FunctionSig, container_elem_ty: &PhpType) -> P
         .unwrap_or_else(|| container_elem_ty.clone())
 }
 
-/// Emits an associative variadic array argument from remaining hash entries.
+/// Emits the variadic argument from the remaining hash entries: a hash for a dynamic collector,
+/// a packed array for one the callee reads as static indexed storage.
 #[allow(clippy::too_many_arguments)]
 fn emit_loaded_assoc_variadic_array_arg(
     source_hash_reg: &str,
@@ -3458,10 +3460,53 @@ fn emit_loaded_assoc_variadic_array_arg(
     data: &mut DataSection,
 ) -> PhpType {
     let variadic_elem_ty = invoker_variadic_elem_ty(sig, elem_ty);
+    if packed_collector::is_static_indexed(sig, shape) {
+        return packed_collector::push_from_hash(
+            source_hash_reg, elem_ty, &variadic_elem_ty, shape, emitter, ctx, data,
+        );
+    }
     let variadic_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(variadic_elem_ty.clone()),
     };
+    if packed_collector::is_mixed_indexed(sig, shape) {
+        let named_label = ctx.next_label("collector_named");
+        let done_label = ctx.next_label("collector_done");
+        packed_collector::emit_branch_if_unbound_name(
+            source_hash_reg, sig, shape, &named_label, emitter, ctx, data,
+        );
+        packed_collector::push_from_hash(
+            source_hash_reg, elem_ty, &variadic_elem_ty, shape, emitter, ctx, data,
+        );
+        abi::emit_jump(emitter, &done_label);
+        emitter.label(&named_label);
+        emit_hash_variadic_array_arg(
+            source_hash_reg, &variadic_elem_ty, &variadic_ty, sig, shape, count_reg, emitter, ctx,
+            data,
+        );
+        emitter.label(&done_label);
+    } else {
+        emit_hash_variadic_array_arg(
+            source_hash_reg, &variadic_elem_ty, &variadic_ty, sig, shape, count_reg, emitter, ctx,
+            data,
+        );
+    }
+    variadic_ty
+}
+
+/// Pushes the variadic hash holding every entry no regular parameter consumed.
+#[allow(clippy::too_many_arguments)]
+fn emit_hash_variadic_array_arg(
+    source_hash_reg: &str,
+    variadic_elem_ty: &PhpType,
+    variadic_ty: &PhpType,
+    sig: &FunctionSig,
+    shape: &InvokerParamShape,
+    count_reg: &str,
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) {
     let capacity_reg = abi::int_arg_reg_name(emitter.target, 0);
     let tag_reg = abi::int_arg_reg_name(emitter.target, 1);
 
@@ -3472,9 +3517,9 @@ fn emit_loaded_assoc_variadic_array_arg(
         crate::codegen::runtime_value_tag(&variadic_elem_ty.codegen_repr()) as i64,
     );
     abi::emit_call_label(emitter, "__rt_hash_new");
-    abi::emit_push_result_value(emitter, &variadic_ty);
+    abi::emit_push_result_value(emitter, variadic_ty);
     if shape.collector_needs_count {
-        public_args::insert_assoc_count_prefix(emitter, count_reg, &variadic_elem_ty);
+        public_args::insert_assoc_count_prefix(emitter, count_reg, variadic_elem_ty);
     }
     emit_loaded_assoc_variadic_entries(
         source_hash_reg,
@@ -3487,7 +3532,6 @@ fn emit_loaded_assoc_variadic_array_arg(
         ctx,
         data,
     );
-    variadic_ty
 }
 
 /// Copies unconsumed associative source entries into the variadic hash.

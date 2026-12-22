@@ -239,3 +239,144 @@ echo $t->tag(), "\n";
         )
     );
 }
+
+/// Runs `source` under heap debugging and asserts its output and that no block leaked.
+fn assert_clean_heap_output(source: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// `new static(...$args)` spreads positional and string-keyed arrays into a variadic constructor,
+/// as `new self(...$args)` does, for the called class and after a leading argument.
+#[test]
+fn test_new_static_unpacks_into_a_variadic_constructor() {
+    assert_clean_heap_output(
+        r#"<?php
+class V {
+    public string $v;
+    public function __construct(...$a) { $this->v = json_encode($a); }
+    public static function late(array $a): static { return new static(...$a); }
+    public static function own(array $a): self { return new self(...$a); }
+    public static function tail(array $a): static { return new static('h', ...$a); }
+}
+class W extends V {}
+echo V::late([1, 2])->v, V::own([1, 2])->v, "\n";
+echo get_class(W::late(['a', 'b'])), W::late(['a', 'b'])->v, "\n";
+echo V::late(['k' => 1, 'z' => 'two'])->v, V::late([1, 'k' => 2])->v, "\n";
+echo V::late([])->v, V::tail([1, 2])->v, V::tail(['k' => 1])->v, "\n";
+"#,
+        concat!(
+            r#"[1,2][1,2]"#, "\n",
+            r#"W["a","b"]"#, "\n",
+            r#"{"k":1,"z":"two"}{"0":1,"k":2}"#, "\n",
+            r#"[]["h",1,2]{"0":"h","k":1}"#, "\n",
+        ),
+    );
+}
+
+/// Unpacked and named arguments of `new static` bind the called class's own parameters first; the
+/// collector keeps the rest, and missing or unknown names throw.
+#[test]
+fn test_new_static_unpacks_past_regular_constructor_parameters() {
+    assert_clean_heap_output(
+        r#"<?php
+class R {
+    public string $v;
+    public function __construct($x, $y = 'dy', ...$rest) {
+        $this->v = json_encode([$x, $y]) . json_encode($rest);
+    }
+    public static function late(array $a): static { return new static(...$a); }
+    public static function named(): static { return new static(y: 4, x: 1); }
+}
+class Swapped extends R {
+    public function __construct($y, $x = 'dx', ...$more) {
+        $this->v = 'S' . json_encode([$y, $x]) . json_encode($more);
+    }
+}
+class Lit extends R {
+    public static function literal(): static { return new static(...[1, 2, 3], ...['k' => 4]); }
+}
+class Plain extends R {
+    public function __construct($y, $x = 'dx') { $this->v = 'P' . json_encode([$y, $x]); }
+}
+foreach ([[1], [1, 2], [1, 2, 3, 4], ['y' => 2, 'x' => 1], [1, 'y' => 2, 'k' => 3], ['k' => 9, 'x' => 1]] as $args) {
+    echo R::late($args)->v, "\n";
+}
+echo Swapped::late([1, 2, 3])->v, Swapped::late(['x' => 1, 'y' => 2, 'k' => 3])->v, "\n";
+echo Plain::late(['x' => 1, 'y' => 2])->v, "\n";
+echo R::named()->v, Swapped::named()->v, Lit::literal()->v, "\n";
+try { R::late(['y' => 1]); } catch (ArgumentCountError $e) { echo "missing\n"; }
+try { Plain::late(['y' => 1, 'k' => 2]); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+        concat!(
+            r#"[1,"dy"][]"#, "\n",
+            r#"[1,2][]"#, "\n",
+            r#"[1,2][3,4]"#, "\n",
+            r#"[1,2][]"#, "\n",
+            r#"[1,2]{"k":3}"#, "\n",
+            r#"[1,"dy"]{"k":9}"#, "\n",
+            r#"S[1,2][3]S[2,1]{"k":3}"#, "\n",
+            r#"P[2,1]"#, "\n",
+            r#"[1,4][]S[4,1][][1,2]{"0":3,"k":4}"#, "\n",
+            r#"missing"#, "\n",
+            r#"Unknown named parameter $k"#, "\n",
+        ),
+    );
+}
+
+/// Typed collectors receive packed, coerced elements, and a collector can be forwarded with `...$r`
+/// to the parent constructor whether or not it kept string keys.
+#[test]
+fn test_new_static_unpacks_into_typed_and_forwarded_collectors() {
+    assert_clean_heap_output(
+        r#"<?php
+class Ints {
+    public $v;
+    public function __construct(int $first, int ...$rest) {
+        $sum = 0;
+        foreach ($rest as $n) { $sum += $n; }
+        $this->v = $first . '/' . $sum . '/' . count($rest) . '/' . json_encode($rest);
+    }
+    public static function late(array $a): static { return new static(...$a); }
+}
+class Strs {
+    public $v;
+    public function __construct(string ...$parts) { $this->v = implode('-', $parts); }
+    public static function late(array $a): static { return new static(...$a); }
+}
+class Floats {
+    public $v;
+    public function __construct(float ...$parts) { $s = 0.0; foreach ($parts as $p) { $s += $p; } $this->v = $s; }
+    public static function late(array $a): static { return new static(...$a); }
+}
+class Fwd extends Ints {
+    public function __construct(int ...$all) { parent::__construct(7, ...$all); }
+}
+class Base {
+    public $v;
+    public function __construct(...$r) {
+        $o = '';
+        foreach ($r as $k => $x) { $o .= $k . '=' . $x . ';'; }
+        $this->v = $o . count($r);
+    }
+}
+class Kid extends Base {
+    public function __construct($q, ...$r) { parent::__construct(...$r); $this->v .= $q; }
+    public static function late(array $a): static { return new static(...$a); }
+}
+function make(string $c, array $a) { return new $c(...$a); }
+echo Ints::late([1, 2, '3', 4])->v, ' ', Ints::late([1])->v, ' ', Fwd::late([2, 3])->v, "\n";
+echo Strs::late(['a', 'b' . count([1]), 5])->v, ' ', Floats::late([1.5, 2])->v, "\n";
+echo Kid::late(['p', 'q', 'r'])->v, ' ', Kid::late(['p', 'k' => 'q'])->v, "\n";
+echo make('Ints', [1, 2, 3])->v, ' ', make('Kid', ['p', 'q'])->v, "\n";
+"#,
+        concat!(
+            r#"1/9/3/[2,3,4] 1/0/0/[] 7/5/2/[2,3]"#, "\n",
+            r#"a-b1-5 3.5"#, "\n",
+            r#"0=q;1=r;2p k=q;1p"#, "\n",
+            r#"1/5/2/[2,3] 0=q;1p"#, "\n",
+        ),
+    );
+}

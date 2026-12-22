@@ -1387,6 +1387,12 @@ pieces must stay in agreement:
    constructor checks it is constructed in a fixed-class branch of the planned
    class-name dispatch (`dynamic_constructors.rs`), which checks it as `new A`
    does. The other classes keep the generic dynamic-new instruction.
+   `new static(...)` also takes this dispatch whenever an argument has a name or
+   is an unpack, because the late-bound opcode passes operands by position only;
+   its fallback is then the generic instruction with a runtime argument
+   container. The invoker binding that container gives an `array<T>` collector
+   packed storage (`runtime_callable_invoker/packed_collector.rs`), and an
+   `array<mixed>` one a hash only when an unbound name reaches it.
 
 9. **Declared return values** reuse the same instruction. A `return` from a
    function declaring `string`, `float` or `bool` whose expression the checker

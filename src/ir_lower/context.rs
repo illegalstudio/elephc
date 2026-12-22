@@ -2576,6 +2576,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         fallback.clone()
     }
 
+    /// Returns whether `name` is the current function's by-value variadic parameter.
+    ///
+    /// A runtime-bound call hands an `array<mixed>` collector a hash when it kept string keys, so
+    /// the parameter's static type does not prove packed storage.
+    pub(crate) fn is_by_value_variadic(&self, name: &str) -> bool {
+        self.builder
+            .function()
+            .params
+            .iter()
+            .any(|parameter| !parameter.by_ref && parameter.variadic && parameter.name == name)
+    }
+
     /// Returns whether `name` is a by-reference variadic parameter still in its raw slot.
     ///
     /// The variadic arrives as an ordinary array whose elements are the callers' reference

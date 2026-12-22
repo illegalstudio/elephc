@@ -766,6 +766,10 @@ class Child extends Base {
 ```
 
 `new static()` follows PHP late static binding and constructs an instance of the called class.
+Named arguments and unpacks (`new static(...$args)`) bind the called class's own constructor
+parameters, and a variadic constructor collects the rest, string keys included. A constructor
+whose variadic has a type (`int ...$n`) accepts only positional extras: an unknown string key
+throws `Error: Unknown named parameter $k`, where PHP would collect it.
 
 ## Relative class types (`self`, `static`, `parent`)
 

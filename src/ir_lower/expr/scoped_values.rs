@@ -672,6 +672,8 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
         let fallback_class = ctx.current_class.clone().unwrap_or_else(|| receiver_name(receiver));
+        // `new static(...[1, 2])` binds like `new static(1, 2)`, as in `lower_new_dynamic`.
+        let args = &expand_static_call_spread_args(args);
         // The called class's compiled name, not the `static::class` PHP name: an instantiation
         // of a PHPDoc template shares that name with every other instantiation.
         let data = ctx.intern_class_name(crate::ir::LATE_STATIC_IDENTITY_CLASS);
@@ -689,7 +691,7 @@ pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receive
         ) {
             return value;
         }
-        if let Some(value) = super::object_construction::lower_planned_guarded_static_new(
+        if let Some(value) = super::object_construction::lower_planned_static_new(
             ctx, class_name, &fallback_class, args, expr,
         ) {
             return value;
@@ -702,6 +704,8 @@ pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receive
 
 /// Emits the late-bound `new static(...)`, which selects only `fallback_class` and its
 /// descendants at run time.
+///
+/// The opcode binds its operands by position, so the caller must handle names and unpacks first.
 pub(super) fn lower_late_static_new(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: LoweredValue,

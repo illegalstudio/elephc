@@ -606,8 +606,7 @@ pub(super) fn lower_new_dynamic_generic(
     expr: &Expr,
 ) -> LoweredValue {
     let mut operands = vec![name_value.value];
-    let uses_runtime_arg_container =
-        args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args);
+    let uses_runtime_arg_container = super::dynamic_constructors::args_have_names_or_unpacks(args);
     let result_staging = if uses_runtime_arg_container { None } else {
         prepublish_call_result(ctx, &PhpType::Mixed, expr.span)
     };
@@ -716,22 +715,29 @@ pub(super) fn lower_planned_collector_new(
     Some(object)
 }
 
-/// Constructs `new static(...)` through fixed-class branches when a runtime-typed argument
-/// binds a declared scalar constructor parameter of a class the late-bound name can select.
+/// Constructs `new static(...)` through fixed-class branches when the arguments must be bound
+/// against the selected class's constructor: they carry a name or an unpack, or a runtime-typed
+/// argument binds a declared scalar parameter of a class the late-bound name can select.
+///
+/// The late-bound dynamic-new opcode takes positional operands only: it would pass the operand of
+/// `...$args` as one array argument and ignore names. Classes no fixed branch can bind (a declared
+/// variadic, several unpacks) then bind the names and unpacks from a runtime argument container,
+/// as `new $class(...$args)` does.
 ///
 /// PHP checks the argument against the selected class's constructor
 /// (`B::__construct(): Argument #1 ($t) must be of type string, null given`). The
 /// late-bound dynamic-new opcode binds with a lenient cast, so each class of `fallback`'s
 /// subtree that needs the check is constructed by `lower_new_object`, which checks it as for
 /// `new B(...)`. The other classes keep the generic dispatch.
-pub(super) fn lower_planned_guarded_static_new(
+pub(super) fn lower_planned_static_new(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: LoweredValue,
     fallback: &str,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    if !args.iter().any(|arg| ctx.scalar_guard_arg_sites.contains(&arg.span)) {
+    let names_or_unpacks = super::dynamic_constructors::args_have_names_or_unpacks(args);
+    if !names_or_unpacks && !args.iter().any(|arg| ctx.scalar_guard_arg_sites.contains(&arg.span)) {
         return None;
     }
     let candidates = dynamic_new_planned_candidate_classes(ctx, args, false)
@@ -746,7 +752,7 @@ pub(super) fn lower_planned_guarded_static_new(
             .and_then(|(_, owner)| owner.methods.get(&constructor_key))
             .is_some_and(|sig| super::dynamic_constructors::dynamic_new_args_need_scalar_guard(ctx, sig, args))
     });
-    if !guarded {
+    if !names_or_unpacks && !guarded {
         return None;
     }
     let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
