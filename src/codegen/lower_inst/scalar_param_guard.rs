@@ -480,7 +480,7 @@ fn emit_static_numeric_conversion(
 /// int range binds unchanged (`"9223372036854775807"`, `"9007199254740993"`); a value outside
 /// it is classified as float-form. Only a float-form string goes through the float path, with
 /// PHP's float-string precision deprecation and range refusal; a non-numeric one is refused.
-fn emit_string_to_int_parameter(ctx: &mut FunctionContext<'_>, refuse: &str) {
+pub(in crate::codegen::lower_inst) fn emit_string_to_int_parameter(ctx: &mut FunctionContext<'_>, refuse: &str) {
     let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
     let (_, length) = abi::string_result_regs(ctx.emitter);
     let float_form = ctx.next_label("scalar_param_guard_float_string");
@@ -1203,7 +1203,7 @@ pub(in crate::codegen::lower_inst) fn emit_link_operand_owners(
 }
 
 /// Unlinks the owners `emit_link_operand_owners` linked, newest first, without releasing them.
-fn emit_unlink_operand_owners(ctx: &mut FunctionContext<'_>, count: usize) {
+pub(in crate::codegen::lower_inst) fn emit_unlink_operand_owners(ctx: &mut FunctionContext<'_>, count: usize) {
     for _ in 0..count {
         abi::emit_pop_call_operand_owner(ctx.emitter);
         abi::emit_release_temporary_stack(ctx.emitter, 16);

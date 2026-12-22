@@ -145,8 +145,14 @@ fn publish_call_site(
     // Local retirement cannot emit its own PHP warning. A nested destructor publishes its
     // source location from its own frame, so eagerly updating diagnostics here only burdens
     // scalar Mixed rebinds whose fast path cannot invoke PHP code.
+    // The int boundary conversions publish their own site on the string branch that can warn,
+    // which keeps the hot int path free of it.
     let warns_at_call_site = inst.effects.contains(crate::ir::Effects::MAY_WARN)
-        && !matches!(inst.op, Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot);
+        && !matches!(
+            inst.op,
+            Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot
+                | Op::EnumBackingStringToInt | Op::EnumBackingMixedToInt | Op::ReturnBoundaryMixedToInt
+        );
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
