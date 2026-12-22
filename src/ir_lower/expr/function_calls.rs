@@ -544,6 +544,11 @@ pub(super) fn box_nullable_pointer_builtin_operands(
 /// is known statically is boxed the same way. The box is an owned operand, released after the
 /// call like the boxes of [`box_nullable_pointer_builtin_operands`], which every route to a
 /// builtin also runs.
+///
+/// Boxing consumes the producer's reference, so an exception guard the argument evaluation put
+/// on the object is removed first: left in place, a throw from the call would release that
+/// reference a second time. The box takes over as the guarded operand, so the same throw
+/// releases the box instead, and the post-call release unguards it like any other argument.
 pub(super) fn box_object_builtin_operands(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -558,8 +563,13 @@ pub(super) fn box_object_builtin_operands(
         if !signature.ref_params.get(index).copied().unwrap_or(false)
             && matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Object(_))
         {
+            ctx.unguard_call_argument(*operand, span);
             let value = lowered_value_from_id(ctx, *operand);
-            *operand = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)).value;
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+            ctx.begin_argument_guard_scope();
+            ctx.guard_call_argument(boxed, index, span);
+            ctx.end_argument_guard_scope();
+            *operand = boxed.value;
         }
     }
 }

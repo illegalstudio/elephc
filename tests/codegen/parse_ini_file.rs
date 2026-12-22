@@ -466,6 +466,28 @@ parse_ini_file(): http:// wrapper is disabled in the server configuration by all
     );
 }
 
+/// A `Stringable` name stays owned by its object when a warning handler throws from inside the
+/// open: the call's operand is a box of the object, and the throw releases that box, never the
+/// object's own reference a second time (which left `$m` freed while the program still used it).
+#[test]
+fn test_parse_ini_file_keeps_a_stringable_name_alive_when_the_handler_throws() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+class M { function __toString(): string { return __DIR__ . "/missing.ini"; } }
+$m = new M;
+set_error_handler(function () { throw new RuntimeException("w"); });
+for ($i = 0; $i < 3; $i++) {
+    try { parse_ini_file($m); } catch (RuntimeException $e) { echo "caught\n"; }
+}
+restore_error_handler();
+var_dump($m instanceof M, (string) $m === __DIR__ . "/missing.ini");
+"##,
+    );
+    assert!(output.success, "{}{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "caught\ncaught\ncaught\nbool(true)\nbool(true)\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// `phar://` names read an archive entry, with the scheme in any case (as the inner resource of
 /// a `php://filter/` or `compress.zlib://` URL too), and a `phar://`
 /// `include_path` entry serves the names under it before the later entries, as php's
