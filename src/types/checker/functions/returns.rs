@@ -400,9 +400,21 @@ impl Checker {
                 &format!("{} expects {}, got null", context, expected),
             ));
         }
-        // Parameter compatibility accepts `Object|null` because PHP only throws when the
-        // value is actually null at run time. A return type is a static contract, though:
-        // a nullable union returned as `W` is exactly the property-hook narrowing bug.
+        // PHP checks a nullable value against a non-nullable declaration at run time, so
+        // `T|null` is judged as `T` here and EIR lowering throws `null returned` for the
+        // `null` arm (`object_boundaries::guard_return`). A value that is only ever `null`
+        // is still refused above.
+        if let PhpType::Union(members) = actual {
+            if Self::union_contains_void(actual) && crate::types::declared_return_rejects_null(expected) {
+                let non_null = members
+                    .iter()
+                    .filter(|member| **member != PhpType::Void)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let non_null = self.normalize_union_type(non_null);
+                return self.require_compatible_return_type(expected, &non_null, has_value, span, context);
+            }
+        }
         if Self::union_contains_void(actual) && !Self::declared_type_accepts_null(expected) {
             return Err(CompileError::new(
                 span,

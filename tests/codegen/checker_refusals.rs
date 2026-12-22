@@ -108,3 +108,86 @@ fn increment_of_a_boxed_bool_warns_and_keeps_it() {
     assert_eq!(out.stdout.matches("on line 2").count(), 2, "{}", out.stdout);
     assert_eq!(out.stdout.matches("bool(true)").count(), 2, "{}", out.stdout);
 }
+
+/// An array element that may be missing flows into a declared `int` return: present values
+/// return, and a missing key warns and throws PHP's `TypeError`, from functions, methods and
+/// closures.
+#[test]
+fn nullable_element_return_is_checked_at_run_time() {
+    let out = compile_and_run_capture_raw(
+        r#"<?php
+class A { public function m(int $k): int { $a = [1]; for ($j = 0; $j < $k; $j++) { $a[$j] = 7; } return $a[5]; } }
+function run(int $n): int { $a = [1,2,3]; for ($j = 0; $j < 3; $j++) { $a[$j] = 7; } return $a[$n]; }
+echo run($argc), "\n";
+try { echo run($argc + 9), "\n"; } catch (TypeError $e) { echo $e->getMessage(), " @", $e->getLine(), "\n"; }
+try { echo (new A)->m($argc), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$c = function (int $n): int { $a = [1,2,3]; for ($j = 0; $j < 3; $j++) { $a[$j] = 7; } return $a[$n]; };
+echo $c($argc), "\n";
+"#,
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert!(out.stdout.starts_with("7\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("Warning: Undefined array key 10"), "{}", out.stdout);
+    assert!(out.stdout.contains("run(): Return value must be of type int, null returned @3\n"),
+        "{}", out.stdout);
+    assert!(out.stdout.contains("A::m(): Return value must be of type int, null returned\n"),
+        "{}", out.stdout);
+    assert!(out.stdout.ends_with("7\n"), "{}", out.stdout);
+}
+
+/// An uncaught refused return ends the process with PHP's exit status and fatal message.
+#[test]
+fn uncaught_nullable_return_is_fatal() {
+    let out = compile_and_run_capture_raw(
+        r#"<?php
+function run(int $n): int { $a = [1,2,3]; for ($j = 0; $j < 3; $j++) { $a[$j] = 7; } return $a[$n]; }
+echo run($argc + 8), "\n";
+"#,
+    );
+    assert!(!out.success);
+    assert_eq!(out.status.code(), Some(255));
+    let shown = format!("{}{}", out.stdout, out.stderr);
+    assert!(shown.contains("Undefined array key 9"), "{shown}");
+    assert!(
+        shown.contains("Uncaught TypeError: run(): Return value must be of type int, null returned"),
+        "{shown}"
+    );
+}
+
+/// Nullable values returned from every kind of scalar declaration are accepted when they
+/// hold a value and refused with PHP's message when they are `null`, including inside `try`.
+#[test]
+fn nullable_returns_of_every_declared_type() {
+    let out = compile_and_run(
+        r#"<?php
+function a(?int $x): int { return $x; }
+function s(?string $x): string { return $x; }
+function f(?int $x): float { return $x; }
+function b(?int $x): bool { return $x; }
+function u(?int $x): int|string { return $x; }
+foreach (['a', 's', 'f', 'b', 'u'] as $fn) {
+    $v = match ($fn) { 's' => "7", default => 7 };
+    var_dump($fn($argc > 0 ? $v : null));
+    try { var_dump($fn($argc > 9 ? $v : null)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+function inner(?int $x): int { try { return $x; } catch (TypeError $e) { return -2; } }
+var_dump(inner($argc > 9 ? 1 : null));
+function fin(?int $x): int { try { return $x; } finally { echo "fin\n"; } }
+try { fin($argc > 9 ? 1 : null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+function gen(?int $x): Generator { yield 1; return $x; }
+$g = gen($argc > 9 ? 1 : null); foreach ($g as $v) { echo $v, "\n"; } var_dump($g->getReturn());
+"#,
+    );
+    let refused = |name: &str, ty: &str| format!("{name}(): Return value must be of type {ty}, null returned\n");
+    let expected = [
+        "int(7)\n".to_string(), refused("a", "int"),
+        "string(1) \"7\"\n".to_string(), refused("s", "string"),
+        "float(7)\n".to_string(), refused("f", "float"),
+        "bool(true)\n".to_string(), refused("b", "bool"),
+        "int(7)\n".to_string(), refused("u", "string|int"),
+        "int(-2)\nfin\n".to_string(), refused("fin", "int"),
+        "1\nNULL\n".to_string(),
+    ]
+    .concat();
+    assert_eq!(out, expected);
+}

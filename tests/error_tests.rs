@@ -203,6 +203,26 @@ fn resolve_files_error(
     result.expect_err("expected resolve to fail")
 }
 
+/// Rewrites every `return <value>;` of a nullable place into `return probeReturn(<value>);`.
+///
+/// A nullable value returned from a scalar declaration is checked at run time, as in PHP, so the
+/// return no longer shows which type the checker holds. Binding it to a `ty` parameter does: that
+/// boundary still refuses a value the checker has not proved non-null.
+fn probe_returns(src: &str, ty: &str) -> String {
+    let mut probed = src.to_string();
+    for value in ["$value", "$a", "$x", "$y", "$b->v", "$c->n", "$result", "$raw", "$input"] {
+        probed = probed.replace(&format!("return {value};"), &format!("return probeReturn({value});"));
+    }
+    format!("{probed} function probeReturn({ty} $probed): {ty} {{ return $probed; }}")
+}
+
+/// Verifies that PHP's run-time-checked return is accepted while the checker still holds the
+/// returned value as nullable.
+fn expect_unproven_return(src: &str, ty: &str) {
+    expect_no_error(src);
+    expect_error(&probe_returns(src, ty), &format!("expects {ty}"));
+}
+
 /// Verifies expect error.
 fn expect_error(src: &str, expected_substr: &str) {
     match check_source(src) {

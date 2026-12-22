@@ -467,6 +467,8 @@ echo f(null);  // TypeError: t(): Argument #1 ($s) must be of type string, null 
 
 The same check runs when a `mixed` or merged-union value is returned from a function, method or closure declared `: string`, `: float` or `: bool`: `null`, arrays, resources and objects throw `f(): Return value must be of type T, U returned` (a `Stringable` object still converts to `string`), a numeric string converts to `float`, and a value returned as `bool` converts by truthiness. Under `strict_types=1` (of the file that declares the function) only the exact scalar passes, plus an `int` for `float`. A declared `int` return keeps its existing check, and `?T`, unions, `mixed`, `void`, `never`, class and generator return types are unchanged.
 
+A value the checker types as `T|null`, such as an array element read after a loop wrote the array, can also be returned from a function declared `int`, `float`, `string`, `bool` or a union of them. The call throws `f(): Return value must be of type T, null returned` when the value is `null`. A nullable object or array returned from a non-nullable class or `array` declaration is still rejected at compile time.
+
 ### Class-typed boundaries
 
 A `mixed` value, or an `object|null` value, can reach a return, parameter or typed property declared as a class, an interface, `object`, or a nullable or union of those (`?Timer`, `A|B|null`). Array element reads, `WeakMap` lookups and other untyped containers produce such values. PHP checks the value's class at run time, and elephc emits the same check:

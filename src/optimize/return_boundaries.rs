@@ -24,6 +24,8 @@ pub(crate) struct ReturnBoundaryFacts {
     /// A declared `callable` return checks the returned value with `is_callable` and raises
     /// `TypeError`; every return is treated as a possible throw, which is conservative.
     declared_callable: bool,
+    /// The declaration refuses PHP `null`, so a nullable returned value is checked at run time.
+    rejects_null: bool,
     declared_object: bool,
     declared_result: PhpType,
     stable_parameters: TypeEnv,
@@ -49,10 +51,12 @@ impl ReturnBoundaryFacts {
         };
         let declared_callable =
             hint.is_some_and(crate::types::checker::type_expr_declares_callable);
+        let rejects_null = hint.is_some_and(hint_rejects_null);
         if declared_scalar.is_none() && !declared_object {
             return Rc::new(Self {
                 declared_scalar,
                 declared_callable,
+                rejects_null,
                 declared_object,
                 declared_result,
                 stable_parameters: TypeEnv::new(),
@@ -69,7 +73,7 @@ impl ReturnBoundaryFacts {
         let stable_parameters = stable.into_iter()
             .map(|(name, hint)| (name.to_string(), parameter_type(hint))).collect();
         Rc::new(Self {
-            declared_scalar, declared_callable, declared_object, declared_result,
+            declared_scalar, declared_callable, rejects_null, declared_object, declared_result,
             stable_parameters, stable_object_parameters,
         })
     }
@@ -78,6 +82,7 @@ impl ReturnBoundaryFacts {
     /// under the declaring file's `strict` mode.
     fn checks_source(&self, source: &PhpType, strict: bool) -> bool {
         self.declared_callable
+            || (self.rejects_null && crate::types::may_hold_null(source))
             || (self.declared_object && crate::types::object_boundary::runtime_checked_object_source(source))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(true, &PhpType::Int, source),
@@ -97,6 +102,7 @@ impl ReturnBoundaryFacts {
     /// A declared `callable` return can throw on every return.
     fn may_throw(&self, expr: &Expr) -> bool {
         self.declared_callable
+            || (self.rejects_null && super::binding_decisions::is_scalar_guard_site(expr.span))
             || (self.declared_object && !self.object_source(expr))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(
@@ -224,6 +230,13 @@ pub(crate) fn active_return_boundary_checks_source(source: &PhpType, strict: boo
         facts.checks_source(source, strict)))
 }
 
+/// Returns whether the active boundary refuses a `null` that `source` can hold, so the checker
+/// records the returned expression and summaries keep the `TypeError` it can raise.
+pub(crate) fn active_return_boundary_rejects_null(source: &PhpType) -> bool {
+    ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
+        facts.rejects_null && crate::types::may_hold_null(source)))
+}
+
 /// Returns whether the active `string`/`float`/`bool` return boundary checks a returned value
 /// of checked type `source` under the declaring file's `strict` mode (the checker records it).
 pub(crate) fn active_scalar_return_needs_guard(source: &PhpType, strict: bool) -> bool {
@@ -243,6 +256,17 @@ fn statically_object_parameter_hint(hint: &TypeExpr) -> bool {
         TypeExpr::Nullable(inner) => !bare_object(inner) && object_hint(inner),
         TypeExpr::Union(members) => !members.iter().any(bare_object) && object_hint(hint),
         _ => object_hint(hint),
+    }
+}
+
+/// Returns whether a declared return hint refuses PHP `null` (see `declared_return_rejects_null`; scalars only).
+fn hint_rejects_null(hint: &TypeExpr) -> bool {
+    match hint {
+        TypeExpr::Int | TypeExpr::Float | TypeExpr::Bool | TypeExpr::False | TypeExpr::Str => true,
+        TypeExpr::Named(name) => ["int", "float", "string", "bool"].iter()
+            .any(|scalar| name.as_str().eq_ignore_ascii_case(scalar)),
+        TypeExpr::Union(members) => members.iter().all(hint_rejects_null),
+        _ => false,
     }
 }
 

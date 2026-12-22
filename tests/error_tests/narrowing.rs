@@ -543,7 +543,7 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
         "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
         "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
     ] {
-        expect_error(source, "return type expects string, got string|null");
+        expect_unproven_return(source, "string");
     }
 }
 
@@ -558,7 +558,7 @@ fn test_compound_guard_is_dropped_when_the_operand_unsets_the_local() {
         "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || \\UNSET($x)) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $y; }",
     ] {
-        expect_error(source, "return type expects string, got string|null");
+        expect_unproven_return(source, "string");
     }
     expect_error(
         "<?php declare(strict_types=1); function g(?array $x): array { if ($x === null || unset($x['k'])) { return []; } return $x; }",
@@ -588,7 +588,7 @@ fn test_compound_guard_is_dropped_when_the_callee_is_named_by_a_value() {
         let source = format!(
             "<?php declare(strict_types=1); function g(?string $x): string {{ {setup} if ($x === null || {operand}) {{ return ''; }} return $x; }}"
         );
-        expect_error(&source, "return type expects string, got string|null");
+        expect_unproven_return(&source, "string");
     }
     for operand in ["call_user_func('ok', $x)", "call_user_func_array('ok', [$x])"] {
         let source = format!(
@@ -618,7 +618,7 @@ fn test_compound_guard_is_dropped_for_a_local_aliased_by_a_reference_element() {
         let source = format!(
             "<?php declare(strict_types=1); {poke} function g(?string $x): string {{ {alias} if ($x === null || !poke($bucket)) {{ return ''; }} return $x; }}"
         );
-        expect_error(&source, "return type expects string, got string|null");
+        expect_unproven_return(&source, "string");
     }
     expect_no_error(
         "<?php declare(strict_types=1); function poke(array $b): bool { return count($b) > 0; } function g(?string $x): string { $bucket = [$x]; if ($x === null || !poke($bucket)) { return ''; } return $x; }",

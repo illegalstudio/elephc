@@ -229,7 +229,9 @@ impl Checker {
                     // `string`/`float`/`bool` return type only where recorded here, and the
                     // optimizer's exception summaries read the same record (the recorded
                     // site set holds these return spans next to the guarded arguments).
-                    if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types) {
+                    if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types)
+                        || crate::optimize::active_return_boundary_rejects_null(&returned)
+                    {
                         self.record_scalar_guard_arg_site(e.span);
                     }
                     // Record the type as observed HERE, in flow order, so the later
