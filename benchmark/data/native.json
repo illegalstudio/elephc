@@ -3,7 +3,7 @@
   "suite": "native",
   "branch": "main",
   "sampling": "latest-per-UTC-day-and-platform",
-  "points": 216,
+  "points": 217,
   "series": [
     {
       "date": "2026-04-24",
@@ -29324,6 +29324,140 @@
       "run_attempt": 1,
       "run_id": 50675697680,
       "timestamp": "2026-12-20T20:42:50Z"
+    },
+    {
+      "artifact_id": 17490544702,
+      "cases": [
+        {
+          "case": "array_sum",
+          "fixture_sha256": "cd5f78e52ebe065976e53310982085e4ac0a2e8ca6dbaedf48bde4a6ff258ec3",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 2.8178750000051878,
+              "samples_ms": [
+                2.8178750000051878,
+                2.7884170000049835,
+                2.908333999997126
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 4.779624999997623,
+              "samples_ms": [
+                4.779624999997623,
+                4.863249999999653,
+                3.519083000000478
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 72.56920800000444,
+              "samples_ms": [
+                77.5973749999963,
+                66.3800420000058,
+                72.56920800000444
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "string_concat",
+          "fixture_sha256": "8eefa2984accdf0bdfb8f70f0feb7f18e1b1015dc42d175b7cea52e5c4abdfaf",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 7.5857500000040545,
+              "samples_ms": [
+                8.22945800000241,
+                7.5857500000040545,
+                4.320290999999088
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 2.575582999995163,
+              "samples_ms": [
+                2.9402500000088594,
+                2.529957999996668,
+                2.575582999995163
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 76.30724999999927,
+              "samples_ms": [
+                76.30724999999927,
+                66.28395799999964,
+                78.75170799999864
+              ],
+              "skipped": false
+            }
+          }
+        },
+        {
+          "case": "sum_loop",
+          "fixture_sha256": "f86fcb87f6a1fdbe99506038a7d8d3507d1fa7cfc8f9721311907ecc917a9986",
+          "metadata": {},
+          "variants": {
+            "c": {
+              "detail": "3 runs",
+              "median_ms": 5.048832999989372,
+              "samples_ms": [
+                5.484374999994657,
+                3.5809160000042084,
+                5.048832999989372
+              ],
+              "skipped": false
+            },
+            "elephc": {
+              "detail": "3 runs",
+              "median_ms": 4.072583999999324,
+              "samples_ms": [
+                3.9980839999884665,
+                4.072583999999324,
+                4.3658750000048485
+              ],
+              "skipped": false
+            },
+            "php": {
+              "detail": "3 runs",
+              "median_ms": 80.7540830000022,
+              "samples_ms": [
+                75.70404199999814,
+                80.7540830000022,
+                93.27270900000428
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "cf545fa5a8c0a3d1295056eac15ad6b09e462592",
+      "date": "2026-12-21",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-21T23:32:53Z",
+      "run_attempt": 1,
+      "run_id": 50923150767,
+      "timestamp": "2026-12-21T23:34:00Z"
     }
   ],
   "legacy_source": {
