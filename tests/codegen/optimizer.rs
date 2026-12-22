@@ -95,6 +95,7 @@ mod checked_numeric_chain;
 mod integer_destinations;
 mod float_register_homes;
 mod int_immediates;
+mod this_property_reads;
 mod numeric_consumers;
 mod min_max_selection;
 mod min_max_comparison_modes;
