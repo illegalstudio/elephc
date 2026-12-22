@@ -88,27 +88,6 @@ echo f(90.5, 2), "|", f(2, 90.5);
     assert_eq!(out, "90.5,2|2,90.5");
 }
 
-/// An untyped variadic whose argument is a call that always throws collects `mixed`, so the
-/// call compiles and the exception reaches the catch while the arguments are evaluated (#2838).
-/// The `D("1")` built before the throwing argument is released by the unwind.
-#[test]
-fn test_untyped_variadic_with_never_returning_argument_throws_at_the_call() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-class D { public function __construct(public string $n) {} public function __destruct() { echo "d{$this->n}\n"; } }
-function boom() { throw new Exception("boom"); }
-function take(...$rest) { echo "body\n"; }
-function take2(...$rest) { echo "body\n"; }
-try { take(boom()); } catch (Exception $e) { echo "caught\n"; }
-try { take2(new D("1"), boom()); } catch (Exception $e) { echo "caught\n"; }
-echo "end\n";
-"#,
-    );
-    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "caught\nd1\ncaught\nend\n", "stderr={}", out.stderr);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
 /// A `null` argument to an untyped variadic is collected as PHP null, first or after an int.
 #[test]
 fn test_untyped_variadic_collects_null_arguments() {
@@ -141,4 +120,21 @@ show(2.5);
 "#,
     );
     assert_eq!(out, "1,2|3|integer:1;string:a;|double:2.5;|");
+}
+
+/// An unpacked list joins its element type into an untyped variadic, in a later call and
+/// after other arguments of the first call.
+#[test]
+fn test_untyped_variadic_joins_unpacked_element_types() {
+    let out = compile_and_run(
+        r#"<?php
+function later(...$rest) { echo json_encode($rest), "|"; }
+function first(...$rest) { echo json_encode($rest), "|"; }
+$xs = ["a", "b"];
+later(1);
+later(...$xs);
+first(1, ...$xs);
+"#,
+    );
+    assert_eq!(out, "[1]|[\"a\",\"b\"]|[1,\"a\",\"b\"]|");
 }

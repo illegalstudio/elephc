@@ -270,6 +270,12 @@ impl Checker {
                 Err(error) => return Err(error),
             };
             if matches!(arg.kind, ExprKind::Spread(_)) {
+                // An unpacked list fills the tail with its own element type.
+                variadic_tail_types.push(if self.spreads_reference_entry_hash(arg, caller_env) {
+                    PhpType::Mixed
+                } else {
+                    actual_ty
+                });
                 continue;
             }
             if seen_idx >= regular_param_count {

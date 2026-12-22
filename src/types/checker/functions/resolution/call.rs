@@ -903,10 +903,11 @@ impl Checker {
                     };
                     let mut elem_ty = Self::variadic_container_elem_ty(first_ty);
                     for arg in &args[decl.params.len() + 1..] {
-                        if matches!(arg.kind, ExprKind::Spread(_)) {
-                            continue;
-                        }
-                        let arg_ty = self.infer_type(arg, caller_env).unwrap_or(PhpType::Int);
+                        let arg_ty = if self.spreads_reference_entry_hash(arg, caller_env) {
+                            PhpType::Mixed
+                        } else {
+                            self.infer_type(arg, caller_env).unwrap_or(PhpType::Int)
+                        };
                         elem_ty = Self::join_untyped_variadic_elem_ty(&elem_ty, arg_ty);
                     }
                     self.param_specialization_seen
