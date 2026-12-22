@@ -16,6 +16,7 @@ use crate::types::PhpType;
 
 use super::calls::{emit_call_label, emit_pop_reg, emit_push_reg};
 use super::frame::{load_at_offset, store_at_offset};
+use super::immediate::{aarch64_int_load_plan, A64IntLoad};
 use super::registers::{float_result_reg, int_result_reg, string_result_regs};
 use crate::codegen_support::sentinels::tagged_scalar_tag_reg;
 
@@ -369,8 +370,10 @@ pub fn emit_float_result_to_int_result(emitter: &mut Emitter) {
 
 /// Loads a 64-bit immediate integer `value` into `reg`.
 ///
-/// AArch64: uses `mov` for values in [−65536, 65535]; otherwise constructs the value using
-/// `movz`/`movk` pairs for each 16-bit chunk (low, bits 16–31, 32–47, 48–63).
+/// AArch64 `x` registers: uses `mov` for values in [−65536, 65535]; otherwise the shortest of a
+/// single wide move, a single bitmask `mov`, or a `movz`/`movn` + `movk` chain (one step per
+/// non-zero / non-0xffff halfword). Other AArch64 register names keep the plain `movz` + `movk`
+/// sequence.
 /// x86_64: a single `mov` instruction handles any immediate since x86_64 immediates are 32-bit
 /// sign-extended to 64-bit.
 pub fn emit_load_int_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
@@ -387,6 +390,8 @@ fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i
                 emitter.instruction(&format!("mov {}, #{}", reg, value));       // load a small non-negative immediate directly into the target register
             } else if (-65536..0).contains(&value) {
                 emitter.instruction(&format!("mov {}, #{}", reg, value));       // load a small negative immediate directly into the target register
+            } else if reg.starts_with('x') && reg != "xzr" {
+                emit_aarch64_wide_immediate(emitter, reg, value);
             } else {
                 let uval = value as u64;
                 emitter.instruction(&format!("movz {}, #0x{:x}", reg, uval & 0xFFFF)); // seed the low 16 bits of the wider immediate value
@@ -415,6 +420,30 @@ fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov {}, {}", reg, value));            // load the immediate directly into the native x86_64 register
+        }
+    }
+}
+
+/// Emits the shortest AArch64 sequence for a 64-bit `x` register immediate outside the small
+/// `mov` range, as chosen by [`aarch64_int_load_plan`]: one wide move, one bitmask `mov`, or the
+/// shorter `movz`/`movn` + `movk` chain.
+fn emit_aarch64_wide_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
+    match aarch64_int_load_plan(value) {
+        A64IntLoad::SmallMov(small) => {
+            emitter.instruction(&format!("mov {}, #{}", reg, small));           // load a small immediate directly into the target register
+        }
+        A64IntLoad::Bitmask(bits) => {
+            emitter.instruction(&format!("mov {}, #0x{:x}", reg, bits));        // load a bitmask immediate with a single logical-immediate move
+        }
+        A64IntLoad::Chain(steps) => {
+            for step in steps {
+                let text = if step.shift == 0 {
+                    format!("{} {}, #0x{:x}", step.mnemonic, reg, step.operand)
+                } else {
+                    format!("{} {}, #0x{:x}, lsl #{}", step.mnemonic, reg, step.operand, step.shift)
+                };
+                emitter.instruction(&text);                                     // materialize one 16-bit chunk of the wide immediate
+            }
         }
     }
 }
