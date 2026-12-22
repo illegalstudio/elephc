@@ -53,3 +53,33 @@ $m = new RedeclFamM; var_dump($m->t);
         "array(1) {\n  [0]=>\n  string(1) \"x\"\n}\nint(4)\nint(3)\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(1) \"s\"\n"
     );
 }
+
+/// An element of a slot widened by a redeclaration still binds a by-reference parameter.
+#[test]
+fn test_redeclared_untyped_slot_element_binds_by_reference() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class RedeclRefP { public $p = [1, 5]; function bump() { redecl_change($this->p[1]); } }
+class RedeclRefD extends RedeclRefP { public $p = 2.5; }
+function redecl_change(&$v) { $v += 10; }
+$o = new RedeclRefP;
+$copy = $o->p;
+redecl_change($o->p[0]);
+$o->bump();
+echo json_encode($o->p), json_encode($copy), json_encode((new RedeclRefD)->p), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "[11,15][1,5]2.5\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An empty-array default in the middle class does not hide two different element types.
+#[test]
+fn test_redeclared_untyped_slot_compares_types_across_empty_array() {
+    let out = compile_and_run(r#"<?php
+class RedeclGapP { public $p = [1]; function first() { return $this->p[0]; } }
+class RedeclGapM extends RedeclGapP { public $p = []; }
+class RedeclGapD extends RedeclGapM { public $p = ["x"]; }
+var_dump((new RedeclGapP)->first(), (new RedeclGapD)->first(), (new RedeclGapM)->p);
+"#);
+    assert_eq!(out, "int(1)\nstring(1) \"x\"\narray(0) {\n}\n");
+}

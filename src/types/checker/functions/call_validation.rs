@@ -279,9 +279,12 @@ impl Checker {
                 };
                 // A nested element binds the property's array slot. Only a property whose
                 // inferred storage is a PHP array provides one; a declared `mixed`/union slot
-                // has no element storage the lowering can address.
+                // has no element storage the lowering can address. An untyped slot that a
+                // subclass redeclares with another type is boxed as well; it binds like one
+                // the widening below boxes.
                 let storage = self.infer_type(property_arg, env)?;
-                if !storage.is_php_array()
+                if !self.is_untyped_mixed_slot(property_arg, env)?
+                    && !storage.is_php_array()
                     && !matches!(
                         storage.codegen_repr(),
                         PhpType::Array(_) | PhpType::AssocArray { .. }
@@ -617,7 +620,9 @@ impl Checker {
             ExprKind::ArrayAccess { array, .. } => {
                 self.is_addressable_ref_array_receiver(array, env)
             }
-            ExprKind::PropertyAccess { object, property } if holds_array_storage => {
+            ExprKind::PropertyAccess { object, property }
+                if holds_array_storage || self.is_untyped_mixed_slot(receiver, env)? =>
+            {
                 self.is_addressable_ref_property(object, property, env)
             }
             _ => Ok(false),
@@ -702,6 +707,24 @@ impl Checker {
                 .insert((class_name, property.to_string()));
         }
         Ok(addressable)
+    }
+
+    /// Returns whether a property access names a writable untyped slot with boxed `Mixed`
+    /// storage, such as one whose redeclarations disagree on their default's type.
+    fn is_untyped_mixed_slot(&mut self, arg: &Expr, env: &TypeEnv) -> Result<bool, CompileError> {
+        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
+            return Ok(false);
+        };
+        let Some((class_name, true)) = self.ref_property_slot_addressability(object, property, env)?
+        else {
+            return Ok(false);
+        };
+        Ok(self.classes.get(&class_name).is_some_and(|info| {
+            !info.is_internal
+                && !info.visible_property_is_declared(property)
+                && !info.readonly_properties.contains(property)
+                && info.visible_property(property).is_some_and(|(_, (_, ty))| *ty == PhpType::Mixed)
+        }))
     }
 
     /// Resolves a stable declared property without changing its storage representation.
