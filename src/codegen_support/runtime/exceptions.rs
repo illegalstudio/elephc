@@ -34,6 +34,7 @@ mod rethrow_current;
 mod ref_cell_release;
 mod previous;
 mod throw_current;
+mod throw_static;
 mod uncaught_report;
 
 pub use class_implements::emit_class_implements_interface;
@@ -58,6 +59,11 @@ pub use previous::emit_throwable_previous;
 #[cfg(test)]
 pub use throw_current::emit_throw_current;
 pub use throw_current::emit_throw_current_for;
+pub use throw_static::emit_throw_static;
+pub(crate) use throw_static::{
+    STATIC_THROW_CLASS_ID_OFFSET, STATIC_THROW_FATAL_LEN_OFFSET, STATIC_THROW_FATAL_OFFSET,
+    STATIC_THROW_LINE_OFFSET, STATIC_THROW_MESSAGE_LEN_OFFSET, STATIC_THROW_MESSAGE_OFFSET,
+};
 pub use uncaught_report::emit_report_uncaught_exception;
 pub use fatal_route::emit_fatal_route;
 pub use memory_fatal::emit_memory_fatal_report;

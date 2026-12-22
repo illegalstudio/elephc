@@ -1491,6 +1491,7 @@ elephc lowers exceptions with a small runtime layer around the libc `_setjmp` / 
 | `__rt_class_implements_interface` | Test class metadata against an interface id for dynamic class-string checks without an object instance | `x0` = class id, `x1` = interface id | `x0` = 1 if implemented, 0 otherwise |
 | `__rt_throw_current` | Unwind to the nearest active handler or print the fatal uncaught-exception message and exit | reads `_exc_value`, `_exc_handler_top`, `_exc_call_frame_top` | does not return normally |
 | `__rt_rethrow_current` | Re-enter the ordinary throw path with the currently active exception | none (uses global exception state) | does not return normally |
+| `__rt_throw_static` | Raise a codegen-detected throwable whose message is known at compile time: with no handler and a short report, flush output, print it and exit 255; otherwise allocate the throwable, publish it and tail-jump to `__rt_throw_current` | `x0`/`rdi` = read-only descriptor (class-id symbol, message and length, report and length or zero, creation line) | does not return |
 
 The report and public getters share `__rt_throwable_location_borrowed`, which
 resolves creation metadata and independent `ErrorException` filename/line overrides

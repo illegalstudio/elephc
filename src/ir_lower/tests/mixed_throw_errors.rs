@@ -19,9 +19,9 @@ try { $unused = true ? throw $plain_object : null; } catch (Error $error) { echo
         source, std::path::Path::new("main.php"), std::path::Path::new("."),
         crate::codegen::platform::Target::parse(target).unwrap(),
     );
-    let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    assert!(asm.contains("Cannot throw objects that do not implement Throwable"), "{target}");
-    let main = asm.split_once("@fn name={main} symbol=").expect("main assembly region").1;
+    let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    assert!(assembly.contains("Cannot throw objects that do not implement Throwable"), "{target}");
+    let main = assembly.split_once("@fn name={main} symbol=").expect("main assembly region").1;
     let asm = main.split_once("@endfn name={main}").expect("main assembly end").0;
     for marker in [
         "release a non-object thrown box before raising Error",
@@ -31,10 +31,27 @@ try { $unused = true ? throw $plain_object : null; } catch (Error $error) { echo
         assert_eq!(paths.len(), 2, "{target}: both throw forms need {marker}");
         for path in paths {
             let release = path.find("__rt_decref_mixed").expect("release invalid operand box");
-            let error_class = path.find("_spl_error_class_id").expect("allocate PHP Error, not TypeError");
-            assert!(release < error_class, "{target}: cleanup precedes Error creation");
+            let raise = path.find("__rt_throw_static").expect("raise through the static throw routine");
+            assert!(release < raise, "{target}: cleanup precedes Error creation");
+            assert_eq!(
+                descriptor_class_word(&assembly, &path[release..raise]),
+                ".quad _spl_error_class_id",
+                "{target}: allocate PHP Error, not TypeError"
+            );
         }
     }
+}
+
+/// Returns the class-id word of the last descriptor whose address `site` loads, read from the
+/// data record that `assembly` emits under that `_data_N` label.
+fn descriptor_class_word<'a>(assembly: &'a str, site: &str) -> &'a str {
+    let start = site.rfind("_data_").expect("the throw site loads a descriptor");
+    let label: String = site[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let record = assembly.split_once(&format!("\n{label}:\n")).expect("emitted descriptor record").1;
+    record.lines().next().expect("descriptor class-id word").trim()
 }
 
 /// macOS ARM64 emits distinct, owned Error branches for invalid Mixed throws.

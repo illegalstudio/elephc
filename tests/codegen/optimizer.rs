@@ -114,6 +114,7 @@ mod method_loop_counters;
 mod checked_numeric_chain;
 mod integer_destinations;
 mod float_register_homes;
+mod static_throw_sharing;
 mod int_immediates;
 mod this_property_reads;
 mod numeric_consumers;
