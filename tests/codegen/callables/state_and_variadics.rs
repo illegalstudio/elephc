@@ -204,6 +204,69 @@ $f();
     assert_eq!(out, "12");
 }
 
+/// Verifies that a function static reaches an opaquely dispatched closure from its persistent
+/// storage, whichever of the closure assignment and the `static` declaration comes first.
+///
+/// A `static` declaration after the closure assignment discards the closure's compile-time
+/// identity, so the call goes through the descriptor invoker with a reference marker. The marker
+/// used to hold the address of the static's never-written frame word, which crashed.
+#[test]
+fn test_static_local_argument_of_opaque_closure_call_in_both_declaration_orders() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function mk(int $n): mixed { return $n > 0 ? str_repeat("12", $n) : $n; }
+function closure_first(int $n) {
+    $c = function(?string $a, mixed $b) { return json_encode([$a, $b]); };
+    static $x;
+    $x = mk($n);
+    return $c($x, 1);
+}
+function static_first(int $n) {
+    static $x;
+    $x = mk($n);
+    $c = function(?string $a, mixed $b) { return json_encode([$a, $b]); };
+    return $c($x, 1);
+}
+echo closure_first($argc), closure_first($argc + 1), "\n";
+echo static_first($argc), static_first($argc + 1), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "[\"12\",1][\"1212\",1]\n[\"12\",1][\"1212\",1]\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that a by-reference parameter of an opaquely dispatched closure writes the function
+/// static itself, so scalar, string and boxed values all persist into the next call.
+#[test]
+fn test_static_local_by_reference_argument_of_opaque_closure_call_persists() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function count_up(callable $c) { static $x = 0; $c($x); return $x; }
+function extend() {
+    $c = function(string &$a) { $a .= "z"; };
+    static $s = "a";
+    $c($s);
+    return $s;
+}
+function prefix(int $n) {
+    $c = function(mixed &$a) { $a = "q" . $a; };
+    static $x;
+    if ($x === null) { $x = $n > 0 ? str_repeat("12", $n) : $n; }
+    $c($x);
+    return $x;
+}
+$add = function(int &$a) { $a += 2; };
+echo count_up($add), count_up($add), "\n";
+echo extend(), "|", extend(), "\n";
+echo prefix($argc), "|", prefix($argc), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "24\naz|azz\nq12|qq12\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies that a static variable's value is preserved and updated correctly across calls.
 #[test]
 fn test_static_preserves_value() {

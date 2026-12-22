@@ -362,6 +362,9 @@ impl<'a> FunctionContext<'a> {
     }
 
     /// Materializes the address of a local's current raw value or aliased ref-cell storage.
+    ///
+    /// The raw value of a function static lives in its persistent symbol: the frame word
+    /// reserved for its slot is never written, so its address must not escape to a callee.
     pub(super) fn materialize_local_storage_address(
         &mut self,
         slot: LocalSlotId,
@@ -370,7 +373,7 @@ impl<'a> FunctionContext<'a> {
         let offset = self.local_offset(slot)?;
         match self.local_slot_representation(slot) {
             LocalSlotRepresentation::Raw => {
-                abi::emit_frame_slot_address(self.emitter, destination, offset);
+                self.materialize_raw_local_address(slot, offset, destination)?;
             }
             LocalSlotRepresentation::RefCell => {
                 abi::load_at_offset(self.emitter, destination, offset);
@@ -400,12 +403,28 @@ impl<'a> FunctionContext<'a> {
                             .instruction(&format!("jne {}", ref_cell));           // select the aliased storage address after runtime promotion
                     }
                 }
-                abi::emit_frame_slot_address(self.emitter, destination, offset);
+                self.materialize_raw_local_address(slot, offset, destination)?;
                 self.emit_branch(&done);
                 self.emitter.label(&ref_cell);
                 abi::load_at_offset(self.emitter, destination, offset);
                 self.emitter.label(&done);
             }
+        }
+        Ok(())
+    }
+
+    /// Materializes the address of an unpromoted local: its static symbol or its frame slot.
+    fn materialize_raw_local_address(
+        &mut self,
+        slot: LocalSlotId,
+        offset: usize,
+        destination: &str,
+    ) -> Result<()> {
+        if self.local_kind(slot)? == crate::ir::LocalKind::StaticLocal {
+            let symbol = super::lower_inst::static_locals::static_local_storage_symbol(self, slot)?;
+            abi::emit_symbol_address(self.emitter, destination, &symbol);
+        } else {
+            abi::emit_frame_slot_address(self.emitter, destination, offset);
         }
         Ok(())
     }

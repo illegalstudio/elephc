@@ -179,9 +179,28 @@ fn resolve_static_local_slot(
     inst: &Instruction,
 ) -> Result<StaticLocalSlot> {
     let slot = expect_local_slot(inst)?;
+    static_local_storage(ctx, slot)
+}
+
+/// Returns the symbol holding a static local's raw value, reserving its storage.
+pub(in crate::codegen) fn static_local_storage_symbol(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+) -> Result<String> {
+    static_local_storage(ctx, slot).map(|storage| storage.symbol)
+}
+
+/// Resolves one static-local slot into its symbols, reserving and recording its storage.
+fn static_local_storage(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+) -> Result<StaticLocalSlot> {
     let local = local_slot(ctx, slot)?;
     let name = local.name.clone().ok_or_else(|| {
-        CodegenIrError::invalid_module(format!("{} static local is missing a source name", inst.op.name()))
+        CodegenIrError::invalid_module(format!(
+            "static local slot {} is missing a source name",
+            slot.as_raw()
+        ))
     })?;
     let php_type = local.php_type.codegen_repr();
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
