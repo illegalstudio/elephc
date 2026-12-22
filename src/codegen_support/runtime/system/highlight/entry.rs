@@ -30,6 +30,7 @@
 use super::*;
 use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol, send_url};
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
+use crate::codegen_support::runtime::io::OB_MAX_LEVELS;
 use crate::codegen_support::runtime::portable::Cond;
 use crate::codegen_support::abi;
 
@@ -60,6 +61,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     super::strip::emit(&mut a);
     rendered(&mut a);
     open_failed(&mut a);
+    no_buffer(&mut a);
     results(&mut a);
     emit_unwind(emitter);
 }
@@ -81,18 +83,27 @@ fn setup(a: &mut Asm<'_>) {
     a.bri(Cond::Eq, t0, KIND_SOURCE, "string_source");
 }
 
-/// Starts the internal default output buffer and records its level; a refused start (the
-/// nesting limit) leaves the level zero and the output with the parent.
+/// Starts the internal default output buffer and records its level. Nothing is owned yet at
+/// either call site, so a buffer that cannot start (elephc's nesting limit, which php does not
+/// have) throws php's `Unable to start output handler` instead of answering a wrong result.
 fn push_level(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
-    let refused = a.fresh("level_refused");
+    a.symbol(t0, "_ob_level");
+    a.load_word(t0, t0, 0);
+    a.bri(Cond::Ge, t0, OB_MAX_LEVELS, "no_buffer");
     a.call("__rt_ob_start");
-    a.branch_const(Cond::Eq, ret, 0, &refused);
+    a.bri(Cond::Eq, ret, 0, "no_buffer");
     a.symbol(t0, "_ob_level");
     a.load_word(t0, t0, 0);
     a.store(t0, LEVEL);
-    a.bind(&refused);
+}
+
+/// The internal buffer did not start: the cleanup record is unlinked and php's `Error` thrown.
+fn no_buffer(a: &mut Asm<'_>) {
+    a.label("no_buffer");
+    unlink_guard(a, GUARD);
+    throw_class(a, "_spl_error_class_id", "_highlight_no_buffer");
 }
 
 /// The file builtins: the internal buffer where php starts it, the name's checks, the
@@ -367,13 +378,19 @@ fn open_failed(a: &mut Asm<'_>) {
 /// Throws php's `ValueError` with one of the fixed texts. The frame holds nothing then; the
 /// unwinder never returns here.
 fn throw(a: &mut Asm<'_>, message: &str) {
+    throw_class(a, "_spl_value_error_class_id", message);
+}
+
+/// Throws the Throwable class whose id `class_id` holds, with one of the fixed texts.
+fn throw_class(a: &mut Asm<'_>, class_id: &str, message: &str) {
+    use crate::codegen_support::runtime::arrays::value_error;
     if a.e.target.arch == Arch::X86_64 {
         // The thrower opens a frame as a callee does, on a stack 8 bytes off a 16-byte boundary,
         // so its allocation call is aligned.
         a.e.instruction("sub rsp, 8");                                          // enter the thrower where a call leaves its callee
-        crate::codegen_support::runtime::arrays::value_error::emit_throw_value_error_x86_64(a.e, message, text_len(message));
+        value_error::emit_throw_static_message_x86_64(a.e, class_id, message, text_len(message));
     } else {
-        crate::codegen_support::runtime::arrays::value_error::emit_throw_value_error_aarch64(a.e, message, text_len(message));
+        value_error::emit_throw_static_message_aarch64(a.e, class_id, message, text_len(message));
     }
 }
 

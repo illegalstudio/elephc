@@ -329,7 +329,7 @@ pub(crate) use print_r_buffer::{
 };
 pub(crate) use ob_buffer::{
     emit_ob_append, emit_ob_contents, emit_ob_flush_all, emit_ob_gated_ops, emit_ob_get_pop_ops,
-    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start,
+    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start, OB_MAX_LEVELS,
 };
 pub(crate) use ob_handler::{
     emit_ob_apply_handler, emit_ob_eval_trampoline, emit_ob_invoke_descriptor,

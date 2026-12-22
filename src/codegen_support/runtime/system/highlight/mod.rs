@@ -132,7 +132,7 @@ const PENDING_EMPTY: i64 = 2;
 const GROUP_SHIFT: u32 = 5;
 
 /// The fixed texts of the output and the diagnostics.
-const TEXTS: [(&str, &str); 18] = [
+const TEXTS: [(&str, &str); 19] = [
     ("_highlight_pre", "<pre><code style=\"color: "),
     ("_highlight_span", "<span style=\"color: "),
     ("_highlight_tag_end", "\">"),
@@ -150,6 +150,7 @@ const TEXTS: [(&str, &str); 18] = [
     ("_highlight_name_show", "show_source"),
     ("_highlight_name_strip", "php_strip_whitespace"),
     ("_highlight_empty_path", "Path must not be empty"),
+    ("_highlight_no_buffer", "Unable to start output handler"),
     ("_highlight_negative_strip", "php_strip_whitespace(): Argument #2 must be greater than or equal to 0"),
 ];
 

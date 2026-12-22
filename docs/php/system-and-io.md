@@ -378,6 +378,9 @@ time get a span each; elephc compares the colours' text and gives them one. The 
 ([#2943](https://github.com/illegalstudio/elephc/issues/2943)) and `open_basedir` is not applied
 ([#2567](https://github.com/illegalstudio/elephc/issues/2567)). A diagnostic raised inside
 `eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
+Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
+buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
+`Unable to start output handler` instead of answering.
 
 ## PHP version surface
 

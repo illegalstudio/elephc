@@ -742,6 +742,41 @@ bool(false)
 "###);
 }
 
+/// The internal buffer of return mode cannot start past elephc's 64 output buffers (php has no
+/// such limit): the call throws php's `Unable to start output handler` before it opens or
+/// writes anything, leaks nothing and leaves the caller's buffers as they were; echo mode needs
+/// no buffer and still works.
+#[test]
+fn test_highlight_return_mode_past_the_buffer_limit_throws() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+file_put_contents(__DIR__ . "/a.php", "<?php // a\n");
+for ($i = 0; $i < 63; $i++) { ob_start(); }
+$h = highlight_string('<?php 1;', true);
+ob_start();
+$messages = [];
+for ($i = 0; $i < 3; $i++) {
+    try { highlight_string('<?php 2;', true); } catch (Error $e) { $messages[] = get_class($e) . ": " . $e->getMessage(); }
+    try { highlight_file(__DIR__ . "/a.php", true); } catch (Error $e) { $messages[] = get_class($e) . ": " . $e->getMessage(); }
+    try { show_source(__DIR__ . "/missing.php", true); } catch (Error $e) { $messages[] = get_class($e) . ": " . $e->getMessage(); }
+    try { php_strip_whitespace(__DIR__ . "/a.php"); } catch (Error $e) { $messages[] = get_class($e) . ": " . $e->getMessage(); }
+}
+$echoed = highlight_string('<?php 3;');
+$levels = ob_get_level();
+$inner = ob_get_clean();
+for ($i = 0; $i < 63; $i++) { ob_end_clean(); }
+echo strlen($h), " ", $levels, " ", ob_get_level(), " ", var_export($echoed, true), "\n";
+echo implode("\n", array_unique($messages)), "\n", count($messages), "\n", $inner, "\n";
+"##,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "130 64 0 true\nError: Unable to start output handler\n12\n<pre><code style=\"color: #000000\"><span style=\"color: #0000BB\">&lt;?php 3</span><span style=\"color: #007700\">;</span></code></pre>\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Every path releases what it allocates: the file bytes, the internal buffer's copy, the boxed
 /// answer, the colour texts `ini_set()` stores and the "Failed opening" warning's flush; the
 /// output lengths are PHP 8.5's.
