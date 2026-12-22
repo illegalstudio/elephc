@@ -142,6 +142,40 @@ catch (Exception $e) { echo (int) ($argc + 4096); }
     }
 }
 
+/// The example's sampling loop as a library export: a static library does not emit top-level
+/// script code, so the iOS targets need the loop inside an exported function.
+const EXPORTED_SAMPLING_LOOP: &str = r#"<?php
+#[Export]
+function sample_checksum(int $input): int {
+    $seed = $input & 255;
+    $checksum = 0;
+    for ($sample = 0; $sample < 8; $sample++) {
+        $reading = ($seed + $sample) & 255;
+        $checksum = ($checksum + ($reading * 31) + 4096) & 65535;
+    }
+    return $checksum;
+}
+"#;
+
+/// Returns the assembly of one function, so runtime and synthetic helpers cannot satisfy
+/// an assertion about the sampling loop.
+fn function_assembly<'a>(asm: &'a str, name: &str) -> &'a str {
+    let start = asm.find(&format!("@fn name={name} "))
+        .unwrap_or_else(|| panic!("no function {name}: {asm}"));
+    let body = &asm[start..];
+    let end = body.find(&format!("@endfn name={name}"))
+        .unwrap_or_else(|| panic!("unterminated function {name}: {body}"));
+    &body[..end]
+}
+
+/// Whether some `mnemonic` instruction takes `immediate` as its last operand.
+fn has_immediate_operand(asm: &str, mnemonic: &str, operands: usize, immediate: &str) -> bool {
+    asm.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some(mnemonic) && words.nth(operands - 1) == Some(immediate)
+    })
+}
+
 /// The example demonstrates immediate loop bounds and masks on each supported emitter.
 #[test]
 fn test_rematerialization_example_and_target_assembly() {
@@ -151,12 +185,27 @@ fn test_rematerialization_example_and_target_assembly() {
         assert_eq!(fixture.run(false), "samples=8; checksum=33884\n");
     }
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let ios = target.starts_with("ios-");
         let mut options = vec!["--emit-asm", "--target", target];
-        if target.starts_with("ios-") { options.extend(["--emit", "staticlib"]); }
+        if ios {
+            options.extend(["--emit", "staticlib"]);
+            fs::write(fixture.0.join("main.php"), EXPORTED_SAMPLING_LOOP).unwrap();
+        } else {
+            let example = include_str!("../../../examples/constant-rematerialization/main.php");
+            fs::write(fixture.0.join("main.php"), example).unwrap();
+        }
         fixture.compile(true, true, &options);
         let asm = fs::read_to_string(fixture.0.join("main.s")).unwrap();
+        let body = function_assembly(&asm, if ios { "sample_checksum" } else { "{main}" });
         let arm = target != "linux-x86_64";
-        assert!(asm.contains(if arm { "#0xff" } else { "and rax, 255" }), "{target}: {asm}");
-        assert!(asm.contains(if arm { "cmp x0, #8" } else { "cmp rax, 8" }), "{target}: {asm}");
+        let (operands, masks, bound) = if arm {
+            (3, ["#0xff", "#0xffff"], "#8")
+        } else {
+            (2, ["255", "65535"], "8")
+        };
+        for mask in masks {
+            assert!(has_immediate_operand(body, "and", operands, mask), "{target} {mask}: {body}");
+        }
+        assert!(has_immediate_operand(body, "cmp", 2, bound), "{target}: {body}");
     }
 }
