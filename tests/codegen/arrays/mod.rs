@@ -56,6 +56,7 @@ mod float_key_compound_receivers;
 mod declared_int_appends;
 mod literal_element_types;
 mod mixed_operators;
+mod mixed_merge_operands;
 mod mixed_receiver_builtins;
 mod object_element_literals;
 mod object_element_upcasts;
