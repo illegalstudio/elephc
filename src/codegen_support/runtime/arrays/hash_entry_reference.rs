@@ -16,8 +16,10 @@
 //! - `__rt_hash_iter_resync_successor` resumes from the entry AFTER a named key, which is how a
 //!   by-reference walk that already yielded the tail reaches an element appended afterwards.
 
+use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
 
 /// Runtime value tag marking a slot whose payload word is a managed reference cell.
 const REFERENCE_CELL_VALUE_TAG: i64 = 11;
@@ -62,6 +64,13 @@ pub fn emit_hash_entry_reference(emitter: &mut Emitter) {
 /// already carries tag 11 returns its existing cell untouched, which is what keeps a repeated
 /// by-reference foreach from restamping a live reference entry.
 ///
+/// A by-reference variadic's elements are invoker markers (a box tagged
+/// `INVOKER_ARG_REF_CELL_TAG` that points at the caller's storage without owning it). Wrapping
+/// such a box in a fresh cell bound the loop variable to a private copy, so `foreach ($xs as &$x)`
+/// never wrote back to the caller (#2511). When the marker points at a managed cell holding a
+/// boxed Mixed, which is how a caller local reaches a by-reference variadic, the entry shares
+/// that cell instead and the marker box is released.
+///
 /// Input: argument 0 = address of `entry.value_lo` (the by-reference foreach value address).
 /// Output: integer result register = managed reference-cell pointer.
 fn emit_make_reference(emitter: &mut Emitter) {
@@ -92,6 +101,10 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_boxed");
             emitter.instruction("ldr x9, [x0]");                                // load the boxed Mixed cell this entry owns
             emitter.instruction("cbz x9, __rt_hash_entry_make_reference_separated"); // an absent payload has nothing to separate
+            emitter.instruction("ldr x10, [x9]");                               // read the boxed Mixed runtime tag
+            emitter.instruction(&format!("cmp x10, #{INVOKER_ARG_REF_CELL_TAG}")); // does the box alias a by-reference variadic caller's cell?
+            emitter.instruction("b.eq __rt_hash_entry_make_reference_marker");  // join the caller's reference set instead of a private copy
+            emitter.label("__rt_hash_entry_make_reference_unshared_check");
             emitter.instruction("ldr w10, [x9, #-12]");                         // read the cell refcount from the uniform heap header
             emitter.instruction("cmp w10, #1");                                 // is this zval shared with another array's bucket?
             emitter.instruction("b.ls __rt_hash_entry_make_reference_separated"); // a sole owner can join the reference set in place
@@ -128,6 +141,38 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_existing");
             emitter.instruction("ldr x0, [x0]");                                // return the reference cell the entry already owns
             emitter.instruction("ret");                                         // idempotent promotion keeps the existing reference set intact
+            emitter.label("__rt_hash_entry_make_reference_marker");
+            emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address across the probes
+            emitter.instruction("mov x29, sp");                                 // establish the marker frame
+            emitter.instruction("str x0, [sp, #16]");                           // save the mutable entry value address
+            emitter.instruction("ldr x0, [x9, #8]");                            // load the caller storage address the marker aliases
+            emitter.instruction("str x0, [sp, #24]");                           // save it across the heap-kind probe
+            emitter.instruction("bl __rt_heap_kind");                           // only a managed cell can be shared by this entry
+            emitter.instruction(&format!("cmp x0, #{REFERENCE_CELL_HEAP_KIND}")); // is the caller storage an owned reference cell?
+            emitter.instruction("b.ne __rt_hash_entry_make_reference_marker_raw"); // other storage keeps the private-copy promotion
+            emitter.instruction("ldr x1, [sp, #24]");                           // reload the caller's reference cell
+            emitter.instruction("ldr x9, [x1, #-8]");                           // read the cell's payload descriptor from its header
+            emitter.instruction("ubfx x9, x9, #8, #7");                         // discard heap kind and collector flags
+            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_PAYLOAD_TAG}")); // does the cell own a boxed Mixed value like a hash reference entry?
+            emitter.instruction("b.ne __rt_hash_entry_make_reference_marker_raw"); // a concretely typed cell cannot back a hash entry
+            emitter.instruction("mov x0, x1");                                  // retain the caller's cell for this entry
+            emitter.instruction("bl __rt_incref");                              // the entry joins the caller's reference set
+            emitter.instruction("ldr x9, [sp, #16]");                           // reload the entry value address
+            emitter.instruction("ldr x0, [x9]");                                // load the marker box the entry gives up
+            emitter.instruction("bl __rt_decref_mixed");                        // markers own no payload, so only the box is released
+            emitter.instruction("ldr x9, [sp, #16]");                           // reload the entry value address
+            emitter.instruction("ldr x0, [sp, #24]");                           // reload the caller's cell as the result
+            emitter.instruction("str x0, [x9]");                                // publish the shared cell as the entry payload
+            emitter.instruction("str xzr, [x9, #8]");                           // reference entries carry no high payload word
+            emitter.instruction(&format!("mov x10, #{REFERENCE_CELL_VALUE_TAG}")); // runtime value tag 11 = managed reference cell
+            emitter.instruction("str x10, [x9, #16]");                          // stamp the entry as a PHP reference set member
+            emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
+            emitter.instruction("ret");                                         // return the caller's cell, now shared with the entry
+            emitter.label("__rt_hash_entry_make_reference_marker_raw");
+            emitter.instruction("ldr x0, [sp, #16]");                           // restore the entry value address
+            emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
+            emitter.instruction("ldr x9, [x0]");                                // reload the marker box
+            emitter.instruction("b __rt_hash_entry_make_reference_unshared_check"); // fall back to the ordinary promotion
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_VALUE_TAG}")); // is this entry already part of a PHP reference set?
@@ -153,6 +198,9 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rdi]");                    // load the boxed Mixed cell this entry owns
             emitter.instruction("test r10, r10");                               // an absent payload has nothing to separate
             emitter.instruction("jz __rt_hash_entry_make_reference_separated"); // fall through to the ordinary promotion
+            emitter.instruction(&format!("cmp QWORD PTR [r10], {INVOKER_ARG_REF_CELL_TAG}")); // does the box alias a by-reference variadic caller's cell?
+            emitter.instruction("je __rt_hash_entry_make_reference_marker");    // join the caller's reference set instead of a private copy
+            emitter.label("__rt_hash_entry_make_reference_unshared_check");
             emitter.instruction("mov r11d, DWORD PTR [r10 - 12]");              // read the cell refcount from the uniform heap header
             emitter.instruction("cmp r11d, 1");                                 // is this zval shared with another array's bucket?
             emitter.instruction("jbe __rt_hash_entry_make_reference_separated"); // a sole owner can join the reference set in place
@@ -192,6 +240,40 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_existing");
             emitter.instruction("mov rax, QWORD PTR [rdi]");                    // return the reference cell the entry already owns
             emitter.instruction("ret");                                         // idempotent promotion keeps the existing reference set intact
+            emitter.label("__rt_hash_entry_make_reference_marker");
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer across the probes
+            emitter.instruction("mov rbp, rsp");                                // establish the marker frame
+            emitter.instruction("sub rsp, 16");                                 // reserve slots for the entry address and the caller cell
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the mutable entry value address
+            emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                // load the caller storage address the marker aliases
+            emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save it across the heap-kind probe
+            emitter.instruction("call __rt_heap_kind");                         // only a managed cell can be shared by this entry
+            emitter.instruction(&format!("cmp rax, {REFERENCE_CELL_HEAP_KIND}")); // is the caller storage an owned reference cell?
+            emitter.instruction("jne __rt_hash_entry_make_reference_marker_raw"); // other storage keeps the private-copy promotion
+            emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // reload the caller's reference cell
+            emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // read the cell's payload descriptor from its header
+            emitter.instruction("shr r10, 8");                                  // move the payload descriptor to the low bits
+            emitter.instruction("and r10d, 0x7f");                              // discard heap kind and collector flags
+            emitter.instruction(&format!("cmp r10, {REFERENCE_CELL_PAYLOAD_TAG}")); // does the cell own a boxed Mixed value like a hash reference entry?
+            emitter.instruction("jne __rt_hash_entry_make_reference_marker_raw"); // a concretely typed cell cannot back a hash entry
+            emitter.instruction("call __rt_incref");                            // the entry joins the caller's reference set
+            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the entry value address
+            emitter.instruction("mov rax, QWORD PTR [r10]");                    // load the marker box the entry gives up
+            emitter.instruction("call __rt_decref_mixed");                      // markers own no payload, so only the box is released
+            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the entry value address
+            emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // reload the caller's cell as the result
+            emitter.instruction("mov QWORD PTR [r10], rax");                    // publish the shared cell as the entry payload
+            emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // reference entries carry no high payload word
+            emitter.instruction(&format!("mov QWORD PTR [r10 + 16], {REFERENCE_CELL_VALUE_TAG}")); // stamp the entry as a PHP reference set member
+            emitter.instruction("add rsp, 16");                                 // release the marker slots
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // return the caller's cell, now shared with the entry
+            emitter.label("__rt_hash_entry_make_reference_marker_raw");
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // restore the entry value address
+            emitter.instruction("add rsp, 16");                                 // release the marker slots
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("mov r10, QWORD PTR [rdi]");                    // reload the marker box
+            emitter.instruction("jmp __rt_hash_entry_make_reference_unshared_check"); // fall back to the ordinary promotion
         }
     }
 }
