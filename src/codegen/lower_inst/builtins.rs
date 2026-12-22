@@ -42,6 +42,7 @@ pub(crate) mod clone_with;
 pub(crate) mod ctype;
 pub(crate) mod curl;
 pub(crate) mod debug;
+pub(crate) mod getopt;
 pub(super) mod eval;
 /// Installing the compiled OPcache configuration is a STARTUP concern rather than an eval
 /// one, so `crate::codegen::frame` reaches it from the prologue. Re-exported here because
@@ -83,7 +84,9 @@ pub(crate) mod serialize;
 pub(crate) mod spl;
 pub(crate) mod system;
 pub(crate) mod ini_config;
+pub(crate) mod parse_ini;
 pub(crate) mod time_limit;
+pub(crate) mod assert;
 pub(crate) mod strings;
 pub(crate) mod tokenizer;
 pub(crate) mod types;

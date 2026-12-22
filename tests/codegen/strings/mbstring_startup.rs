@@ -188,7 +188,6 @@ fn test_mbstring_startup_link_scope() {
         let executed = Command::new(php.with_extension("")).output().unwrap();
         assert!(executed.status.success());
         assert_eq!(executed.stdout, b"3");
-        fs::remove_dir_all(directory).unwrap();
     }
 }
 
@@ -222,7 +221,6 @@ fn run(source: &str, settings: &[&str], eval: Option<&str>) -> (String, String) 
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{}: {stdout}\n{stderr}", directory.display());
     assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {stdout}\n{stderr}", directory.display());
-    fs::remove_dir_all(directory).unwrap();
     (stdout, stderr)
 }
 

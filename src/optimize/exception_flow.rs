@@ -107,6 +107,9 @@ pub(super) struct ExceptionFlowAnalysis {
     return_boundaries: HashMap<String, Rc<ReturnBoundaryFacts>>,
     static_method_throws: HashMap<String, ThrownTypes>,
     instance_method_throws: HashMap<String, ThrownTypes>,
+    /// Declared visibility of every class method, keyed like the summaries: a call that breaks
+    /// it throws `Error` before the body its summary describes runs.
+    method_visibilities: HashMap<String, crate::parser::ast::Visibility>,
     /// Declared object references can reject a cell retyped by an earlier call at entry.
     function_object_ref_checks: HashMap<String, EntryCheck>,
     static_method_object_ref_checks: HashMap<String, EntryCheck>,
@@ -508,6 +511,11 @@ impl ExceptionFlowAnalysis {
                 (php_symbol_key(name), name.clone())).collect(),
             static_method_throws: empty_summaries(static_method_bodies.keys()),
             instance_method_throws: empty_summaries(instance_method_bodies.keys()),
+            method_visibilities: {
+                let mut visibilities = HashMap::new();
+                callables::collect_method_visibilities(program, &mut visibilities);
+                visibilities
+            },
             function_object_ref_checks,
             static_method_object_ref_checks,
             instance_method_object_ref_checks,
@@ -1065,6 +1073,9 @@ impl ExceptionFlowAnalysis {
                 } else if binary_op_has_dynamic_throw(left, op, right) {
                     thrown = thrown.combined(ThrownTypes::unknown());
                 }
+                if effects::array_arithmetic_candidate(left, op, right) {
+                    thrown = thrown.combined(ThrownTypes::exact("TypeError"));
+                }
                 if matches!(op, BinOp::Concat) {
                     thrown = thrown
                         .combined(self.string_conversion_throws(left, class_context))
@@ -1163,6 +1174,9 @@ impl ExceptionFlowAnalysis {
                     // A `(new C())->m()` receiver temporary is retired by this call site.
                     .combined(self.temporary_destruction_throws(object, class_context));
                 if let Some(class_name) = exact_receiver_class(object, class_context) {
+                    if self.method_call_is_inaccessible(&class_name, method, class_context) {
+                        thrown = thrown.combined(ThrownTypes::exact("Error"));
+                    }
                     if self.resolve_method_value(&class_name, method, &self.instance_method_unresolved_defaults) == Some(true) {
                         thrown = thrown.combined(ThrownTypes::unknown());
                     }
@@ -1425,6 +1439,49 @@ impl ExceptionFlowAnalysis {
         } else {
             entry_check.combined(ThrownTypes::unknown())
         }
+    }
+
+    /// Whether calling `method` on an instance of `class_name` from `class_context` breaks PHP
+    /// visibility, which throws `Error` before the method runs. (The checker already rejects a
+    /// static call by name that breaks it, so only instance calls need this.)
+    ///
+    /// Walks the parent chain to the declaring class. A method it cannot find, or a trait
+    /// barrier on the way, answers `false`: the caller then keeps its other evidence.
+    fn method_call_is_inaccessible(
+        &self,
+        class_name: &str,
+        method: &str,
+        class_context: Option<&ExceptionClassContext>,
+    ) -> bool {
+        use crate::parser::ast::Visibility;
+        let mut current = Some(class_name.to_string());
+        let mut seen = HashSet::new();
+        while let Some(class_name) = current {
+            let class_key = php_symbol_key(&class_name);
+            if !seen.insert(class_key.clone()) {
+                return false;
+            }
+            if let Some(visibility) = self.method_visibilities.get(&method_effect_key(&class_name, method)) {
+                let scope = class_context.map(|context| context.class_name.as_str());
+                return match visibility {
+                    Visibility::Public => false,
+                    Visibility::Private => {
+                        scope.is_none_or(|scope| php_symbol_key(scope) != class_key)
+                    }
+                    // PHP accepts a protected call when the calling class and the declaring
+                    // class share the declaring class's hierarchy, in either direction.
+                    Visibility::Protected => scope.is_none_or(|scope| {
+                        !self.hierarchy.is_subtype(scope, &class_name)
+                            && !self.hierarchy.is_subtype(&class_name, scope)
+                    }),
+                };
+            }
+            if self.hierarchy.class_has_trait_method_barrier(&class_name) {
+                return false;
+            }
+            current = self.hierarchy.parents.get(&class_key).cloned();
+        }
+        false
     }
 
     /// Resolves inherited exact-class method metadata through the parent chain.

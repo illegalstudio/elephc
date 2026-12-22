@@ -41,8 +41,6 @@ echo $x ** $y;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that constant propagation does not substitute a scalar fact across
@@ -81,8 +79,6 @@ echo $x + 1;
         &[],
     );
     assert_eq!(out, "6");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when both branches of an `if` assign the same constant (`$base = 2`)
@@ -121,8 +117,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when both arms of a ternary assign the same constant (`$base = 2`)
@@ -156,8 +150,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when all arms of a `match` assign the same constant (`$base = 2`)
@@ -194,8 +186,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when the `match` subject is a known constant (`$mode = 1`) the optimizer
@@ -233,8 +223,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Regression for #384: a by-reference call used as a `match` subject mutates the

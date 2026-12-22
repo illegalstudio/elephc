@@ -46,6 +46,7 @@ pub(in crate::interpreter) fn execute_class_decl_stmt(
             return Err(EvalStatus::RuntimeFatal);
         }
     }
+    validate_eval_interface_list_is_unique(class.interfaces(), class.parent(), context, values)?;
     validate_eval_class_does_not_implement_throwable_interfaces(class, context)?;
     validate_eval_class_does_not_implement_enum_interfaces(class, context)?;
     validate_declared_class_interface_members(class, context)?;

@@ -46,8 +46,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a match-selected callable alias lets the dead catch body disappear.
@@ -90,8 +88,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a named first-class callable expr call lets the dead catch body disappear.
@@ -128,8 +124,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a chained callable alias (`$f = strlen(...); $g = $f;`) inlines correctly.
@@ -169,8 +163,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that callable aliases merged across if paths let the dead catch body disappear.
@@ -214,8 +206,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that callable aliases merged across try/catch/finally let the dead catch disappear.
@@ -260,8 +250,6 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that callable aliases merged across switch fallthrough paths let the dead catch
@@ -307,6 +295,4 @@ try {
         &[],
     );
     assert_eq!(out, "3");
-
-    let _ = fs::remove_dir_all(&dir);
 }

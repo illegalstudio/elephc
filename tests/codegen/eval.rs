@@ -17,6 +17,7 @@ mod array_reference_keys;
 mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;
+mod enum_loose_comparison;
 mod invoker_sharing;
 mod json_enums;
 mod literal_catalog;
@@ -31088,8 +31089,22 @@ fn test_eval_inventory_is_registered_once_not_once_per_call_site() {
     );
     assert_global_label(&many_asm, "__elephc_eval_register_inventory", "eight eval sites");
 
-    let single_registrations = count_direct_calls(&single_asm, "__elephc_eval_register_native_method");
-    let many_registrations = count_direct_calls(&many_asm, "__elephc_eval_register_native_method");
+    // The registrations are rows of the inventory table (`.quad <callee>, operands...`), replayed by
+    // one `__rt_eval_register_rows` call per run; count the rows, and the replay calls.
+    let count_rows = |asm: &str| {
+        asm.lines()
+            .filter(|line| line.trim_start().starts_with(".quad ") && line.contains("eval_register_native_method,"))
+            .count()
+    };
+    let single_registrations = count_rows(&single_asm);
+    let many_registrations = count_rows(&many_asm);
+    assert_eq!(
+        count_direct_calls(&single_asm, "__rt_eval_register_rows"),
+        count_direct_calls(&many_asm, "__rt_eval_register_rows"),
+        "the replay calls are per PROGRAM too"
+    );
+    assert!(count_direct_calls(&single_asm, "__rt_eval_register_rows") > 0, "the inventory must be replayed");
+    assert_eq!(count_direct_calls(&single_asm, "__elephc_eval_register_native_method"), 0, "no inline method registrations");
     assert!(
         single_registrations > 0,
         "an eval that takes the bridge path must register native methods"

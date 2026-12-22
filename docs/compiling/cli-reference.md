@@ -27,6 +27,7 @@ elephc monitor <PROGRAM> [OPTIONS]
 elephc apm <TARGET> [OPTIONS]
 elephc trace stitch <LOG>... [OPTIONS]
 elephc capabilities
+elephc bridges <COMMAND> [OPTIONS]
 elephc doctor
 elephc init [PATH] [--force]
 elephc repl [OPTIONS]
@@ -39,7 +40,7 @@ the source without its extension. `check` runs the analysis of `build --check` a
 writes nothing.
 A command word is required to compile: only an exact first argument of `build`,
 `run`, `check`, `native`, `extension`, `monitor`, `apm`, `trace`, `capabilities`,
-`doctor`, `init`, `repl`, or `test` selects one.
+`bridges`, `doctor`, `init`, `repl`, or `test` selects one.
 `apm` is shorthand for `elephc monitor --apm`, and `trace stitch` is shorthand for
 `elephc monitor --stitch`; both accept the corresponding monitor options.
 `capabilities` is the command spelling of `--print-capabilities`, `doctor` checks
@@ -60,11 +61,11 @@ named like a command must use an explicit path such as `./build`.
 topic prints the summary, and `elephc --help` / `elephc -h` do the same.
 `elephc help <command> --all` adds a command-specific advanced appendix: build/check
 list environment overrides, target matrix and emit aliases; run, test, repl,
-monitor, apm, trace, native, extension, capabilities, doctor and init add their own
-mode and export details. `elephc <command> --help --all` is accepted by the
+monitor, apm, trace, native, extension, capabilities, bridges, doctor and init add
+their own mode and export details. `elephc <command> --help --all` is accepted by the
 commands whose reference is printed directly (`build`, `check`, `run`, `apm`,
-`trace`, `capabilities`, `doctor`, `init`); for `native`, `extension`, `repl`,
-`test` and `monitor`, use `elephc help <command> --all`.
+`trace`, `capabilities`, `bridges`, `doctor`, `init`); for `native`, `extension`,
+`repl`, `test` and `monitor`, use `elephc help <command> --all`.
 
 ## Capabilities command
 
@@ -189,6 +190,34 @@ exit code is the suite's: `0` when every test passed (skipped and incomplete tes
 do not fail a run), the runner's `1` on failures or errors, `128 + signal` when the
 suite itself died of a signal, and `1` for a compile or usage error (including an empty run: no test files, no test classes, or a
 `--filter` that matches nothing).
+
+## Bridge bundle commands
+
+A bridge bundle holds every bridge archive (the libraries behind the `--with-<name>`
+capabilities) of one target, built and packed by a release. `elephc bridges` keeps
+them in a local cache, where `build` and the Rust library find them.
+
+| Command | Arguments and flags | Description |
+|---|---|---|
+| `bridges fetch` | `[--target TARGET]` | Download, verify and install the bundle of `TARGET` (default: the host) for this compiler version, then print its library directory. A bundle already installed is not downloaded again. |
+| `bridges path` | `[--target TARGET]` | Print the installed bundle's library directory; exit 1, with the `fetch` command as recovery, when it is not installed. |
+| `bridges list` | `[--target TARGET]` | Print the archive file names the bundle of `TARGET` carries, one per line. |
+| `bridges prune` | none | Remove bundles of other elephc versions, leftover downloads and interrupted installations; print each removed path. |
+| `bridges pack` | `--target TARGET --archives DIR [--notices NAME=DIR]... --out DIR` | Release tooling: pack the bundle of `TARGET` from the built archives in `DIR`, adding each notice directory under `notices/NAME/`. Fails, naming them, when archives the target needs are missing. |
+| `bridges index` | `--out DIR BUNDLE...` | Release tooling: write `elephc-bridges-v<version>.json` and `elephc-bridges-v<version>-SHA256SUMS` for bundles packed by this compiler. |
+
+A bundle belongs to one compiler build. `fetch` reads the release index first and
+refuses, before downloading, a release whose bundles were packed by a compiler built
+from other sources: a development build has no published bundle. The bundle's size
+and SHA-256 are checked against the index, and every file against the bundle's own
+manifest, before the bundle is installed by an atomic rename.
+
+`build` uses an installed bundle without downloading anything. For another target
+than the host, the bundle of that target is searched before the directories next to
+the binary (which hold host archives); for the host, after them. The variables
+`ELEPHC_BRIDGE_CACHE`, `ELEPHC_BRIDGE_BUNDLE_URL` and `ELEPHC_BRIDGE_OFFLINE` (see
+[Environment variables](#environment-variables)) apply to every bridges command and
+to `build`. See [Bridge bundles](../internals/bridge-bundles.md) for the format.
 
 ## Native dependency commands
 
@@ -913,7 +942,7 @@ overrides through environment variables.
 
 | Flag | Values | Default | Description |
 |---|---|---|---|
-| `--ini KEY=VALUE` / `--ini=KEY=VALUE` | `memory_limit`, `include_path`, `max_execution_time`, OPcache settings, mbstring startup settings, core encoding and query defaults (`max_input_vars`, `max_input_nesting_level`, `arg_separator.input`, `filter.default`; in a `--web` build the first two bound `$_GET`, `$_POST` and `$_COOKIE`, see [Beyond PHP: web](../beyond-php/web.md#input-limits)) | none | Compile-time override of one INI directive. Repeatable; last wins for a repeated key. Splits on the first `=`, so a value may itself contain `=`. An unknown key is accepted and ignored by the runtime, but `get_cfg_var()` reports every configured key except array entries (`name[]`), the last value of each, like php-src's configuration hash. `include_path` sets the startup value `get_include_path()` answers (`.` by default, which an empty value keeps). `max_execution_time=N` arms a CPU-time limit of `N` seconds before the first statement, which `set_time_limit()` and `ini_set()` move at runtime (`0`, the default, arms none). `memory_limit=8M` lowers the runtime heap ceiling below `--heap-size`; a higher value than an explicitly requested `--heap-size` is a compile-time error. Without an explicit `--heap-size`, a startup value above 1 GiB keeps PHP's reported string but reserves the largest supported 1 GiB arena. Startup quantities follow PHP's INI parser, including hexadecimal/octal/binary prefixes and `K`/`M`/`G` suffixes. A finite startup value below PHP's 2 MiB startup allocation is refused with PHP's warning and keeps the previous limit, exactly like `php -d memory_limit=…`; a malformed quantity warns and uses its PHP overflow result instead of failing the compile. The compiled binary also answers runtime `ini_get('memory_limit')`, honours `ini_set('memory_limit', …)`, restores the startup value with `ini_restore('memory_limit')`, resets the ceiling at each `--web` request boundary, and includes the dynamic row in `ini_get_all()`, with the same raw-string reporting PHP uses. A finite runtime raise above the reserved arena is refused with PHP's `Failed to set memory limit …` warning and leaves both `ini_get()` and the allocator ceiling unchanged; rebuild with a larger `--heap-size` to allow it. |
+| `--ini KEY=VALUE` / `--ini=KEY=VALUE` | `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and `assert.*`, OPcache settings, mbstring startup settings, core encoding and query defaults (`max_input_vars`, `max_input_nesting_level`, `arg_separator.input`, `filter.default`; in a `--web` build the first two bound `$_GET`, `$_POST` and `$_COOKIE`, see [Beyond PHP: web](../beyond-php/web.md#input-limits)) | none | Compile-time override of one INI directive. Repeatable; last wins for a repeated key. Splits on the first `=`, so a value may itself contain `=`. An unknown key is accepted and ignored by the runtime, but `get_cfg_var()` reports every configured key except array entries (`name[]`), the last value of each, like php-src's configuration hash. `include_path` sets the startup value `get_include_path()` answers (`.` by default, which an empty value keeps). `max_execution_time=N` arms a CPU-time limit of `N` seconds before the first statement, which `set_time_limit()` and `ini_set()` move at runtime (`0`, the default, arms none). `memory_limit=8M` lowers the runtime heap ceiling below `--heap-size`; a higher value than an explicitly requested `--heap-size` is a compile-time error. Without an explicit `--heap-size`, a startup value above 1 GiB keeps PHP's reported string but reserves the largest supported 1 GiB arena. Startup quantities follow PHP's INI parser, including hexadecimal/octal/binary prefixes and `K`/`M`/`G` suffixes. A finite startup value below PHP's 2 MiB startup allocation is refused with PHP's warning and keeps the previous limit, exactly like `php -d memory_limit=…`; a malformed quantity warns and uses its PHP overflow result instead of failing the compile. The compiled binary also answers runtime `ini_get('memory_limit')`, honours `ini_set('memory_limit', …)`, restores the startup value with `ini_restore('memory_limit')`, resets the ceiling at each `--web` request boundary, and includes the dynamic row in `ini_get_all()`, with the same raw-string reporting PHP uses. A finite runtime raise above the reserved arena is refused with PHP's `Failed to set memory limit …` warning and leaves both `ini_get()` and the allocator ceiling unchanged; rebuild with a larger `--heap-size` to allow it. |
 | `--strict-opcache` | — | off | Throw a `RuntimeException` when `opcache_invalidate($file, true)` targets code compiled into this binary, instead of reporting the success reference PHP reports. Off, the default is byte-identical to reference PHP. See [`--strict-opcache`](../php/opcache.md#--strict-opcache). |
 
 ```bash
@@ -961,6 +990,35 @@ empty separator fall back to their defaults; quantity syntax warnings retain
 PHP's parsed fallback value. Runtime mutation of Core response defaults and raw
 encoding inheritance remains incomplete. The environment overrides below remain
 specific to the documented OPcache keys.
+
+### Assertions
+
+A compiled program reads no `php.ini`, so `zend.assertions` starts from PHP's built-in default,
+`1`, as under `php -n`: every `assert()` runs, and a failing one throws `AssertionError`. PHP's
+`php.ini-production` sets `-1` instead, which generates no code for `assert()` calls, and code
+written for production PHP often relies on it: its assertions may be expensive, or fail on
+input production never checks. **Build production binaries with the production value:**
+
+```bash
+elephc build --ini zend.assertions=-1 app.php
+```
+
+or once for the project, in `elephc.toml` (see [In the project file](#in-the-project-file)):
+
+```toml
+[ini]
+"zend.assertions" = -1
+```
+
+| Value | Effect |
+|---|---|
+| `1` | The default, and `php.ini-development`'s value: every `assert()` is checked |
+| `0` | The calls stay in the binary but are skipped, their arguments included; `ini_set('zend.assertions', 1)` turns them back on |
+| `-1` | Every direct `assert()` call compiles to `true` and its arguments are never evaluated, as in PHP; the value cannot change at run time |
+
+At run time `ini_set()` moves the value between `0` and `1` only, as php-src does. The
+`assert.*` directives are described with the other
+[assertion directives](../php/system-and-io.md#assertions).
 
 ### In the project file
 
@@ -1148,8 +1206,17 @@ overrides. Native-package variables select the cache and target C toolchain:
 | `ELEPHC_IR_OPT` | `on`, `off` | `--ir-opt=` |
 | `ELEPHC_REGALLOC` | `linear`, `stack` | `--regalloc=` |
 | `ELEPHC_NULL_REPR` | `tagged`, `sentinel` | `--null-repr=` |
+| `ELEPHC_ASM` | `system` | No flag; forces the system assembler (`as`) on macOS AArch64, where the in-tree assembler is the default |
+| `ELEPHC_ASM_VERIFY` | `1` | No flag; assembles with the in-tree and the system assembler and fails the build if the objects differ: byte-identical, or equal after ignoring the order of the symbol table (and the `ltmpN` section symbols). `ELEPHC_ASM_VERIFY_KEEP=1` keeps both objects of an order-only difference for `nm`/`cmp` |
+| `ELEPHC_ASM_TRACE` | `1` or a file path | No flag; reports each in-tree assembly and each fallback to `as` with its reason, on stderr or appended to the file |
+| `ELEPHC_LIBSYSTEM` | `sdk` | No flag; links macOS arm64 executables against the real SDK `libSystem.tbd` instead of the cached flat stub (see [Tail: assemble and link](compilation-pipeline.md#tail-assemble-and-link)) |
+| `ELEPHC_LIBSYSTEM_VERIFY` | `1` | No flag; links against the real SDK and the flat stub and fails the build if the two outputs differ beyond `LC_UUID` and the code-signature blob |
+| `ELEPHC_LIBSYSTEM_TRACE` | `1` or a file path | No flag; reports each link that used the flat stub and each fallback to the real SDK with its reason, on stderr or appended to the file |
 | `ELEPHC_NATIVE_CACHE` | absolute or invocation-relative directory | Native artifact/source cache root |
 | `ELEPHC_RUNTIME_CACHE_DIR` | absolute or invocation-relative directory | Prepared runtime objects only (default `$XDG_CACHE_HOME/elephc`); REPL hosts and `elephc test` outputs stay under the cache root |
+| `ELEPHC_BRIDGE_CACHE` | absolute or invocation-relative directory | Bridge bundle cache (default `$XDG_CACHE_HOME/elephc/bridges`) |
+| `ELEPHC_BRIDGE_BUNDLE_URL` | `https://` or `file://` location | Where `elephc bridges fetch` and the library download release bundles (default: the version's GitHub release) |
+| `ELEPHC_BRIDGE_OFFLINE` | `1` (any non-empty value but `0`) | Refuses bundle downloads |
 | `ELEPHC_TOKEN_VIEW` | `text`, `off`, `0` | No flag; forces the legacy text parser view for `TOKEN_PARSE` validation. Supported sources otherwise use the source-spanned token view, with automatic fallback for unsupported shapes. The embedded tokenizer also reads it at runtime in compiled programs. |
 | `ELEPHC_NATIVE_CC` | executable | Host or explicit cross C compiler fallback |
 | `ELEPHC_NATIVE_AR` | executable | Host or explicit cross archiver fallback |

@@ -79,7 +79,6 @@ use phar_read::*;
 use fopen_data::*;
 use fopen_network::*;
 use fopen_phar::*;
-use stream_filters::*;
 use stream_file_dispatch::*;
 use phar_write::*;
 use filesystem_principals::*;

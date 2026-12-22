@@ -8,7 +8,6 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
-use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Lowers `fopen(filename, mode)` and boxes stream resources or PHP false.
 pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -17,19 +16,20 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     let mode = expect_operand(inst, 1)?;
     let filename_literal = optional_const_string_operand(ctx, filename)?;
     if let Some(path) = filename_literal.as_deref() {
+        // A php://filter open that only reads goes to the run-time filter reader below, which
+        // builds php's whole read chain; other modes keep the literal write-chain stamping, and
+        // a mode known only at run time chooses between the two when the call runs.
         if path.starts_with("php://filter/") {
-            return lower_literal_php_filter_fopen(ctx, inst, path);
+            match optional_const_string_operand(ctx, mode)? {
+                Some(literal_mode) if !fopen_mode_only_reads(&literal_mode) => {
+                    return lower_literal_php_filter_fopen(ctx, inst, path);
+                }
+                Some(_) => {}
+                None => return lower_literal_php_filter_fopen_runtime_mode(ctx, inst, path),
+            }
         }
-        if let Some(fd) = php_standard_stream_fd(path).or_else(|| php_fd_stream(path)) {
-            emit_owned_descriptor(ctx, fd);
-            box_stream_fd_or_false_result(ctx, "fopen");
-            return store_if_result(ctx, inst);
-        }
-        if is_php_memory_stream(path) {
-            abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-            box_stream_fd_or_false_result(ctx, "fopen");
-            return store_if_result(ctx, inst);
-        }
+        // Other literal php:// URLs (stdin, memory, fd/N, ...) take the generic path below,
+        // whose `__rt_fopen_maybe_phar` routes them to `__rt_fopen_php_url`.
         if path.starts_with("data://") {
             return lower_literal_data_fopen(ctx, inst, path);
         }
@@ -45,16 +45,15 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
         if path.starts_with("http://") {
             return lower_literal_http_fopen(ctx, inst, path);
         }
-        if path.starts_with("compress.zlib://") {
-            return lower_literal_compress_zlib_fopen(ctx, inst, path);
-        }
-        if path.starts_with("compress.bzip2://") {
-            return lower_literal_compress_bzip2_fopen(ctx, inst, path);
-        }
+        // compress.zlib:// and compress.bzip2:// reach `__rt_stream_url_fopen` through
+        // `__rt_fopen_maybe_phar`, which applies each wrapper's mode rules.
     }
-    if filename_literal.is_none() {
-        publish_dynamic_phar_function_pointers(ctx);
-        publish_dynamic_phar_write_function_pointer(ctx);
+    match filename_literal.as_deref() {
+        Some(literal) => publish_literal_stream_decoders(ctx, literal),
+        None => {
+            publish_dynamic_phar_function_pointers(ctx);
+            publish_dynamic_phar_write_function_pointer(ctx);
+        }
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -79,33 +78,43 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     store_if_result(ctx, inst)
 }
 
-/// Opens an independently owned duplicate for php standard-stream and fd wrapper literals.
-fn emit_owned_descriptor(ctx: &mut FunctionContext<'_>, fd: i64) {
-    let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    abi::emit_load_int_immediate(ctx.emitter, argument, fd);
-    let symbol = ctx.emitter.target.extern_symbol("dup");
-    abi::emit_call_label(ctx.emitter, &symbol);
+/// Returns whether an `fopen()` mode only reads: it names 'r' and none of 'w', 'a', '+'. The
+/// run-time twin is `__rt_fopen_mode_only_reads`.
+fn fopen_mode_only_reads(mode: &str) -> bool {
+    mode.contains('r') && !mode.contains(['w', 'a', '+'])
+}
+
+/// Lowers `fopen("php://filter/...", $mode)` when only the URL is literal: a mode that only
+/// reads takes the run-time filter reader, any other mode the literal write-chain stamping.
+fn lower_literal_php_filter_fopen_runtime_mode(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    path: &str,
+) -> Result<()> {
+    let mode = expect_operand(inst, 1)?;
+    let stamp = ctx.next_label("php_filter_fopen_stamp");
+    let done = ctx.next_label("php_filter_fopen_done");
+    publish_literal_stream_decoders(ctx, path);
+    load_string_to_result(ctx, mode, "fopen mode")?;
+    abi::emit_call_label(ctx.emitter, "__rt_fopen_mode_only_reads");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("sxtw x0, w0");                             // preserve a negative C int failure for resource boxing
+            ctx.emitter.instruction(&format!("cbz x0, {stamp}"));               // a writing mode keeps the literal stamping
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("movsxd rax, eax");                         // preserve a negative C int failure for resource boxing
+            ctx.emitter.instruction("test rax, rax");                           // does the mode only read?
+            ctx.emitter.instruction(&format!("jz {stamp}"));                    // a writing mode keeps the literal stamping
         }
     }
-    // -- tag the duplicate as a php:// wrapper stream: PHP reads it without the plain-file
-    //    greedy fread(), so a short read must not set EOF (a failed dup lands in the sink) --
+    emit_runtime_fopen_literal_result(ctx, path, mode)?;
     match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9");
-            ctx.emitter.instruction("mov w10, #1");                             // php:// wrapper marker value
-            ctx.emitter.instruction("strb w10, [x9]");                          // _php_wrapper_fds[fd] = 1
-        }
-        Arch::X86_64 => {
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9");
-            ctx.emitter.instruction("mov BYTE PTR [r9], 1");                    // _php_wrapper_fds[fd] = 1
-        }
+        Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),         // skip the stamping open
+        Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),        // skip the stamping open
     }
+    ctx.emitter.label(&stamp);
+    emit_literal_php_filter_fopen_result(ctx, inst, path)?;
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
 }
 
 /// Emits the boxed `fopen()` result for a compile-time literal path without storing it.
@@ -115,16 +124,8 @@ pub(super) fn emit_literal_fopen_result(
     path: &str,
 ) -> Result<()> {
     let mode = expect_operand(inst, 1)?;
-    if let Some(fd) = php_standard_stream_fd(path).or_else(|| php_fd_stream(path)) {
-        emit_owned_descriptor(ctx, fd);
-        box_stream_fd_or_false_result(ctx, "fopen");
-        return Ok(());
-    }
-    if is_php_memory_stream(path) {
-        abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
-        box_stream_fd_or_false_result(ctx, "fopen");
-        return Ok(());
-    }
+    // php:// URLs (stdin, memory, fd/N, ...) reach `__rt_fopen_php_url` through the
+    // runtime open below, which owns their range checks, warnings and origin stamps.
     if path.starts_with("data://") {
         return emit_literal_data_fopen_result(ctx, path);
     }
@@ -181,16 +182,27 @@ pub(super) fn lower_literal_php_filter_fopen(
     inst: &Instruction,
     path: &str,
 ) -> Result<()> {
+    emit_literal_php_filter_fopen_result(ctx, inst, path)?;
+    store_if_result(ctx, inst)
+}
+
+/// Emits the boxed result of a literal `php://filter` open through compile-time filter stamping:
+/// opens `resource=` and stamps the first filter on the requested chains, without storing it.
+fn emit_literal_php_filter_fopen_result(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    path: &str,
+) -> Result<()> {
     let Some((mode_bits, filter_id, resource)) = parse_php_filter_url(path) else {
         emit_fd_result(ctx, -1);
         box_stream_fd_or_false_result(ctx, "fopen_php_filter");
-        return store_if_result(ctx, inst);
+        return Ok(());
     };
     emit_literal_fopen_result(ctx, inst, &resource)?;
     if mode_bits != 0 {
         emit_php_filter_table_stamps(ctx, mode_bits, filter_id);
     }
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Parses `php://filter/[read=|write=]filter/resource=path` for literal `fopen`.

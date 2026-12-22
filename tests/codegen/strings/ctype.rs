@@ -418,7 +418,6 @@ fn test_setlocale_oversize_locale_label_is_defined_on_every_target() {
         assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
         let assembly = fs::read_to_string(php.with_extension("s")).unwrap();
         assert_eq!(assembly.matches("setlocale_too_long").count(), 2, "{target}: {assembly}");
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 

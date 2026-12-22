@@ -198,6 +198,8 @@ pub enum RuntimeFnId {
     Usort,
     CallUserFunc,
     CallUserFuncArray,
+    ForwardStaticCall,
+    ForwardStaticCallArray,
     CloneWith,
     ClassAlias,
     ClassExists,
@@ -253,6 +255,7 @@ pub enum RuntimeFnId {
     Fdatasync,
     Feof,
     Fflush,
+    Flush,
     Fgetc,
     Fgetcsv,
     Fgets,
@@ -390,6 +393,8 @@ pub enum RuntimeFnId {
     Umask,
     Unlink,
     VarDump,
+    /// `debug_zval_dump()`: the var_dump renderer with reference-count annotations.
+    DebugZvalDump,
     Vfprintf,
     Abs,
     /// Raw integer absolute value observed only through an `(int)` cast.
@@ -498,6 +503,9 @@ pub enum RuntimeFnId {
     ElephcIniSetIncludePath,
     ElephcIniTimeLimitGet,
     ElephcIniTimeLimitSet,
+    ElephcAssertionsEnabled,
+    ElephcIniAssertGet,
+    ElephcIniAssertSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -989,13 +997,23 @@ pub enum RuntimeFnId {
     Dl,
     ErrorClearLast,
     ErrorGetLast,
+    /// `getopt()`: parses the process arguments and boxes the array of options it found.
+    Getopt,
+    /// The `$rest_index` of the last `getopt()` call; its operand is that call's result, so
+    /// the read stays after it.
+    GetoptRestIndex,
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
+    /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
+    /// array it builds, or `false`.
+    ParseIniString,
     PhpIniLoadedFile,
     PhpIniScannedFiles,
     SetIncludePath,
     SetTimeLimit,
+    Assert,
+    AssertOptions,
     Exec,
     ExtensionLoaded,
     Getdate,
@@ -1121,6 +1139,7 @@ impl RuntimeFnId {
             return Some((0, None));
         }
         match self {
+            RuntimeFnId::GetoptRestIndex => Some((1, Some(1))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
@@ -1534,6 +1553,27 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
             // The contract's `?array` converts to a bare array; the helper boxes null or an array.
             RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
+            // The `Throwable|string|null` description reaches the helper boxed, which tells the
+            // three apart and refuses the rest with php's TypeError.
+            RuntimeFnId::Assert => set_callable_param_type(sig, 1, PhpType::Mixed),
+            // `getopt()` stores `$rest_index` into the caller's variable, which a wrapper's
+            // parameter is not; its `array|false` is the boxed result.
+            RuntimeFnId::Getopt => {
+                truncate_callable_params(sig, 2);
+                sig.return_type = PhpType::Mixed;
+            }
+            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds its three
+            // arguments itself, left to right and by the caller's `strict_types`, as
+            // `set_time_limit()`'s does below.
+            RuntimeFnId::ParseIniString => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1, 2] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1573,7 +1613,20 @@ impl RuntimeFnId {
     /// like PHP, while a callback an internal function such as `array_map()` invokes stays
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
-        matches!(self, RuntimeFnId::SetTimeLimit)
+        matches!(self, RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString)
+    }
+
+    /// Returns whether this target's lowering binds every argument itself, left to right by
+    /// PHP's parameter rules at run time, from the caller's values
+    /// (`BuiltinArgumentLowering::PreserveValues`).
+    ///
+    /// A static callable's compile-time type guard leaves such a call to that binding, so the
+    /// first argument PHP refuses is the one named, after the conversions before it ran. That
+    /// binding reads an object (its `Stringable` test, `__toString()`, its runtime class name)
+    /// from a boxed value, so an object argument reaches it boxed even when its class is known
+    /// statically.
+    pub const fn binds_arguments_at_runtime(self) -> bool {
+        matches!(self, RuntimeFnId::ParseIniString)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -1926,6 +1979,16 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::REFCOUNT_OP.bits(),
             ),
+            // `getopt()` reads the process arguments, publishes where it stopped, and builds a
+            // fresh array. Converting a long option to string runs `__toString()` or a warning
+            // handler, arbitrary PHP that can throw, as `implode()`'s conversions do; the parse
+            // itself performs no network or blocking operation.
+            RuntimeFnId::Getopt => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
+            RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
             RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -1972,6 +2035,43 @@ impl RuntimeFnId {
                     | crate::ir::Effects::WRITES_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_PROCESS.bits(),
+            ),
+            // zend.assertions guards every compiled `assert()`; the read must stay ordered after
+            // the `ini_set()` calls that move it.
+            RuntimeFnId::ElephcAssertionsEnabled => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits(),
+            ),
+            // The assertion directive reader copies the runtime's text of one directive.
+            RuntimeFnId::ElephcIniAssertGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The writer replaces that text and the parsed value, and warns: the assert.*
+            // deprecations, the refused zend.assertions change and its quantity diagnostic.
+            // A user error handler may throw from those warnings.
+            RuntimeFnId::ElephcIniAssertSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            // A failing `assert()` throws `AssertionError` or its Throwable description, warns,
+            // or ends the program under assert.bail; `assert_options()` moves the directives and
+            // the stored callback and converts its value to a string, which may warn or throw.
+            RuntimeFnId::Assert | RuntimeFnId::AssertOptions => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::REFCOUNT_OP.bits()
+                    | crate::ir::Effects::WRITES_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
             ),
             // `set_time_limit()` also binds its `int` argument as PHP does: a refused value throws
             // `TypeError` (so the caller links its temporary arguments for release) and a
@@ -2195,7 +2295,14 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
-            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::WRITES_PROCESS,
+            // C `sleep()`/`usleep()` take unsigned parameters, so the lowering screens a
+            // negative duration and raises reference PHP's catchable `ValueError` before the
+            // C call. Like the other ValueError-raising builtins, the call must keep its
+            // throwing effects: dead-code elimination would otherwise drop the diagnostic,
+            // and try/catch pruning would remove the `try` that must catch it.
+            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_PROCESS.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // `intval($value, $base)` only inspects the subject's bytes: the string parser
             // allocates nothing, and the boxed-`Mixed` entry point reads the cell before
             // handing a non-string payload to the ordinary integer cast.
@@ -2280,8 +2387,11 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             // The fallback notice can run a user error handler that writes globals, and so can
-            // the "Invalid quantity" warning of `ini_parse_quantity()`.
-            RuntimeFnId::Tempnam | RuntimeFnId::IniParseQuantity => crate::ir::Effects::from_bits_retain(
+            // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
+            // "Array to string conversion" warnings of `parse_ini_string()`.
+            RuntimeFnId::Tempnam
+            | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::ParseIniString => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2445,7 +2555,10 @@ impl RuntimeFnId {
                 )
             }
             RuntimeFnId::CallUserFunc => E::PURE,
-            RuntimeFnId::CallUserFuncArray => E::READS_HEAP,
+            // `forward_static_call()` throws php's `Error` outside a class scope whatever its
+            // callback does, so a call with a pure callback is still observable.
+            RuntimeFnId::ForwardStaticCall => E::MAY_THROW,
+            RuntimeFnId::CallUserFuncArray | RuntimeFnId::ForwardStaticCallArray => E::READS_HEAP,
             _ => self.effects(),
         }
     }
@@ -2913,6 +3026,7 @@ impl RuntimeFnId {
     ///
     /// `Getmypid` qualifies because its wrapper has no parameters to adapt and returns a plain
     /// integer: `$name = "getmypid"; $name()` and `call_user_func($name)` must reach it like PHP.
+    /// `Flush` likewise takes nothing and returns null.
     /// The escapers take one string and throw only `ValueError`s their wrapper already raises,
     /// so `foreach (['escapeshellarg', 'escapeshellcmd'] as $f) { $f($s); }` reaches them too.
     pub const fn runtime_callable_supported(self) -> bool {
@@ -2942,10 +3056,14 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCfgVar
                 | RuntimeFnId::GetIncludePath
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::ParseIniString
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
                 | RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::Assert
+                | RuntimeFnId::AssertOptions
+                | RuntimeFnId::Flush
                 | RuntimeFnId::Getmypid
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
@@ -3001,7 +3119,7 @@ impl RuntimeFnId {
                         | PhpType::Void
                 )
             }),
-            RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Getmypid
+            RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -3020,9 +3138,13 @@ impl RuntimeFnId {
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
-            // so a dynamically selected source of any type fits.
-            RuntimeFnId::SetTimeLimit => true,
+            // These wrappers take their arguments as `mixed` and bind them by php's parameter
+            // rules (`set_time_limit()`'s `int`, `parse_ini_string()`'s `string`, `bool` and
+            // `int`), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString => true,
+            // `assert()` takes any assertion and checks its description itself, and
+            // `assert_options()` takes any value.
+            RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
             // ctype accepts PHP's whole `mixed` surface and implements the non-string
             // fallback itself, so a dynamically selected source value always fits.
             RuntimeFnId::CtypeAlnum
@@ -3139,7 +3261,9 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::ArrayMap
             | RuntimeFnId::CallUserFunc
-            | RuntimeFnId::CallUserFuncArray => Some(0),
+            | RuntimeFnId::CallUserFuncArray
+            | RuntimeFnId::ForwardStaticCall
+            | RuntimeFnId::ForwardStaticCallArray => Some(0),
             RuntimeFnId::ArrayFilter
             | RuntimeFnId::ArrayReduce
             | RuntimeFnId::ArrayWalk
@@ -3263,6 +3387,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcResourceClose
                 | RuntimeFnId::ElephcResourceKind
                 | RuntimeFnId::ElephcResourcePayload
+                // The `$rest_index` of the last `getopt()` call is a machine integer.
+                | RuntimeFnId::GetoptRestIndex
                 // Both array mutators answer the resulting element count. The returned
                 // machine integer cannot keep any variadic value operand alive.
                 | RuntimeFnId::ArrayPush
@@ -3306,6 +3432,9 @@ impl RuntimeFnId {
                 // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`.
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::SetTimeLimit
+                // `assert()` and the zend.assertions guard answer a bare boolean.
+                | RuntimeFnId::Assert
+                | RuntimeFnId::ElephcAssertionsEnabled
                 // `buffer_ptr()` answers the raw payload address of a scalar buffer handle.
                 | RuntimeFnId::BufferPtr
                 // The clone override reference guard answers nothing at all: it returns or
@@ -3603,6 +3732,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::StreamGetContents
                 // Writes box a fresh count or false and only borrow the input bytes.
                 | RuntimeFnId::Fwrite
+                | RuntimeFnId::Fputcsv
                 // Filter attachment boxes a fresh resource or false; names are only compared.
                 | RuntimeFnId::StreamFilterAppend
                 | RuntimeFnId::StreamFilterPrepend
@@ -3614,6 +3744,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::Hrtime
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
+                // `getopt()` boxes a newly built hash of copied strings, or `false`.
+                | RuntimeFnId::Getopt
+                // `parse_ini_string()` boxes a newly built hash of persisted values, or `false`.
+                | RuntimeFnId::ParseIniString
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -3625,6 +3759,11 @@ impl RuntimeFnId {
                 // The `max_execution_time` accessors answer a copy of the runtime's text.
                 | RuntimeFnId::ElephcIniTimeLimitGet
                 | RuntimeFnId::ElephcIniTimeLimitSet
+                // So do the assertion directive accessors, and `assert_options()` boxes an
+                // integer, null or a copy of the stored callback.
+                | RuntimeFnId::ElephcIniAssertGet
+                | RuntimeFnId::ElephcIniAssertSet
+                | RuntimeFnId::AssertOptions
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -3636,7 +3775,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HttpBuildQuery
                 | RuntimeFnId::GraphemeStrrev
                 // `getenv($name)` boxes `false` or an owned copy made by `__rt_str_persist`
-                // in a fresh Mixed cell. `getenv()` boxes a newly built environment hash.
+                // in a fresh Mixed cell. `getenv()` owns a newly built environment hash.
                 // Neither result can alias an argument, so the default `MayAliasArguments`
                 // bucket would keep an owned name temporary — and skip releasing the hash.
                 | RuntimeFnId::Getenv
@@ -3916,6 +4055,8 @@ impl RuntimeFnId {
             RuntimeFnId::Usort => "usort",
             RuntimeFnId::CallUserFunc => "call_user_func",
             RuntimeFnId::CallUserFuncArray => "call_user_func_array",
+            RuntimeFnId::ForwardStaticCall => "forward_static_call",
+            RuntimeFnId::ForwardStaticCallArray => "forward_static_call_array",
             RuntimeFnId::CloneWith => "clone",
             RuntimeFnId::ClassAlias => "class_alias",
             RuntimeFnId::ClassExists => "class_exists",
@@ -3971,6 +4112,7 @@ impl RuntimeFnId {
             RuntimeFnId::Fdatasync => "fdatasync",
             RuntimeFnId::Feof => "feof",
             RuntimeFnId::Fflush => "fflush",
+            RuntimeFnId::Flush => "flush",
             RuntimeFnId::Fgetc => "fgetc",
             RuntimeFnId::Fgetcsv => "fgetcsv",
             RuntimeFnId::Fgets => "fgets",
@@ -4108,6 +4250,7 @@ impl RuntimeFnId {
             RuntimeFnId::Umask => "umask",
             RuntimeFnId::Unlink => "unlink",
             RuntimeFnId::VarDump => "var_dump",
+            RuntimeFnId::DebugZvalDump => "debug_zval_dump",
             RuntimeFnId::Vfprintf => "vfprintf",
             RuntimeFnId::Abs => "abs",
             RuntimeFnId::AbsInt => "abs_int",
@@ -4211,6 +4354,9 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
             RuntimeFnId::ElephcIniTimeLimitGet => "__elephc_ini_time_limit_get",
             RuntimeFnId::ElephcIniTimeLimitSet => "__elephc_ini_time_limit_set",
+            RuntimeFnId::ElephcAssertionsEnabled => "__elephc_assertions_enabled",
+            RuntimeFnId::ElephcIniAssertGet => "__elephc_ini_assert_get",
+            RuntimeFnId::ElephcIniAssertSet => "__elephc_ini_assert_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4562,13 +4708,18 @@ impl RuntimeFnId {
             RuntimeFnId::Dl => "dl",
             RuntimeFnId::ErrorClearLast => "error_clear_last",
             RuntimeFnId::ErrorGetLast => "error_get_last",
+            RuntimeFnId::Getopt => "getopt",
+            RuntimeFnId::GetoptRestIndex => "__elephc_getopt_rest_index",
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",
             RuntimeFnId::SetTimeLimit => "set_time_limit",
+            RuntimeFnId::Assert => "assert",
+            RuntimeFnId::AssertOptions => "assert_options",
             RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",
@@ -4691,6 +4842,7 @@ mod tests {
             RuntimeFnId::GraphemeStrrev,
             RuntimeFnId::StripTags,
             RuntimeFnId::Fwrite,
+            RuntimeFnId::Fputcsv,
             RuntimeFnId::StreamFilterAppend,
             RuntimeFnId::StreamFilterPrepend,
         ] {

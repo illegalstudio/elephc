@@ -32,7 +32,6 @@ pub(super) fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
         .next()
         .expect("main body")
         .to_string();
-    let _ = fs::remove_dir_all(dir);
     main
 }
 
@@ -58,7 +57,6 @@ pub(super) fn emit_target_assembly(source: &str, target: &str) -> String {
     );
     let assembly = fs::read_to_string(php_path.with_extension("s"))
         .expect("read checked numeric chain assembly");
-    let _ = fs::remove_dir_all(dir);
     assembly
 }
 
@@ -85,7 +83,6 @@ fn compile_and_run_variant(source: &str, extra_args: &[&str]) -> (String, String
         String::from_utf8(run.stdout).expect("program stdout is UTF-8"),
         String::from_utf8(run.stderr).expect("program stderr is UTF-8"),
     );
-    let _ = fs::remove_dir_all(dir);
     (stdout, stderr)
 }
 

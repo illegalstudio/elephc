@@ -31,7 +31,6 @@ fn run(source: &str, optimized: bool) -> (String, String) {
     let compile = command.arg(&path).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
     let output = run_binary(&path.with_extension(""), &dir);
-    fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stdout}\n{stderr}");

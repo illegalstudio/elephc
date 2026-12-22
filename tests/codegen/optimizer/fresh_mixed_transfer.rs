@@ -35,7 +35,6 @@ fn run_fixture(source: &str, optimized: bool) -> (String, String) {
     }
     let stdout = String::from_utf8(run.stdout).expect("UTF-8 stdout");
     let stderr = String::from_utf8(run.stderr).expect("UTF-8 stderr");
-    fs::remove_dir_all(dir).expect("remove numeric transfer fixture");
     (stdout, stderr)
 }
 
@@ -111,7 +110,6 @@ fn test_fresh_mixed_transfer_all_target_eir() {
         assert!(numeric_add, "{target}: promotion-aware numeric addition must remain: {main}");
         assert!(!main.contains(" = mixed_clone "), "{target}: {main}");
     }
-    fs::remove_dir_all(dir).expect("remove target fixture");
 }
 
 /// Dynamic closure arithmetic keeps PHP overflow and value/reference ownership semantics.
@@ -168,7 +166,6 @@ fn test_fresh_mixed_transfer_dynamic_all_target_eir() {
             assert_eq!(numeric_tail.contains(" = mixed_clone "), mode == "off", "{target}, {mode}: {function}");
         }
     }
-    fs::remove_dir_all(dir).expect("remove dynamic target fixture");
 }
 
 /// A dynamic accumulator allocates its result and raw-operand box without an assignment copy.

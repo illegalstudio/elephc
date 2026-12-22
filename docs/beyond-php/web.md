@@ -239,7 +239,9 @@ In the default `worker` model, calling `header()` (or `setcookie()`) **after**
 producing output is accepted because the whole response is buffered until the
 handler returns. In `pool` and `request`, output streams immediately: the first
 body byte commits status and headers, and later header/status mutations are
-ignored with PHP-style "headers already sent" diagnostics.
+ignored with PHP-style "headers already sent" diagnostics. `flush()` commits them
+the same way without writing a body, so the client gets the status and headers
+before a slow handler produces output (see `examples/web-flush/`).
 
 ```php
 <?php
@@ -465,6 +467,8 @@ available. The following are not yet available:
 
 - **`$argc` / `$argv` not populated** — the binary's own argv is consumed by the
   server and is not forwarded to the script body (PHP-FPM does not set them either).
+  For the same reason `getopt()` returns `false` and sets `$rest_index` to 1, as it does
+  under PHP-FPM and `php -S`.
 - **Default worker mode has no intra-worker concurrency** — `handler()` runs
   synchronously. Use more workers or compile with `pool`/`request` and set
   `--handler-concurrency`.

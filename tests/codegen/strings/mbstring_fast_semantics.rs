@@ -40,7 +40,6 @@ fn assert_mb_fast_cli_semantics(source: &str, expected: &str) {
             assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{stderr}");
             assert!(!stderr.contains("Warning:"), "{stderr}");
         });
-        let _ = std::fs::remove_dir_all(&dir);
         if let Err(error) = checked { std::panic::resume_unwind(error); }
     }
 }

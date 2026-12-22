@@ -60,7 +60,8 @@ pub use compilation_context::{
     set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
 };
 pub(crate) use compilation_context::{
-    startup_include_path, startup_max_execution_time, startup_memory_limit_value, startup_time_limit_seconds,
+    assertion_startup_diagnostics, startup_assertion_texts, startup_assertion_values,
+    ASSERT_DIRECTIVES, startup_include_path, startup_max_execution_time, startup_memory_limit_value, startup_time_limit_seconds,
 };
 pub(crate) use declaration_order::{
     declared_class_names, declared_interface_names, declared_trait_names,

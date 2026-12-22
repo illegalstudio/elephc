@@ -113,7 +113,6 @@ fn test_loose_comparison_batch_ref_cells_cli_link() {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), retagged_numeric_expected());
         assert!(String::from_utf8_lossy(&output.stderr).contains("HEAP DEBUG: leak summary: clean"));
     });
-    fs::remove_dir_all(&dir).unwrap();
     result.unwrap();
 }
 

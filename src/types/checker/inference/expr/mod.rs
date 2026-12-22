@@ -23,6 +23,7 @@ pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapsh
 mod effects;
 mod eager_operands;
 mod calls_objects;
+mod match_true_guards;
 mod null_coalesce;
 mod stored_value_proofs;
 mod static_closure;
@@ -244,8 +245,8 @@ fn truthy_short_ternary_type(checker: &Checker, ty: PhpType) -> PhpType {
 /// `Never`-typed arms (`throw`, normalized at the call site) defer to the
 /// other arm's type, `Void`-typed arms (checker `null`) keep the merge
 /// nullable so the null arm's value survives return-type-driven coercion.
-/// Array pairs widen their element types while keeping the array container; array/false pairs
-/// retain the declared PHP sentinel union instead of collapsing to bare Mixed.
+/// Array pairs widen their element types while keeping the array container, and a declared
+/// `array` beside any array stays a declared `array`; array/false pairs retain the declared PHP sentinel union instead of collapsing to bare Mixed.
 /// Object pairs, including supported `false`/null sentinels, retain a normalized
 /// union so declared object-union returns and member validation remain precise;
 /// every other heterogeneous pair widens to `Mixed` so each arm's runtime value
@@ -268,6 +269,14 @@ fn merge_match_arm_result_type(checker: &Checker, acc: PhpType, next: PhpType) -
     }
     if let Some(merged) = merge_array_branch_types(&acc, &next) {
         return merged;
+    }
+    // A declared `array` (or an `is_array()` narrowing) beside any array is still an array of
+    // either storage shape: `is_array($v) ? $v : []`.
+    let array_shaped = |ty: &PhpType| {
+        ty.is_php_array() || matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+    };
+    if (acc.is_php_array() || next.is_php_array()) && array_shaped(&acc) && array_shaped(&next) {
+        return PhpType::php_array();
     }
     if matches!(acc, PhpType::Array(_) | PhpType::AssocArray { .. })
         && next == PhpType::False

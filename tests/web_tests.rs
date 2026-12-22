@@ -44,16 +44,17 @@ mod uds;
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;
 
+#[path = "support/machine_slots.rs"]
+mod machine_slots;
+
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -97,7 +98,12 @@ fn compile_web_with_native(
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--web").args(flags).arg(&php);
-    let output = cmd.output().expect("failed to spawn elephc");
+    // Only the compile holds a machine-wide token; the server it produces runs untethered
+    // because fixtures wait on sockets and sleeps, not CPU.
+    let output = {
+        let _cpu_token = machine_slots::acquire();
+        cmd.output().expect("failed to spawn elephc")
+    };
     assert!(
         output.status.success(),
         "elephc build --web failed:\n{}",
@@ -1236,6 +1242,36 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
     );
 }
 
+/// Verifies the tick functions die with the request that registered them: the destructor of
+/// an object only a tick function's arguments hold prints into that response, not into the
+/// next one (`php -S` answers `reg;[dtor a]`, then `plain;`).
+#[test]
+fn web_tick_functions_are_released_at_the_end_of_their_request() {
+    let dir = make_test_dir("web_tick_release");
+    let src = r#"<?php
+class T {
+    public function __construct(public string $n) {}
+    public function __destruct() { echo "[dtor {$this->n}]"; }
+}
+if (($_SERVER["REQUEST_URI"] ?? "") === "/reg") {
+    register_tick_function(function ($t) {}, new T('a'));
+    echo "reg;";
+} else {
+    echo "plain;";
+}
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/reg");
+    let r2 = http_get(&addr, "/plain");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(r1.ends_with("reg;[dtor a]"), "first response body: {:?}", r1);
+    assert!(r2.ends_with("plain;"), "second response body: {:?}", r2);
+}
+
 /// Verifies that "Hello World" is served as the response body.
 #[test]
 fn web_server_serves_echo_body() {
@@ -1388,7 +1424,6 @@ fn web_master_sigkill_releases_port_and_workers() {
     assert_eq!(raw_response_body(&response).trim(), "ok");
     let _ = restarted.kill();
     let _ = restarted.wait();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the extern getters are callable from --web PHP and return request data.
@@ -1485,7 +1520,6 @@ replace_request_values();
         }
         let _ = server.kill();
         let _ = server.wait();
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -1512,7 +1546,6 @@ echo plugin_folder(WEB_PLUGIN_DIR . '/akismet/akismet.php'), "\n", plugin_label(
     }
     let _ = server.kill();
     let _ = server.wait();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Verifies a router storing an interface-typed handler survives repeated web requests.
@@ -2178,6 +2211,49 @@ echo $locked ? "unlocked" : "leaked";
     assert!(second.ends_with("clean:unlocked"), "second response: {second:?}");
 }
 
+/// Verifies a filtered stream leaked with buffered read-ahead bytes is retired by the request
+/// reset: the next request reuses the descriptor number and reads only its own, unfiltered data.
+#[test]
+fn web_reset_retires_leaked_filtered_read_ahead() {
+    let dir = make_test_dir("web_read_ahead_reset");
+    let src = r#"<?php
+class WebReadAheadCycle {
+    public $self = null;
+    public $handle = null;
+}
+$oldPath = __DIR__ . "/old.txt";
+$newPath = __DIR__ . "/new.txt";
+if (isset($_GET["first"])) {
+    file_put_contents($oldPath, "old1\nold2\nold3\n");
+    file_put_contents($newPath, "new1\nnew2\n");
+    gc_disable();
+    $cycle = new WebReadAheadCycle();
+    $cycle->self = $cycle;
+    $cycle->handle = fopen($oldPath, "r");
+    stream_filter_append($cycle->handle, "string.toupper", STREAM_FILTER_READ);
+    echo trim(fgets($cycle->handle));
+    unset($cycle);
+    return;
+}
+$handle = fopen($newPath, "r");
+echo trim(fgets($handle)), ",", trim(fgets($handle)), ",", var_export(fgets($handle), true);
+fclose($handle);
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let first = http_request(&addr, "GET", "/?first=1", &[], "");
+    let second = http_request(&addr, "GET", "/", &[], "");
+    let third = http_request(&addr, "GET", "/", &[], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(first.ends_with("OLD1"), "first response: {first:?}");
+    for response in [second, third] {
+        assert!(response.ends_with("new1,new2,false"), "response: {response:?}");
+    }
+}
+
 /// Verifies a request body over --max-body-size is rejected with 413, and a body
 /// under the limit is served normally.
 #[test]
@@ -2367,6 +2443,93 @@ echo "done";
         "the first response chunk was still buffered until handler completion: {} bytes received",
         early.len()
     );
+}
+
+/// Serves `src` under pool isolation with gzip enabled and returns what each of two requests
+/// (plain, then accepting gzip) received in the 700 ms after it was sent, lowercased.
+fn web_flush_early_heads(src: &str, prefix: &str) -> Vec<String> {
+    let dir = make_test_dir(prefix);
+    let bin = compile_isolated_web(&dir, src, "app", "pool");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut child = spawn_server_with_args(&bin, &addr, "1", &["--gzip"]);
+
+    let mut heads = Vec::new();
+    for accept_encoding in ["", "Accept-Encoding: gzip\r\n"] {
+        let mut stream = TcpStream::connect(&addr).expect("connect flushing client");
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("set bounded flushing read timeout");
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: {addr}\r\n{accept_encoding}Connection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .expect("send flushing request");
+
+        let deadline = Instant::now() + Duration::from_millis(700);
+        let mut early = Vec::new();
+        while Instant::now() < deadline && !early.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            let mut chunk = [0u8; 8192];
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => early.extend_from_slice(&chunk[..read]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(error) => panic!("flushing response read failed: {error}"),
+            }
+        }
+        heads.push(String::from_utf8_lossy(&early).to_ascii_lowercase());
+        // Let the handler finish before the next request needs it.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set draining read timeout");
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    heads
+}
+
+/// Asserts each early read holds the complete head with `X-Ready` and no body, and that the
+/// gzip request kept its compression.
+fn assert_flushed_heads(heads: &[String]) {
+    for head in heads {
+        assert!(
+            head.contains("\r\n\r\n") && head.contains("x-ready: yes"),
+            "flush() left the response head queued until handler completion: {head:?}"
+        );
+        assert!(!head.contains("done"), "the body arrived before the handler slept: {head:?}");
+    }
+    assert!(heads[1].contains("content-encoding: gzip"), "gzip was dropped: {:?}", heads[1]);
+}
+
+/// Verifies `flush()` sends the status and headers before any body output, as PHP's built-in
+/// server does: the client sees the head while the handler is still running, with and without
+/// the worker's gzip (which otherwise waits for a body prefix).
+#[test]
+fn web_flush_sends_headers_before_body_output() {
+    let heads = web_flush_early_heads(
+        "<?php\nheader(\"X-Ready: yes\");\nflush();\nusleep(1000000);\necho \"done\";\n",
+        "web_flush_headers",
+    );
+    assert_flushed_heads(&heads);
+}
+
+/// Verifies `flush()` called from eval'd code sends the head too: eval reaches the compiled
+/// runtime's flush through the bridge.
+#[test]
+fn web_eval_flush_sends_headers_before_body_output() {
+    let heads = web_flush_early_heads(
+        "<?php\nheader(\"X-Ready: yes\");\neval('flush();');\nusleep(1000000);\necho \"done\";\n",
+        "web_eval_flush_headers",
+    );
+    assert_flushed_heads(&heads);
 }
 
 /// Verifies the server shuts down cleanly (exit code 0) on SIGTERM, promptly.
@@ -2943,7 +3106,6 @@ fn web_sigterm_during_respawn_churn_exits_master() {
             );
         }
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an uncaught exception in the handler returns HTTP 500 instead of
@@ -4107,6 +4269,9 @@ mod memory_metrics;
 
 #[path = "web/environment.rs"]
 mod environment;
+
+#[path = "web/getopt.rs"]
+mod getopt;
 
 /// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
 /// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).

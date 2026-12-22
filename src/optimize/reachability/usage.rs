@@ -137,15 +137,19 @@ pub fn scan_eval_fragment(program: &[Stmt]) -> Usage {
 }
 
 /// Scans only executable roots, omitting declaration bodies until their nodes become live.
+///
+/// The startup `assert.callback` (`--ini`, `elephc.toml`) is one of those roots: `{main}` binds
+/// it when it starts.
 pub(super) fn scan_executable_program(
     program: &[Stmt],
     call_signatures: &CallSignatureIndex,
 ) -> Usage {
-    Scanner {
+    let mut scanner = Scanner {
         call_signatures: Some(call_signatures),
         ..Scanner::default()
-    }
-    .scan_program(program, false)
+    };
+    scanner.record_startup_assert_callback();
+    scanner.scan_program(program, false)
 }
 
 /// Scans one function declaration's contract and body without treating the declaration as a root.

@@ -34,7 +34,7 @@ fn test_fopen_beyond_256_descriptors_does_not_crash() {
     if !ensure_fd_headroom("test_fopen_beyond_256_descriptors_does_not_crash", NEEDED_FDS) {
         return;
     }
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $h = [];
 for ($i = 0; $i < 300; $i++) { $h[] = fopen("x_" . $i, "w+"); }
@@ -47,7 +47,6 @@ echo "closed\n";
 "#,
     );
     assert_eq!(out, "opened 300\nlast\nclosed\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// File reads/writes, the `feof()` loop, metadata, chunk size, built-in filters on both
@@ -120,7 +119,7 @@ foreach ($pad as $p) { fclose($p); }
 echo "done\n";
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(
         out,
         concat!(
@@ -152,7 +151,6 @@ echo "done\n";
             "done\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// User filters (per-fd instance pairs), `glob://` directory handles (registered on a `dup`ed
@@ -216,7 +214,7 @@ foreach ($pad as $p) { fclose($p); }
 echo "done\n";
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(
         out,
         concat!(
@@ -228,7 +226,6 @@ echo "done\n";
             "done\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The grown tables live outside the PHP heap, so a high-fd program stays heap-debug clean.
@@ -288,15 +285,14 @@ pclose($p);
 foreach ($pad as $q) { fclose($q); }
 "#
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(out, "int(8192)\nint(8192)\nbool(true)\nbool(false)\nhi\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same EOF reuse at low descriptor numbers, with no padding (pre-existing bug).
 #[test]
 fn test_fclose_retires_eof_before_popen_reuses_low_fd() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("a.txt", "x");
 $f = fopen("a.txt", "r");
@@ -309,7 +305,6 @@ pclose($p);
 "#,
     );
     assert_eq!(out, "bool(false)\nhi\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Filters on user-wrapper streams (synthetic descriptors) have no per-fd entry yet. PHP
@@ -394,11 +389,57 @@ echo "done\n";
 "#
         .replace("__PORT__", &port.to_string())
     );
-    let (out, dir) = compile_and_run_in_dir(&source);
+    let (out, _dir) = compile_and_run_in_dir(&source);
     assert_eq!(out, "bool(true)\ndone\n");
     let first = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("loopback peer reported the first byte");
     assert_eq!(first, Some(0x16), "the write must start a TLS handshake record");
+}
+
+/// php://memory and php://temp streams opened above fd 300 keep their origin stamp: the
+/// `_stream_origin` table grows like the other per-fd tables, so `stream_get_meta_data()`
+/// reports PHP's `PHP`/`MEMORY`/`TEMP` shape instead of a plain `STDIO` stream, and a closed
+/// stream's stamp is not inherited by the plain tmpfile() or file that reuses its number.
+#[test]
+fn test_high_fd_php_memory_temp_metadata_match_php() {
+    if !ensure_fd_headroom("test_high_fd_php_memory_temp_metadata_match_php", NEEDED_FDS) {
+        return;
+    }
+    let source = format!(
+        "{PAD_FDS}{}",
+        r#"
+$m = fopen('php://memory', 'w+');
+$mm = stream_get_meta_data($m);
+echo $mm['wrapper_type'], '|', $mm['stream_type'], '|', $mm['mode'], '|', $mm['uri'], '|', implode(',', array_keys($mm)), "\n";
+$t = fopen('php://temp', 'r');
+$tm = stream_get_meta_data($t);
+echo $tm['wrapper_type'], '|', $tm['stream_type'], '|', $tm['mode'], '|', $tm['uri'], '|', implode(',', array_keys($tm)), "\n";
+$a = fopen('php://temp/maxmemory:64', 'a');
+$am = stream_get_meta_data($a);
+echo $am['wrapper_type'], '|', $am['stream_type'], '|', $am['mode'], "\n";
+fclose($m);
+fclose($t);
+fclose($a);
+$f = tmpfile();
+$fm = stream_get_meta_data($f);
+echo $fm['wrapper_type'], '|', $fm['stream_type'], "\n";
+fclose($f);
+$g = fopen('probe.txt', 'w');
+$gm = stream_get_meta_data($g);
+echo $gm['wrapper_type'], '|', $gm['stream_type'], '|', $gm['mode'], "\n";
+fclose($g);
+foreach ($pad as $q) { fclose($q); }
+"#
+    );
+    let (out, dir) = compile_and_run_in_dir(&source);
+    assert_eq!(
+        out,
+        "PHP|MEMORY|w+b|php://memory|timed_out,blocked,eof,wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n\
+         PHP|TEMP|rb|php://temp|wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n\
+         PHP|TEMP|a+b\n\
+         plainfile|STDIO\n\
+         plainfile|STDIO|w\n"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

@@ -303,6 +303,15 @@ pub(crate) fn lower_http_response_code(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `flush()` to `__rt_flush`, which takes no arguments and returns nothing. What
+/// flushing means (freezing the response headers, sending them under `--web`) lives in
+/// the runtime routine.
+pub(crate) fn lower_flush(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "flush", 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_flush");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `header($line[, $replace[, $code]])` to `__rt_header`, materializing the
 /// four C-ABI integer arguments: arg0=line ptr, arg1=line len, arg2=`$replace`
 /// (default true), arg3=`$response_code` (default 0). `$replace`/`$code` are staged
@@ -494,12 +503,26 @@ fn emit_load_scratch_to_reg(ctx: &mut FunctionContext<'_>, reg: &str, offset: us
     }
 }
 
+/// php-src's verbatim `ValueError` wording for `sleep()` with a negative `$seconds`.
+const SLEEP_NEGATIVE_SECONDS_MESSAGE: &str =
+    "sleep(): Argument #1 ($seconds) must be greater than or equal to 0";
+
+/// php-src's verbatim `ValueError` wording for `usleep()` with a negative `$microseconds`.
+const USLEEP_NEGATIVE_MICROSECONDS_MESSAGE: &str =
+    "usleep(): Argument #1 ($microseconds) must be greater than or equal to 0";
+
 /// Lowers `sleep(seconds)` through the target's C library symbol.
 pub(crate) fn lower_sleep(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_unary_blocking_c_call(ctx, inst, "sleep", "sleep seconds")
+    lower_unary_blocking_c_call(
+        ctx,
+        inst,
+        "sleep",
+        "sleep seconds",
+        SLEEP_NEGATIVE_SECONDS_MESSAGE,
+    )
 }
 
 /// Lowers `strtotime(datetime[, baseTimestamp])` through the shared parser runtime helper.
@@ -756,7 +779,13 @@ pub(crate) fn lower_usleep(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_unary_blocking_c_call(ctx, inst, "usleep", "usleep microseconds")
+    lower_unary_blocking_c_call(
+        ctx,
+        inst,
+        "usleep",
+        "usleep microseconds",
+        USLEEP_NEGATIVE_MICROSECONDS_MESSAGE,
+    )
 }
 
 /// Lowers one weak-mode float `exit()` status.
@@ -1189,15 +1218,15 @@ fn emit_getenv_named_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     store_if_result(ctx, inst)
 }
 
-/// Emits `__rt_getenv_all` and boxes the returned hash as a Mixed associative array.
+/// Keeps the owned hash for a typed snapshot and boxes it for a runtime-selected result.
 fn emit_getenv_all_result(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_getenv_all");
-    // A raw hash pointer is not yet a PHP value: it has to be boxed as a
-    // Mixed cell, exactly as `getdate` and `stat` do with theirs.
-    emit_box_hash_pointer_as_assoc_mixed(ctx);
+    if !matches!(inst.result_php_type, PhpType::AssocArray { .. }) {
+        emit_box_hash_pointer_as_assoc_mixed(ctx);
+    }
     store_if_result(ctx, inst)
 }
 
@@ -1554,15 +1583,31 @@ fn lower_putenv_x86_64(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Lowers a one-argument blocking libc call that receives an integer duration.
+///
+/// C `sleep()`/`usleep()` take UNSIGNED parameters, so a negative PHP duration would wrap
+/// around to billions of seconds and hang the compiled binary. Reference PHP raises a
+/// catchable `ValueError` instead, so the sign is screened in the generated code: the
+/// duration can be a runtime value (from `getenv()`/`$argv`), which is why the check is
+/// emitted as a runtime guard rather than folded at compile time. The guard reads the
+/// duration straight from the first integer argument register — exactly where the C call
+/// will read it — and branches over the throw when the value is non-negative, leaving the
+/// register untouched on that path.
 fn lower_unary_blocking_c_call(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     name: &str,
     context: &str,
+    negative_duration_message: &str,
 ) -> Result<()> {
     super::ensure_arg_count(inst, name, 1)?;
     let duration = expect_operand(inst, 0)?;
     require_integer_like(load_value_to_first_int_arg(ctx, duration)?, context)?;
+    let duration_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    super::super::exceptions::emit_value_error_unless(
+        ctx,
+        super::super::exceptions::ValueGuard::SignedAtLeast(duration_reg, 0),
+        negative_duration_message,
+    );
     ctx.emitter.bl_c(name);
     store_if_result(ctx, inst)
 }

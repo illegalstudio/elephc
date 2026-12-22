@@ -1,0 +1,14 @@
+# A standalone Rust program whose build script compiles PHP into a static library with the
+# elephc library API and links it. It has its own workspace so it never joins the compiler's
+# workspace build.
+[package]
+name = "elephc-rust-embedding-staticlib-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+# The compiler runs only in build.rs: the program itself links the compiled PHP, not elephc.
+[build-dependencies]
+elephc = { path = "../.." }

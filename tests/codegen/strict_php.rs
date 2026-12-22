@@ -38,8 +38,6 @@ fn compile_strict_cli_and_run(source: &str) -> String {
         output.status.success(),
         "strict-compiled binary exited with error"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -59,8 +57,6 @@ fn compile_cli_expect_error(source: &str, flags: &[&str]) -> String {
         !compile_out.status.success(),
         "expected elephc to fail with flags {flags:?}, but it succeeded"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8_lossy(&compile_out.stderr).into_owned()
 }
 
@@ -312,8 +308,6 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
         !output.status.success(),
         "expected the strict binary to fail at runtime"
     );
-
-    let _ = fs::remove_dir_all(&dir);
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

@@ -138,6 +138,45 @@ impl InvokerArgumentOwners {
         abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     }
 
+    /// Reports whether the shared exit routines can describe this owner layout.
+    pub(super) fn shares_exit_routines(&self) -> bool {
+        self.count <= crate::codegen_support::runtime::INVOKER_EXIT_MAX_OWNERS
+    }
+
+    /// Bitmask of the argument slots that hold raw callable descriptors (bit `i` = slot `i`).
+    fn descriptor_mask(&self) -> u64 {
+        self.descriptor_slots
+            .iter()
+            .enumerate()
+            .filter(|(_, descriptor)| **descriptor)
+            .fold(0, |mask, (index, _)| mask | (1u64 << index))
+    }
+
+    /// Loads the exit routines' argument registers: slot 0 address, owner count, descriptor mask,
+    /// boundary handler record and call operand record. The result register is left untouched.
+    fn emit_exit_arguments(&self, emitter: &mut Emitter, boundary_base: usize) {
+        let regs = crate::codegen_support::runtime::invoker_exit_arg_regs(emitter.target);
+        abi::emit_frame_slot_address(emitter, regs[0], self.offset(0));
+        abi::emit_load_int_immediate(emitter, regs[1], self.count as i64);
+        abi::emit_load_int_immediate(emitter, regs[2], self.descriptor_mask() as i64);
+        abi::emit_frame_slot_address(emitter, regs[3], boundary_base);
+        abi::emit_frame_slot_address(emitter, regs[4], self.frame_size - 16);
+    }
+
+    /// Normal return through the shared routine: retires every owner, pops the exception
+    /// boundary and unlinks the operand record. The boxed result stays in the result register.
+    pub(super) fn emit_shared_exit_normal(&self, emitter: &mut Emitter, boundary_base: usize) {
+        self.emit_exit_arguments(emitter, boundary_base);
+        abi::emit_call_label(emitter, crate::codegen_support::runtime::INVOKER_EXIT_NORMAL);
+    }
+
+    /// Exception escape through the shared routine: pops the boundary, releases every owner
+    /// through the guarded cleanup boundary and unlinks the operand record.
+    pub(super) fn emit_shared_exit_escape(&self, emitter: &mut Emitter, boundary_base: usize) {
+        self.emit_exit_arguments(emitter, boundary_base);
+        abi::emit_call_label(emitter, crate::codegen_support::runtime::INVOKER_EXIT_ESCAPE);
+    }
+
     /// Clears one owner before its release so reentrant cleanup cannot consume it twice.
     fn release_slot(&self, index: usize, emitter: &mut Emitter) {
         abi::load_at_offset(emitter, abi::int_result_reg(emitter), self.offset(index));
@@ -249,6 +288,31 @@ mod tests {
             let asm = emitter.output();
             assert!(asm.matches("__rt_decref_any").count() >= 9, "{name}");
             assert_eq!(asm.matches("__rt_cleanup_invoke").count(), 5, "{name}");
+        }
+    }
+
+    /// Both invoker exits are one call into the shared routines, carrying the descriptor mask.
+    #[test]
+    fn invoker_exits_call_the_shared_routines_on_every_target() {
+        use crate::codegen_support::runtime::{INVOKER_EXIT_ESCAPE, INVOKER_EXIT_NORMAL};
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            let mut owners = InvokerArgumentOwners::new(super::super::INVOKER_BOUNDARY_FRAME_SIZE, 3);
+            owners.record_pushed(1, &PhpType::Callable, &mut emitter);
+            assert!(owners.shares_exit_routines(), "{name}");
+            assert_eq!(owners.descriptor_mask(), 0b10, "{name}: only slot 1 is a raw descriptor");
+            let mut normal = Emitter::new(target);
+            owners.emit_shared_exit_normal(&mut normal, super::super::INVOKER_BOUNDARY_BASE_OFFSET);
+            let mut escape = Emitter::new(target);
+            owners.emit_shared_exit_escape(&mut escape, super::super::INVOKER_BOUNDARY_BASE_OFFSET);
+            let (normal, escape) = (normal.output(), escape.output());
+            for (asm, routine) in [(&normal, INVOKER_EXIT_NORMAL), (&escape, INVOKER_EXIT_ESCAPE)] {
+                assert_eq!(asm.matches(routine).count(), 1, "{name}: {asm}");
+                assert!(!asm.contains("__rt_decref_any") && !asm.contains("__rt_cleanup_invoke"), "{name}: {asm}");
+            }
+            let too_many = InvokerArgumentOwners::new(super::super::INVOKER_BOUNDARY_FRAME_SIZE, 64);
+            assert!(!too_many.shares_exit_routines(), "{name}: the mask cannot describe 64 owners");
         }
     }
 

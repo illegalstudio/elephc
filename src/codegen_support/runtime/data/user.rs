@@ -25,6 +25,40 @@ use crate::types::{ClassInfo, EnumInfo, FunctionSig, InterfaceInfo, PhpType};
 use super::instanceof::{escaped_ascii, escaped_bytes};
 use super::{NOT_SERIALIZABLE_BUILTIN_CLASSES, NOT_SERIALIZABLE_INTL_CLASSES};
 
+/// Emits the startup state of the assertion directives the runtime restores at request start:
+/// `_assert_startup_values` (six words, as `_assert_values` holds them) and
+/// `_assert_startup_texts` (a pointer and a length per directive, a zero pointer for an
+/// `assert.callback` nothing configured). They come from `--ini` / `elephc.toml`, which is why
+/// they live in the program's data and not in the shared runtime object.
+fn emit_assertion_startup_data(out: &mut String) {
+    let values = crate::codegen_support::startup_assertion_values();
+    let texts = crate::codegen_support::startup_assertion_texts();
+    out.push_str(".globl _assert_startup_values\n_assert_startup_values:\n");
+    for value in values {
+        out.push_str(&format!("    .quad {value}\n"));
+    }
+    out.push_str(".globl _assert_startup_texts\n_assert_startup_texts:\n");
+    for (index, text) in texts.iter().enumerate() {
+        match text {
+            Some(text) => out.push_str(&format!(
+                "    .quad _assert_startup_text_{index}\n    .quad {}\n",
+                text.len()
+            )),
+            None => out.push_str("    .quad 0\n    .quad 0\n"),
+        }
+    }
+    for (index, text) in texts.iter().enumerate() {
+        if let Some(text) = text {
+            out.push_str(&format!(
+                "_assert_startup_text_{index}:\n    .ascii \"{}\"\n",
+                escaped_bytes(text.as_bytes())
+            ));
+        }
+    }
+    // The words that follow in the program's data need their alignment back.
+    out.push_str(".p2align 3\n");
+}
+
 /// Emits the per-class "native SimpleXML storage" flag used by the user stream-wrapper
 /// dispatch: php-src assigns the stream context resource before calling `stream_open`, and a
 /// SimpleXML object rejects that write with its initialization Error.
@@ -315,6 +349,8 @@ pub(crate) fn emit_runtime_data_user(
         // Emitted for the runtime `newInstanceWithoutConstructor()` guard on internal-final
         // classes (the URI surface), whose dynamic class name has no EIR class reference.
         ("_reflection_exception_class_id", "ReflectionException"),
+        // Emitted for `__rt_assert`, which raises a failing assertion's AssertionError.
+        ("_assertion_error_class_id", "AssertionError"),
     ] {
         let class_id = all_class_id_by_name
             .get(class_name)
@@ -323,6 +359,12 @@ pub(crate) fn emit_runtime_data_user(
         out.push_str(&format!(".globl {}\n{}:\n", symbol, symbol));
         out.push_str(&format!("    .quad {}\n", class_id));
     }
+
+    // `__rt_assert` throws a Throwable description: it tells one apart with this interface id.
+    let throwable_interface_id = interfaces.get("Throwable").map_or(u64::MAX, |info| info.interface_id);
+    out.push_str(".globl _throwable_interface_id\n_throwable_interface_id:\n");
+    out.push_str(&format!("    .quad {}\n", throwable_interface_id));
+    emit_assertion_startup_data(&mut out);
 
     out.push_str(".globl _interface_count\n_interface_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_interfaces.len()));

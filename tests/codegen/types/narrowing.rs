@@ -922,3 +922,344 @@ echo f(false), " ", f(true), "\n";
     );
     assert_eq!(out, "7 7\n");
 }
+
+/// Verifies an `is_array()` guard narrows a `mixed` value, in the guarded branch and after an
+/// early exit, so it can be returned as `array` there.
+#[test]
+fn test_is_array_narrows_a_mixed_value() {
+    let out = compile_and_run(
+        r#"<?php
+function asList(mixed $v): array
+{
+    if (is_array($v)) {
+        return $v;
+    }
+    return [];
+}
+function orFail(mixed $v): array
+{
+    if (!is_array($v)) {
+        throw new Exception("not a list");
+    }
+    return $v;
+}
+$data = json_decode('[1,2,3]', true);
+echo count(asList($data)), "|", count(asList("x")), "|", count(orFail($data)), "\n";
+"#,
+    );
+    assert_eq!(out, "3|0|3\n");
+}
+
+/// Verifies an early exit inside an `if` narrows only the paths through it: after the enclosing
+/// `if`, which either returned or never ran the inner guard, `$value` is `mixed` again.
+#[test]
+fn test_early_exit_narrowing_stays_inside_its_enclosing_if() {
+    let out = compile_and_run(
+        r#"<?php
+final class H { public int $h = 7; }
+function f(int $kind, mixed $value): int {
+    if ($kind === 3) {
+        if (!is_array($value)) { throw new Exception("x"); }
+        return count($value);
+    }
+    return $value->h;
+}
+function g(int $kind, mixed $value): string {
+    if ($kind === 3) {
+        if (!is_array($value)) { return "scalar"; }
+        echo count($value), ":";
+    }
+    return is_object($value) ? "object" : "array";
+}
+echo f(1, new H()), "|", f(3, [1, 2]), "|", g(1, new H()), "|", g(3, [1]), "\n";
+"#,
+    );
+    assert_eq!(out, "7|2|object|1:array\n");
+}
+
+/// Verifies an `is_array()` guard narrows a `mixed` value in the arms of a ternary and of a
+/// `match`, beside an empty, a list or a map default, so the result can be returned as `array`.
+#[test]
+fn test_is_array_narrows_a_mixed_value_in_a_ternary() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function orEmpty(mixed $v): array { return is_array($v) ? $v : []; }
+function negated(mixed $v): array { return !is_array($v) ? ['none'] : $v; }
+function orMap(mixed $v): array { $r = is_array($v) ? $v : ['k' => 'default']; return $r; }
+function wrap(mixed $v): array { return is_array($v) ? $v : [$v]; }
+function declared(array $v, bool $b): array { return $b ? $v : []; }
+function matched(array $v, int $n): array { return match ($n) { 0 => $v, 1 => [], default => ['n' => $n] }; }
+function scalar(mixed $v): mixed { return is_array($v) ? $v : 'scalar'; }
+for ($i = 0; $i < 3; $i++) {
+    echo json_encode([
+        orEmpty([1, $i]), orEmpty(['a' => 'b' . $i]), orEmpty('x'), negated(5), negated([$i]), orMap(1.5),
+        orMap([2]), wrap('w' . $i), wrap(['z' => $i]), declared([$i], true), declared([$i], false),
+        matched(['m'], $i), scalar([$i]), scalar($i),
+    ]), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    let line = |i: u32| {
+        let matched = ["[\"m\"]", "[]", "{\"n\":2}"][i as usize];
+        format!(
+            "[[1,{i}],{{\"a\":\"b{i}\"}},[],[\"none\"],[{i}],{{\"k\":\"default\"}},[2],[\"w{i}\"],\
+             {{\"z\":{i}}},[{i}],[],{matched},[{i}],\"scalar\"]\n"
+        )
+    };
+    assert_eq!(output.stdout, format!("{}{}{}", line(0), line(1), line(2)), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Verifies the labels of a `match (true)` narrow a `mixed` value in the arm they select, and
+/// that an arm also knows every earlier label failed.
+///
+/// Covers a negated label, several labels on one arm, a compound label, class and null guards,
+/// a label that is truthy without being `true`, and one that rebinds the value by reference.
+#[test]
+fn test_match_true_labels_narrow_the_arm_they_select() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+interface Shape {}
+class Circle implements Shape { public int $r = 3; }
+class Box implements Shape { public string $n = "box"; }
+function orWrap(mixed $v): array { return match (true) { is_array($v) => $v, default => [$v] }; }
+function negated(mixed $v): array { return match (true) { !is_array($v) => [$v], default => $v }; }
+function each(mixed $v): string {
+    return match (true) {
+        is_array($v) => "a" . count($v),
+        is_string($v) => strtoupper($v),
+        is_int($v), is_float($v) => "n" . ($v + 1),
+        $v === null => "null",
+        default => "other",
+    };
+}
+function both(mixed $v, mixed $w): array {
+    return match (true) { is_array($v) && is_array($w) => [...$v, ...$w], is_array($v) => $v, is_array($w) => $w, default => [] };
+}
+function shape(Shape $s): string { return match (true) { $s instanceof Circle => "r" . $s->r, $s instanceof Box => $s->n, default => "?" }; }
+function orEmpty(?array $v): array { return match (true) { $v === null => [], default => $v }; }
+function strict(mixed $v): string { return match (true) { $v => "true", default => gettype($v) }; }
+function change(mixed &$v): bool { $v = "changed"; return false; }
+function rebound(mixed $v): string { return match (true) { !is_string($v) && change($v) => "no", is_array($v) => "array", default => gettype($v) }; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[1, 2], "str", 5, 2.5, null, true, ["k" => "v"]] as $v) {
+        echo json_encode(orWrap($v)), json_encode(negated($v)), each($v), " ", json_encode(both($v, [9])), json_encode(both([8], $v)), strict($v), " ", rebound($v), "\n";
+    }
+    echo shape(new Circle), shape(new Box), json_encode(orEmpty(null)), json_encode(orEmpty([4])), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, MATCH_TRUE_LABELS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the `match (true)` program above.
+const MATCH_TRUE_LABELS: &str = "\
+[1,2][1,2]a2 [1,2,9][8,1,2]array string\n\
+[\"str\"][\"str\"]STR [9][8]string string\n\
+[5][5]n6 [9][8]integer string\n\
+[2.5][2.5]n3.5 [9][8]double string\n\
+[null][null]null [9][8]NULL string\n\
+[true][true]other [9][8]true string\n\
+{\"k\":\"v\"}{\"k\":\"v\"}a1 {\"k\":\"v\",\"0\":9}{\"0\":8,\"k\":\"v\"}array string\n\
+r3box[][4]\n\
+";
+
+/// Verifies a `while` left only through its condition keeps what the false condition proves, so
+/// `while (!is_array($v)) { ... }` leaves an array that can be returned, read and grown.
+#[test]
+fn test_while_exit_condition_narrows_the_code_after_it() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function wrap(mixed $v): array { while (!is_array($v)) { $v = [$v]; } return $v; }
+function next_value(mixed $v): mixed { return $v === 3 ? [1] : 3; }
+function called(mixed $v): array { while (!is_array($v)) { $v = next_value($v); } return $v; }
+function skips(mixed $v): array { $n = 0; while (!is_array($v)) { if ($n++ < 2) { continue; } $v = [$n]; } return $v; }
+function pairs(mixed $v): string { while (!is_array($v)) { $v = [$v]; } $s = ""; foreach ($v as $k => $x) { $s .= $k . "=" . $x . ","; } return $s; }
+function grows(mixed $v): array { while (!is_array($v)) { $v = [$v]; } $v[] = 1; $v["z"] = 2; return $v; }
+function text(mixed $v): string { while (!is_string($v)) { $v = "s"; } return $v . strlen($v); }
+function filled(?int $n): int { while ($n === null) { $n = 4; } return $n + 1; }
+function emptied(?int $n): string { while ($n !== null) { $n = $n > 2 ? null : $n + 1; } $n = 7; return "n" . $n; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([5, [1, 2], ["k" => 7]] as $v) {
+        echo json_encode([wrap($v), called($v), skips($v), pairs($v), grows($v), text($v), text("abc")]), "\n";
+    }
+    echo filled(null), filled(8), emptied(1), emptied(null), "\n";
+}
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, WHILE_EXITS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the `while` program above.
+const WHILE_EXITS: &str = "\
+[[5],[1],[3],\"0=5,\",{\"0\":5,\"1\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+[[1,2],[1,2],[1,2],\"0=1,1=2,\",{\"0\":1,\"1\":2,\"2\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+[{\"k\":7},{\"k\":7},{\"k\":7},\"k=7,\",{\"k\":7,\"0\":1,\"z\":2},\"s1\",\"abc3\"]\n\
+59n7n7\n\
+";
+
+/// Verifies a local that a closure can rewrite keeps its declared type after a `while`, so the
+/// value the closure stored can be returned, whether it was captured before or after the loop.
+#[test]
+fn test_while_exit_condition_does_not_narrow_a_captured_reference() {
+    let out = compile_and_run(
+        r#"<?php
+function before(mixed $v): string { $set = function () use (&$v) { $v = "ok"; }; while (!is_array($v)) { $v = []; } $set(); return $v; }
+function after(mixed $v): string { while (!is_array($v)) { $v = []; } $set = function () use (&$v) { $v = "ok"; }; $set(); return $v; }
+function change(mixed &$v): void { $v = "ok"; }
+function passed(mixed $v): string { while (!is_array($v)) { $v = []; } change($v); return $v; }
+function aliased(mixed $v): string { $r = &$v; while (!is_array($v)) { $v = []; } $r = "ok"; return $v; }
+echo before(1), after(1), passed(1), aliased(1), "\n";
+"#,
+    );
+    assert_eq!(out, "okokokok\n");
+}
+
+/// A nullable property read after an `if` must stay after the branch. Tail-sinking a copy into
+/// the arm that did not assign the object lowers `prop_get` on a `Void` receiver and aborts the
+/// backend; left after the branch, the read observes the joined `C|null` (#2699).
+#[test]
+fn test_nullable_property_read_after_if_stays_after_the_branch() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function read_prop(bool $flag): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->n;
+}
+
+function read_dynamic(bool $flag, string $property): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->$property;
+}
+
+read_prop(true);
+echo "|";
+read_prop(false);
+echo "|";
+read_dynamic(true, "n");
+echo "|";
+read_dynamic(false, "n");
+echo "|\n";
+"#,
+    );
+    assert_eq!(out, "1||1||\n");
+}
+
+/// The mirror of the #2699 shape: the local STARTS as an object and a branch sets it to `null`.
+/// A null store into an object-typed local must widen it to `C|null`; it was absorbed by
+/// `merged_assignment_type`, which hid the null from the post-`if` join, so no nullable-read
+/// site was recorded and DCE tail-sank the read into the null arm (`prop_get for receiver PHP
+/// type Void`). Left after the branch, the read observes the joined `C|null` and matches PHP.
+#[test]
+fn test_nullable_property_read_after_if_when_a_branch_nulls_the_object() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function read_nulled(bool $flag): void {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_else(bool $flag): void {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    } else {
+        $c = new MaybeProp();
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_switch(int $k): void {
+    $c = new MaybeProp();
+    switch ($k) {
+        case 0: $c = null; break;
+        case 1: $c = new MaybeProp(); break;
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_param(MaybeProp $c, bool $flag): void {
+    if ($flag) {
+        $c = null;
+    }
+    var_dump($c->n);
+}
+
+read_nulled(true);
+read_nulled(false);
+read_nulled_else(true);
+read_nulled_else(false);
+read_nulled_switch(0);
+read_nulled_switch(1);
+read_nulled_switch(2);
+read_nulled_param(new MaybeProp(), true);
+read_nulled_param(new MaybeProp(), false);
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\nNULL\nint(1)\nNULL\nint(1)\nint(1)\nNULL\nint(1)\n");
+}
+
+/// `return $c->n;` after an `if`, on both nullable shapes and with a declared `?int` return.
+/// The DCE veto keeps the return after the branch; the joined local is boxed, so the read
+/// result arrives as a boxed `Mixed` while the return slot is the inline `TaggedScalar`.
+/// `lower_runtime_call` now unboxes it through `coerce_loaded_value_to_tagged_scalar` (the
+/// helper the `Return` terminator and every other consumer use) instead of aborting with
+/// `runtime_call from PHP type Mixed to PHP type TaggedScalar` (#2699, `return` shape).
+#[test]
+fn test_nullable_property_read_return_after_if() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function return_prop(bool $flag) {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    return $c->n;
+}
+
+function return_nulled(bool $flag) {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    }
+    return $c->n;
+}
+
+function return_typed(bool $flag): ?int {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    return $c->n;
+}
+
+var_dump(return_prop(true));
+var_dump(return_prop(false));
+var_dump(return_nulled(true));
+var_dump(return_nulled(false));
+var_dump(return_typed(true));
+var_dump(return_typed(false));
+"#,
+    );
+    assert_eq!(out, "int(1)\nNULL\nNULL\nint(1)\nint(1)\nNULL\n");
+}

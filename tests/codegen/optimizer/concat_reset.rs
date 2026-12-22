@@ -16,7 +16,7 @@
 use super::*;
 
 /// Owns one isolated fixture directory, cleaning it up on drop.
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Writes the PHP source into a fresh fixture directory.
@@ -87,12 +87,6 @@ impl Fixture {
     }
 }
 
-impl Drop for Fixture {
-    /// Removes the temporary fixture directory after the test finishes.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Counts `concat_reset` instruction lines in a textual EIR slice.
 fn count_ir_concat_resets(ir: &str) -> usize {

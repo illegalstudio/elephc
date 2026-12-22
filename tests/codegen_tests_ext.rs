@@ -59,6 +59,8 @@ mod codegen {
     mod xml;
     mod tokenizer;
     mod calendar;
+    mod getopt;
+    mod parse_ini;
     mod system;
     mod date_range;
     mod spl_unserialize_internal;

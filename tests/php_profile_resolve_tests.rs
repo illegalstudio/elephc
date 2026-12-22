@@ -15,20 +15,18 @@
 //!   must not make a lone `.php` file require project files.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -87,7 +85,6 @@ fn build_and_run(dir: &Path, sub: &str, extra_args: &[&str]) -> String {
 fn bare_file_needs_no_manifest() {
     let dir = make_test_dir("elephc_resolve_bare");
     assert_eq!(build_and_run(&dir, "", &[]), "8.5.0|80500");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A malformed `composer.json` never fails the build, and says why the pin was not read.
@@ -122,7 +119,6 @@ fn a_malformed_manifest_compiles_and_explains_itself() {
         .output()
         .expect("failed to run compiled program");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "8.5.0|80500");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A `config.platform.php` pin reaches the baked version surface, with no flag passed.
@@ -135,7 +131,6 @@ fn composer_platform_pin_reaches_the_binary() {
     )
     .unwrap();
     assert_eq!(build_and_run(&dir, "", &[]), "8.3.0|80300");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The pin is found by walking UP from the entry file, not only beside it.
@@ -148,7 +143,6 @@ fn pin_is_found_from_a_nested_source_dir() {
     )
     .unwrap();
     assert_eq!(build_and_run(&dir, "src/app", &[]), "8.4.0|80400");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `composer.lock` outranks `composer.json`: it records what was actually installed against.
@@ -166,7 +160,6 @@ fn lock_outranks_manifest_in_the_binary() {
     )
     .unwrap();
     assert_eq!(build_and_run(&dir, "", &[]), "8.4.0|80400");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// An explicit `--php-version` still wins over everything the project declares.
@@ -182,7 +175,6 @@ fn explicit_flag_still_wins() {
         build_and_run(&dir, "", &["--php-version", "8.5"]),
         "8.5.0|80500"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A `require.php` constraint is not a pin, so it leaves the default in place.
@@ -191,5 +183,4 @@ fn require_constraint_leaves_the_default() {
     let dir = make_test_dir("elephc_resolve_require");
     fs::write(dir.join("composer.json"), r#"{"require":{"php":"^8.2"}}"#).unwrap();
     assert_eq!(build_and_run(&dir, "", &[]), "8.5.0|80500");
-    let _ = fs::remove_dir_all(&dir);
 }

@@ -45,7 +45,7 @@ pub use function::{
 pub use instr::{
     BuiltinId, CheckedNumericChainImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
     InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
-    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL,
+    PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, scalar_param_guard_reads_receiver,
 };
 pub use module::{
     ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl,
@@ -58,6 +58,8 @@ pub use runtime_call::{
 };
 pub use types::{IrHeapKind, IrType};
 pub use validator::{validate_function, validate_module, ValidationError};
+#[cfg(test)]
+pub(crate) use validator::validate_function_call_count;
 
 /// `Op::ConstClassName` data naming the called class's COMPILED name at run time.
 ///

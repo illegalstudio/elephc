@@ -452,6 +452,26 @@ var_export("it's a \\test");
     assert_eq!(out, r"42|-5|3.5|1.0|true|false|NULL|'it\'s a \\test'");
 }
 
+/// `var_export(PHP_INT_MIN)` prints `-9223372036854775807-1`, as PHP does, because the plain
+/// literal `-9223372036854775808` would parse back as a float. The form is used for a direct
+/// argument, an array element, the `$return` mode and a runtime value; `-PHP_INT_MAX` stays plain.
+#[test]
+fn test_var_export_php_int_min() {
+    let out = compile_and_run(
+        r#"<?php
+var_export(PHP_INT_MIN); echo "|";
+$n = PHP_INT_MIN;
+echo var_export($n, true), "|";
+var_export(-PHP_INT_MAX); echo "|";
+var_export([PHP_INT_MIN]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "-9223372036854775807-1|-9223372036854775807-1|-9223372036854775807|array (\n  0 => -9223372036854775807-1,\n)"
+    );
+}
+
 /// `var_export` renders floats with PHP's `serialize_precision = -1` semantics: the
 /// shortest decimal that round-trips (so `1/3` keeps 16 significant digits, not 14),
 /// scientific notation with a `.0` mantissa and minimal exponent (`1.0E+17`, `1.0E-6`),
@@ -867,5 +887,22 @@ var_export(new DebugOnly());
     assert_eq!(
         out,
         "\\MyDateTime::__set_state(array(\n   'foo' => 7,\n   'date' => '2024-01-02 03:04:05.000000',\n   'timezone_type' => 3,\n   'timezone' => 'UTC',\n))\n\\DebugOnly::__set_state(array(\n   'x' => 1,\n))"
+    );
+}
+
+/// Verifies `var_dump()` prints `NULL` for a declared untyped property that holds `null`, whose
+/// slot keeps the in-band null sentinel the walker used to dereference as a cell (#2798).
+#[test]
+fn test_var_dump_declared_untyped_null_property() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public $d; public $e = null; public $f = 1; }
+var_dump(new A);
+echo "ok\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(A)#1 (3) {\n  [\"d\"]=>\n  NULL\n  [\"e\"]=>\n  NULL\n  [\"f\"]=>\n  int(1)\n}\nok\n"
     );
 }

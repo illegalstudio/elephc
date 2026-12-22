@@ -6,7 +6,7 @@
 //! - `crate::types::checker::stmt_check::control_flow` when checking `StmtKind::If`.
 //!
 //! Key details:
-//! - Recognizes scalar, null, array, and callable `is_*($var)` predicates (and aliases),
+//! - Recognizes scalar, null, array, resource, and callable `is_*($var)` predicates (and aliases),
 //!   `$var instanceof Class`, `=== null` / `=== false` and their `!==` forms, and single-operand
 //!   `isset(...)`. `!==` and `isset` are self-negating guards, which combine with a leading `!`
 //!   the same way two negations cancel. Narrowing is applied to each clause in an if/elseif*/else
@@ -55,20 +55,24 @@ pub(crate) struct GuardNarrowing {
     pub else_ty: PhpType,
 }
 
-/// Describes an exact guard type or the element-agnostic array family.
+/// Describes an exact guard type or a family of types matched by one predicate.
 enum GuardTarget {
     /// An exact scalar, null, callable, or object target.
     Exact(PhpType),
     /// Any indexed or associative array, regardless of its element types.
     AnyArray,
+    /// Any live resource, regardless of its kind.
+    AnyResource,
 }
 
 impl GuardTarget {
     /// Returns the conservative type used when the current type has no matching union member.
-    fn fallback_type(&self) -> PhpType {
+    fn fallback_type(&self, current: &PhpType) -> PhpType {
         match self {
             Self::Exact(ty) => ty.clone(),
             Self::AnyArray => PhpType::Mixed,
+            // A generic resource would satisfy every kind-specific parameter.
+            Self::AnyResource => current.clone(),
         }
     }
 }
@@ -181,6 +185,13 @@ impl Checker {
         } else {
             (self.narrow_to(&current, &target), self.narrow_complement(&current, &target))
         };
+        let matched = preserve_boxed_resource_view(&current, matched);
+        let complement = preserve_boxed_resource_view(&current, complement);
+        // Only publish a resource guard when it selects a subset of the known types.
+        // An unchanged view would still mark the local as guarded storage.
+        if matches!(target, GuardTarget::AnyResource) && matched == complement {
+            return Ok(None);
+        }
         // `!` on the condition and a self-negating guard (`isset(...)`, `!== null`) each swap the
         // branches, so two negations cancel out — `negated` is already that XOR.
         let (then_ty, else_ty) = if negated {
@@ -436,13 +447,17 @@ impl Checker {
                 let kept: Vec<PhpType> = members.iter()
                     .filter_map(|m| guard_true_part(self, m, target)).collect();
                 if kept.is_empty() {
-                    target.fallback_type()
+                    target.fallback_type(current)
                 } else {
                     self.normalize_union_type(kept)
                 }
             }
             _ if guard_matches(self, current, target) => current.clone(),
-            _ => target.fallback_type(),
+            // An array guard on a value of unknown shape (`is_array($mixed)`) gives the type a
+            // bare `array` declaration has. On a concrete non-array type the branch is dead, and
+            // the conservative fallback keeps a reassignment there legal.
+            PhpType::Mixed if matches!(target, GuardTarget::AnyArray) => PhpType::php_array(),
+            _ => target.fallback_type(current),
         }
     }
 
@@ -450,6 +465,10 @@ impl Checker {
     /// drops its matching members, while `Mixed` and concrete types are returned unchanged (the
     /// complement of `Mixed` is not representable). An empty result falls back to `current`.
     fn narrow_complement(&self, current: &PhpType, target: &GuardTarget) -> PhpType {
+        // Closed handles retain their resource type but fail is_resource().
+        if matches!(target, GuardTarget::AnyResource) {
+            return current.clone();
+        }
         match current {
             PhpType::Union(members) => {
                 let kept: Vec<PhpType> = members.iter()
@@ -540,7 +559,7 @@ fn guard_receiver_place(expr: &Expr) -> Option<&Expr> {
 /// Extracts the guarded receiver, the target, and whether the guard is self-negating from a
 /// (syntactically non-negated) guard expression.
 ///
-/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_callable`,
+/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_resource`, `is_callable`,
 /// `instanceof <Name>`, `=== false` / `=== null`, their `!==` counterparts, and single-operand
 /// `isset()`. The third tuple element is `true` for guards that are true when the target does
 /// NOT match (`isset`, `!==`), so `guard_narrowing` can combine it with a leading `!`. The
@@ -563,6 +582,7 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
                 "is_null" => GuardTarget::Exact(PhpType::Void),
                 "is_callable" => GuardTarget::Exact(PhpType::Callable),
                 "is_array" => GuardTarget::AnyArray,
+                "is_resource" => GuardTarget::AnyResource,
                 // `isset($x)` is the exact negation of `$x === null` for a keyable place: true
                 // exactly when the storage holds a non-null value. This is what makes
                 // `if (!isset(self::$inst)) { self::$inst = new S(); }` narrow.
@@ -683,15 +703,25 @@ fn guard_false_part(checker: &Checker, member: &PhpType, target: &GuardTarget) -
 
 /// Returns true when a union member is compatible with a guard target, used to keep (then) or drop
 /// (else) members. Exact targets require a matching variant; an `Object` target matches an object
-/// member compatible with the target class or interface, and
-/// `AnyArray` matches either array shape.
+/// member compatible with the target class or interface. Family guards preserve
+/// the matching member's array shape or resource kind.
 fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> bool {
     match target {
         GuardTarget::AnyArray => matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. }),
+        GuardTarget::AnyResource => matches!(member, PhpType::Resource(_)),
         GuardTarget::Exact(target @ PhpType::Object(_)) => {
             matches!(member, PhpType::Object(_)) && checker.type_accepts(target, member)
         }
         GuardTarget::Exact(PhpType::Bool) => matches!(member, PhpType::Bool | PhpType::False),
         GuardTarget::Exact(target) => member == target,
+    }
+}
+
+/// Keeps the resource box and its cleanup ownership when a guard selects its resource value.
+fn preserve_boxed_resource_view(storage: &PhpType, view: PhpType) -> PhpType {
+    if matches!(view, PhpType::Resource(_)) && storage.codegen_repr() == PhpType::Mixed {
+        PhpType::Union(vec![view])
+    } else {
+        view
     }
 }

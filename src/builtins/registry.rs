@@ -193,7 +193,7 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
-/// Returns PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin
+/// Returns PHP's `Function NAME() is deprecated since V[, REASON]` for a registry builtin
 /// whose contract deprecation is active under the selected PHP profile.
 ///
 /// Direct calls raise it while lowering the call, and the callable wrapper raises it for
@@ -203,14 +203,10 @@ pub(crate) fn active_deprecation_message(
     profile: crate::php_version::PhpVersion,
 ) -> Option<String> {
     let deprecation = def.spec.deprecation?;
-    let since = deprecation.since?;
     if !deprecation.is_active_for(profile) {
         return None;
     }
-    Some(format!(
-        "Function {}() is deprecated since {}, {}",
-        def.name, since, deprecation.message
-    ))
+    deprecation.function_message(def.name)
 }
 
 /// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
@@ -607,12 +603,13 @@ pub fn check_arity(name: &str, arg_count: usize, span: Span) -> Result<(), Compi
     }
 
     // PHP names the received count only in its `expects at most` wording. Keep that form for
-    // `phpinfo()`, whose argument check is user-visible in the migration corpus, while the
-    // rest of the catalog keeps elephc's established "takes …" diagnostics.
-    if name == "phpinfo" && max == Some(1) && arg_count > 1 {
+    // `phpinfo()`, whose argument check is user-visible in the migration corpus, and for its
+    // sibling `phpcredits()`, while the rest of the catalog keeps elephc's established
+    // "takes …" diagnostics.
+    if matches!(name, "phpinfo" | "phpcredits") && max == Some(1) && arg_count > 1 {
         return Err(CompileError::new(
             span,
-            &format!("phpinfo() expects at most 1 argument, {arg_count} given"),
+            &format!("{name}() expects at most 1 argument, {arg_count} given"),
         ));
     }
 

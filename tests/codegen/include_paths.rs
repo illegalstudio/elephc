@@ -496,7 +496,6 @@ fn test_checker_error_in_an_included_file_names_the_file() {
         .output()
         .expect("failed to run elephc");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let _ = fs::remove_dir_all(&dir);
     assert!(!output.status.success(), "the undefined call must be refused: {stderr}");
     assert!(
         stderr.contains("lib.php:3:12]: Undefined function: undefined_lib_fn"),
@@ -526,7 +525,6 @@ fn test_lowering_error_in_an_included_file_names_the_file() {
         .output()
         .expect("failed to run elephc");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let _ = fs::remove_dir_all(&dir);
     assert!(!output.status.success(), "the reference assignment must be refused: {stderr}");
     assert!(
         stderr.contains("lib.php:6:5]: Unsupported reference assignment"),

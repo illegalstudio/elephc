@@ -1311,6 +1311,28 @@ fn test_error_keyword_enum_case_access_with_wrong_case() {
     );
 }
 
+/// Verifies a read of a self-referencing class constant is refused with PHP's message.
+///
+/// The compiler followed the cycle until its stack overflowed. Each row names the reference PHP
+/// names; typed constants, interfaces, arrays and a typed property default take different paths.
+#[test]
+fn test_error_self_referencing_class_constant() {
+    for (source, reference) in [
+        ("class Q { const A = self::B; const B = self::A; } echo Q::A;", "Q::B"),
+        ("class Q { const A = true ? self::A : 1; } echo Q::A;", "Q::A"),
+        ("class Q { const int A = self::B; const int B = self::A; } echo Q::A;", "Q::B"),
+        ("class Q { const int A = self::B; const B = self::A; } echo Q::B;", "Q::A"),
+        ("class X { const V = [Y::V]; } class Y { const V = [X::V]; } echo count(X::V);", "Y::V"),
+        ("interface I { const A = J::B; } interface J { const B = I::A; } class C implements I {} echo C::A;", "J::B"),
+        ("class Q { const A = self::B; const B = self::A; public int $p = self::A; } new Q;", "Q::B"),
+    ] {
+        expect_error(
+            &format!("<?php {source}"),
+            &format!("Cannot declare self-referencing constant {reference}"),
+        );
+    }
+}
+
 /// Verifies class constant lookup stays case-sensitive instead of compensating for keyword
 /// token folding with a case-insensitive semantic fallback.
 #[test]

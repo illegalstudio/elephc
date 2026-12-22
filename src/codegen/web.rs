@@ -147,6 +147,10 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // A shutdown function registered after the request's run (by a destructor) never runs, as in
     // php-src; drop its owners while their destructors can still run, and rearm the queue.
     abi::emit_call_label(emitter, "__rt_shutdown_release");
+    // php-src drops the tick functions and resets the tick counter at the end of each request.
+    // The handler epilogue does so inside the request; this is the backstop for the paths that
+    // skip it.
+    abi::emit_call_label(emitter, "__rt_tick_release");
     emitter.comment("collect the previous request's cycles so their destructors run");
     abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
 
@@ -159,6 +163,10 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // php-src restores the ini directives a request changed (`zend_ini_deactivate`).
     abi::emit_call_label(emitter, "__rt_include_path_release");
     abi::emit_call_label(emitter, "__rt_time_limit_release");
+    abi::emit_call_label(emitter, "__rt_assert_reset");
+    // `{main}` binds the startup `assert.callback` again for each request, and the previous
+    // binding lives in the heap arena reset below: release it while its pointers are valid.
+    abi::emit_call_label(emitter, "__rt_assert_callback_release_startup");
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
@@ -349,6 +357,9 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Read-ahead entries own libc blocks: free them before the entries are zeroed below, so a
+    // leaked filtered stream neither leaks its block nor hands buffered bytes to the next request.
+    abi::emit_call_label(emitter, "__rt_ra_release_all");
     // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
     for table in FdTable::ALL {
         if !table.exists_on(emitter.target) {

@@ -120,6 +120,8 @@ fn check_source_with_defines_and_options(
     // desugared into a hidden variadic parameter plus plain PHP before the checker runs, so
     // their own diagnostics reach this harness instead of a bare `Undefined function`.
     let ast = elephc::func_args::desugar(ast).map_err(|e| e.message.clone())?;
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     // Mirrors `pipeline::compile`: checking runs to a generic-instantiation fixpoint. A generic
     // CLASS is instantiated by that driver, not by the checker, so a plain `check_with_options`
@@ -160,6 +162,8 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::name_resolver::resolve(ast)?;
     let ast = elephc::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)?;
     let ast = elephc::func_args::desugar(ast)?;
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
     let (_, result) = elephc::generics::monomorphize(ast, |program, bounds| {
         types::check_with_options_and_bounds(program, types::CheckOptions::default(), bounds)
@@ -396,6 +400,8 @@ mod ini_config;
 mod memory_metrics;
 #[path = "error_tests/time_limit.rs"]
 mod time_limit;
+#[path = "error_tests/assert.rs"]
+mod assert;
 #[path = "error_tests/callables.rs"]
 mod callables;
 #[path = "error_tests/never.rs"]

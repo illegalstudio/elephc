@@ -34,13 +34,13 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
 /// Returns it canonicalized: diagnostics name the script by its resolved path, and on
 /// macOS `std::env::temp_dir()` is reached through the `/var` symlink to `/private/var`,
 /// so a prefix built from the unresolved directory would not match the output.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -130,7 +130,6 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix, &[]);
     assert_eq!(run_binary_in(&dir, &bin), expected);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` with `--heap-debug`, runs it, and asserts stdout plus a clean heap.
@@ -161,7 +160,6 @@ fn assert_program_output_and_clean_heap(prefix: &str, source: &str, expected_std
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `hash_init()` with `HASH_HMAC` streams an HMAC: the pieces fed to the context give the
@@ -621,7 +619,6 @@ Warning: hash_update_file(missing.txt): Failed to open stream: No such file or d
 bool(false)
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same surface inside `eval()`, which Magician implements natively on the same
@@ -727,7 +724,6 @@ Error: xxh3: Secret length must be >= 136 bytes, 5 bytes passed
 ValueError: mhash_keygen_s2k(): Argument #4 ($length) must be a greater than 0
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Calls from a namespace fall back to the global functions, algorithm names are
@@ -929,7 +925,6 @@ Error: xxh3: Only one of seed or secret is to be passed for initialization
 Error: xxh3: Only one of seed or secret is to be passed for initialization
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same checks inside `eval()`, with the diagnostics routed through a user error
@@ -1074,7 +1069,6 @@ ValueError: hash_file(): Argument #1 ($algo) must not contain any null bytes
 5d41402abc4b2a76b9719d911017c592 5d41402abc4b2a76b9719d911017c592
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `eval()` frees a hash context once it produced its digest. A buffered algorithm keeps
@@ -1114,7 +1108,6 @@ echo $grown < 102400 ? "bounded" : "grew by " . $grown . " kB", "\n";
     let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "elephc compile failed:\n{diagnostics}");
     assert_eq!(run_binary_in(&dir, &dir.join(prefix)), "06595696\nsame\nbounded\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A directory the process may not read does not open, in PHP or here: every file
@@ -1135,7 +1128,6 @@ fn unreadable_directories_fail_to_open_like_php() {
     fs::create_dir(&locked).expect("create the locked directory");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).expect("lock the directory");
     if fs::read_dir(&locked).is_ok() {
-        let _ = fs::remove_dir_all(&dir);
         return;
     }
     let output = compile_raw(&dir, r####"<?php
@@ -1187,7 +1179,6 @@ TypeError: hash_update_file(): supplied resource is not a valid Stream-Context r
 d41d8cd98f00b204e9800998ecf8427e
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// PHP raises the read notice of a directory with the exception already pending when
@@ -1250,7 +1241,6 @@ rmdir("adir");
         2,
         "the handler was not restored:\n{stdout}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A local file that does not open reaches a user error handler once, under the name of
@@ -1394,7 +1384,6 @@ d41d8cd98f00b204e9800998ecf8427e
 TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream resource
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `hash()` and `hash_file()` called with a spread, whose length is only known at run
@@ -1495,7 +1484,6 @@ TypeError: hash_pbkdf2(): Argument #7 ($options) must be of type array, string g
 string(40) "843c87e7eda3ee2f64a61c8d1f997842651ddad0"
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The options helpers bind their arguments the way PHP's argument parser does: a named
@@ -1566,7 +1554,6 @@ Deprecated: hash_file(): Passing null to parameter #2 ($filename) of type string
 ValueError: Path must not be empty
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `hash()` and `hash_file()` stay usable as callables: a callable wrapper holds one
@@ -1653,7 +1640,6 @@ fn options_through_a_callable_are_refused_at_compile_time() {
             diagnostics.contains(expected),
             "{source}: expected `{expected}`, got:\n{diagnostics}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -1747,7 +1733,6 @@ eval('var_dump(@md5_file("file://"));');
     let bin = dir.join(prefix);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).expect("lock the directory");
     if fs::read_dir(&locked).is_ok() {
-        let _ = fs::remove_dir_all(&dir);
         return;
     }
     let output = Command::new(&bin)
@@ -1768,5 +1753,4 @@ bool(false)
 string(32) "d41d8cd98f00b204e9800998ecf8427e"
 "####,
     );
-    let _ = fs::remove_dir_all(&dir);
 }

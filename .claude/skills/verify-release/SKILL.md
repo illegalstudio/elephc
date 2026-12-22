@@ -18,7 +18,11 @@ Run `prepare-release-changelog` before beginning the remaining release checks. R
 
 #### Release version stamping
 
-Check [the release workflow](../../../.github/workflows/release.yml) when assessing the package version. After `verify-ci` verifies the tagged commit, the `prepare` job takes the version from the tag, updates `Cargo.toml` and the root `elephc` entry in `Cargo.lock`, and pushes the bump commit to `main`. The release build checks out `needs.prepare.outputs.sha` and compares the resulting binary's version with the tag. The previous package version in the candidate checkout is expected before this workflow runs and requires no manual bump before tagging.
+Check [the release workflow](../../../.github/workflows/release.yml) when assessing the package version. After `verify-ci` verifies the tagged commit, the `prepare` job takes the version from the tag, sets it with `scripts/ci/set_workspace_version.py` (the workspace version, the exact requirements between the published crates, and their `Cargo.lock` entries), and pushes the bump commit to `main`. The `source` job hands that commit to the build jobs, which compare the resulting binary's version with the tag. The previous package version in the candidate checkout is expected before this workflow runs and requires no manual bump before tagging.
+
+#### Release dry run
+
+Before tagging, dispatch the release workflow on the candidate commit with `gh workflow run release.yml --ref main` and require the run to pass. It builds the host tarballs, the iOS bridge archives in the release profile, every bridge bundle and the bundle index, and runs the tarball and bundle probes, exactly as a tag does; it signs, attests, pushes and publishes nothing. Pull Request CI never runs those jobs, so a failure there would otherwise first appear on the tag and block the GitHub release.
 
 ### 1. README.md Completeness
 

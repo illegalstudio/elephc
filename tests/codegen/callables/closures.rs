@@ -563,7 +563,6 @@ echo call_user_func(function(int $x) use ($base): int { return $x * $base; }, 6)
         "inline call_user_func closure dispatch should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected captured callables route through `call_user_func()` descriptor invokers.
@@ -598,7 +597,6 @@ echo call_user_func($use_left ? $left->add(...) : $right->add(...));
         "call_user_func branch-selected captured callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `call_user_func()` passes by value for branch-selected first-class callables.
@@ -661,7 +659,6 @@ echo ($use_left ? $left->add(...) : $right->add(...))(5);
         "direct branch-selected captured callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct descriptor calls with one spread source pass the source container through.
@@ -695,7 +692,6 @@ echo ($use_left ? $left->wrap(...) : $right->wrap(...))(...$args);
         "direct branch-selected single-spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct descriptor calls with positional+spread args build invoker containers.
@@ -729,7 +725,6 @@ echo ($use_left ? $left->wrap(...) : $right->wrap(...))("Ada", ...$args);
         "direct branch-selected positional+spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected descriptor invokers preserve named arguments and defaults.
@@ -764,7 +759,6 @@ echo ($use_left ? $left->add(...) : $right->add(...))();
         "direct branch-selected named callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected descriptor invokers accept spread prefixes followed by named args.
@@ -801,7 +795,6 @@ echo ($use_left ? $left->add(...) : $right->add(...))(...$empty, n: 6);
         "direct branch-selected named+spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored branch-selected captured callables invoke through descriptor metadata.
@@ -837,7 +830,6 @@ echo $cb("Eve", suffix: "?");
         "stored branch-selected callable variables should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored descriptor calls preserve by-reference args through runtime signature metadata.
@@ -873,7 +865,6 @@ echo $value;
         "stored branch-selected callable variables with by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored untyped branch-selected callables use descriptor metadata for named args.
@@ -912,7 +903,6 @@ echo $cb(...$args, factor: 4);
         "stored untyped branch-selected callable variables with named args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callable params with unknown signatures dereference named variable markers for by-value params.
@@ -943,7 +933,6 @@ run($cb);
         "callable params with unknown named variable args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callable params with unknown signatures preserve named by-reference variables.
@@ -973,7 +962,6 @@ run($cb);
         "callable params with unknown named by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies unknown callable params preserve named by-reference variables after a spread prefix.
@@ -1025,7 +1013,6 @@ run($cb);
         "callable params with positional+spread by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies unknown callable params preserve positional by-reference variables before named suffixes.
@@ -1057,7 +1044,6 @@ run($cb);
         "callable params with named+spread prefix by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies receiver-bound callable params preserve named by-reference variables.
@@ -1123,7 +1109,6 @@ echo $callbacks[0]("Ada");
         "array-loaded branch-selected callable descriptors should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `array_filter` with an arrow function predicate filtering values greater than 8.
@@ -2799,18 +2784,32 @@ echo $a, "|", $b, "|", strlen($a), strlen($b);
     let boxing = invoker
         .find("__rt_heap_alloc")
         .unwrap_or_else(|| panic!("the invoker must box its result:\n{}", invoker));
+    // The retained-argument releases live in the shared exit routine: the invoker boxes its
+    // result first and then calls that routine with a nonzero owner count.
     let release = invoker
-        .find("__rt_decref_any")
-        .unwrap_or_else(|| panic!("the invoker must release its retained arguments:\n{}", invoker));
+        .find("__rt_invoker_exit_normal")
+        .unwrap_or_else(|| panic!("the invoker must call the shared exit routine:\n{}", invoker));
     assert!(
         boxing < release,
-        "the invoker must box the string result into one Mixed pointer BEFORE the \
-         retained-argument releases run; boxing at {} follows the first release at {}:\n{}",
+        "the invoker must box the string result into one Mixed pointer BEFORE the shared exit \
+         releases its retained arguments; boxing at {} follows the exit call at {}:\n{}",
         boxing,
         release,
         invoker
     );
-    let _ = fs::remove_dir_all(dir);
+    assert!(
+        !invoker.contains("__rt_decref_any"),
+        "the invoker must not release its arguments inline any more:\n{}",
+        invoker
+    );
+    // The owner count is the second exit argument register; this closure has one array parameter.
+    let count_load = if cfg!(target_arch = "x86_64") { "mov rdx, 1" } else { "mov x2, #1" };
+    assert!(
+        invoker[boxing..release].lines().any(|line| line.trim().starts_with(count_load)),
+        "the exit call must carry a nonzero owner count ({}):\n{}",
+        count_load,
+        &invoker[boxing..release]
+    );
 }
 
 /// A capture-free arrow closure passed to `array_map()` uses the direct callback entry path,

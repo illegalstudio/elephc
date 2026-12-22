@@ -195,7 +195,7 @@
       "total": 3189
     },
     "functions": {
-      "have": 1727,
+      "have": 1739,
       "total": 2175
     }
   },
@@ -1293,8 +1293,8 @@
       "docs": "docs/php/pcntl.md#functions",
       "extension": "posix",
       "functions": {
-        "eval": 9,
-        "have": 9,
+        "eval": 10,
+        "have": 10,
         "total": 41
       },
       "name": "posix",
@@ -1538,8 +1538,8 @@
       "docs": null,
       "extension": "standard",
       "functions": {
-        "eval": 428,
-        "have": 483,
+        "eval": 434,
+        "have": 494,
         "total": 545
       },
       "name": "standard",

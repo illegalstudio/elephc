@@ -18,6 +18,9 @@ pub(crate) use arrays::{
 };
 mod buffers;
 mod callables;
+pub(crate) use callables::{
+    invoker_exit_arg_regs, INVOKER_EXIT_ESCAPE, INVOKER_EXIT_MAX_OWNERS, INVOKER_EXIT_NORMAL,
+};
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.
 mod compare;
 /// `ext/curl` easy-handle runtime helpers (`__rt_curl_*`) over the `elephc_curl` bridge.
@@ -69,6 +72,9 @@ pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
 pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
+/// The data word `getopt()` leaves its `$rest_index` in.
+pub(crate) use system::GETOPT_REST_INDEX;
+pub(crate) use system::{ini_parse_env, PARSE_INI_CORE};
 #[cfg(test)]
 mod hosted_fatals;
 /// zval pack/unpack bridge helpers (elephc values ↔ PHP zval structs).
@@ -98,6 +104,9 @@ pub(crate) use objects::{
 /// object handles above. `RESOURCE_ID_TABLE_SLOTS` sizes its two side tables in
 /// the fixed data section.
 pub(crate) use resource_ids::RESOURCE_ID_TABLE_SLOTS;
+/// The strict-types flag of `__rt_assert`'s description kind, which the `assert()` lowering sets.
+pub(crate) use system::DESCRIPTION_STRICT as ASSERT_DESCRIPTION_STRICT;
+pub(crate) use system::{BINDING_CURRENT as ASSERT_BINDING_CURRENT, BINDING_STARTUP as ASSERT_BINDING_STARTUP};
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,
@@ -119,6 +128,8 @@ pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
+/// The tick list's head, tail and counter words, which the `--web` exit landing forgets.
+pub(crate) use system::TICK_WORDS;
 pub(crate) use system::{
     MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
     MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_WORDS,

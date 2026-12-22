@@ -317,7 +317,6 @@ fn check_mbstring_supported_target_lowering(target: &str) {
     if !target.starts_with("ios-") {
         assert!(assembly.contains("__rt_mbstring_request_reset"), "{target}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 
@@ -416,7 +415,6 @@ fn test_mb_ord_x86_64_ascii_predicate_preserves_the_subject_pointer() {
     assert!(helper.contains("xor ecx, ecx"), "the predicate must reject through rcx");
     assert!(!helper.contains("mov eax, 1"), "the predicate must not clobber rax");
     assert!(!helper.contains("xor eax, eax"), "the predicate must not clobber rax");
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies the x86_64 digit-run census copies the subject pointer before reusing rax
@@ -470,7 +468,6 @@ fn test_mb_ereg_replace_len_x86_64_keeps_the_subject_cursor() {
         "the unboxed string length must come from the high payload register, got: {}",
         lines[unbox + 2]
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies ASCII trim, substring counting, and a non-ASCII trim fallback.

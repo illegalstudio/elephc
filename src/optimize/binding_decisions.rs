@@ -48,6 +48,8 @@ thread_local! {
     static ACTIVE_MIXED_STORAGE_LOCALS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Store sites that box a local on one path of a branch (`CheckResult::branch_boxed_store_sites`).
     static ACTIVE_BRANCH_BOXED_STORE_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
+    /// Property reads whose receiver is a nullable object union (`CheckResult::nullable_property_read_sites`).
+    static ACTIVE_NULLABLE_PROPERTY_READ_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Indexed reads the checker proved cannot dispatch PHP warning handlers.
     static ACTIVE_BUFFER_READ_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Arguments whose parameter binding runs a runtime scalar-parameter `TypeError` check, and
@@ -182,6 +184,24 @@ pub(crate) fn with_branch_boxed_store_sites<R>(sites: HashSet<Span>, f: impl FnO
 /// Returns the active branch-boxed store sites, or `None` when there are none (almost always).
 pub(crate) fn branch_boxed_store_sites() -> Option<HashSet<Span>> {
     ACTIVE_BRANCH_BOXED_STORE_SITES.with(|slot| {
+        let sites = slot.borrow();
+        (!sites.is_empty()).then(|| sites.clone())
+    })
+}
+
+/// Installs `sites` as the active nullable property-read sites for the duration of `f`.
+pub(crate) fn with_nullable_property_read_sites<R>(sites: HashSet<Span>, f: impl FnOnce() -> R) -> R {
+    ACTIVE_NULLABLE_PROPERTY_READ_SITES.with(|slot| {
+        let previous = slot.replace(sites);
+        let result = f();
+        slot.replace(previous);
+        result
+    })
+}
+
+/// Returns the active nullable property-read sites, or `None` when there are none.
+pub(crate) fn nullable_property_read_sites() -> Option<HashSet<Span>> {
+    ACTIVE_NULLABLE_PROPERTY_READ_SITES.with(|slot| {
         let sites = slot.borrow();
         (!sites.is_empty()).then(|| sites.clone())
     })

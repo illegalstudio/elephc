@@ -24,27 +24,27 @@ code should guard failed opens before using the handle.
 
 | Function | Signature | Description |
 |---|---|---|
-| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `r+`, `w+`, and `a+` are supported. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
+| `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `r+`, `w+`, and `a+` are supported. For plain files, `x` creates a new file for writing and `x+` also allows reading. Both fail if the path already exists and leave the existing file intact. The `+` modifier works before or after `b`, so `x+b` and `xb+` both allow reading and writing. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
 | `fclose()` | `fclose(resource $handle): bool` | Close a stream. Closing a `phar://` write stream finalizes the archive, and closing a filtered stream runs pending filter cleanup such as user-filter `onClose()`. |
 | `fread()` | `fread(resource $handle, $length): string` | Read up to `$length` bytes. Like PHP, a plain file (including `tmpfile()`, `php://memory` and `php://temp`) is read until `$length` bytes arrive or the file ends, so a short read leaves `feof()` true; pipes, sockets, `STDIN` and other `php://` descriptor streams return after one read without setting EOF. Attached read filters and user-wrapper `stream_read()` methods are honored. |
-| `fwrite()` | `fwrite(resource $handle, $data): int` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. |
+| `fwrite()` | `fwrite(resource $handle, $data): int\|false` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. A failed descriptor write (for example `EPIPE` on a closed pipe) returns `false` after PHP's `Write of N bytes failed with errno=E <message>` notice (`Send of` on sockets); a full non-blocking stream returns `0` silently. |
 | `fputs()` | `fputs(resource $handle, $data): int` | Alias of `fwrite()` |
-| `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. |
+| `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. Returns the formatted length even when the write fails, after the same notice as `fwrite()`. |
 | `vfprintf()` | `vfprintf(resource $handle, string $format, array $values): int` | Like `fprintf()`, with format values supplied as an array. |
 | `fscanf()` | `fscanf(resource $handle, string $format): array` | Read one line and parse it with the `sscanf()` engine. v1 supports the two-argument array-returning form and conversions `%d`, `%f`, `%s`, and `%%`. |
-| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. |
+| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. Attached read filters are honored. |
 | `fgetc()` | `fgetc(resource $handle): string\|false` | Read one byte, or `false` at EOF/failure. |
 | `feof()` | `feof(resource $handle): bool` | Report whether a read has hit the end of the stream (a zero-byte read, or a short plain-file `fread()`); `fseek()`/`rewind()` clear it. |
 | `fseek()` | `fseek(resource $handle, $offset [, $whence]): int` | Seek a stream. User wrappers route through `stream_seek()`. |
 | `ftell()` | `ftell(resource $handle): int` | Return the current stream position. User wrappers route through `stream_tell()`. |
 | `rewind()` | `rewind(resource $handle): bool` | Seek to the start of the stream. |
 | `fgetcsv()` | `fgetcsv(resource $handle [, ?int $length, $sep, $enclosure, $escape]): array\|false` | Read and parse one CSV record, or `false` at end of file — the arm that terminates the manual's `while (($row = fgetcsv($h)) !== false)` loop. A blank line still returns an array. A quoted field that spans lines keeps reading, and `$length` caps only the first line read. Shares its parser and `\ValueError` checks with `str_getcsv()`. Omitting `$escape` raises PHP 8.4's deprecation. User wrappers are read through `stream_read()`. |
-| `fputcsv()` | `fputcsv(resource $handle, array $fields [, $sep, $enclosure, $escape, $eol]): int` | Format and write one CSV record of string fields, followed by `$eol` (default `"\n"`), in a single write. A field is quoted when it contains the separator, enclosure or escape character, a space, a tab, `\r` or `\n`. User wrappers are written through `stream_write()`. |
+| `fputcsv()` | `fputcsv(resource $handle, array $fields [, $sep, $enclosure, $escape, $eol]): int\|false` | Format and write one CSV record of string fields, followed by `$eol` (default `"\n"`), in a single write. A field is quoted when it contains the separator, enclosure or escape character, a space, a tab, `\r` or `\n`. User wrappers are written through `stream_write()`. A failed descriptor write returns `false` after the same notice as `fwrite()`, naming the whole record's length. |
 | `readline()` | `readline(?string $prompt = null): string\|false` | Read a line from standard input, with line editing on a terminal; `false` at end of input. See [Readline](readline.md). |
 | `readfile()` | `readfile($filename): int\|false` | Open a path or wrapper URL, stream it to stdout, and return copied bytes; returns `false` when open fails. |
 | `fpassthru()` | `fpassthru(resource $handle): int` | Stream the remaining bytes of an open handle to stdout, returning `-1` on read failure. |
 | `stream_get_contents()` | `stream_get_contents(resource $handle, ?int $length = null, int $offset = -1): string\|false` | Read remaining bytes from the stream. `$offset >= 0` seeks there first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` reads at most that many bytes (a `null`/negative `$length` reads to EOF). The bounded form loops through `fread` until it fills `$length`, reaches EOF, or receives an empty read. |
-| `stream_copy_to_stream()` | `stream_copy_to_stream(resource $from, resource $to, ?int $length = null, int $offset = -1): int\|false` | Copy bytes from one stream to another, returning the count. `$offset >= 0` seeks the source first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` copies at most that many bytes (a `null`/negative `$length` copies to EOF). The bounded form drives a chunked read/write loop and clamps wrapper chunks that exceed the requested count. |
+| `stream_copy_to_stream()` | `stream_copy_to_stream(resource $from, resource $to, ?int $length = null, int $offset = -1): int\|false` | Copy bytes from one stream to another, returning the count. `$offset >= 0` seeks the source first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` copies at most that many bytes (a `null`/negative `$length` copies to EOF). The bounded form drives a chunked read/write loop and clamps wrapper chunks that exceed the requested count. Chunks are 8192 bytes like PHP; a failed destination write stops the copy and returns `false` after the `fwrite()`-style notice. |
 | `stream_get_line()` | `stream_get_line(resource $handle, int $length [, string $ending]): string` | Read up to `$length` bytes, stopping at and consuming `$ending` when supplied. |
 | `flock()` | `flock(resource $handle, int $op, &$would_block = null): bool` | Advisory locking. `LOCK_SH`, `LOCK_EX`, `LOCK_UN`, and `LOCK_NB` are supported; user wrappers route through `stream_lock(int $operation)`. |
 | `tmpfile()` | `tmpfile(): resource\|false` | Create an anonymous temporary stream backed by a `/tmp/elephc-XXXXXX` file that is immediately unlinked. |
@@ -70,16 +70,27 @@ streams are unbuffered, so the accepted buffer size does not change behavior.
 | `file` | Normal filesystem streams. |
 | `php://stdin`, `php://stdout`, `php://stderr` | Standard descriptors 0, 1, and 2. `php://input` aliases stdin, and `php://output` aliases stdout. |
 | `php://memory`, `php://temp` | Seekable in-memory streams backed by an anonymous temporary buffer. `php://temp/maxmemory:N` is accepted and ignored. |
-| `php://filter` | Opens an underlying resource and attaches one built-in filter at open time, for example `php://filter/read=string.toupper/resource=php://temp`. |
+| `php://filter` | Opens an underlying resource and runs its read chain, for example `php://filter/read=string.toupper|string.rot13/resource=data.txt`. Literal and run-time URLs both work; see [Run-time stream wrappers](#run-time-stream-wrappers). |
 | `data://` | RFC 2397 inline payload streams. Base64 and percent-decoded payloads are supported. The URI must be a string literal. |
 | `phar://` | Read or write PHAR entries. Literal reads happen at compile time and embed the entry in the binary; non-literal reads happen at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native PHAR gzip/bzip2 entries and ZIP deflate entries are decoded transparently. |
 | `ftp://` | Anonymous binary passive FTP read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. Credentials in the URL are ignored in v1. |
 | `ftps://` | Explicit FTP over TLS using `AUTH TLS`, with TLS on both control and data channels. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. |
 | `http://` | HTTP/1.0 `GET` read streams. `fopen()` requires a literal URL; `file_get_contents()` also accepts runtime string URLs. v1 does not follow redirects and buffers up to 1 MiB. |
 | `https://` | Same as `http://`, but over TLS through the `elephc-tls` static library. Programs using it auto-link `-lelephc_tls`; programs that do not use TLS pay no extra link cost. |
-| `compress.zlib://` | Read-only wrapper that opens the underlying file and applies `zlib.inflate`. |
-| `compress.bzip2://` | Read-only wrapper that opens the underlying file and decompresses it through libbz2. |
+| `compress.zlib://` | Read-only wrapper that decodes gzip data like PHP's `gzread()`; input without a gzip header reads unchanged. |
+| `compress.bzip2://` | Read-only wrapper that decodes the first bzip2 stream through libbz2. |
 | `glob://` | Directory-style wrapper for iterating paths matching a glob pattern through `opendir()` / `readdir()`. |
+
+The `php://stdin` … `php://temp` names above also work when the URL is a runtime
+string (for example taken from an array or a variable), and, like PHP, the
+`php://` scheme and the stream name are matched ASCII case-insensitively
+(`PHP://MEMORY` works). An unknown name such as `php://nope` warns
+`fopen(): Invalid php:// URL specified` and returns `false`. `php://fd/N`
+parses `N` like PHP (`strtol`: leading whitespace, a sign and leading zeros are
+accepted, so `php://fd/+1` and `php://fd/-0` open descriptors 1 and 0) and
+fails like PHP, with PHP's warning text, when the suffix is not a number, when
+`N` is negative or not below the descriptor table size (`getdtablesize()`), or
+when it names a descriptor that is not open.
 
 `phar://` write streams buffer one uncompressed entry in memory. `fclose()` and
 `file_put_contents("phar://archive.phar/entry", $data)` insert or replace that
@@ -262,6 +273,67 @@ and `ssl.passphrase` are not supported. `ssl.ciphers` and
 but are no-ops: rustls does not consume OpenSSL cipher-list strings and chooses
 its TLS 1.2/1.3 policy internally.
 
+## Run-time stream wrappers
+
+`file_get_contents()` and the reading `fopen()` modes open `compress.zlib://`,
+`compress.bzip2://` and `php://filter/.../resource=...` URLs at run time, so the URL can
+come from a variable. The wrappers nest (`compress.zlib://php://filter/...` warns like PHP
+that a filtered stream cannot be cast) and a `php://filter` resource can be any path or
+URL these readers open, `https://`, `phar://` and `data:` included, as can the `php://`
+streams (`stdin`, `fd/N`, `input`, `output`, `memory`, `temp`). Like PHP, the compress
+wrappers refuse an inner stream that cannot be cast to a descriptor (`phar://`,
+`php://memory`, `php://input`, `compress.zlib://`, a filtered stream). Under `php://filter`
+layers the stream cast is their final resource, with every layer's filters on it. A refused
+stream is opened but not read, so `php://stdin` keeps its bytes. The zlib wrapper opens its
+inner stream as seekable, as PHP does: a `compress.bzip2://` stream under it is read whole
+into a copy that casts, and `php://output` fails without a warning.
+
+- `compress.zlib://` follows `gzread()` as zlib 1.3.2 runs it (the zlib elephc links):
+  gzip members decode one after another, trailing bytes that fail before decoding anything
+  are ignored, and input whose first four bytes are not a gzip header passes through. A
+  truncated member keeps what decoded. On a data error, gzread() still returns the 8 KiB
+  read during which it began decoding the failing 16 KiB block, and PHP's next read fails,
+  so the output ends there. A PHP built against zlib 1.3.1 drops that read as well.
+- `compress.bzip2://` decodes the first bzip2 stream; plain, truncated or corrupt input
+  keeps only PHP's whole 8 KiB reads. An empty path reads standard input.
+- `php://filter` applies its `read=` filters (or bare segments) in order and creates the
+  `write=` ones only for their warnings. As in PHP, a file or `php://` descriptor resource is
+  read after every layer has created its filters, so an error handler that rewrites the file
+  during their warnings changes the bytes read. Names are url-decoded, `|` separates filters in
+  one segment, unknown names warn PHP's "Unable to locate filter" pair and are skipped,
+  and `zlib.inflate` or `bzip2.decompress` failures raise PHP's notice. The `string.*`,
+  `convert.base64-*`, `convert.quoted-printable-*`, `dechunk`, `consumed`, `zlib.inflate`
+  and `bzip2.decompress` filters run in a read chain.
+- `fopen()` accepts PHP's reading modes: for `compress.zlib://` the mode starts with `r`
+  and its last `r`, `w` or `a` is `r` (`rb`, `r9`), for `compress.bzip2://` the last `r`
+  or `w` is not `w`, and for `php://filter` the mode has an `r` and no `w`, `a` or `+`.
+  Modes PHP refuses fail with its warning.
+- A user wrapper registered for `compress.zlib`, `compress.bzip2` or `php` takes the
+  scheme over for the URLs opened after the registration. Every layer of a nested
+  `php://filter` URL opens before any filter warning, so a wrapper an error handler
+  registers for `php` during one leaves the open chain as it is, as in PHP.
+
+Differences from PHP:
+
+- The stream is decoded when it opens, so a decoder notice appears at `fopen()` and names
+  `fopen()`; on corrupt data, PHP's `fread()` returns `false` for the read that reaches
+  the error, while elephc serves the bytes that decoded.
+- `zlib.deflate`, `bzip2.compress`, `convert.iconv.*` and user filters are not applied in
+  a run-time read chain: they warn "Unable to create filter" and are skipped.
+- A compress wrapper over a user wrapper's stream (`compress.zlib://mine://x`) reads the
+  bytes through that wrapper. PHP cannot cast a user-space stream to a descriptor: it calls
+  `stream_cast()` and fails ("Cannot represent a stream of type user-space as a File
+  Descriptor"). A `php://filter` resource is read through a user wrapper in both.
+- Writing through `compress.zlib://` or `compress.bzip2://`, and a run-time
+  `php://filter` URL opened for writing, fail to open. A literal `php://filter` URL
+  opened for writing (or with `+`) still attaches its first filter at compile time; when
+  only the mode is a variable, the choice between the two routes is made when the call
+  runs.
+- `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
+  is not supported.
+- Only `file_get_contents()` and `fopen()` read through this layer so far: `file()`,
+  `readfile()`, `hash_file()` and the other path readers do not decode these URLs.
+
 ## Stream contexts
 
 | Function | Signature | Description |
@@ -342,6 +414,52 @@ Classes may extend PHP's `php_user_filter` base class; the fourth
 `onClose(): void` hooks are honored. v1 seeds one input bucket per dispatch;
 `PSFS_FEED_ME` does not request more input, and
 `PSFS_ERR_FATAL` does not propagate as a stream error.
+
+Read filters work through a per-stream read-ahead buffer, as in PHP: the
+descriptor is read in chunks of `stream_set_chunk_size()` bytes (8 KiB by
+default), each chunk passes through the filter once, and every reader
+(`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`, `stream_get_line()`,
+`stream_get_contents()`, `fpassthru()`, and `stream_copy_to_stream()`) consumes
+the same filtered bytes, so line and block reads can be mixed on one handle. A
+chunk the filter swallows whole is not end of file: reading continues until the
+filter produces bytes or the descriptor is exhausted. `ftell()` reports the
+logical position (filtered bytes returned so far, PHP's `stream->position`),
+`fseek()` with `SEEK_CUR` is relative to it, a forward seek that lands inside
+the buffered bytes just skips them, and any other successful seek or `rewind()`
+discards the buffer; a failed seek (pipe, socket) keeps it. Before a write
+(`fwrite()`, `fputs()`, `fprintf()`, `vfprintf()`, `fputcsv()`, or the
+destination of `stream_copy_to_stream()`) on a seekable stream with unread
+buffered bytes, the descriptor is moved back to the logical position and the
+buffer is dropped; written bytes then add to the logical position, so `ftell()`
+stays logical. When a read stream holds unread buffered bytes (also after
+`stream_filter_remove()`), `stream_select()` does not wait: as in PHP, it
+reports only those read streams and empties the write and except arrays. PHP
+refuses to select a stream that still has a filter attached; elephc selects it.
+Bytes filtered before `stream_filter_remove()` are still returned afterwards.
+Built-in filters transform each chunk independently, so an encoded group split
+across a chunk boundary is not reassembled. The buffer is dropped whenever the
+descriptor is released (`fclose()`, `pclose()`, or a handle or pipe freed
+without closing, which all run the user filters' `onClose()`, or the
+per-request reset of a web application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
+`data://`, socket clients, servers, accepts, and pairs) starts the descriptor
+with no buffered bytes and no filters even when it reuses a descriptor number.
+
+Known differences from PHP:
+
+- Filters never receive `$closing = true`: not for a read filter at end of file,
+  and not for a write filter on `fclose()` or `pclose()`. A filter that holds its
+  output until closing produces nothing.
+- `ftell()` on an unseekable stream (a pipe or socket) reports failure, where PHP
+  reports the number of bytes consumed. `fseek()` on such a stream always fails
+  (outside a forward `SEEK_CUR` that lands inside the buffered bytes): PHP
+  emulates a forward `SEEK_CUR` by reading and discarding the bytes and succeeds,
+  and elephc lacks that emulation. Other seeks fail in both, without PHP's
+  "Stream does not support seeking" warning in elephc.
+- After a write on an append-mode (`a`/`a+`) stream, `ftell()` reports the end of
+  the file, where PHP adds the bytes written to the position before the write.
+  This also happens without a filter.
+- PHP keeps a filtered stream at end of file after a write, so a following read
+  returns `false`; elephc reads whatever the write left after the position.
 
 ## User stream wrappers
 
@@ -497,7 +615,7 @@ wrapper exposes glob matches through the same directory-stream API.
 | `stream_isatty()` | `stream_isatty(resource $stream): bool` | Report whether the stream is connected to an interactive terminal. |
 | `stream_is_local()` | `stream_is_local(resource\|string $stream): bool` | Return `true` for local streams. |
 | `stream_supports_lock()` | `stream_supports_lock(resource $stream): bool` | Return `true` when a stream supports `flock()`. |
-| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `unread_bytes`, `stream_type`, `wrapper_type`, `mode`, `seekable`, and `uri`. |
+| `stream_get_meta_data()` | `stream_get_meta_data(resource $stream): array` | Return metadata keys `timed_out`, `blocked`, `eof`, `wrapper_type`, `stream_type`, `mode`, `unread_bytes`, `seekable`, and `uri`, in PHP's order and with PHP's per-stream key set. |
 | `socket_get_status()` | `socket_get_status(resource $stream): array` | Alias of `stream_get_meta_data()` |
 
 Closing a stream makes `is_resource($handle)` return `false` and
@@ -511,9 +629,22 @@ close. Open stream handles share the type name `"stream"`; PHP's further
 names (`"stream-context"`, `"stream filter"`) are not distinguished yet.
 
 `stream_get_meta_data()` derives `eof`, `seekable`, `blocked`, and `mode` from
-the live descriptor. `stream_type` is `"STDIO"` for seekable streams and
-`"tcp_socket"` for non-seekable streams. `wrapper_type` is reported as
-`"plainfile"` and `uri` as the empty string for ordinary file descriptors, which
-do not track their open paths. Registered userspace wrappers report their actual
-`mode`, `wrapper_type` (`"user-space"`), and `uri`; saved metadata owns a copy of
-the URI so recycling the wrapper handle slot cannot rewrite it.
+the live descriptor for ordinary streams. `stream_type` is `"STDIO"` for
+seekable streams and `"tcp_socket"` for non-seekable streams. `wrapper_type` is
+reported as `"plainfile"` and `uri` as the empty string for ordinary file
+descriptors, which do not track their open paths. Registered userspace wrappers
+report their actual `mode`, `wrapper_type` (`"user-space"`), and `uri`; saved
+metadata owns a copy of the URI so recycling the wrapper handle slot cannot
+rewrite it.
+
+Like PHP, `php://memory` and `php://temp` streams (literal or runtime URL)
+report `wrapper_type` `"PHP"`, `stream_type` `"MEMORY"` / `"TEMP"`, and PHP's
+normalized `mode`: `"a+b"` when the requested mode contains `a`, otherwise
+`"w+b"` when it contains `w` or `+`, otherwise `"rb"`. `TEMP` streams omit the
+`timed_out`, `blocked`, and `eof` keys exactly like PHP. Their `uri` is the
+canonical `"php://memory"` / `"php://temp"`: elephc does not keep the
+original spelling, so `php://temp/maxmemory:64` or `PHP://MEMORY` report the
+canonical form where PHP echoes the URL as given. `opendir()` handles report
+PHP's eight-key directory shape without `uri`: `"plainfile"` / `"dir"`, or
+`"glob"` / `"glob"` for `glob://` directories, with mode `"r"` and `eof`
+always `false`. `tmpfile()` still reports a plain `"STDIO"` stream.

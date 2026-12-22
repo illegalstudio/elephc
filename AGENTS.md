@@ -242,6 +242,47 @@ has no catalog dependencies, and a missing package fails closed with the
 reports each pairing as a `native:<package>` field, and the release probe adds exactly
 those packages, so a new pairing needs no edit in `scripts/verify-release-artifact.sh`.
 
+### Published crates and `shared/`
+
+The compiler is also a library (`src/api/`, see `docs/compiling/rust-library.md`) published
+to crates.io with the nine workspace crates it depends on: `builtin-contract`, `chopper`,
+`generics`, `monitoring-contract`, `pcntl`, `phar`, `probe`, `process-context` and
+`reference`. They share `[workspace.package] version` and require each other exactly through
+`[workspace.dependencies]`; `scripts/ci/set_workspace_version.py` is the only thing that
+changes that version. Every other crate stays `publish = false`.
+
+A workspace crate the compiler starts to build with (a normal, build or optional dependency of it
+or of one of those nine; dev-dependencies do not count) must be published with it, and crates.io
+accepts it only once a maintainer has registered it: reserved the name and set `release.yml` as its
+trusted publisher. The root `Cargo.toml` lists the registered crates in
+`[workspace.metadata.crates-io] registered`, and `scripts/ci/check_published_crates.py` (run by
+the `crate-package` job, and with `--registry` by the release before it publishes anything) fails
+for a crate missing there. Do not add a name to that list yourself: ask a maintainer in the pull
+request to register the crate, and they add it. Declare the crate in `[workspace.dependencies]`
+with the exact version, and give it `version.workspace = true` without `publish = false`.
+
+The published compiler crate carries only what `include` in the root `Cargo.toml` lists, and
+Cargo never packages files of a nested crate. Non-test code under `src/` must therefore not
+`include_str!`/`include_bytes!`/`#[path]` into `crates/`: a file both the compiler and a bridge
+need lives under `shared/` (`tests/package_contents_tests.rs` enforces this). A crate that embeds
+a file from `shared/` lists its directory in `[package.metadata.elephc] inputs` of its manifest,
+so the linker rebuilds the bridge archive when that file changes (a unit test in
+`src/bridge_sources/tests.rs` enforces this). Generated files
+the compiler embeds from elephc-zend are committed snapshots in `shared/zend/`; after an ABI
+change, refresh them with `ELEPHC_UPDATE_SNAPSHOTS=1 cargo test --test integration
+shared_snapshot_tests::`.
+
+crates.io caps a package at 10 MiB compressed and does not raise the limit, so the release runs
+`scripts/ci/strip_package_sources.py` on its checkout before publishing. The script removes every
+comment from `build.rs` and `src/`, doc comments included except those of `src/lib.rs` and
+`src/api/`, and every `#[cfg(test)]` module, inline or in its own files, keeping each remaining
+line at its number. Code must therefore never depend on a comment or on a file that only a test
+module declares, and a test module must be gated by exactly `#[cfg(test)]` to be left out.
+`tests/package_strip_tests.rs` checks that nothing but comments and test modules disappears; the
+`crate-package` CI job builds the stripped crates and fails when the compiler package exceeds
+9.5 MiB. The stripped sources hash differently, so `build.rs` takes the published crate's
+`ELEPHC_RUNTIME_BUILD_ID` from the release bundle index instead.
+
 ### Codegen layout
 
 - `src/ir_lower/` is the active high-level lowering layer. Add PHP-visible semantics there.

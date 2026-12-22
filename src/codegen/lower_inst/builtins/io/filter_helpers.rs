@@ -11,17 +11,7 @@ use super::*;
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Shared builtin filter names and byte-table ids for literal and dynamic dispatch.
-pub(super) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
-    ("string.toupper", 1),
-    ("string.tolower", 2),
-    ("string.rot13", 3),
-    ("string.strip_tags", 4),
-    ("dechunk", 5),
-    ("convert.base64-encode", 6),
-    ("convert.base64-decode", 7),
-    ("convert.quoted-printable-encode", 8),
-    ("convert.quoted-printable-decode", 9),
-];
+pub(super) use crate::codegen_support::stream_filters::catalog::BUILTIN_STREAM_FILTERS;
 
 /// Maps runtime-supported built-in stream filter names to byte-table ids.
 pub(super) fn stream_filter_id(name: &str) -> Option<u8> {
