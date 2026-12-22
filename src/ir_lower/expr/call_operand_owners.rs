@@ -166,41 +166,83 @@ pub(super) fn pin_evaluated_call_argument(
     root_call_argument(ctx, value, span, pinnable)
 }
 
-/// Roots the argument bound to regular parameter `index` before a later argument, parameter
-/// check or default runs, and pins it when the parameter's scalar binding still has to read it.
+/// Roots the argument bound to parameter `index` before a later argument, parameter check or
+/// default runs, and pins a boxed value its variable still owns when that code could free it.
 ///
-/// PHP copies every argument when it evaluates it. A declared scalar parameter's check and
-/// conversion run after the whole argument list, from a box its variable still owns, so a later
-/// write to that variable (`f($x, $x = "new")`) would free the box they read.
+/// PHP copies every argument when it evaluates it, but the box loaded from a variable is only
+/// borrowed until the callee retains its parameters. A write to that variable in between
+/// (`f($x, $x = "new")`) would free the box the parameter binds. `later_can_write` says whether
+/// the code that runs before the call can make such a write (`arguments_can_write` for later
+/// arguments): a plain call such as `f($x, 1, $y)` needs no retain/release pair. A scalar
+/// parameter's own check and conversion also read the box after the whole argument list, so its
+/// argument is always pinned.
 pub(super) fn root_evaluated_param_argument(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
     value: LoweredValue,
+    later_can_write: bool,
     span: Span,
 ) -> LoweredValue {
-    if scalar_binding_reads_box(sig, index, value) {
+    let by_ref = if index < crate::types::call_args::regular_param_count(sig) {
+        sig.ref_params.get(index).copied().unwrap_or(false)
+    } else {
+        variadic_param_is_by_ref(sig)
+    };
+    let boxed = matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union));
+    if boxed && !by_ref && (later_can_write || binds_through_scalar_check(sig, index)) {
         pin_evaluated_call_argument(ctx, value, span)
     } else {
         root_evaluated_call_argument(ctx, value, span)
     }
 }
 
-/// Returns whether by-value regular parameter `index` binds the boxed `value` through a scalar
-/// check or conversion: a parameter stored as a scalar, or a declared union of scalars, which
-/// stays boxed (`?string`, a `null` default included).
-fn scalar_binding_reads_box(sig: &FunctionSig, index: usize, value: LoweredValue) -> bool {
-    if index >= crate::types::call_args::regular_param_count(sig)
-        || sig.ref_params.get(index).copied().unwrap_or(false)
-        || !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
-    {
-        return false;
+/// Returns whether regular parameter `index` binds a boxed value through a scalar check or
+/// conversion: a parameter stored as a scalar, or a declared union of scalars, which stays
+/// boxed (`?string`, a `null` default included).
+fn binds_through_scalar_check(sig: &FunctionSig, index: usize) -> bool {
+    index < crate::types::call_args::regular_param_count(sig)
+        && sig.params.get(index).is_some_and(|(_, param_ty)| {
+            param_is_stored_as_scalar(param_ty)
+                || (matches!(param_ty, PhpType::Union(_))
+                    && crate::types::param_binding::strict_scalar_declaration(param_ty))
+        })
+}
+
+/// Returns whether a parameter of type `param_ty` receives an unboxed scalar, so a boxed
+/// argument is converted (and no longer read) at the parameter's own turn.
+pub(super) fn param_is_stored_as_scalar(param_ty: &PhpType) -> bool {
+    matches!(param_ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+}
+
+/// Returns whether evaluating the arguments `later` can run code that replaces a variable an
+/// earlier argument was read from.
+pub(super) fn arguments_can_write(ctx: &LoweringContext<'_, '_>, later: &[Expr]) -> bool {
+    later.iter().any(|arg| !argument_only_reads(ctx, arg))
+}
+
+/// Returns whether evaluating `arg` only yields a literal or reads variables. Everything else
+/// is assumed to write: an assignment does, and a call, a property read (`__get`, a hook) or an
+/// operator (a deprecation's error handler) can run user code.
+fn argument_only_reads(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::Variable(_) | ExprKind::This => true,
+        ExprKind::NamedArg { value, .. } => argument_only_reads(ctx, value),
+        ExprKind::ArrayLiteral(values) => values.iter().all(|value| argument_only_reads(ctx, value)),
+        ExprKind::ArrayLiteralAssoc(entries) => entries.iter().all(|(key, value)| {
+            super::call_arg_coercion::default_is_inert(key) && argument_only_reads(ctx, value)
+        }),
+        // Unpacking a `Traversable` runs its iterator; unpacking a known array does not.
+        ExprKind::Spread(source) => match &source.kind {
+            ExprKind::Variable(name) => matches!(
+                ctx.local_type(name).codegen_repr(),
+                PhpType::Array(_) | PhpType::AssocArray { .. }
+            ),
+            ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) => argument_only_reads(ctx, source),
+            _ => false,
+        },
+        _ => super::call_arg_coercion::default_is_inert(arg),
     }
-    sig.params.get(index).is_some_and(|(_, param_ty)| {
-        matches!(param_ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
-            || (matches!(param_ty, PhpType::Union(_))
-                && crate::types::param_binding::strict_scalar_declaration(param_ty))
-    })
 }
 
 /// Returns whether `value` is a box still owned by the global or static property it was read

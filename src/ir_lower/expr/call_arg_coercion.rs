@@ -16,7 +16,9 @@ pub(super) fn lower_args(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Ve
         .enumerate()
         .map(|(index, arg)| {
             let value = lower_expr(ctx, arg);
-            if index + 1 < args.len() {
+            if super::call_operand_owners::arguments_can_write(ctx, &args[index + 1..]) {
+                pin_evaluated_call_argument(ctx, value, arg.span).value
+            } else if index + 1 < args.len() {
                 root_evaluated_call_argument(ctx, value, arg.span).value
             } else {
                 value.value
@@ -925,6 +927,7 @@ fn root_prior_argument_preserving_reference_place(
     index: usize,
     arg: &Expr,
     value: crate::ir::ValueId,
+    later: &[Expr],
 ) -> crate::ir::ValueId {
     let lowered = lowered_value_from_id(ctx, value);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
@@ -938,7 +941,10 @@ fn root_prior_argument_preserving_reference_place(
         }
         return value;
     }
-    super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, lowered, arg.span).value
+    let later_can_write = super::call_operand_owners::arguments_can_write(ctx, later);
+    super::call_operand_owners::root_evaluated_param_argument(
+        ctx, sig, index, lowered, later_can_write, arg.span,
+    ).value
 }
 
 /// Guards a boxed `Class|false` / `Class|null` argument for an object parameter.
@@ -2473,12 +2479,21 @@ pub(super) fn coerce_operands_to_params_before(
             } else {
                 root_evaluated_call_argument(ctx, lowered, Span::dummy()).value
             };
-            // An earlier parameter's check can run user code (`__toString()`, an error handler)
-            // that replaces the variable this operand's own binding still borrows its box from.
-            if (0..index).any(|earlier| needs_guard[earlier].is_some() || needs_coercion[earlier]) {
+            // Another parameter's check can run user code (`__toString()`, an error handler)
+            // that replaces the variable this operand still borrows its box from. A scalar
+            // parameter stops reading the box at its own turn; any other one reads it until
+            // the call. Binding a parameter that is not a scalar runs no user code.
+            let binds_scalar = |other: usize| needs_guard[other].is_some()
+                || (needs_coercion[other] && sig.params.get(other).is_some_and(|(_, ty)|
+                    super::call_operand_owners::param_is_stored_as_scalar(ty)));
+            let read_at_own_turn = sig.params.get(index).is_some_and(|(_, ty)|
+                super::call_operand_owners::param_is_stored_as_scalar(ty));
+            if (0..index).any(binds_scalar)
+                || (!read_at_own_turn && (index + 1..limit).any(binds_scalar))
+            {
                 let lowered = lowered_value_from_id(ctx, operands[index]);
                 operands[index] = super::call_operand_owners::root_evaluated_param_argument(
-                    ctx, sig, index, lowered, Span::dummy(),
+                    ctx, sig, index, lowered, true, Span::dummy(),
                 ).value;
             }
         }
@@ -3331,7 +3346,7 @@ fn lower_positional_operands(
                 if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
                 if !capture_values && index + 1 < args.len() {
                     root_prior_argument_preserving_reference_place(
-                        ctx, sig, index, arg, value,
+                        ctx, sig, index, arg, value, &args[index + 1..],
                     )
                 } else {
                     value
@@ -3355,7 +3370,7 @@ fn lower_positional_operands(
                 && omitted_default_can_throw(sig, fixed_arg_count, regular_param_count);
             if !capture_values && (index + 1 < args.len() || deferred_default) {
                 root_prior_argument_preserving_reference_place(
-                    ctx, sig, index, arg, value,
+                    ctx, sig, index, arg, value, &args[index + 1..],
                 )
             } else {
                 value
@@ -3622,7 +3637,10 @@ fn lower_runtime_spread_args(
         operands.push(if index + 1 == args.len() {
             value.value
         } else if in_prefix {
-            super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, value, arg.span).value
+            let later_can_write = super::call_operand_owners::arguments_can_write(ctx, &args[index + 1..]);
+            super::call_operand_owners::root_evaluated_param_argument(
+                ctx, sig, index, value, later_can_write, arg.span,
+            ).value
         } else {
             root_evaluated_call_argument(ctx, value, arg.span).value
         });

@@ -1006,7 +1006,10 @@ pub(super) fn lower_positional_builtin_args_with_signature(
                 && !sig.ref_params.get(index).copied().unwrap_or(false)
             {
                 let lowered = lowered_value_from_id(ctx, value);
-                root_evaluated_call_argument(ctx, lowered, arg.span).value
+                let later_can_write = super::call_operand_owners::arguments_can_write(ctx, &args[index + 1..]);
+                super::call_operand_owners::root_evaluated_param_argument(
+                    ctx, sig, index, lowered, later_can_write, arg.span,
+                ).value
             } else {
                 value
             }

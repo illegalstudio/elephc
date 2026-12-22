@@ -10,6 +10,47 @@
 //! - By-value owners are visible to unwinding before later arguments execute.
 //! - By-reference places are never replaced by detached evaluation temporaries.
 
+/// A borrowed `mixed` argument is pinned only when a later argument, or another parameter's check,
+/// can replace its variable: literals and plain variable reads add no retain/release pair.
+#[test]
+fn mixed_arguments_are_pinned_only_before_code_that_can_write_on_all_targets() {
+    use crate::ir::{Immediate, Op};
+    let cases = [
+        ("take($x, 1);", 0),
+        ("take($x, $y);", 0),
+        ("take(b: $x, a: [$y, 'k' => -1]);", 0),
+        ("take($x, ...[$y]);", 0),
+        ("take($x, $x = make());", 1),
+        ("take(b: $x, a: $x = make());", 1),
+        ("take($x, make());", 1),
+        ("text($x, $y);", 1),
+    ];
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        for (call, expected) in cases {
+            let source = format!(r#"<?php
+function make(): mixed {{ global $argc; return $argc > 0 ? str_repeat("a", $argc) : $argc; }}
+function take(mixed $a, mixed $b) {{ echo json_encode([$a, $b]); }}
+function text(mixed $a, string $b) {{ echo json_encode([$a, $b]); }}
+function run() {{ $x = make(); $y = make(); {call} }}
+run();
+"#);
+            let module = lower_for(&source, target);
+            let function = module.functions.iter().find(|function| function.name == "run").unwrap();
+            let x = function.instructions.iter().find_map(|inst| match (inst.op, &inst.immediate) {
+                (Op::StoreLocal, Some(Immediate::LocalSlot(slot))) => Some(*slot),
+                _ => None,
+            }).expect("$x is stored first");
+            let pins = function.instructions.iter().filter(|inst| {
+                inst.op == Op::Acquire && inst.immediate == Some(Immediate::Bool(true))
+                    && function.instructions.iter().any(|load| load.op == Op::LoadLocal
+                        && load.result == inst.operands.first().copied()
+                        && load.immediate == Some(Immediate::LocalSlot(x)))
+            }).count();
+            assert_eq!(pins, expected, "{target}: {call}");
+        }
+    }
+}
+
 /// An owned string cast has an independent unwind root when a callee may return its parameter.
 #[test]
 fn alias_returning_calls_root_owned_string_casts_on_all_targets() {

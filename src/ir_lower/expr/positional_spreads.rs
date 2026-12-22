@@ -68,8 +68,9 @@ pub(super) fn lower_positional_spread_args_with_signature(
             operands.push(value);
         } else {
             let lowered = lowered_value_from_id(ctx, value);
+            let later_can_write = super::call_operand_owners::arguments_can_write(ctx, &args[index + 1..]);
             operands.push(super::call_operand_owners::root_evaluated_param_argument(
-                ctx, sig, index, lowered, arg.span,
+                ctx, sig, index, lowered, later_can_write, arg.span,
             ).value);
         }
     }

@@ -47,6 +47,8 @@ mod guarded_interface_mutations;
 mod param_coercion;
 #[path = "types/implicit_nullable_params.rs"]
 mod implicit_nullable_params;
+#[path = "types/mixed_param_pinning.rs"]
+mod mixed_param_pinning;
 #[path = "types/mixed_scalar_param_guards.rs"]
 mod mixed_scalar_param_guards;
 #[path = "types/scalar_param_pinning.rs"]

@@ -153,7 +153,7 @@ pub(super) fn root_bound_operands(
         let claimed = super::call_operand_owners::claim_owned_string_operand(ctx, *operand, Span::dummy());
         let lowered = lowered_value_from_id(ctx, claimed);
         *operand = super::call_operand_owners::root_evaluated_param_argument(
-            ctx, sig, index, lowered, Span::dummy(),
+            ctx, sig, index, lowered, true, Span::dummy(),
         ).value;
     }
 }

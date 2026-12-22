@@ -347,12 +347,13 @@ fn check_supplied_scalar_params_before_defaults(
         ).is_some()
     });
     if !any_scalar {
-        // A union of scalars (`?string`) was checked with its argument and stays boxed: the
-        // default can still replace the variable that box is borrowed from.
+        // A `mixed` argument, or one bound to a union of scalars (`?string`, checked with its
+        // argument), stays boxed: the default can still replace the variable that box is
+        // borrowed from.
         for (param_index, source_index) in supplied {
             let lowered = lowered_value_from_id(ctx, source_values[source_index]);
             source_values[source_index] = super::call_operand_owners::root_evaluated_param_argument(
-                ctx, sig, param_index, lowered, Span::dummy(),
+                ctx, sig, param_index, lowered, true, Span::dummy(),
             ).value;
         }
         return;
@@ -369,7 +370,7 @@ fn check_supplied_scalar_params_before_defaults(
         let source_index = source.source_index();
         let lowered = lowered_value_from_id(ctx, source_values[source_index]);
         source_values[source_index] = super::call_operand_owners::root_evaluated_param_argument(
-            ctx, sig, param, lowered, Span::dummy(),
+            ctx, sig, param, lowered, true, Span::dummy(),
         ).value;
     }
     let last_supplied = supplied.last().map_or(0, |(param_index, _)| *param_index);
@@ -472,8 +473,10 @@ fn lower_normalized_args(
                 None => lower_expr(ctx, arg),
             };
             if index + 1 < normalized.len() {
+                let later_can_write =
+                    super::call_operand_owners::arguments_can_write(ctx, &normalized[index + 1..]);
                 super::call_operand_owners::root_evaluated_param_argument(
-                    ctx, sig, index, value, arg.span,
+                    ctx, sig, index, value, later_can_write, arg.span,
                 ).value
             } else {
                 value.value
@@ -586,10 +589,15 @@ fn lower_planned_source_arg_value(
             .and_then(|source| source.param_idx());
         if checked_later {
             super::call_operand_owners::pin_evaluated_call_argument(ctx, lowered, span).value
-        } else if let Some(index) = param_index {
-            super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, lowered, span).value
         } else {
-            root_evaluated_call_argument(ctx, lowered, span).value
+            // A source no regular parameter takes is collected by the variadic.
+            let index = param_index
+                .unwrap_or_else(|| crate::types::call_args::regular_param_count(sig));
+            let later_can_write = root_before_defaults
+                || super::call_operand_owners::arguments_can_write(ctx, &plan.source_args[source_index + 1..]);
+            super::call_operand_owners::root_evaluated_param_argument(
+                ctx, sig, index, lowered, later_can_write, span,
+            ).value
         }
     } else {
         value
@@ -856,8 +864,12 @@ fn lower_named_args_with_spread_plan_impl(
                         && !sig.ref_params.get(param_idx).copied().unwrap_or(false)
                     {
                         let lowered = lowered_value_from_id(ctx, value);
+                        let later_can_write = omitted_can_throw
+                            || super::call_operand_owners::arguments_can_write(
+                                ctx, &plan.source_args[source_index + 1..],
+                            );
                         super::call_operand_owners::root_evaluated_param_argument(
-                            ctx, sig, param_idx, lowered, expr.span,
+                            ctx, sig, param_idx, lowered, later_can_write, expr.span,
                         ).value
                     } else {
                         value

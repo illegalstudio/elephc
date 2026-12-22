@@ -596,6 +596,8 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 
 ### Known incompatibilities with PHP
 
+- A variable passed to a callable whose signature is only known at run time (`$callback($x, $x = 2)` for a `callable` parameter, `call_user_func($name, $x, $x = 2)` or `$object->$method($x, $x = 2)` with a computed name) is read when the call is made, so a later argument that assigns it is visible to the earlier one. PHP passes the value the variable had when its argument was evaluated. Calls whose target is known at compile time match PHP. Copy the value to another variable first.
+
 - An element write on a local (`$a[k] = v`) fetches its receiver after the key and the value, as PHP does, whenever those operands can visibly write it: an assignment to the receiver or to an element of it, a by-reference argument or capture, `eval()`/`extract()`/`parse_str()`, or an explicit call when the receiver is a reference, a global or a static. A write made only by an implicit hook (a `__get`, `offsetGet` or `__toString` method, or a destructor) that reaches the receiver through `global`, `$GLOBALS` or a reference is not detected, and the element is written into the array the variable held before that operand ran.
 
 - `stream_get_meta_data()` reports the canonical `uri` `"php://memory"` / `"php://temp"` for those streams; PHP echoes the URL as written (`"php://temp/maxmemory:64"`, `"PHP://MEMORY"`). Ordinary file streams report an empty `uri`, and `tmpfile()` reports mode `"r+"` where PHP reports `"r+b"`.

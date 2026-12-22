@@ -1346,8 +1346,12 @@ pieces must stay in agreement:
    A box loaded from a local, static, global or static property is only borrowed,
    so an argument bound to a scalar parameter (or a union of scalars) is pinned
    when it is evaluated (`root_evaluated_param_argument`): `f($x, $x = "new")`
-   checks and converts the old value. The last argument is pinned only before an
-   earlier parameter's check or an omitted default that can run user code.
+   checks and converts the old value. Any other by-value parameter (`mixed`,
+   untyped, a variadic's collected arguments) is pinned only when a later argument
+   can write (`arguments_can_write`): literals, plain variable reads and unpacked
+   local arrays cannot, so `f($x, 1, $y)` carries no retain/release pair. An
+   argument not pinned that way is pinned before another parameter's scalar check
+   or an omitted default that can run user code.
    A declared scalar variadic binds last: `variadic_scalar_args` evaluates and
    publishes the collected arguments, checks and converts each one after the
    regular parameters, and only then allocates the container. Its slot is
