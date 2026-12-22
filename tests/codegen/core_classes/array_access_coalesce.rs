@@ -69,3 +69,43 @@ unset($p);
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// The silent read keeps an uninitialized typed property silent, probes receivers typed `mixed`
+/// or nullable at run time, and probes the subscript steps of a `?->` chain.
+#[test]
+fn test_core_array_access_coalesce_guarded_runtime_and_nullsafe_receivers() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ProbeBox implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { echo "exists($o) "; return $o === 'a'; }
+    public function offsetGet(mixed $o): mixed { echo "get($o) "; return $o === 'a' ? ['b' => 'B'] : throw new Exception($o); }
+    public function offsetSet(mixed $o, mixed $v): void {}
+    public function offsetUnset(mixed $o): void {}
+}
+class UnsetWeakHolder { public WeakMap $map; }
+class BoxHolder { public ProbeBox $box; public function __construct() { $this->box = new ProbeBox(); } }
+function readMixed(mixed $o, mixed $k): mixed { return $o[$k] ?? 'default'; }
+function holder(): ?BoxHolder { return new BoxHolder(); }
+$key = new stdClass();
+echo (new UnsetWeakHolder())->map[$key] ?? 'unset', "\n";
+$h = new UnsetWeakHolder();
+echo $h->map[$key]['x'] ?? 'unset-chain', "\n";
+$map = new WeakMap();
+$map[$key] = 'w';
+echo readMixed(new ProbeBox(), 'x'), "|", json_encode(readMixed(new ProbeBox(), 'a')), "\n";
+echo readMixed(['x' => 1], 'x'), readMixed('abc', 1), readMixed(null, 'x'), "\n";
+echo readMixed($map, $key), readMixed($map, new stdClass()), "\n";
+$b = holder();
+echo $b?->box['x'] ?? 'chain-missing', "\n";
+echo $b?->box['a']['b'] ?? 'chain-missing', "\n";
+echo $b?->box['x']['b'] ?? 'chain-missing', "\n";
+unset($key, $map, $h, $b);
+"#);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "unset\nunset-chain\nexists(x) default|exists(a) get(a) {\"b\":\"B\"}\n1bdefault\nwdefault\nexists(x) chain-missing\nexists(a) get(a) B\nexists(x) chain-missing\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

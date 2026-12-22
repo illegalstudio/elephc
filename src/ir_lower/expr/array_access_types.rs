@@ -85,6 +85,19 @@ pub(crate) fn type_probes_offset_exists_for_ir(
     }
 }
 
+/// Returns true when only the runtime value can tell whether a silent read reaches a user
+/// `ArrayAccess` object: a `mixed` receiver, or a union where only some arms are such objects.
+pub(crate) fn type_probes_offset_exists_at_runtime(ctx: &LoweringContext<'_, '_>, ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Mixed => true,
+        PhpType::Union(members) => !type_probes_offset_exists_for_ir(ctx, ty)
+            && members.iter().any(|member| {
+                matches!(member, PhpType::Mixed) || type_probes_offset_exists_for_ir(ctx, member)
+            }),
+        _ => false,
+    }
+}
+
 /// Recognizes internal classes (and their subclasses) whose php `read_dimension` handler
 /// ignores `BP_VAR_IS` and never consults `has_dimension`: `$bundle[$k] ?? $d` reads the
 /// element directly, while `isset($bundle[$k])` throws.

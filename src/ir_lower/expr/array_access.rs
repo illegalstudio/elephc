@@ -301,41 +301,148 @@ pub(super) fn lower_subscript_receiver_silently(
 /// Lowers a silent `$object[$key]` read on an `ArrayAccess` receiver (the value side of `??`,
 /// or an inner subscript of an `isset()`/`empty()`/`??` chain) the way PHP reads a dimension in
 /// `BP_VAR_IS` mode: `offsetExists` decides first, and `offsetGet` is called only when it said
-/// yes; otherwise the value is null.
-///
-/// The receiver and the key are each evaluated once, in source order, into hidden temps that
-/// both calls name and that are released as soon as the probe has its value.
+/// yes; otherwise the value is null. A typed property receiver that may be uninitialized keeps
+/// its guard, so `(new Holder())->map[$k] ?? $d` answers the default.
 pub(super) fn lower_array_access_object_probe(
     ctx: &mut LoweringContext<'_, '_>,
     array: &Expr,
     index: &Expr,
     value: &Expr,
 ) -> LoweredValue {
+    if let ExprKind::PropertyAccess { object, property } = &array.kind {
+        if property_expr_can_be_uninitialized(ctx, object, property) {
+            return lower_guarded_property_array_access(ctx, object, property, index, value);
+        }
+    }
+    ctx.begin_quiet_undefined_reads(array);
     let receiver = lower_subscript_receiver_silently(ctx, array);
-    let receiver_type = ctx.builder.value_php_type(receiver.value);
-    let receiver_temp = ctx.declare_hidden_temp(receiver_type.clone());
-    store_value_into_temp(ctx, &receiver_temp, receiver_type, receiver, value.span);
-    let object = Expr::new(ExprKind::Variable(receiver_temp.clone()), value.span);
+    ctx.end_quiet_undefined_reads();
+    lower_array_access_object_probe_from_value(ctx, receiver, index, value)
+}
+
+/// Returns true when a silent read on this evaluated receiver must go through the probe.
+pub(super) fn value_probes_offset_exists(ctx: &LoweringContext<'_, '_>, receiver: LoweredValue) -> bool {
+    let ty = ctx.builder.value_php_type(receiver.value);
+    type_probes_offset_exists_for_ir(ctx, &ty) || type_probes_offset_exists_at_runtime(ctx, &ty)
+}
+
+/// Probes an already evaluated receiver; the key is evaluated once, after it.
+pub(super) fn lower_array_access_object_probe_from_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: LoweredValue,
+    index: &Expr,
+    value: &Expr,
+) -> LoweredValue {
+    let receiver_ty = ctx.builder.value_php_type(receiver.value);
+    let (object, receiver_temp) = hold_in_hidden_temp(ctx, receiver, value.span);
     let (key, key_temp) = evaluate_once(ctx, index, value);
-    let access = Expr::new(
-        ExprKind::ArrayAccess { array: Box::new(object), index: Box::new(key) },
-        value.span,
-    );
-    let probe = Expr::new(
-        ExprKind::Ternary {
-            condition: Box::new(Expr::new(
-                ExprKind::FunctionCall { name: Name::unqualified("isset"), args: vec![access.clone()] },
-                value.span,
-            )),
-            then_expr: Box::new(access),
-            else_expr: Box::new(Expr::new(ExprKind::Null, value.span)),
-        },
-        value.span,
-    );
-    let result = lower_expr(ctx, &probe);
+    let result = lower_offset_exists_probe(ctx, &object, &key, value, &receiver_ty);
     release_evaluated_once(ctx, key_temp, value.span);
     release_evaluated_once(ctx, Some(receiver_temp), value.span);
     result
+}
+
+/// Probes a receiver and key that are both already evaluated.
+fn lower_array_access_object_probe_from_values(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: LoweredValue,
+    key: LoweredValue,
+    value: &Expr,
+) -> LoweredValue {
+    let receiver_ty = ctx.builder.value_php_type(receiver.value);
+    let (object, receiver_temp) = hold_in_hidden_temp(ctx, receiver, value.span);
+    let (key, key_temp) = hold_in_hidden_temp(ctx, key, value.span);
+    let result = lower_offset_exists_probe(ctx, &object, &key, value, &receiver_ty);
+    release_evaluated_once(ctx, Some(key_temp), value.span);
+    release_evaluated_once(ctx, Some(receiver_temp), value.span);
+    result
+}
+
+fn hold_in_hidden_temp(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> (Expr, String) {
+    let ty = ctx.builder.value_php_type(value.value);
+    let temp = ctx.declare_hidden_temp(ty.clone());
+    store_value_into_temp(ctx, &temp, ty, value, span);
+    (Expr::new(ExprKind::Variable(temp.clone()), span), temp)
+}
+
+/// `isset($o[$k]) ? $o[$k] : null` over hidden temps. A nullable receiver is narrowed to its
+/// class first (null reads as null); one known only at run time takes that route when it holds
+/// an `ArrayAccess` object and the ordinary silent read otherwise.
+fn lower_offset_exists_probe(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    key: &Expr,
+    value: &Expr,
+    receiver_ty: &PhpType,
+) -> LoweredValue {
+    let span = value.span;
+    let (class, otherwise_null) = match receiver_ty {
+        PhpType::Union(members) if type_probes_offset_exists_for_ir(ctx, receiver_ty) => {
+            let mut objects = members.iter().filter(|member| matches!(member, PhpType::Object(_)));
+            match (objects.next(), objects.next()) {
+                (Some(PhpType::Object(class)), None) => (class.clone(), true),
+                _ => (String::new(), false),
+            }
+        }
+        _ if type_probes_offset_exists_at_runtime(ctx, receiver_ty) => ("ArrayAccess".to_string(), false),
+        _ => (String::new(), false),
+    };
+    if class.is_empty() {
+        let access = Expr::new(ExprKind::ArrayAccess { array: Box::new(object.clone()), index: Box::new(key.clone()) }, span);
+        let probe = Expr::new(ExprKind::Ternary {
+            condition: Box::new(Expr::new(
+                ExprKind::FunctionCall { name: Name::unqualified("isset"), args: vec![access.clone()] },
+                span,
+            )),
+            then_expr: Box::new(access),
+            else_expr: Box::new(Expr::new(ExprKind::Null, span)),
+        }, span);
+        return lower_expr(ctx, &probe);
+    }
+    let matches_class = lower_expr(ctx, &Expr::new(ExprKind::InstanceOf {
+        value: Box::new(object.clone()),
+        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(class.as_str())),
+    }, span));
+    let probe_block = ctx.builder.create_named_block("dimension.probe.object", Vec::new());
+    let other_block = ctx.builder.create_named_block("dimension.probe.other", Vec::new());
+    let merge = ctx.builder.create_named_block("dimension.probe.merge", Vec::new());
+    let result = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let initial = ctx.initialized_slots_snapshot();
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: matches_class.value,
+        then_target: probe_block,
+        then_args: Vec::new(),
+        else_target: other_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(probe_block);
+    let narrowed_ty = PhpType::Object(class);
+    let narrowed = ctx.declare_hidden_temp(narrowed_ty.clone());
+    let receiver = lower_expr(ctx, object);
+    store_value_into_temp(ctx, &narrowed, narrowed_ty.clone(), receiver, span);
+    let narrowed_expr = Expr::new(ExprKind::Variable(narrowed.clone()), span);
+    let selected = lower_offset_exists_probe(ctx, &narrowed_expr, key, value, &narrowed_ty);
+    release_evaluated_once(ctx, Some(narrowed), span);
+    store_value_into_temp(ctx, &result, PhpType::Mixed, selected, span);
+    branch_to(ctx, merge);
+    let probe_slots = ctx.initialized_slots_snapshot();
+
+    ctx.builder.position_at_end(other_block);
+    ctx.restore_initialized_slots(initial.clone());
+    let selected = if otherwise_null {
+        lower_boxed_null(ctx, value)
+    } else {
+        let receiver = lower_expr(ctx, object);
+        lower_array_access_from_receiver(ctx, receiver, key, value, false)
+    };
+    store_value_into_temp(ctx, &result, PhpType::Mixed, selected, span);
+    branch_to(ctx, merge);
+    let other_slots = ctx.initialized_slots_snapshot();
+
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initial, probe_slots, true, other_slots, true));
+    take_owned_temp(ctx, &result, span)
 }
 
 /// Probes a typed property before indexing it without erasing the initialized value's type.
@@ -406,15 +513,11 @@ fn lower_guarded_property_array_access(
         Op::PropGet,
         expr,
     );
-    let selected = lower_array_access_from_values(
-        ctx,
-        property_value,
-        index_value,
-        index,
-        expr,
-        false,
-        false,
-    );
+    let selected = if value_probes_offset_exists(ctx, property_value) {
+        lower_array_access_object_probe_from_values(ctx, property_value, index_value, expr)
+    } else {
+        lower_array_access_from_values(ctx, property_value, index_value, index, expr, false, false)
+    };
     store_silent_dimension_result(ctx, &result, selected, expr);
     branch_to(ctx, merge);
     let present_slots = ctx.initialized_slots_snapshot();
@@ -1061,7 +1164,7 @@ pub(super) fn array_access_expr_probes_offset_exists(
     array: &Expr,
 ) -> bool {
     let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, array);
-    type_probes_offset_exists_for_ir(ctx, &ty)
+    type_probes_offset_exists_for_ir(ctx, &ty) || type_probes_offset_exists_at_runtime(ctx, &ty)
 }
 
 /// Returns true when a syntactic array receiver is statically known as `ArrayAccess`.
