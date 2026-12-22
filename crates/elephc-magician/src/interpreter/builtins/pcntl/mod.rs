@@ -49,6 +49,7 @@ mod pcntl_wtermsig;
 mod posix;
 mod posix_errno;
 mod posix_get_last_error;
+mod posix_getegid;
 mod posix_geteuid;
 mod posix_getpgrp;
 mod posix_getpid;
