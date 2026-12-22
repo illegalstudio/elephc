@@ -1568,7 +1568,7 @@ fn argument_static_type(
 ///
 /// A union parameter lowers to a boxed `Mixed` slot, so the casted scalar must be boxed again
 /// before it crosses the ABI boundary.
-fn apply_declared_scalar_cast(
+pub(super) fn apply_declared_scalar_cast(
     ctx: &mut LoweringContext<'_, '_>,
     declared: &PhpType,
     value: LoweredValue,
@@ -2166,7 +2166,7 @@ fn weak_source_member_accepts(declared: &PhpType, member: &PhpType) -> bool {
 }
 
 /// Flattens a scalar declaration into the runtime members its guard accepts.
-fn strict_accepted_scalar_members(declared: &PhpType) -> Vec<PhpType> {
+pub(super) fn strict_accepted_scalar_members(declared: &PhpType) -> Vec<PhpType> {
     match declared {
         PhpType::Union(members) => members
             .iter()
@@ -2185,7 +2185,7 @@ fn strict_accepted_scalar_members(declared: &PhpType) -> Vec<PhpType> {
 ///
 /// Only the shapes PHP uses for scalar parameters are accepted; `mixed`, classes, arrays, and
 /// callables answer `None` so their ordinary runtime guards stay in charge.
-fn declared_scalar_from_type_expr(annotation: &crate::parser::ast::TypeExpr) -> Option<PhpType> {
+pub(super) fn declared_scalar_from_type_expr(annotation: &crate::parser::ast::TypeExpr) -> Option<PhpType> {
     use crate::parser::ast::TypeExpr;
     Some(match annotation {
         TypeExpr::Int => PhpType::Int,
@@ -2232,7 +2232,7 @@ fn declared_has_string_member(declared: &PhpType) -> bool {
 }
 
 /// Builds the coercive-mode `instanceof Stringable` predicate for a `string` member.
-fn stringable_object_predicate(
+pub(super) fn stringable_object_predicate(
     ctx: &mut LoweringContext<'_, '_>,
     value: crate::ir::ValueId,
     span: Span,
@@ -2252,7 +2252,7 @@ fn stringable_object_predicate(
 /// Builds the runtime predicate for one accepted scalar union member.
 ///
 /// `false` needs an identity test because `TypePredicate::Bool` would also accept `true`.
-fn strict_member_predicate(
+pub(super) fn strict_member_predicate(
     ctx: &mut LoweringContext<'_, '_>,
     value: crate::ir::ValueId,
     member: &PhpType,
@@ -2460,7 +2460,10 @@ pub(super) fn coerce_operands_to_params_with_checks(
     // throws with it as its previous exception, and a check that converts its operand (an
     // `int`/`float` binding, a string conversion) reads a borrowed value and never releases a
     // box an owner still points at.
-    let publish = needs_coercion.iter().any(|needs| *needs)
+    let unbound_collector = (limit..operands.len())
+        .find(|index| ctx.unbound_variadic_collectors.remove(&operands[*index]));
+    let publish = unbound_collector.is_some()
+        || needs_coercion.iter().any(|needs| *needs)
         || deferred_positional.iter().any(|deferred| *deferred);
     if publish {
         // Source evaluation has completed, but any parameter conversion below can throw.
@@ -2494,10 +2497,10 @@ pub(super) fn coerce_operands_to_params_with_checks(
     }
     // The last operand whose check or conversion can throw. A string converted for it (or after
     // it) has nothing left to survive before the call, which roots it like any owned operand.
-    let last_throwing_operand = (0..limit).rev().find(|index| {
+    let last_throwing_operand = unbound_collector.or_else(|| (0..limit).rev().find(|index| {
         needs_guard[*index].is_some() || needs_coercion[*index]
             || (sig.ref_params.get(*index).copied().unwrap_or(false) && reference_check(*index).is_some())
-    });
+    }));
     for index in 0..limit {
         if sig.ref_params.get(index).copied().unwrap_or(false) {
             if let Some(check) = object_checks.iter()
@@ -2648,6 +2651,13 @@ pub(super) fn coerce_operands_to_params_with_checks(
                     root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
             }
         }
+    }
+    // PHP checks the collected arguments last, once every regular parameter is bound.
+    if let Some(index) = unbound_collector {
+        let collector = lowered_value_from_id(ctx, operands[index]);
+        operands[index] = super::variadic_elements::bind_collected_elements(
+            ctx, sig, collector, guard_span,
+        ).value;
     }
     operands
 }

@@ -584,7 +584,13 @@ pub(super) fn root_user_call_operands(
     let mut roots = Vec::new();
     let original_operands = operands.to_vec();
     for (index, operand) in operands.iter_mut().enumerate().rev() {
+        // The container of a by-reference variadic is built for this call, whatever produced
+        // its final value: only its elements are reference places.
+        let collector = signature.is_some_and(|sig| {
+            crate::types::signatures::variadic_param_index(sig) == Some(index)
+        });
         if signature.is_some_and(|sig| sig.ref_params.get(index).copied().unwrap_or(false))
+            && !collector
             && !matches!(ctx.builder.value_defining_op(*operand), Some(Op::ArrayNew | Op::HashNew))
         {
             // Actual reference places must preserve their caller storage. A fresh default

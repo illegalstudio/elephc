@@ -10,15 +10,12 @@
 //! - One element type describes the whole collector, so arguments that disagree make it
 //!   `array<mixed>`. PHP performs no conversion here, so the coercion order of `wider_type`
 //!   (`string` absorbs `float`) must not decide it.
-//! - The container only widens: `array<T>` → `array<mixed>` → `iterable`, which bounds every
-//!   re-walk of the body.
+//! - The container only widens: `array<T>` → `array<mixed>`, which bounds every re-walk of the
+//!   body. `callables::keyed_variadic_tail` decides when string keys require `array<mixed>`.
 //! - A call reached while the callee's body is being walked cannot re-specialize it. Its tail is
 //!   recorded and the body is walked again with the wider container.
 
-use std::collections::HashSet;
-
 use crate::errors::CompileError;
-use crate::parser::ast::{Expr, ExprKind};
 use crate::types::call_args::CallArgPlan;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
@@ -29,21 +26,14 @@ impl Checker {
     /// certainly collects nothing.
     ///
     /// The shared call plan decides which values reach the collector
-    /// (`CallArgPlan::possible_variadic_args`); this only joins their types.
+    /// (`CallArgPlan::possible_variadic_args`); this only joins their types. A tail that can carry
+    /// string keys is handled first, by `Checker::note_function_variadic_tail`.
     pub(super) fn variadic_tail_container(
         &mut self,
         plan: &CallArgPlan,
         env: &TypeEnv,
     ) -> Result<Option<PhpType>, CompileError> {
         let collected = plan.possible_variadic_args();
-        if variadic_tail_needs_iterable(
-            &collected,
-            env,
-            &self.reference_entry_locals,
-            &self.active_external_ref_bindings,
-        ) {
-            return Ok(Some(PhpType::Iterable));
-        }
         let mut element: Option<PhpType> = None;
         for arg in &collected {
             let ty = if self.spreads_reference_entry_hash(arg, env) {
@@ -67,7 +57,8 @@ impl Checker {
     /// stored one, or `None` when the stored container already describes the call.
     ///
     /// A declared element type is a contract and never moves for a disagreeing value; only a
-    /// tail that carries string keys moves its container to `iterable`. The `array<int>`
+    /// tail that can carry string keys moves its container to `array<mixed>`, and one that
+    /// certainly does also marks the body, which must then be walked again. The `array<int>`
     /// placeholder of a function no call has filled yet is replaced once instead of joined.
     pub(super) fn widened_variadic_container(
         &mut self,
@@ -82,17 +73,22 @@ impl Checker {
         if sig.ref_params.get(index).copied().unwrap_or(false) {
             return Ok(None);
         }
+        let container = crate::types::signatures::descriptor_variadic_container();
+        if self.note_function_variadic_tail(name, sig, &plan.possible_variadic_args(), env) {
+            return Ok(Some((index, container)));
+        }
         let stored = &sig.params[index].1;
+        let declared = sig.declared_params.get(index).copied().unwrap_or(false);
+        // Nothing widens the boxed container, and a declared element type stays.
+        if declared || *stored == container {
+            return Ok(None);
+        }
         let Some(incoming) = self.variadic_tail_container(plan, env)? else {
             return Ok(None);
         };
-        let declared = sig.declared_params.get(index).copied().unwrap_or(false);
-        if declared && incoming != PhpType::Iterable {
-            return Ok(None);
-        }
         let first_tail = self.param_specialization_seen.insert((name.to_string(), index));
         let placeholder = PhpType::Array(Box::new(PhpType::Int));
-        let widened = if first_tail && !declared && *stored == placeholder {
+        let widened = if first_tail && *stored == placeholder {
             incoming
         } else {
             join_variadic_containers(stored, incoming)
@@ -203,67 +199,12 @@ fn join_variadic_elements(left: PhpType, right: PhpType) -> PhpType {
     }
 }
 
-/// Joins two collector containers. `iterable` holds string keys as well, so it absorbs a list.
+/// Joins two collector containers. `array<mixed>` holds a list or a hash, so it absorbs a list.
 fn join_variadic_containers(stored: &PhpType, incoming: PhpType) -> PhpType {
     match (stored, incoming) {
         (PhpType::Array(left), PhpType::Array(right)) => {
             PhpType::Array(Box::new(join_variadic_elements((**left).clone(), *right)))
         }
-        (_, PhpType::Iterable) => PhpType::Iterable,
         _ => stored.clone(),
-    }
-}
-
-/// Returns whether a call's variadic tail must preserve string keys at runtime.
-fn variadic_tail_needs_iterable(
-    collected: &[Expr],
-    env: &TypeEnv,
-    reference_entry_locals: &HashSet<String>,
-    external_ref_bindings: &HashSet<String>,
-) -> bool {
-    collected.iter().any(|arg| match &arg.kind {
-        ExprKind::Spread(inner) => function_spread_source_keeps_runtime_keys(
-            inner,
-            env,
-            reference_entry_locals,
-            external_ref_bindings,
-        ),
-        ExprKind::NamedArg { .. } => true,
-        _ => false,
-    })
-}
-
-/// Returns whether a spread source can carry string keys into a variadic function tail.
-///
-/// A hash keyed only by integers unpacks positionally, like a list, when its values have one
-/// concrete type, so a sorted list still fills a typed variadic. It keeps the boxed `iterable`
-/// tail, as every hash did before, when its values are `mixed` (lowering can only convert
-/// values the checker proved to be the variadic's scalar) or when an entry of it is bound by
-/// reference somewhere in the body (lowering then holds its values boxed, which the checked
-/// value type does not show), or when it is a by-reference parameter or capture of the body
-/// (code outside it can store other values, and a closure's capture keeps the type it had when
-/// the closure was checked).
-fn function_spread_source_keeps_runtime_keys(
-    expr: &Expr,
-    env: &TypeEnv,
-    reference_entry_locals: &HashSet<String>,
-    external_ref_bindings: &HashSet<String>,
-) -> bool {
-    match &expr.kind {
-        ExprKind::Variable(name) => match env.get(name) {
-            Some(PhpType::AssocArray { key, value }) => {
-                **key != PhpType::Int
-                    || matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-                    || reference_entry_locals.contains(name)
-                    || external_ref_bindings.contains(name)
-            }
-            Some(PhpType::Iterable) => true,
-            _ => false,
-        },
-        ExprKind::ArrayLiteralAssoc(_) => true,
-        _ => matches!(
-            crate::types::checker::infer_expr_type_syntactic(expr),
-            PhpType::AssocArray { .. } | PhpType::Iterable
-        ),
     }
 }

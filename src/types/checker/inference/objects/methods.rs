@@ -520,6 +520,9 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let method_key = php_symbol_key(method);
+        self.prepare_interface_method_for_keyed_variadic_tail(
+            interface_name, &method_key, args, env,
+        );
         let sig = self
             .interfaces
             .get(interface_name)
@@ -687,6 +690,7 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         self.require_valid_unresolved_call_argument_order(args, &format!("Method {class_name}::{method}"))?;
         let method_key = php_symbol_key(method);
+        self.prepare_method_for_keyed_variadic_tail(class_name, &method_key, args, env);
         if self.enums.contains_key(class_name)
             && args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
             && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
@@ -984,18 +988,6 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
-                    && method_variadic_tail_needs_iterable(
-                        &normalized_args,
-                        sig,
-                        regular_param_count,
-                        env,
-                    )
-                    && !method_variadic_param_is_by_ref(sig)
-                {
-                    if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
-                    }
-                } else if !variadic_is_declared
                     && sig.variadic.is_some()
                     && arg_types.len() > regular_param_count
                     && !method_variadic_param_is_by_ref(sig)
@@ -1367,6 +1359,12 @@ impl Checker {
                 self.infer_type(arg, env)?;
             }
             return Ok(PhpType::Callable);
+        }
+        let method_key = php_symbol_key(method);
+        if method_key == "__construct" {
+            self.prepare_constructor_for_keyed_variadic_tail(class_name, args, env);
+        } else {
+            self.prepare_method_for_keyed_variadic_tail(class_name, &method_key, args, env);
         }
         if let Some(enum_info) = self.enums.get(class_name).cloned() {
             let has_signature = self.classes.get(class_name)
@@ -1751,18 +1749,6 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
-                    && method_variadic_tail_needs_iterable(
-                        &normalized_args,
-                        sig,
-                        regular_param_count,
-                        env,
-                    )
-                    && !method_variadic_param_is_by_ref(sig)
-                {
-                    if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
-                    }
-                } else if !variadic_is_declared
                     && sig.variadic.is_some()
                     && arg_types.len() > regular_param_count
                     && !method_variadic_param_is_by_ref(sig)
@@ -1942,39 +1928,6 @@ impl Checker {
     }
 }
 
-/// Returns true when a method variadic parameter must keep runtime key information.
-fn method_variadic_tail_needs_iterable(
-    args: &[Expr],
-    sig: &FunctionSig,
-    regular_param_count: usize,
-    env: &TypeEnv,
-) -> bool {
-    if sig.variadic.is_none() {
-        return false;
-    }
-
-    if args.iter().any(|arg| {
-        matches!(
-            &arg.kind,
-            ExprKind::Spread(inner) if spread_source_keeps_runtime_keys(inner, env)
-        )
-    }) {
-        return true;
-    }
-
-    args.iter().any(|arg| {
-        matches!(
-            &arg.kind,
-            ExprKind::NamedArg { name, .. }
-                if !sig
-                    .params
-                    .iter()
-                    .take(regular_param_count)
-                    .any(|(param_name, _)| param_name == name)
-        )
-    })
-}
-
 /// Joins a call site's argument type into a method's untyped variadic element type.
 ///
 /// MONOTONE: the stored element only ever widens. `wider_type_syntactic` follows PHP's coercion
@@ -2004,21 +1957,6 @@ fn method_variadic_param_is_by_ref(sig: &FunctionSig) -> bool {
         .and_then(|index| sig.ref_params.get(index))
         .copied()
         .unwrap_or(false)
-}
-
-/// Returns true when a spread source can carry string keys into a variadic method tail.
-fn spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
-    match &expr.kind {
-        ExprKind::Variable(name) => matches!(
-            env.get(name),
-            Some(PhpType::AssocArray { .. } | PhpType::Iterable)
-        ),
-        ExprKind::ArrayLiteralAssoc(_) => true,
-        _ => matches!(
-            crate::types::checker::infer_expr_type_syntactic(expr),
-            PhpType::AssocArray { .. } | PhpType::Iterable
-        ),
-    }
 }
 
 /// Returns the statically known result type of an `ext/ffi` instance helper.

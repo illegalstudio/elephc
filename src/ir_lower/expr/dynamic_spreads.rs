@@ -22,7 +22,12 @@
 use super::*;
 
 /// Tracks runtime parameter occupancy separately from the next positional argument index.
+///
+/// `collector` holds the arguments no regular parameter takes. `source_variadic` says it is the
+/// function's own `...$rest`, a hash that also takes unknown names, rather than the hidden
+/// surplus list of `func_get_args()`, which refuses them.
 struct SpreadBindings {
+    source_variadic: bool,
     slots: Vec<String>,
     filled: Vec<String>,
     next: String,
@@ -70,6 +75,51 @@ pub(super) fn lower_user_call_args(
     lower_args_with_signature(ctx, sig, args)
 }
 
+/// Returns whether the unpacks of a call must be bound to a source variadic at run time.
+///
+/// Literal unpacks are placed statically, and unpacked lists whose elements already have the
+/// collector's declared type are concatenated. One trailing unpack that fills only an
+/// unconverted variadic is a single slice, which keeps its string keys. Anything else needs the
+/// walk: its keys decide which parameter or variadic entry each value binds.
+fn needs_runtime_variadic_binding(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> bool {
+    if !super::variadic_elements::collects_boxed_values(sig)
+        || sig.ref_params.iter().any(|by_ref| *by_ref)
+    {
+        return false;
+    }
+    let args = expand_static_call_spread_args(args);
+    let spreads = args.iter().enumerate()
+        .filter_map(|(index, arg)| match &arg.kind {
+            ExprKind::Spread(source) => Some((index, source.as_ref())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let Some((first, _)) = spreads.first() else {
+        return false;
+    };
+    if crate::types::call_args::has_named_args(&args) {
+        return true;
+    }
+    let element = super::variadic_elements::boxed_collector_scalar(sig);
+    if element.is_none() && spreads.len() == 1 && first + 1 == args.len()
+        && *first == crate::types::call_args::regular_param_count(sig)
+    {
+        return false;
+    }
+    !spreads.iter().all(|(_, source)| match spread_source_storage_type_for_ir(ctx, source).codegen_repr() {
+        PhpType::Array(actual) => {
+            let actual = actual.codegen_repr();
+            actual != PhpType::Mixed
+                && element.as_ref().is_none_or(|element| actual == *element)
+        }
+        _ => false,
+    })
+}
+
 /// Lowers unpack sources for by-value fixed signatures and compiler-owned surplus collectors.
 pub(super) fn lower_boxed_spread_args(
     ctx: &mut LoweringContext<'_, '_>,
@@ -111,7 +161,10 @@ fn unpacks_at_run_time(
     user_callee: bool,
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
-    !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
+    if sig.variadic.is_some() && !hidden {
+        return user_callee && needs_runtime_variadic_binding(ctx, sig, args);
+    }
+    !(sig.ref_params.iter().any(|by_ref| *by_ref)
         || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
@@ -132,7 +185,14 @@ pub(super) fn binds_user_call_at_run_time(
     args: &[Expr],
 ) -> bool {
     unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+        && crate::types::call_args::plan_call_args(
+            sig, args, args[0].span, false, collects_source_variadic(sig),
+        ).is_ok()
+}
+
+/// Returns whether the arguments no regular parameter takes go to the function's own `...$rest`.
+pub(super) fn collects_source_variadic(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some() && !crate::func_args::sig_collects_surplus_args(sig)
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -151,23 +211,30 @@ fn bind_boxed_spread_args(
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let source_variadic = collects_source_variadic(sig);
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, source_variadic).ok()?;
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
-    let surplus = (!hidden).then(|| initialize_owned_slot(
+    let surplus = (!hidden && !source_variadic).then(|| initialize_owned_slot(
         ctx,
         PhpType::Array(Box::new(PhpType::Mixed)),
         &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
     ));
+    let collector = if source_variadic {
+        Some(initialize_variadic_collector(ctx, span))
+    } else {
+        hidden.then(|| initialize_owned_slot(ctx, variadic_array_type(sig),
+            &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
+                vec![Expr::new(ExprKind::IntLiteral(0), span)]
+            } else { Vec::new() }), span)))
+    };
     let mut state = SpreadBindings {
+        source_variadic,
         slots: Vec::new(), filled: Vec::new(),
         next: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
         named: initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span)),
         actual: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
-        collector: hidden.then(|| initialize_owned_slot(ctx, variadic_array_type(sig),
-            &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
-                vec![Expr::new(ExprKind::IntLiteral(0), span)]
-            } else { Vec::new() }), span))),
+        collector,
         surplus,
         builtin_unknown: variadic_builtin.then(|| {
             initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
@@ -195,10 +262,16 @@ fn bind_boxed_spread_args(
                 source
             }
             ExprKind::NamedArg { name, value } => {
-                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name)
-                    .expect("shared planner validated fixed named argument");
+                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name);
                 let value = root_value(ctx, value);
-                bind_named(ctx, sig, &state, index, &value);
+                match index {
+                    Some(index) => bind_named(ctx, sig, &state, index, &value),
+                    None => {
+                        assert!(source_variadic, "shared planner validated fixed named argument");
+                        let key = Expr::new(ExprKind::StringLiteral(name.clone()), span);
+                        collect_named(ctx, &state, key, &value);
+                    }
+                }
                 value
             }
             _ => {
@@ -215,7 +288,7 @@ fn bind_boxed_spread_args(
         .rposition(Option::is_none).map_or(0, |last| last + 1);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
-    if !hidden && (!user_callee || internal_method.is_some()) {
+    if state.surplus.is_some() && (!user_callee || internal_method.is_some()) {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
@@ -366,6 +439,9 @@ fn bind_boxed_spread_args(
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
     }
+    if crate::func_args::sig_has_hidden_argc_param(sig) {
+        operands.push(ctx.load_local(&state.actual, Some(span)).value);
+    }
     if let Some(collector) = &state.collector {
         if crate::func_args::sig_collects_optional_arg_count(sig) {
             let update = Stmt::new(StmtKind::ArrayAssign {
@@ -378,6 +454,8 @@ fn bind_boxed_spread_args(
         let value = ctx.load_local(collector, Some(span));
         let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
+        let unbound = super::variadic_elements::boxed_collector_scalar(sig).is_some();
+        super::variadic_elements::mark_unbound_elements(ctx, owned, unbound);
         operands.push(owned.value);
     }
     // Owner records form a stack, so retire them in reverse order of their publication.
@@ -580,7 +658,7 @@ fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.
-fn initialize_owned_slot(
+pub(super) fn initialize_owned_slot(
     ctx: &mut LoweringContext<'_, '_>,
     ty: PhpType,
     expr: &Expr,
@@ -591,14 +669,14 @@ fn initialize_owned_slot(
 }
 
 /// Creates a compiler-private local and initializes it using ordinary retaining-store semantics.
-fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
+pub(super) fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
     let slot = ctx.declare_hidden_temp(ty.clone());
     store_expr_into_temp(ctx, &slot, ty, expr, expr.span);
     slot
 }
 
 /// Retires one published temporary after all consumers have acquired their own references.
-fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     retire_owned_call_operand(ctx, ctx.local_slots[slot], span);
 }
 
@@ -708,6 +786,9 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         set_flag(ctx, unknown, state.span);
         set_flag(ctx, &state.named, state.span);
         branch(ctx, done);
+    } else if state.source_variadic {
+        collect_named(ctx, state, key, &value_slot);
+        branch(ctx, done);
     } else {
         let message = Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
@@ -769,7 +850,13 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
-    if let Some(collector) = state.collector.as_ref().or(state.surplus.as_ref()) {
+    if state.source_variadic {
+        // The regular parameters took every earlier position, so the rest renumber from zero.
+        let regular = emit_i64_at_span(ctx, state.slots.len() as i64, state.span);
+        let key = ctx.emit_value(Op::ISub, vec![next.value, regular.value], None, PhpType::Int,
+            Op::ISub.default_effects(), Some(state.span));
+        store_collected(ctx, state, key, value);
+    } else if let Some(collector) = state.collector.as_ref().or(state.surplus.as_ref()) {
         let array = ctx.load_local(collector, Some(state.span));
         let value = ctx.load_local(value, Some(state.span));
         ctx.emit_void(Op::ArrayPush, vec![array.value, value.value], None,
@@ -782,6 +869,76 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
         Op::IAdd.default_effects(), Some(state.span));
     ctx.store_local(&state.next, incremented, PhpType::Int, Some(state.span));
     extend_actual_count(ctx, state, incremented);
+}
+
+/// Creates the published hash a source variadic collects its positional and named entries in.
+fn initialize_variadic_collector(ctx: &mut LoweringContext<'_, '_>, span: Span) -> String {
+    let ty = variadic_collector_type();
+    let hash = ctx.emit_value(Op::HashNew, Vec::new(), Some(Immediate::Capacity(4)), ty.clone(),
+        Op::HashNew.default_effects(), Some(span));
+    let slot = ctx.declare_hidden_temp(ty.clone());
+    ctx.store_local(&slot, hash, ty, Some(span));
+    register_owned_call_operand(ctx, ctx.local_slots[&slot], span);
+    slot
+}
+
+/// The storage a runtime-bound source variadic is built in: a hash of boxed values.
+fn variadic_collector_type() -> PhpType {
+    PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
+}
+
+/// Adds a named argument no regular parameter takes, refusing a name already collected.
+fn collect_named(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &SpreadBindings,
+    key: Expr,
+    value: &str,
+) {
+    let collector = state.collector.as_ref().expect("a source variadic has a collector");
+    let exists = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("array_key_exists"),
+        args: vec![key.clone(), Expr::new(ExprKind::Variable(collector.clone()), state.span)],
+    }, state.span));
+    let duplicate = ctx.builder.create_named_block("spread.collect.duplicate", Vec::new());
+    let fresh = ctx.builder.create_named_block("spread.collect.fresh", Vec::new());
+    conditional(ctx, exists.value, duplicate, fresh);
+    ctx.builder.position_at_end(duplicate);
+    let text = |text: &str| Expr::new(ExprKind::StringLiteral(text.to_string()), state.span);
+    let concat = |left: Expr, right: Expr| Expr::new(ExprKind::BinaryOp {
+        left: Box::new(left), op: BinOp::Concat, right: Box::new(right),
+    }, state.span);
+    let message = concat(
+        concat(text("Named parameter $"), key.clone()),
+        text(" overwrites previous argument"),
+    );
+    throw_expression(ctx, "Error", message, state.span);
+    ctx.builder.position_at_end(fresh);
+    let key = lower_expr(ctx, &key);
+    store_collected(ctx, state, key, value);
+    set_flag(ctx, &state.named, state.span);
+}
+
+/// Stores a rooted value in the source variadic's hash under `key`, unchecked: the declared
+/// element type is applied after every regular parameter is bound.
+fn store_collected(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &SpreadBindings,
+    key: LoweredValue,
+    value: &str,
+) {
+    let collector = state.collector.as_ref().expect("a source variadic has a collector");
+    let value = ctx.load_local(value, Some(state.span));
+    let value = coerce_variadic_tail_value(
+        ctx, value, &PhpType::Array(Box::new(PhpType::Mixed)), state.span,
+    );
+    let hash = load_published_container(
+        ctx, ctx.local_slots[collector], variadic_collector_type(), state.span,
+    );
+    ctx.emit_void(Op::HashSetValue, vec![hash.value, key.value, value.value], None,
+        Op::HashSetValue.default_effects(), Some(state.span));
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(state.span));
+    }
 }
 
 /// Tracks PHP's argument extent, including default-filled gaps before named parameters.
@@ -842,12 +999,12 @@ fn throw_expression(ctx: &mut LoweringContext<'_, '_>, class: &str, message: Exp
 }
 
 /// Connects a completed materialization branch to its continuation.
-fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
+pub(super) fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
     ctx.builder.terminate(Terminator::Br { target, args: Vec::new() });
 }
 
 /// Splits materialization control flow using a boolean EIR value.
-fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
+pub(super) fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
     ctx.builder.terminate(Terminator::CondBr {
         cond, then_target, then_args: Vec::new(), else_target, else_args: Vec::new(),
     });
