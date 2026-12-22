@@ -368,7 +368,9 @@ representation (`static $n = 0; $n++;`) keeps its native slot, and so does an
 counters do not pay for boxing. Such a counter's overflow to `float` is not carried
 into the next call (a known gap). A static array passed by reference to a function
 or builtin (`array_push($a, …)`, `ksort($a)`) also keeps its own layout, because the
-by-reference write-back only reaches a plain slot.
+by-reference write-back only reaches a plain slot. The exception is a static initialized
+with an empty `[]`: that names no element type, so its slot is boxed `mixed`, and codegen
+refuses a mutating array builtin on it rather than drop the write.
 
 ```php
 function cached($k) {
