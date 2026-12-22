@@ -1594,7 +1594,8 @@ fd 2 write, because php's stderr form starts at `Fatal error:`), so a compile-ti
 and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
 unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
 is not called. The location is the last diagnostic site compiled code published
-(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads); the trace
+(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads), written
+with the trace by `__rt_fatal_site_trace`, which `__rt_ob_handler_fatal` shares; the trace
 reuses the uncaught-exception frame walker, so frames only appear in modules that publish frame
 readers. Differences from php: a runtime builtin has no frame of its own (php's `#0` is the
 builtin call, elephc's `#0` is the innermost user frame), the location can be an earlier call

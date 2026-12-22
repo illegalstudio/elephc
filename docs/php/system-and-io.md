@@ -366,6 +366,16 @@ echo php_strip_whitespace(__DIR__ . "/example.php");
   throws `ValueError` after the
   "Failed opening" warning, which a user error handler then does not see, as in PHP; a name with
   a NUL byte throws before any open.
+- An output callback that throws while the HTML is written does not stop it: as in PHP, the
+  call writes the rest and answers its usual result, that buffer and any user handler below it
+  pass the bytes through unchanged from then on, and the exception is discarded. In return
+  mode and in `php_strip_whitespace()` the text goes to the call's own buffer, which runs no
+  callback.
+- Return mode and `php_strip_whitespace()` inside a running output handler stop the program
+  with PHP's fatal error `highlight_string(): Cannot use output buffering in output buffering
+  display handlers` (naming the builtin called), with its location and `Stack trace:`: the open
+  buffers are dropped, the shutdown functions run and the exit status is 255. Echo mode works
+  there, its output discarded with the rest of the handler's.
 - The scanner's one warning in this mode, `Octal escape sequence overflow \400 is greater than
   \377`, is an `E_COMPILE_WARNING`: it goes out between the tokens around it, names the calling
   line, never reaches a user error handler, and is recorded by `error_get_last()`.
@@ -380,7 +390,10 @@ time get a span each; elephc compares the colours' text and gives them one. The 
 `eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
 Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
 buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
-`Unable to start output handler` instead of answering.
+`Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
+an output handler lists the frames elephc's traces list: not the builtin's own frame nor the
+handler's `[internal function]` frame, and none at all in a program that neither throws nor
+reads a backtrace.
 
 ## PHP version surface
 
@@ -1036,8 +1049,11 @@ Output buffering state is shared between statically compiled code and
 `eval()`'d code: a buffer started inside `eval()` captures static echoes and
 vice versa, and handlers registered inside `eval()` run on flushes triggered
 from static code or at script end. Output produced inside a handler is
-discarded and calling `ob_start()` from inside a handler is a fatal error,
-matching PHP. `fwrite(STDOUT, ...)` writes to the real file descriptor and
+discarded and calling `ob_start()` from inside a handler is PHP's fatal error
+`ob_start(): Cannot use output buffering in output buffering display handlers`, with its
+location and `Stack trace:` (the open buffers are dropped, the shutdown functions run and the
+exit status is 255), matching PHP; its trace lacks PHP's `ob_start()` and
+`[internal function]` frames, as elephc's traces do. `fwrite(STDOUT, ...)` writes to the real file descriptor and
 bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000

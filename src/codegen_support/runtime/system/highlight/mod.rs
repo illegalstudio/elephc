@@ -112,6 +112,9 @@ const RESULT: usize = 192;
 const RESULT_LEN: usize = 200;
 /// Whether the strip's last write was a space.
 const PREV_SPACE: usize = 208;
+/// Whether this call's body counts in `_ob_hold`: an output callback's exception is held
+/// then, and discarded when the body ends, as `zend_highlight()` and `zend_strip()` do.
+const HOLD: usize = 216;
 /// The caller record the include reader names in its diagnostics.
 const CALLER: usize = 232;
 /// The include reader's out record: the buffer and its byte count.
@@ -132,7 +135,7 @@ const PENDING_EMPTY: i64 = 2;
 const GROUP_SHIFT: u32 = 5;
 
 /// The fixed texts of the output and the diagnostics.
-const TEXTS: [(&str, &str); 19] = [
+const TEXTS: [(&str, &str); 20] = [
     ("_highlight_pre", "<pre><code style=\"color: "),
     ("_highlight_span", "<span style=\"color: "),
     ("_highlight_tag_end", "\">"),
@@ -146,6 +149,7 @@ const TEXTS: [(&str, &str); 19] = [
     ("_highlight_newline", "\n"),
     ("_highlight_failed", "(): Failed opening '"),
     ("_highlight_failed_end", "' for highlighting"),
+    ("_highlight_name_string", "highlight_string"),
     ("_highlight_name_file", "highlight_file"),
     ("_highlight_name_show", "show_source"),
     ("_highlight_name_strip", "php_strip_whitespace"),

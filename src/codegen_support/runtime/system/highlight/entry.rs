@@ -23,13 +23,20 @@
 //! - An open php refuses with a `ValueError` (an empty name, a `php://temp/maxmemory:` below
 //!   zero) still raises `highlight_file()`'s "Failed opening" warning first, which php then
 //!   hands to no user handler: a pending exception keeps `zend_call_function()` from calling it.
+//! - The body (the render or the strip) counts in `_ob_hold`: an output callback that throws
+//!   while it writes has its exception held, later user handlers are skipped and disabled, and
+//!   the exception is released when the body ends, as `zend_highlight()` and `zend_strip()` end
+//!   with `zend_clear_exception()`. The call then returns its ordinary result.
+//! - Return mode and the strip start a buffer, which inside a running output handler is php's
+//!   fatal naming the builtin (`__rt_ob_handler_fatal`).
 //! - The cleanup record releases the scan, the file bytes, the swapped `error_reporting` and the
 //!   internal output buffer, which it flushes to the parent as `php_output_end()` would, when an
-//!   error handler or an output callback throws.
+//!   error handler or an output callback throws outside the body.
 
 use super::*;
 use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol, send_url};
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
+use crate::codegen_support::runtime::io::ob_handler_fatal::OB_HANDLER_FATAL;
 use crate::codegen_support::runtime::io::OB_MAX_LEVELS;
 use crate::codegen_support::runtime::portable::Cond;
 use crate::codegen_support::abi;
@@ -46,7 +53,7 @@ const TAG_STRING: i64 = 1;
 
 /// Emits the entry point and its cleanup callback.
 pub(super) fn emit(emitter: &mut Emitter) {
-    assert!(GUARD - 48 >= OUT && OUT - 16 >= CALLER && CALLER - 16 >= PREV_SPACE);
+    assert!(GUARD - 48 >= OUT && OUT - 16 >= CALLER && CALLER - 16 >= HOLD && HOLD - 8 >= PREV_SPACE);
     assert!(FRAME - 16 >= GUARD && FRAME % 16 == 0);
     emitter.blank();
     emitter.comment("--- runtime: highlight ---");
@@ -62,6 +69,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     rendered(&mut a);
     open_failed(&mut a);
     no_buffer(&mut a);
+    in_handler(&mut a);
     results(&mut a);
     emit_unwind(emitter);
 }
@@ -74,7 +82,7 @@ fn setup(a: &mut Asm<'_>) {
         a.store(argument, slot);
     }
     a.li(t0, 0);
-    for slot in [BUFFER, SCAN, LEVEL, SWAPPED, PENDING, TOKENS, WARNINGS, TOKEN, WARNING, RESULT, RESULT_LEN] {
+    for slot in [BUFFER, SCAN, LEVEL, SWAPPED, PENDING, TOKENS, WARNINGS, TOKEN, WARNING, RESULT, RESULT_LEN, HOLD] {
         a.store(t0, slot);
     }
     a.note("-- an error handler or an output callback can throw: the record cleans up then --");
@@ -83,12 +91,16 @@ fn setup(a: &mut Asm<'_>) {
     a.bri(Cond::Eq, t0, KIND_SOURCE, "string_source");
 }
 
-/// Starts the internal default output buffer and records its level. Nothing is owned yet at
-/// either call site, so a buffer that cannot start (elephc's nesting limit, which php does not
-/// have) throws php's `Unable to start output handler` instead of answering a wrong result.
+/// Starts the internal default output buffer and records its level. Inside a running output
+/// handler that is php's fatal. Nothing is owned yet at either call site, so a buffer that
+/// cannot start (elephc's nesting limit, which php does not have) throws php's `Unable to start
+/// output handler` instead of answering a wrong result.
 fn push_level(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
+    a.symbol(t0, "_ob_in_handler");
+    a.load_word(t0, t0, 0);
+    a.bri(Cond::Ne, t0, 0, "in_handler");
     a.symbol(t0, "_ob_level");
     a.load_word(t0, t0, 0);
     a.bri(Cond::Ge, t0, OB_MAX_LEVELS, "no_buffer");
@@ -104,6 +116,15 @@ fn no_buffer(a: &mut Asm<'_>) {
     a.label("no_buffer");
     unlink_guard(a, GUARD);
     throw_class(a, "_spl_error_class_id", "_highlight_no_buffer");
+}
+
+/// Return mode, or the strip, inside a running output handler: php's located fatal, naming the
+/// builtin. Never returns.
+fn in_handler(a: &mut Asm<'_>) {
+    let (pointer, length) = (a.arg(0), a.arg(1));
+    a.label("in_handler");
+    function_name(a, pointer, length);
+    a.call(OB_HANDLER_FATAL);
 }
 
 /// The file builtins: the internal buffer where php starts it, the name's checks, the
@@ -183,9 +204,15 @@ fn function_name(a: &mut Asm<'_>, pointer: &str, length: &str) {
     let [t0, ..] = a.t;
     assert!(pointer != t0 && length != t0);
     let done = a.fresh("named");
+    let not_string = a.fresh("not_string");
     let not_show = a.fresh("not_show");
     let not_strip = a.fresh("not_strip");
     a.load(t0, KIND);
+    a.branch_const(Cond::Ne, t0, KIND_SOURCE, &not_string);
+    a.symbol(pointer, "_highlight_name_string");
+    a.li(length, text_len("_highlight_name_string") as i64);
+    abi::emit_jump(a.e, &done);
+    a.bind(&not_string);
     a.branch_const(Cond::Ne, t0, KIND_SHOW, &not_show);
     a.symbol(pointer, "_highlight_name_show");
     a.li(length, text_len("_highlight_name_show") as i64);
@@ -246,6 +273,13 @@ fn scan(a: &mut Asm<'_>) {
     a.load_word(t1, ret, 16);
     a.store(t1, WARNINGS);
     a.label("scanned");
+    a.note("-- the body: an output callback's exception is held, then discarded at its end --");
+    a.symbol(t0, "_ob_hold");
+    a.load_word(t1, t0, 0);
+    a.addi(t1, 1);
+    a.store_word(t1, t0, 0);
+    a.li(t1, 1);
+    a.store(t1, HOLD);
     a.load(t0, KIND);
     a.bri(Cond::Eq, t0, KIND_STRIP, "strip");
     a.jmp("render");
@@ -257,6 +291,14 @@ fn rendered(a: &mut Asm<'_>) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
     a.label("rendered");
+    a.note("-- zend_clear_exception(): the body's held exception is discarded --");
+    a.symbol(t0, "_ob_hold");
+    a.load_word(t1, t0, 0);
+    a.subi(t1, 1);
+    a.store_word(t1, t0, 0);
+    a.li(t1, 0);
+    a.store(t1, HOLD);
+    release_held(a);
     release_scan(a);
     a.load(t0, SWAPPED);
     a.bri(Cond::Eq, t0, 0, "reporting_kept");
@@ -307,6 +349,20 @@ fn empty_result(a: &mut Asm<'_>) {
     a.mov(t0, pointer);
     a.store(t0, RESULT);
     a.store(length, RESULT_LEN);
+}
+
+/// Releases the exception a highlight body holds, if any, and clears the slot.
+fn release_held(a: &mut Asm<'_>) {
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    let done = a.fresh("held_released");
+    a.symbol(t0, "_ob_held_exc");
+    a.load_word(ret, t0, 0);
+    a.branch_const(Cond::Eq, ret, 0, &done);
+    a.li(t1, 0);
+    a.store_word(t1, t0, 0);
+    a.call("__rt_decref_any");
+    a.bind(&done);
 }
 
 /// Releases the scan through the published release function.
@@ -512,6 +568,15 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.mov(scan, t1);
     abi::emit_call_reg(a.e, t0);
     a.label("scan_released");
+    a.note("-- a body that did not end: its count in _ob_hold, and a held exception --");
+    dead_slot(&mut a, t0, HOLD);
+    a.bri(Cond::Eq, t0, 0, "hold_kept");
+    a.symbol(t0, "_ob_hold");
+    a.load_word(t1, t0, 0);
+    a.subi(t1, 1);
+    a.store_word(t1, t0, 0);
+    release_held(&mut a);
+    a.label("hold_kept");
     a.note("-- highlight_string()'s error_reporting --");
     dead_slot(&mut a, t0, SWAPPED);
     a.bri(Cond::Eq, t0, 0, "reporting_kept");

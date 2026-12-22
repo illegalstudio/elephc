@@ -8,6 +8,10 @@
 //! - Protected unary adapters publish results into the caller's frame, independent of return registers.
 //! - Each protected step preserves previous exceptions while buffer depth and ownership are restored.
 //! - FINAL operations retire the buffer before the latest pending exception is rethrown.
+//! - Inside a highlight body (`_ob_hold` non-zero) a callback's exception is not rethrown: it is
+//!   moved to `_ob_held_exc` as soon as the callback returns, before the bytes reach the parent
+//!   level, so `__rt_ob_apply_handler` calls no user handler while it is held. That is php's
+//!   pending exception, which `zend_highlight()` discards with `zend_clear_exception()`.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::deep_cleanup::Scope;
@@ -21,6 +25,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     else { x86_64(emitter); }
     apply_request(emitter);
     write_request(emitter);
+    hold_exception(emitter);
 }
 
 /// Restores AArch64 output state, truncates or retires the slot, and then propagates any failure.
@@ -58,6 +63,15 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("orr x12, x12, #16384");                                // record successful processing
     emitter.label("__rt_ob_process_status");
     emitter.instruction("str x12, [x11, x10, lsl #3]");                         // publish actual handler state
+    // -- a highlight body holds the callback's exception instead of rethrowing it --
+    emitter.instruction("ldr x9, [sp, #48]");                                   // did the callback throw?
+    emitter.instruction("cbz x9, __rt_ob_process_forward");                     // nothing to hold
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_ob_hold", 0);
+    emitter.instruction("cbz x9, __rt_ob_process_forward");                     // outside a highlight body it escapes once the operation completes
+    emitter.instruction("str xzr, [sp, #48]");                                  // the body discards it: nothing to rethrow
+    emitter.instruction("bl __rt_ob_hold_exception");                           // park it before the parent level sees the bytes
+    emitter.label("__rt_ob_process_forward");
+    emitter.instruction("ldr x10, [sp]");                                       // recover the processed slot
     emitter.instruction("ldr x9, [sp, #16]");                                   // inspect whether this operation forwards surviving bytes
     emitter.instruction("cbz x9, __rt_ob_process_release");                     // clean operations discard the contents
     abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_level", 0);
@@ -127,6 +141,16 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("or rdx, 16384");                                       // record actual successful processing
     emitter.label("__rt_ob_process_status");
     emitter.instruction("mov QWORD PTR [r11 + r10*8], rdx");                    // publish final handler status
+    // -- a highlight body holds the callback's exception instead of rethrowing it --
+    emitter.instruction("cmp QWORD PTR [rsp + 48], 0");                         // did the callback throw?
+    emitter.instruction("je __rt_ob_process_forward");                          // nothing to hold
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_ob_hold", 0);
+    emitter.instruction("test r9, r9");                                         // is a highlight body running?
+    emitter.instruction("jz __rt_ob_process_forward");                          // outside one it escapes once the operation completes
+    emitter.instruction("mov QWORD PTR [rsp + 48], 0");                         // the body discards it: nothing to rethrow
+    emitter.instruction("call __rt_ob_hold_exception");                         // park it before the parent level sees the bytes
+    emitter.label("__rt_ob_process_forward");
+    emitter.instruction("mov r10, QWORD PTR [rsp]");                            // recover the processed slot
     emitter.instruction("cmp QWORD PTR [rsp + 16], 0");                         // inspect the requested output action
     emitter.instruction("je __rt_ob_process_release");                          // cleaning discards every surviving byte
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_level", 0);
@@ -225,4 +249,31 @@ fn write_request(emitter: &mut Emitter) {
     }
     emitter.label("__rt_ob_write_empty");
     emitter.instruction("ret");                                                 // complete an empty flush without touching the parent sink
+}
+
+/// Emits `__rt_ob_hold_exception`: moves the exception a callback just threw from `_exc_value`
+/// to `_ob_held_exc`. A second one, which cannot arise while user handlers are skipped, is
+/// released instead.
+fn hold_exception(emitter: &mut Emitter) {
+    emitter.label_global("__rt_ob_hold_exception");
+    if emitter.target.arch == Arch::AArch64 {
+        abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+        abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+        abi::emit_load_symbol_to_reg(emitter, "x9", "_ob_held_exc", 0);
+        emitter.instruction("cbnz x9, __rt_ob_hold_exception_drop");            // one is held already: php has only one pending exception
+        abi::emit_store_reg_to_symbol(emitter, "x0", "_ob_held_exc", 0);
+        emitter.instruction("ret");                                             // held until the highlight body ends
+        emitter.label("__rt_ob_hold_exception_drop");
+        emitter.instruction("b __rt_decref_any");                               // release the newer exception and return to the caller
+    } else {
+        abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+        abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+        abi::emit_load_symbol_to_reg(emitter, "r9", "_ob_held_exc", 0);
+        emitter.instruction("test r9, r9");                                     // is one held already?
+        emitter.instruction("jnz __rt_ob_hold_exception_drop");                 // php has only one pending exception
+        abi::emit_store_reg_to_symbol(emitter, "rax", "_ob_held_exc", 0);
+        emitter.instruction("ret");                                             // held until the highlight body ends
+        emitter.label("__rt_ob_hold_exception_drop");
+        emitter.instruction("jmp __rt_decref_any");                             // release the newer exception and return to the caller
+    }
 }

@@ -777,6 +777,126 @@ echo implode("\n", array_unique($messages)), "\n", count($messages), "\n", $inne
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// An output callback that throws while a highlight body writes does not abort it: as
+/// `zend_highlight()` ends with `zend_clear_exception()`, the call finishes the HTML and answers
+/// `true`. The throwing handler is disabled, a user handler below it is never called (php calls
+/// none while an exception is pending), the exception is released, and a callback that throws
+/// after the call throws again. The strip writes into its own buffer, so its callback first runs,
+/// and throws, at the `ob_end_clean()`.
+#[test]
+fn test_highlight_body_discards_an_output_callback_exception() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+echo __DIR__, "\n";
+file_put_contents(__DIR__ . "/shown.php", "<?php echo 'a' . \"b\";\n");
+$calls = 0;
+$throwing = function ($b) use (&$calls) { $calls++; throw new Exception("cb $calls"); };
+$cases = [
+    'highlight_string' => fn () => highlight_string("<?php 1 + 2;"),
+    'highlight_file' => fn () => highlight_file(__DIR__ . "/shown.php"),
+    'show_source' => fn () => show_source(__DIR__ . "/shown.php"),
+];
+foreach ($cases as $name => $call) {
+    $calls = 0;
+    ob_start($throwing, 1);
+    try {
+        $after = "returned " . var_export($call(), true);
+    } catch (Exception $e) {
+        $after = "caught " . $e->getMessage();
+    }
+    echo "|tail";
+    $level = ob_get_level();
+    ob_end_clean();
+    echo "\n$name: $after, calls $calls, level $level\n";
+}
+$outer = [];
+ob_start(function ($b, $phase) use (&$outer) { $outer[] = "$phase:" . strlen($b); return $b; }, 1);
+$calls = 0;
+ob_start($throwing, 1);
+$r = highlight_string("<?php 1;");
+$level = ob_get_level();
+echo "|after";
+while (ob_get_level()) ob_end_flush();
+echo "\nnested: ", var_export($r, true), ", level $level, inner $calls, outer ", count($outer), "\n";
+$calls = 0;
+ob_start($throwing, 1);
+$write = function ($s) { echo $s; };
+try {
+    $write("x");
+    $after = "no exception";
+} catch (Exception $e) {
+    $after = "caught " . $e->getMessage();
+}
+ob_end_clean();
+echo "\nlater: $after, calls $calls\n";
+$calls = 0;
+ob_start($throwing, 1);
+$stripped = php_strip_whitespace(__DIR__ . "/shown.php");
+try {
+    ob_end_clean();
+    $after = "no exception";
+} catch (Exception $e) {
+    $after = "caught " . $e->getMessage();
+}
+echo "strip: ", strlen($stripped), ", $after, calls $calls\n";
+"##,
+    );
+    assert!(output.success, "{}", output.stderr);
+    let (_, rest) = output.stdout.split_once('\n').expect("the fixture prints its directory first");
+    assert_eq!(rest, r##"<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 1 </span><span style="color: #007700">+ </span><span style="color: #0000BB">2</span><span style="color: #007700">;</span></code></pre>|tail
+highlight_string: returned true, calls 1, level 1
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php </span><span style="color: #007700">echo </span><span style="color: #DD0000">'a' </span><span style="color: #007700">. </span><span style="color: #DD0000">"b"</span><span style="color: #007700">;
+</span></code></pre>|tail
+highlight_file: returned true, calls 1, level 1
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php </span><span style="color: #007700">echo </span><span style="color: #DD0000">'a' </span><span style="color: #007700">. </span><span style="color: #DD0000">"b"</span><span style="color: #007700">;
+</span></code></pre>|tail
+show_source: returned true, calls 1, level 1
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 1</span><span style="color: #007700">;</span></code></pre>|after
+nested: true, level 2, inner 1, outer 0
+x
+later: caught cb 1, calls 1
+strip: 22, caught cb 1, calls 1
+"##);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Compiles the handler fixture around `call`: a shutdown function, then `call` inside an
+/// output handler that `ob_end_flush()` runs. Answers the merged output after the directory
+/// line, with the directory named `D`, and the exit code.
+fn run_in_handler(call: &str) -> (String, Option<i32>) {
+    let source = format!(
+        "<?php\necho __DIR__, \"\\n\";\nregister_shutdown_function(function () {{ echo \"[shutdown \", ob_get_level(), \"]\\n\"; }});\necho \"before\\n\";\nob_start(function ($b) {{ {call}; return $b; }});\necho \"abc\";\nob_end_flush();\necho \"end\\n\";\n"
+    );
+    let output = compile_and_run_capture_merged(&source);
+    let (dir, rest) = output.stdout.split_once('\n').expect("the fixture prints its directory first");
+    (rest.replace(dir, "D"), output.status.code())
+}
+
+/// Return mode, or the strip, inside a running output handler is php's fatal naming the
+/// builtin: the open buffers are dropped unflushed, the report carries the call's location, the
+/// shutdown functions run with no buffer open, and the exit status is 255. php's trace also
+/// lists the builtin's own frame and the handler's `[internal function]` frame, which elephc's
+/// traces never list; a program that neither throws nor reads a backtrace lists no frame.
+#[test]
+fn test_highlight_return_mode_inside_an_output_handler_is_fatal() {
+    for (call, name) in [
+        ("highlight_string('<?php 1;', true)", "highlight_string"),
+        ("highlight_file(__FILE__, true)", "highlight_file"),
+        ("show_source(__FILE__, true)", "show_source"),
+        ("php_strip_whitespace(__FILE__)", "php_strip_whitespace"),
+    ] {
+        let (out, code) = run_in_handler(call);
+        assert_eq!(code, Some(255), "{call}: {out}");
+        assert_eq!(
+            out,
+            format!(
+                "before\n\nFatal error: {name}(): Cannot use output buffering in output buffering display handlers in D/test.php on line 5\nStack trace:\n#0 {{main}}\n[shutdown 0]\n"
+            ),
+            "{call}"
+        );
+    }
+}
+
 /// Every path releases what it allocates: the file bytes, the internal buffer's copy, the boxed
 /// answer, the colour texts `ini_set()` stores and the "Failed opening" warning's flush; the
 /// output lengths are PHP 8.5's.
