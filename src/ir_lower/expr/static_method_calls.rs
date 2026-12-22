@@ -267,7 +267,7 @@ pub(super) fn lower_static_method_call_bound(
     };
     let previous_dispatch = ctx.call_guard_dispatch.replace(guard_dispatch);
     let previous_call_site = ctx.call_site_span.replace(expr.span);
-    let operands = lower_args_with_signature(ctx, sig.as_ref(), call_args);
+    let operands = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args);
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;

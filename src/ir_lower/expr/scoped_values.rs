@@ -671,6 +671,7 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
 /// Lowers `new self`, `new static`, or `new parent`.
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
+        let args = &expand_static_call_spread_args(args)[..];
         let fallback_class = ctx.current_class.clone().unwrap_or_else(|| receiver_name(receiver));
         // The called class's compiled name, not the `static::class` PHP name: an instantiation
         // of a PHPDoc template shares that name with every other instantiation.
@@ -685,6 +686,11 @@ pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receive
         );
         crate::ir_lower::property_default_errors::for_dynamic_class(ctx, class_name, expr.span);
         if let Some(value) = super::object_construction::lower_planned_collector_new(
+            ctx, class_name, &fallback_class, args, expr,
+        ) {
+            return value;
+        }
+        if let Some(value) = super::object_construction::lower_planned_keyed_static_new(
             ctx, class_name, &fallback_class, args, expr,
         ) {
             return value;

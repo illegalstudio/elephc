@@ -120,7 +120,7 @@ pub(super) fn lower_new_object(
     let call_args = ref_place_rewrite
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
-    let mut operands = lower_args_with_signature(ctx, sig.as_ref(), call_args);
+    let mut operands = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args);
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;
@@ -716,6 +716,26 @@ pub(super) fn lower_planned_collector_new(
     Some(object)
 }
 
+/// Constructs a `new static(...)` whose arguments the late-bound opcode cannot bind.
+///
+/// That opcode takes positional operands only: named arguments would bind in written order and a
+/// run-time unpack (`new static(...$args)`) would reach the constructor as one array. The classes
+/// whose arguments are planned get fixed-class branches and the rest bind the names and unpacks
+/// at run time, as `new $class(...$args)` does. Literal unpacks are already expanded in `args`.
+pub(super) fn lower_planned_keyed_static_new(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    fallback: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if !args.iter().any(is_spread_arg) && !crate::types::call_args::has_named_args(args) {
+        return None;
+    }
+    let candidates = static_new_planned_candidates(ctx, fallback, args);
+    Some(lower_static_new_branches(ctx, class_name, &candidates, fallback, args, expr))
+}
+
 /// Constructs `new static(...)` through fixed-class branches when a runtime-typed argument
 /// binds a declared scalar constructor parameter of a class the late-bound name can select.
 ///
@@ -734,12 +754,7 @@ pub(super) fn lower_planned_guarded_static_new(
     if !args.iter().any(|arg| ctx.scalar_guard_arg_sites.contains(&arg.span)) {
         return None;
     }
-    let candidates = dynamic_new_planned_candidate_classes(ctx, args, false)
-        .into_iter()
-        .filter(|candidate| class_extends_class(ctx, candidate, fallback))
-        // An inaccessible constructor keeps the generic dispatch, which refuses the call.
-        .filter(|candidate| super::dynamic_constructors::dynamic_new_constructor_is_accessible(ctx, candidate))
-        .collect::<Vec<_>>();
+    let candidates = static_new_planned_candidates(ctx, fallback, args);
     let constructor_key = php_symbol_key("__construct");
     let guarded = candidates.iter().any(|candidate| {
         crate::types::constructor_owner(ctx.classes, candidate)
@@ -749,12 +764,39 @@ pub(super) fn lower_planned_guarded_static_new(
     if !guarded {
         return None;
     }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
+    Some(lower_static_new_branches(ctx, class_name, &candidates, fallback, args, expr))
+}
+
+/// Returns the classes of `fallback`'s subtree that a `new static(...)` constructs through a
+/// fixed-class branch.
+fn static_new_planned_candidates(
+    ctx: &LoweringContext<'_, '_>,
+    fallback: &str,
+    args: &[Expr],
+) -> Vec<String> {
+    dynamic_new_planned_candidate_classes(ctx, args, false)
+        .into_iter()
+        .filter(|candidate| class_extends_class(ctx, candidate, fallback))
+        // An inaccessible constructor keeps the generic dispatch, which refuses the call.
+        .filter(|candidate| super::dynamic_constructors::dynamic_new_constructor_is_accessible(ctx, candidate))
+        .collect()
+}
+
+/// Emits the branches of a planned `new static(...)` and types the result as `fallback`.
+fn lower_static_new_branches(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    candidates: &[String],
+    fallback: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, candidates, args, expr, Some(fallback));
     let ty = PhpType::Object(fallback.to_string());
     let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
         Op::mixed_unbox_effects(&ty), Some(expr.span));
     release_coerced_source_if_owned(ctx, mixed, Some(expr.span));
-    Some(object)
+    object
 }
 
 /// Returns constructor signature metadata when available for a fixed class.

@@ -1275,6 +1275,16 @@ observable order:
 4. Materialize ABI parameters in callee signature order in the backend.
 5. Avoid temp preevaluation for ref-like and mutating parameters.
 
+An unpacked source whose storage is `mixed` (a parameter or result declared
+`array`) has keys known only at run time. For every by-value signature without a
+declared variadic, `dynamic_spreads::lower_user_call_args` walks it with the
+ordinary iterator and binds each entry by position or name, fills omitted
+defaults and then checks the parameters in order. Functions, methods, static
+methods, constructors and closures all enter through it. `new static(...)` with
+such a source, or with named arguments, uses fixed-class branches or the runtime argument container of
+`DynamicObjectNewMixed`, because `DynamicObjectNew` takes positional operands
+only.
+
 #### Runtime scalar parameter checks
 
 A value the checker types as `mixed` (or as a union a scalar parameter can

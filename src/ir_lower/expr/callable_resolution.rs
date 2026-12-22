@@ -1323,7 +1323,7 @@ fn lower_callable_value_args(
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     ctx.scalar_guards_unrecorded = true;
-    let operands = lower_args_with_signature(ctx, sig, args);
+    let operands = dynamic_spreads::lower_user_call_args(ctx, sig, args);
     ctx.scalar_guards_unrecorded = false;
     operands
 }

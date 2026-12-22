@@ -1058,6 +1058,12 @@ $args = ["b" => 20];
 show(...$args, a: 10);            // 10:20:0
 ```
 
+The mapping is the same for functions, methods, static methods, constructors
+(`new static(...$args)` included) and closures, also when the array's keys are only
+known at run time because it is declared `array`. One form is not supported yet: when
+such an array has to fill a regular parameter of a callee that declares a variadic
+(`f(...$args)` with `function f($a, ...$rest)`), compilation fails.
+
 The same mapping applies when the call TARGET is only known at run time — a class
 name in a variable, a method name in a variable, or a static call through a
 variable class:

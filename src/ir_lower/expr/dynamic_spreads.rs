@@ -22,6 +22,8 @@ struct SpreadBindings {
     named: String,
     actual: String,
     collector: Option<String>,
+    /// Whether binding errors name the parameter, as PHP does for user code.
+    names_parameters: bool,
     span: Span,
 }
 
@@ -32,6 +34,25 @@ enum StagedSpreadArgument {
     Positional(String),
 }
 
+/// Lowers the arguments of a call to a user function, method, constructor or closure.
+///
+/// A source declared `array` has packed-or-hash `mixed` storage, so its keys are known only at
+/// run time: such an unpack is walked and bound parameter by parameter before the call. Every
+/// other argument list takes the shared signature-based lowering.
+pub(super) fn lower_user_call_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) -> Vec<ValueId> {
+    // The flag describes this call, not one nested in an argument the binder evaluates.
+    let unrecorded_sources = std::mem::take(&mut ctx.scalar_guards_unrecorded);
+    if let Some(operands) = sig.and_then(|sig| bind_boxed_spread_args(ctx, sig, args, "", false, true)) {
+        return operands;
+    }
+    ctx.scalar_guards_unrecorded = unrecorded_sources;
+    lower_args_with_signature(ctx, sig, args)
+}
+
 /// Lowers unpack sources for by-value fixed signatures and compiler-owned surplus collectors.
 pub(super) fn lower_boxed_spread_args(
     ctx: &mut LoweringContext<'_, '_>,
@@ -40,9 +61,24 @@ pub(super) fn lower_boxed_spread_args(
     builtin: &str,
     preserve_values: bool,
 ) -> Option<Vec<ValueId>> {
+    bind_boxed_spread_args(ctx, sig, args, builtin, preserve_values, false)
+}
+
+/// Binds runtime unpack sources, or returns `None` before evaluating anything.
+///
+/// `user_call` selects PHP's rules for user code: an omitted optional parameter takes its
+/// default, and surplus positional arguments are evaluated and ignored.
+fn bind_boxed_spread_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    builtin: &str,
+    preserve_values: bool,
+    user_call: bool,
+) -> Option<Vec<ValueId>> {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     if sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
-        || !hidden && !preserve_values && sig.defaults.iter().any(Option::is_some)
+        || !hidden && !preserve_values && !user_call && sig.defaults.iter().any(Option::is_some)
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
@@ -78,6 +114,7 @@ pub(super) fn lower_boxed_spread_args(
             &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
                 vec![Expr::new(ExprKind::IntLiteral(0), span)]
             } else { Vec::new() }), span))),
+        names_parameters: hidden || user_call,
         span,
     };
     for _ in 0..crate::types::call_args::regular_param_count(sig) {
@@ -97,7 +134,7 @@ pub(super) fn lower_boxed_spread_args(
             StagedSpreadArgument::Positional(value) => bind_positional(ctx, &state, value),
         }
     }
-    if !hidden {
+    if !hidden && !user_call {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
@@ -117,8 +154,10 @@ pub(super) fn lower_boxed_spread_args(
     // parameter gets its default instead.
     let defaults_omitted = hidden
         || preserve_values && super::function_calls::builtin_binds_arguments_at_runtime(builtin);
+    let required = crate::types::call_args::required_param_count(sig);
+    let arity = if required == state.slots.len() { "exactly" } else { "at least" };
     for (index, filled) in state.filled.iter().enumerate() {
-        if defaults_omitted {
+        if defaults_omitted || user_call {
             if let Some(Some(default)) = sig.defaults.get(index) {
                 let ready = ctx.load_local(filled, Some(span));
                 let done = ctx.builder.create_named_block("spread.default.done", Vec::new());
@@ -128,6 +167,14 @@ pub(super) fn lower_boxed_spread_args(
                 store_expr_into_temp(ctx, &state.slots[index], PhpType::Mixed, default, span);
                 branch(ctx, done);
                 ctx.builder.position_at_end(done);
+                if check_in_order {
+                    // PHP fills a default at the parameter's own turn, between its neighbours'
+                    // checks; the value still needs the parameter's storage conversion.
+                    bind_slot_in_order(
+                        ctx, sig, &state, index, span,
+                        &mut converted, &mut guarded, &mut object_checked, &mut string_slots,
+                    );
+                }
                 continue;
             }
         }
@@ -155,8 +202,7 @@ pub(super) fn lower_boxed_spread_args(
                         Expr::new(ExprKind::Variable(bound.clone()), span),
                     ),
                     text(format!(
-                        " passed in {file} on line {line} and exactly {} expected",
-                        state.slots.len(),
+                        " passed in {file} on line {line} and {arity} {required} expected",
                     )),
                 );
                 throw_expression(ctx, "ArgumentCountError", message, span);
@@ -165,33 +211,10 @@ pub(super) fn lower_boxed_spread_args(
             _ => require(ctx, ready, "ArgumentCountError", "Too few arguments for unpacked call", span),
         }
         if check_in_order {
-            // The rooted slot keeps the value alive if the check throws; the check borrows it.
-            let value = ctx.load_local(&state.slots[index], Some(span));
-            // A class-like parameter is checked at its turn too, so an earlier scalar
-            // parameter's refusal (or `Stringable` conversion) comes first, as in PHP.
-            if super::call_arg_coercion::boxed_slot_object_param(sig, index) {
-                super::call_arg_coercion::check_boxed_slot_object_param(ctx, sig, index, value, span);
-                object_checked[index] = true;
-            }
-            let source = super::scalar_param_guards::GuardSource::Unrecorded;
-            if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source).is_some() {
-                guarded[index] = true;
-                let guard_span = ctx.call_site_span.unwrap_or(span);
-                converted[index] = super::scalar_param_guards::guard_scalar_param(
-                    ctx, sig, index, value, source, guard_span, false, &[],
-                ).map(|value| value.value);
-                if converted[index].is_none() && sig.params[index].1.codegen_repr() == PhpType::Str {
-                    // PHP converts an accepted argument while binding it, before the next
-                    // parameter is checked: a `Stringable`'s `__toString()` runs (and may throw)
-                    // ahead of a later parameter's TypeError. The string is rooted in its own
-                    // slot, so a later throw releases it.
-                    let string = coerce_to_string_at_span(ctx, value, Some(guard_span));
-                    let string_slot = ctx.declare_hidden_temp(PhpType::Str);
-                    store_value_into_temp(ctx, &string_slot, PhpType::Str, string, span);
-                    register_owned_call_operand(ctx, ctx.local_slots[&string_slot], span);
-                    string_slots[index] = Some(string_slot);
-                }
-            }
+            bind_slot_in_order(
+                ctx, sig, &state, index, span,
+                &mut converted, &mut guarded, &mut object_checked, &mut string_slots,
+            );
         }
     }
     if string_slots.iter().any(Option::is_some) {
@@ -266,6 +289,52 @@ pub(super) fn lower_boxed_spread_args(
     } })
 }
 
+/// Checks and converts bound parameter `index` at its turn, as PHP does while entering the callee.
+///
+/// An `int`/`float` check leaves the converted scalar in `converted`, a converted string goes to
+/// its own published slot in `string_slots`, and `guarded` / `object_checked` record what the
+/// final storage conversion must not check again.
+#[allow(clippy::too_many_arguments)]
+fn bind_slot_in_order(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    state: &SpreadBindings,
+    index: usize,
+    span: Span,
+    converted: &mut [Option<ValueId>],
+    guarded: &mut [bool],
+    object_checked: &mut [bool],
+    string_slots: &mut [Option<String>],
+) {
+    // The rooted slot keeps the value alive if the check throws; the check borrows it.
+    let value = ctx.load_local(&state.slots[index], Some(span));
+    // A class-like parameter is checked at its turn too, so an earlier scalar
+    // parameter's refusal (or `Stringable` conversion) comes first, as in PHP.
+    if super::call_arg_coercion::boxed_slot_object_param(sig, index) {
+        super::call_arg_coercion::check_boxed_slot_object_param(ctx, sig, index, value, span);
+        object_checked[index] = true;
+    }
+    let source = super::scalar_param_guards::GuardSource::Unrecorded;
+    if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source).is_some() {
+        guarded[index] = true;
+        let guard_span = ctx.call_site_span.unwrap_or(span);
+        converted[index] = super::scalar_param_guards::guard_scalar_param(
+            ctx, sig, index, value, source, guard_span, false, &[],
+        ).map(|value| value.value);
+        if converted[index].is_none() && sig.params[index].1.codegen_repr() == PhpType::Str {
+            // PHP converts an accepted argument while binding it, before the next
+            // parameter is checked: a `Stringable`'s `__toString()` runs (and may throw)
+            // ahead of a later parameter's TypeError. The string is rooted in its own
+            // slot, so a later throw releases it.
+            let string = coerce_to_string_at_span(ctx, value, Some(guard_span));
+            let string_slot = ctx.declare_hidden_temp(PhpType::Str);
+            store_value_into_temp(ctx, &string_slot, PhpType::Str, string, span);
+            register_owned_call_operand(ctx, ctx.local_slots[&string_slot], span);
+            string_slots[index] = Some(string_slot);
+        }
+    }
+}
+
 /// Throws PHP's "not passed" `ArgumentCountError` for a parameter the unpacked arguments
 /// skipped while binding a later one (`f(...['t' => $x])` leaves `$s` unpassed), before any
 /// parameter is checked. A missing TRAILING parameter is reported later, in parameter order.
@@ -292,6 +361,9 @@ fn emit_unpassed_parameter_checks(
         ctx.builder.position_at_end(next);
     }
     for index in 0..count.saturating_sub(1) {
+        if sig.defaults.get(index).is_some_and(Option::is_some) {
+            continue;
+        }
         let filled = ctx.load_local(&state.filled[index], Some(span));
         let check = ctx.builder.create_named_block("spread.unpassed.check", Vec::new());
         let ok = ctx.builder.create_named_block("spread.unpassed.ok", Vec::new());
@@ -416,7 +488,7 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
-    if state.collector.is_some() {
+    if state.names_parameters {
         let message = Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
             op: BinOp::Concat, right: Box::new(key),
@@ -442,7 +514,7 @@ fn bind_named(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Spre
     let occupied = ctx.load_local(&state.filled[index], Some(state.span));
     let zero = emit_i64_at_span(ctx, 0, state.span);
     let free = compare_ints(ctx, occupied.value, zero.value, CmpPredicate::Eq, state.span);
-    let message = if state.collector.is_some() {
+    let message = if state.names_parameters {
         format!("Named parameter ${} overwrites previous argument", sig.params[index].0)
     } else { "Named parameter overwrites previous argument".to_string() };
     require(ctx, free, "Error", &message, state.span);
