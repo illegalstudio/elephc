@@ -1263,3 +1263,40 @@ var_dump(return_typed(false));
     );
     assert_eq!(out, "int(1)\nNULL\nNULL\nint(1)\nint(1)\nNULL\n");
 }
+
+/// Verifies `is_object()` splits a union into its object members and the rest, in an `if`/`else`,
+/// a negated guard, a ternary, a compound guard, a `match (true)` and a `while` exit (#1892).
+/// A closure is an object, `iterable` splits into its `Traversable` and array halves, and
+/// `mixed` keeps its dynamic member access.
+#[test]
+fn test_is_object_narrows_both_sides_of_a_union() {
+    let source = r#"<?php
+class A { public int $n = 1; public function a(): string { return "a"; } }
+final class Items implements IteratorAggregate { public function getIterator(): Iterator { return new ArrayIterator([7, 8]); } }
+function size(array $a): int { return count($a); }
+function cls(object $a): string { return get_class($a); }
+function items(array|object $d): array { if (is_object($d)) { $i = (array) $d; } else { $i = $d; } return $i; }
+function negated(array|A $d): string { if (!is_object($d)) { return "arr" . size($d); } return $d->a() . $d->n; }
+function either(string|A|null $d): string { if (is_object($d)) return $d->a(); return $d ?? "null"; }
+function called(array|callable $d): string { if (is_object($d)) { return "o" . $d(1); } return is_array($d) ? "a" : "s"; }
+function walk(iterable|int $d): string { if (is_object($d)) { $s = "o"; foreach ($d as $x) { $s .= $x; } return $s; } return is_int($d) ? "i" : "a" . size($d); }
+function any(mixed $d): string { if (\is_object($d)) { return cls($d) . ($d instanceof A ? $d->a() : ""); } return gettype($d); }
+function compound(array|A $d): string { if (is_object($d) && $d->n === 1) { return $d->a(); } if (is_object($d) || count($d) > 1) { return "m"; } return "z" . size($d); }
+function matched(array|A $d): array { return match (true) { is_object($d) => [$d->a()], default => $d }; }
+function looped(array|A $d): int { while (is_object($d)) { $d = [1, 2, 3]; } return size($d); }
+$two = new A;
+$two->n = 2;
+for ($i = 0; $i < 2; $i++) {
+    echo json_encode([items(["a" => 1]), items((object) ["b" => 2])]), "\n";
+    echo negated([1, 2]), negated(new A), "|", either(null), either(new A), either("str"), "|";
+    echo called([1]), called(fn($x) => $x), called("strlen"), "|", walk([1]), walk(new Items), walk(3), "|";
+    echo any([1]), any(new Items), any(new A), any(null), "|", compound(new A), compound($two), compound([1]), compound([1, 2]), "|";
+    echo matched(new A)[0], matched([1, 2])[1], looped(new A), looped([1, 2]), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    let expected = "[{\"a\":1},{\"b\":2}]\narr2a1|nullastr|ao1s|a1o78i|arrayItemsAaNULL|amz1m|a232\n";
+    assert_eq!(output.stdout, expected.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

@@ -643,3 +643,21 @@ fn test_regex_output_rebound_in_one_arm_keeps_its_capture_in_the_sibling_arm() {
     // The sibling arm can still rebind the capture it kept.
     expect_no_error(r#"<?php function f(bool $c): int { preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { $m = $m[0]; return count($m); } return 0; } echo f(false);"#);
 }
+
+/// `is_object()` proves nothing about a local that a reference or a captured variable can rewrite
+/// before the read, and a failed guard keeps the array and string forms of a callable.
+#[test]
+fn test_is_object_guard_keeps_what_it_cannot_exclude() {
+    for body in [
+        "function f(array|A $d): int { $r = &$d; if (is_object($d)) { return 0; } $r = new A; return need($d); }",
+        "function f(array|A $d): int { $set = function () use (&$d) { $d = new A; }; if (is_object($d)) { return 0; } $set(); return need($d); }",
+        "function f(array|A &$d): int { if (is_object($d)) { return 0; } return need($d); }",
+        "function f(array|A $d): int { if (is_object($d)) { return need($d); } return 0; }",
+        "function f(callable $d): int { if (is_object($d)) { return 0; } return need($d); }",
+        "function f(array|A $d): int { if (is_object($d) || rand(0, 1)) { return need($d); } return 0; }",
+    ] {
+        let source = format!("<?php class A {{}} function need(array $a): int {{ return count($a); }} {body}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $a expects array"), "{body}: {error}");
+    }
+}

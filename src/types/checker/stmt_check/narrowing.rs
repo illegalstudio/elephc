@@ -6,7 +6,7 @@
 //! - `crate::types::checker::stmt_check::control_flow` when checking `StmtKind::If`.
 //!
 //! Key details:
-//! - Recognizes scalar, null, array, resource, and callable `is_*($var)` predicates (and aliases),
+//! - Recognizes scalar, null, array, object, resource, and callable `is_*($var)` predicates (and aliases),
 //!   `$var instanceof Class`, `=== null` / `=== false` and their `!==` forms, and single-operand
 //!   `isset(...)`. `!==` and `isset` are self-negating guards, which combine with a leading `!`
 //!   the same way two negations cancel. Narrowing is applied to each clause in an if/elseif*/else
@@ -63,6 +63,8 @@ enum GuardTarget {
     AnyArray,
     /// Any live resource, regardless of its kind.
     AnyResource,
+    /// Any object, regardless of its class. Closures are objects too.
+    AnyObject,
 }
 
 impl GuardTarget {
@@ -72,8 +74,15 @@ impl GuardTarget {
             Self::Exact(ty) => ty.clone(),
             Self::AnyArray => PhpType::Mixed,
             // A generic resource would satisfy every kind-specific parameter.
-            Self::AnyResource => current.clone(),
+            // `mixed` keeps its dynamic member access, and nothing else is known about the object.
+            Self::AnyResource | Self::AnyObject => current.clone(),
         }
+    }
+
+    /// Whether a guard is only published for a local no alias can rewrite, and only when it
+    /// selects a proper subset of the current type.
+    fn requires_unaliased_subset(&self) -> bool {
+        matches!(self, Self::AnyObject)
     }
 }
 
@@ -144,6 +153,13 @@ impl Checker {
         let Some(key) = self.guard_env_key(receiver) else {
             return Ok(None);
         };
+        // A reference can replace the value between the guard and a read it would retype.
+        if target.requires_unaliased_subset()
+            && !Self::narrowed_place_key_is_property(&key)
+            && !self.local_binding_is_unaliased(&key)
+        {
+            return Ok(None);
+        }
         // An un-typeable receiver is simply not narrowed. Guard detection must never be the
         // thing that raises a diagnostic: the caller already inferred the condition through the
         // normal path, which owns the real semantics — `isset($o->virtual)` is legal through
@@ -190,6 +206,9 @@ impl Checker {
         // Only publish a resource guard when it selects a subset of the known types.
         // An unchanged view would still mark the local as guarded storage.
         if matches!(target, GuardTarget::AnyResource) && matched == complement {
+            return Ok(None);
+        }
+        if target.requires_unaliased_subset() && matched == current && complement == current {
             return Ok(None);
         }
         // `!` on the condition and a self-negating guard (`isset(...)`, `!== null`) each swap the
@@ -559,7 +578,7 @@ fn guard_receiver_place(expr: &Expr) -> Option<&Expr> {
 /// Extracts the guarded receiver, the target, and whether the guard is self-negating from a
 /// (syntactically non-negated) guard expression.
 ///
-/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_resource`, `is_callable`,
+/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_object`, `is_resource`, `is_callable`,
 /// `instanceof <Name>`, `=== false` / `=== null`, their `!==` counterparts, and single-operand
 /// `isset()`. The third tuple element is `true` for guards that are true when the target does
 /// NOT match (`isset`, `!==`), so `guard_narrowing` can combine it with a leading `!`. The
@@ -582,6 +601,7 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
                 "is_null" => GuardTarget::Exact(PhpType::Void),
                 "is_callable" => GuardTarget::Exact(PhpType::Callable),
                 "is_array" => GuardTarget::AnyArray,
+                "is_object" => GuardTarget::AnyObject,
                 "is_resource" => GuardTarget::AnyResource,
                 // `isset($x)` is the exact negation of `$x === null` for a keyable place: true
                 // exactly when the storage holds a non-null value. This is what makes
@@ -675,11 +695,13 @@ fn template_guard_narrowing(current: &PhpType) -> PhpType {
 /// The part of one union member that a TRUE guard keeps, `None` when it keeps nothing.
 ///
 /// `iterable` is `array|Traversable`, so a guard can keep one half of that member: `is_array`
-/// keeps the array half and an `instanceof` keeps the tested class, since an object the guard
-/// accepted came from the `Traversable` half. Every other member is kept whole or dropped.
+/// keeps the array half, `is_object` keeps the `Traversable` half, and an `instanceof` keeps the
+/// tested class, since an object the guard accepted came from the `Traversable` half. A callable
+/// may be a closure, which is an object. Every other member is kept whole or dropped.
 fn guard_true_part(checker: &Checker, member: &PhpType, target: &GuardTarget) -> Option<PhpType> {
     match (member, target) {
         (PhpType::Iterable, GuardTarget::AnyArray) => Some(PhpType::php_array()),
+        (PhpType::Iterable, GuardTarget::AnyObject) => Some(PhpType::Object("Traversable".to_string())),
         (PhpType::Iterable, GuardTarget::Exact(class @ PhpType::Object(_))) => Some(class.clone()),
         _ => guard_matches(checker, member, target).then(|| member.clone()),
     }
@@ -688,13 +710,16 @@ fn guard_true_part(checker: &Checker, member: &PhpType, target: &GuardTarget) ->
 /// The part of one union member that a FALSE guard keeps, `None` when it keeps nothing.
 ///
 /// The `iterable` halves mirror [`guard_true_part`]: a failed `is_array` leaves the
-/// `Traversable` half, and a failed `instanceof Traversable` leaves the array half. A failed
-/// `instanceof` of any narrower class says nothing about the other `Traversable` objects, so
-/// the member stays whole.
+/// `Traversable` half, and a failed `is_object` or `instanceof Traversable` leaves the array half.
+/// A failed `instanceof` of any narrower class says nothing about the other `Traversable` objects,
+/// so the member stays whole. So does a callable after a failed `is_object`: it may still be a
+/// function name or a callable array.
 fn guard_false_part(checker: &Checker, member: &PhpType, target: &GuardTarget) -> Option<PhpType> {
     let traversable = PhpType::Object("Traversable".to_string());
     match (member, target) {
         (PhpType::Iterable, GuardTarget::AnyArray) => Some(traversable),
+        (PhpType::Iterable, GuardTarget::AnyObject) => Some(PhpType::php_array()),
+        (PhpType::Callable | PhpType::DeclaredCallable, GuardTarget::AnyObject) => Some(member.clone()),
         (PhpType::Iterable, GuardTarget::Exact(class @ PhpType::Object(_)))
             if checker.type_accepts(class, &traversable) => Some(PhpType::php_array()),
         _ => (!guard_matches(checker, member, target)).then(|| member.clone()),
@@ -709,6 +734,9 @@ fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> b
     match target {
         GuardTarget::AnyArray => matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. }),
         GuardTarget::AnyResource => matches!(member, PhpType::Resource(_)),
+        GuardTarget::AnyObject => {
+            matches!(member, PhpType::Object(_)) || member.is_callable_like()
+        }
         GuardTarget::Exact(target @ PhpType::Object(_)) => {
             matches!(member, PhpType::Object(_)) && checker.type_accepts(target, member)
         }
