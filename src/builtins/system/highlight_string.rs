@@ -12,6 +12,9 @@
 //! - `check` picks the mode from `$return`, as `print_r()`'s does: a literal `true` returns the
 //!   text (`Str`), a literal `false` or none echoes it and answers `true` (`Bool`), and a flag
 //!   known only at run time answers a boxed `string|true` (`Mixed`).
+//! - The arguments reach the lowering unconverted (`PreserveValues`): it binds them by PHP's
+//!   parameter rules, left to right, so a value known only at run time is refused or converted
+//!   as PHP would (`crate::codegen::lower_inst::builtins::highlight`).
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -20,9 +23,10 @@ use crate::types::PhpType;
 builtin! {
     contract: "highlight_string",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::HighlightString,
-    ),
+    semantics: crate::builtins::semantics::BuiltinSemantics {
+        argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
+        ..crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::HighlightString)
+    },
 }
 
 /// Refuses a statically known array at `string $string` or `bool $return` and types the call by

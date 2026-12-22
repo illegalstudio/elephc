@@ -354,6 +354,11 @@ echo php_strip_whitespace(__DIR__ . "/example.php");
 - `$return` makes the call answer the HTML instead of printing it, through an output buffer of
   its own above the caller's; a flag known only at run time works too. `highlight_string()`
   runs with `error_reporting()` at `E_ERROR`, as in PHP, and puts the mask back afterwards.
+- The arguments bind by PHP's parameter rules, left to right, in direct calls, through
+  callables and inside `eval()`: `$string` / `$filename` takes a `Stringable` object through
+  its `__toString()` and refuses an array or another object with a `TypeError`, a name with a
+  NUL byte is refused before `$return` binds, and `$return` converts a scalar (`null` after
+  PHP's deprecation). Under `strict_types=1` only a string and a `bool` bind.
 - A file opens as `parse_ini_file()` opens one (see [`parse_ini_file()`](#parse_ini_file)):
   through `include_path`, beside the running script and through the same wrappers. A leading
   `#!` line is skipped through its newline, or the whole file when it has none.

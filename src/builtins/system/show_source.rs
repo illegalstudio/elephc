@@ -16,6 +16,9 @@
 //! - An include refuses every URL wrapper, so the call links only what a `compress.*://`,
 //!   `php://filter` or `phar://` name reads through (`parse_ini_file_requirements`), beside the
 //!   tokenizer bridge.
+//! - The arguments reach the lowering unconverted (`PreserveValues`): it binds them by PHP's
+//!   parameter rules, left to right, so a value known only at run time is refused or converted
+//!   as PHP would (`crate::codegen::lower_inst::builtins::highlight`).
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -24,9 +27,10 @@ use crate::types::PhpType;
 builtin! {
     contract: "show_source",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ShowSource,
-    ),
+    semantics: crate::builtins::semantics::BuiltinSemantics {
+        argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
+        ..crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ShowSource)
+    },
     requirements: super::highlight_support::highlight_file_requirements,
 }
 

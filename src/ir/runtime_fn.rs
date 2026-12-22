@@ -1580,9 +1580,24 @@ impl RuntimeFnId {
                 sig.return_type = PhpType::Mixed;
             }
             // The highlighters answer `true`, their text or `false` by the run-time `$return`, so
-            // a wrapper boxes the answer.
+            // a wrapper boxes the answer. Their wrappers, and `php_strip_whitespace()`'s, bind the
+            // arguments themselves, left to right and by the caller's `strict_types`, as
+            // `parse_ini_string()`'s do below: a `string` or `bool` slot would let the invoker
+            // cast what php refuses (an array, an object) before the lowering could throw.
             RuntimeFnId::HighlightString | RuntimeFnId::HighlightFile | RuntimeFnId::ShowSource => {
                 sig.return_type = PhpType::Mixed;
+                for index in [0, 1] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
+            RuntimeFnId::PhpStripWhitespace => {
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
             }
             // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
             // wrappers bind the three arguments themselves, left to right and by the caller's
@@ -1637,7 +1652,13 @@ impl RuntimeFnId {
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
         matches!(
             self,
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile
+            RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
         )
     }
 
@@ -1651,7 +1672,15 @@ impl RuntimeFnId {
     /// from a boxed value, so an object argument reaches it boxed even when its class is known
     /// statically.
     pub const fn binds_arguments_at_runtime(self) -> bool {
-        matches!(self, RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile)
+        matches!(
+            self,
+            RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
+        )
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -3208,16 +3237,18 @@ impl RuntimeFnId {
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
-            | RuntimeFnId::SetIncludePath
+            | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
+            // These wrappers take their arguments as `mixed` and bind them by php's parameter
+            // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
+            // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
+            // highlighters), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
             | RuntimeFnId::HighlightFile
             | RuntimeFnId::ShowSource
-            | RuntimeFnId::PhpStripWhitespace => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            // These wrappers take their arguments as `mixed` and bind them by php's parameter
-            // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
-            // `parse_ini_string()` and `parse_ini_file()`), so a dynamically selected source of
-            // any type fits.
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile => true,
+            | RuntimeFnId::PhpStripWhitespace => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,

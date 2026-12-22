@@ -13,24 +13,46 @@
 //!   the text (`highlight_string($s, true)`, `php_strip_whitespace()`), and `Mixed` boxes the
 //!   answer, `string|false` for a literal `true` given to a file builtin and `string|bool` for a
 //!   flag known only at run time; a boxed call reads its `$return` at run time either way.
-//! - A file builtin hands the runtime a `[pointer, length]` record of its name in the argument
-//!   area, which stays live across the call because the open's diagnostics name the file. The
-//!   name holds no NUL byte: the path argument's NUL guard refused it before the call.
+//! - The arguments bind by php's parameter rules, left to right and by the caller's
+//!   `strict_types`, as `parse_ini_string()`'s do: `$string` / `$filename` as a `string` (a
+//!   `Stringable` object converts, an array or another object throws `TypeError`), then a
+//!   run-time `$return` as a `bool` (coercive mode converts a scalar and deprecates `null`).
+//!   A callable wrapper passes both as `mixed` so the invoker casts nothing first.
+//! - A file builtin refuses a name with a NUL byte as soon as it binds (php's `Z_PARAM_PATH`),
+//!   then hands the runtime a `[pointer, length]` record of it in the argument area, which stays
+//!   live across the call because the open's diagnostics name the file.
+//! - A `Stringable` argument's text is a fresh heap string: a cleanup record releases it if
+//!   `$return` or the call throws, and the lowering frees it after the call.
 
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, CodegenIrError, Result};
 use crate::codegen_support::runtime::{FLAG_BOX, FLAG_RETURN, KIND_FILE, KIND_SHOW, KIND_SOURCE, KIND_STRIP};
-use crate::ir::Instruction;
+use crate::codegen::lower_inst::scalar_param_guard::{
+    emit_builtin_bool_argument, emit_builtin_string_argument, BuiltinScalarParam,
+};
+use crate::ir::{Immediate, Instruction, RuntimeCallTarget, ValueId};
 use crate::types::PhpType;
 
 use super::{ensure_arg_count, expect_operand, store_if_result};
 
-/// The argument area: the name or source pair, then the flags word.
+// The temporary stack area the arguments bind into, in bytes from its base.
 const ARG_TEXT: usize = 0;
 const ARG_TEXT_LEN: usize = 8;
 const ARG_FLAGS: usize = 16;
-const ARG_AREA: usize = 32;
+/// An owned `Stringable` text, or 0.
+const ARG_OWNER: usize = 24;
+/// The cleanup record that releases that text if `$return` or the call throws.
+const ARG_RECORD: usize = 32;
+const ARG_AREA: usize = ARG_RECORD + crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
+
+/// Where the call's mode comes from.
+enum Mode {
+    /// The checked result type fixes it: the flags word itself.
+    Fixed(i64),
+    /// The `$return` operand, read at run time.
+    Runtime(ValueId),
+}
 
 /// Lowers one of the four builtins; `kind` is the runtime's `KIND_*` for it.
 pub(crate) fn lower_highlight(ctx: &mut FunctionContext<'_>, inst: &Instruction, kind: i64) -> Result<()> {
@@ -50,6 +72,18 @@ pub(crate) fn lower_highlight(ctx: &mut FunctionContext<'_>, inst: &Instruction,
         )));
     }
     let subject = expect_operand(inst, 0)?;
+    // -- the mode: the checked result type, or the run-time $return flag --
+    let mode = match inst.result_php_type.codegen_repr() {
+        PhpType::Bool if kind != KIND_STRIP => Mode::Fixed(0),
+        PhpType::Str => Mode::Fixed(FLAG_RETURN),
+        PhpType::Mixed if kind != KIND_STRIP => match inst.operands.get(1).copied() {
+            Some(flag) => Mode::Runtime(flag),
+            None => Mode::Fixed(FLAG_BOX),
+        },
+        other => {
+            return Err(CodegenIrError::unsupported(format!("{name}() result of PHP type {other:?}")));
+        }
+    };
     publish_scanner(ctx);
     if kind != KIND_SOURCE {
         // -- the decoders and the phar bridge the name can read through, include_path included --
@@ -64,40 +98,51 @@ pub(crate) fn lower_highlight(ctx: &mut FunctionContext<'_>, inst: &Instruction,
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let target = ctx.emitter.target;
     let result = abi::int_result_reg(ctx.emitter);
+    // A direct call carries its file's `strict_types`; a callable wrapper reads its caller's.
+    let strict = matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    );
+    assert!(ARG_AREA % 16 == 0 && ARG_OWNER + 8 <= ARG_RECORD);
     abi::emit_reserve_temporary_stack(ctx.emitter, ARG_AREA);
-    // -- the mode: the checked result type, or the run-time $return flag --
-    let runtime_flag = match inst.result_php_type.codegen_repr() {
-        PhpType::Bool if kind != KIND_STRIP => {
-            abi::emit_load_int_immediate(ctx.emitter, result, 0);
-            None
-        }
-        PhpType::Str => {
-            abi::emit_load_int_immediate(ctx.emitter, result, FLAG_RETURN);
-            None
-        }
-        PhpType::Mixed if kind != KIND_STRIP => match inst.operands.get(1).copied() {
-            Some(flag) => Some(flag),
-            None => {
-                abi::emit_load_int_immediate(ctx.emitter, result, FLAG_BOX);
-                None
-            }
-        },
-        other => {
-            return Err(CodegenIrError::unsupported(format!("{name}() result of PHP type {other:?}")));
-        }
-    };
-    if let Some(flag) = runtime_flag {
-        let flag_ty = ctx.load_value_to_reg(flag, result)?;
-        if !matches!(flag_ty.codegen_repr(), PhpType::Bool | PhpType::Int) {
-            return Err(CodegenIrError::unsupported(format!("{name}() $return flag of PHP type {flag_ty:?}")));
-        }
-        emit_flags_from_bool(ctx, result);
-    }
-    abi::emit_store_to_sp(ctx.emitter, result, ARG_FLAGS);
+    // -- the arguments bind left to right, so the first one php refuses is the one named --
+    let first = if kind == KIND_SOURCE { "string" } else { "filename" };
+    let param = BuiltinScalarParam { function: name, position: 1, name: first, strict };
+    emit_builtin_string_argument(ctx, inst, subject, &param, ARG_OWNER)?;
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
-    super::strings::load_value_as_string_to_regs(ctx, subject, name, pointer, length)?;
     abi::emit_store_to_sp(ctx.emitter, pointer, ARG_TEXT);
     abi::emit_store_to_sp(ctx.emitter, length, ARG_TEXT_LEN);
+    // -- `__toString()` ran user code: later diagnostics name this call's line again --
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+    // -- from here on the record releases an owned text if anything throws --
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    for word in (0..crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE).step_by(8) {
+        abi::emit_store_to_sp(ctx.emitter, result, ARG_RECORD + word);
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
+    abi::emit_guard_owned_at_stack(ctx.emitter, result, "__rt_exception_release_owned", ARG_RECORD);
+    if kind != KIND_SOURCE {
+        // -- php's Z_PARAM_PATH refuses a NUL byte before `$return` binds --
+        abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
+        let scan = ctx.next_label("highlight_name_nul_scan");
+        let nul = ctx.next_label("highlight_name_nul");
+        let clean = ctx.next_label("highlight_name_no_nul");
+        crate::codegen::lower_inst::str_nul_guard::emit_nul_scan(ctx, &scan, &nul, &clean);
+        ctx.emitter.label(&nul);
+        let message = format!("{name}(): Argument #1 ($filename) must not contain any null bytes");
+        super::super::exceptions::emit_value_error(ctx, &message);
+        ctx.emitter.label(&clean);
+    }
+    match mode {
+        Mode::Fixed(flags) => abi::emit_load_int_immediate(ctx.emitter, result, flags),
+        Mode::Runtime(flag) => {
+            let param = BuiltinScalarParam { function: name, position: 2, name: "return", strict };
+            emit_builtin_bool_argument(ctx, flag, &param)?;
+            emit_flags_from_bool(ctx, result);
+        }
+    }
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_FLAGS);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 0), kind);
     if kind == KIND_SOURCE {
         abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 1), ARG_TEXT);
@@ -110,6 +155,16 @@ pub(crate) fn lower_highlight(ctx: &mut FunctionContext<'_>, inst: &Instruction,
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 3), ARG_FLAGS);
     super::ini_config::load_startup_include_path(ctx, 4);
     abi::emit_call_label(ctx.emitter, crate::codegen_support::runtime::HIGHLIGHT);
+    // -- the text was only lent: drop the record, then an owned text, keeping the answer --
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_FLAGS);
+    abi::emit_store_to_sp(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_store_to_sp(ctx.emitter, length, ARG_TEXT_LEN);
+    abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_FLAGS);
     abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     store_if_result(ctx, inst)
 }

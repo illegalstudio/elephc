@@ -6498,6 +6498,10 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::ParseIniString
                         | crate::ir::RuntimeFnId::ParseIniFile
+                        | crate::ir::RuntimeFnId::HighlightString
+                        | crate::ir::RuntimeFnId::HighlightFile
+                        | crate::ir::RuntimeFnId::ShowSource
+                        | crate::ir::RuntimeFnId::PhpStripWhitespace
                         | crate::ir::RuntimeFnId::Assert
                         | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode

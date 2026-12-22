@@ -11,6 +11,9 @@
 //!   whitespace one space, a newline after a heredoc's closing label. A file it cannot open
 //!   answers an empty string after the stream's warnings.
 //! - The name links what `highlight_file()`'s does (`highlight_file_requirements`).
+//! - The arguments reach the lowering unconverted (`PreserveValues`): it binds them by PHP's
+//!   parameter rules, left to right, so a value known only at run time is refused or converted
+//!   as PHP would (`crate::codegen::lower_inst::builtins::highlight`).
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -19,9 +22,10 @@ use crate::types::PhpType;
 builtin! {
     contract: "php_strip_whitespace",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::PhpStripWhitespace,
-    ),
+    semantics: crate::builtins::semantics::BuiltinSemantics {
+        argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
+        ..crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::PhpStripWhitespace)
+    },
     requirements: super::highlight_support::highlight_file_requirements,
 }
 
