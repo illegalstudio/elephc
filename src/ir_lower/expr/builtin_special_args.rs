@@ -35,10 +35,11 @@ pub(super) fn is_zero_arity_signature(sig: &FunctionSig) -> bool {
     crate::types::call_args::regular_param_count(sig) == 0 && sig.variadic.is_none()
 }
 
-/// Lowers `strval($value)` as `(string) $value`, which PHP defines it to be.
+/// Lowers `strval()` of an element read, such as `strval(@$a[$k])`, as a `(string)` cast.
 ///
-/// Going through the cast replaces the missing-entry marker of a typed string array
-/// with `""`. Named and spread arguments keep the ordinary builtin call.
+/// The cast replaces the missing-entry marker of a typed string array with `""`. Other
+/// arguments keep the builtin call: a borrowed cast of a local is not pinned while later
+/// arguments run, so it could outlive the local's bytes.
 pub(super) fn lower_static_strval(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -51,7 +52,11 @@ pub(super) fn lower_static_strval(
     let [value] = args else {
         return None;
     };
-    if matches!(value.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) {
+    let read = match &value.kind {
+        ExprKind::ErrorSuppress(inner) => &inner.kind,
+        kind => kind,
+    };
+    if !matches!(read, ExprKind::ArrayAccess { .. }) {
         return None;
     }
     Some(super::ternary_cast::lower_cast(ctx, &CastType::String, value, expr))

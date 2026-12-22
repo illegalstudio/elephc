@@ -61,23 +61,24 @@ fn value_may_carry_missing_string(
             .is_some_and(|source| {
                 value_may_carry_missing_string(ctx, *source, values, slots, stored)
             }),
-        // A static keeps its value across calls, so a store that is lowered after this
-        // load, or that ran in an earlier call, still reaches it.
-        Op::LoadStaticLocal => true,
-        Op::LoadLocal => {
+        Op::LoadLocal | Op::LoadStaticLocal => {
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
                 return false;
             };
             if !slots.insert(slot) {
                 return false;
             }
+            let store = match inst.op {
+                Op::LoadStaticLocal => Op::StoreStaticLocal,
+                _ => Op::StoreLocal,
+            };
             let stored_values = ctx
                 .builder
                 .function()
                 .instructions
                 .iter()
                 .filter_map(|candidate| {
-                    (candidate.op == Op::StoreLocal
+                    (candidate.op == store
                         && candidate.immediate == Some(Immediate::LocalSlot(slot)))
                         .then_some(candidate.operands.first().copied())
                         .flatten()

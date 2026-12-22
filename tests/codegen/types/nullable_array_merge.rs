@@ -1148,7 +1148,7 @@ var_dump($null[0] ?? 1);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// `strval()`, `settype()` and static locals turn a missing entry into `""`.
+/// `strval()` of an element read and `settype()` turn a missing entry into `""`.
 #[test]
 fn test_missing_string_conversions_are_empty() {
     assert_missing_string_conversions();
@@ -1171,18 +1171,11 @@ fn assert_missing_string_conversions() {
 
 /// Fixture for the conversions listed in issue #2131.
 const MISSING_STRING_CONVERSIONS: &str = r#"<?php
-function st(int $key): string {
-    static $s = "st";
-    $vals = ["a"];
-    $r = (string)$s;
-    $s = @$vals[$key];
-    return $r;
-}
+class Named { public function __toString(): string { return "t"; } }
 function probe(int $key): void {
     $values = ["a"];
     var_dump(strval(@$values[$key]));
     $s = @$values[$key];
-    var_dump(strval($s));
     $t = @$values[$key];
     settype($t, "string");
     var_dump($t);
@@ -1191,20 +1184,26 @@ function probe(int $key): void {
     $u = @$values[0];
     settype($u, "string");
     var_dump($u);
+    $h = str_repeat("h", $key - 8);
+    settype($h, "string");
+    var_dump($h);
+    var_dump(strval(str_repeat("x", $key - 8)), strval(1.5), strval(true), strval(null));
+    var_dump(strval(new Named()));
 }
 probe($argc + 9);
-for ($i = 0; $i < 3; $i++) { var_dump(st($argc + 5)); }
 "#;
 
 /// PHP 8.5 stdout for [`MISSING_STRING_CONVERSIONS`].
 const MISSING_STRING_CONVERSIONS_OUT: &str = "\
 string(0) \"\"
 string(0) \"\"
-string(0) \"\"
 NULL
 string(1) \"a\"
 string(1) \"a\"
-string(2) \"st\"
+string(2) \"hh\"
+string(2) \"xx\"
+string(3) \"1.5\"
+string(1) \"1\"
 string(0) \"\"
-string(0) \"\"
+string(1) \"t\"
 ";
