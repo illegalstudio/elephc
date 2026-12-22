@@ -530,6 +530,15 @@ fn test_error_yield_outside_function_in_pipe_callable() {
     );
 }
 
+/// Verifies the error diagnostic for a top-level yield inside a destructuring expression.
+#[test]
+fn test_error_yield_outside_function_in_destructuring_expression() {
+    expect_error(
+        "<?php $x = ([$a] = (yield [1]));",
+        "yield can only be used inside a function or method body",
+    );
+}
+
 /// Verifies the error diagnostic for yield from outside function.
 #[test]
 fn test_error_yield_from_outside_function() {
