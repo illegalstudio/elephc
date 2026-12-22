@@ -198,12 +198,17 @@ pub(super) fn lower_scalar_cast_value(
     };
     let source_type = ctx.builder.value_php_type(value.value);
     let php_type = cast_php_type(target, &source_type);
+    let effects = if matches!(target, CastType::String) {
+        Op::string_cast_effects(&source_type)
+    } else {
+        Op::Cast.default_effects()
+    };
     let result = ctx.emit_value(
         Op::Cast,
         vec![value.value],
         Some(Immediate::CastTarget(value_ir_type(&php_type))),
         php_type,
-        Op::Cast.default_effects(),
+        effects,
         Some(expr.span),
     );
     if matches!(target, CastType::String) {

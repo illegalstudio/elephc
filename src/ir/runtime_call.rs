@@ -89,6 +89,9 @@ pub enum RuntimeCallTarget {
     CallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
+    /// Renders a borrowed builtin Throwable and its previous chain as PHP's
+    /// `Exception::__toString()` text and returns one caller-owned string.
+    ThrowableToString,
     /// Appends an exception to the END of another's `previous` chain, as php-src's
     /// `zend_exception_set_previous` does when an exception leaves a `finally` that was entered
     /// with one pending. Borrows the new exception (operand 0) and CONSUMES the pending one
@@ -251,6 +254,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
             }),
+            RuntimeCallTarget::ThrowableToString => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Str,
+            }),
             RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
@@ -387,6 +394,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
+            RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
             RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
             RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",

@@ -69,6 +69,11 @@ pub(super) fn lower(
             store_if_result(ctx, inst)
         }
         RuntimeCallTarget::ThrowableInitialize => lower_throwable_initialize(ctx, inst),
+        RuntimeCallTarget::ThrowableToString => {
+            ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+            abi::emit_call_label(ctx.emitter, "__rt_throwable_to_string");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::ExceptionChain => lower_exception_chain(ctx, inst),
         RuntimeCallTarget::ExceptionFinallyChain => lower_exception_finally_chain(ctx, inst),
         RuntimeCallTarget::ExceptionDiscard => lower_exception_discard(ctx, inst),

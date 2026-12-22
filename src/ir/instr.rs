@@ -186,7 +186,9 @@ impl Instruction {
                 Some(Immediate::RuntimeCall(
                     RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
                 )) => true,
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExecutablePath)) => true,
+                Some(Immediate::RuntimeCall(
+                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,
+                )) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
@@ -2166,6 +2168,17 @@ impl Op {
             effects | Effects::REFCOUNT_OP | Effects::WRITES_HEAP
         } else {
             effects
+        }
+    }
+
+    /// Returns the exact effects of a `cast` of `operand` to a PHP string.
+    ///
+    /// An object converts through its `__toString()`, which is arbitrary PHP code: it can throw,
+    /// print, and write any state.
+    pub fn string_cast_effects(operand: &PhpType) -> Effects {
+        match operand.codegen_repr() {
+            PhpType::Object(_) => Effects::all(),
+            _ => Self::Cast.default_effects(),
         }
     }
 

@@ -257,14 +257,39 @@ pub(super) fn layout_for_function(
     }
 }
 
+/// Returns whether a body is a compiler-owned helper of a builtin class or prelude.
+///
+/// PHP has no such function, so its frame publishes no reader and no trace lists it: a prelude
+/// that builds an exception in a factory still reports the public method that failed. The prefix
+/// alone proves nothing for a method, whose name PHP code may choose freely, so the class must be
+/// one elephc declares; for free functions `__elephc_` is reserved, and an outlined operator
+/// (`__eir_boxed_operator@div`) has a character PHP names cannot contain. Such an operator also
+/// borrows its operands, so a reader could print one its body has already released.
+pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
+    let has_prefix = |name: &str, prefix: &str| crate::names::php_symbol_key(name).starts_with(prefix);
+    match function.name.rsplit_once("::") {
+        Some((class, method)) => {
+            has_prefix(method, "__elephc")
+                && module.class_infos.get(class).is_some_and(|info| info.is_internal)
+        }
+        // A helper that implements a builtin publishes the public name PHP lists in the trace.
+        None => {
+            function.source_name.is_none()
+                && (has_prefix(&function.name, "__elephc_")
+                    || (has_prefix(&function.name, "__eir_") && function.name.contains('@')))
+        }
+    }
+}
+
 /// Returns whether any emitted EIR body can request a PHP Core backtrace.
 ///
 /// The predicate lives on `Module` beside `Module::calls_php_backtrace`, the narrower question
 /// the inliner asks before splicing a method frame away. A module that can `throw` also keeps the
-/// frame readers: the uncaught-exception report prints PHP's `Stack trace:` block by walking the
-/// activation chain with them.
+/// frame readers: every Throwable records PHP's stack trace by walking the activation chain with
+/// them. So does a module that can print such a trace without a `throw` of its own (a Throwable it
+/// only creates, or an error the runtime raises and the program catches).
 pub(super) fn module_uses_backtrace(module: &Module) -> bool {
-    module.uses_php_backtrace() || module_throws(module)
+    module.uses_php_backtrace() || module_throws(module) || module.reads_throwable_traces()
 }
 
 /// Returns whether the module can raise an exception itself through a `throw` statement.
@@ -699,7 +724,9 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     // Main carries source coordinates for generated diagnostics but is not a PHP-visible
     // backtrace frame, so its reader stays null.
     if ctx.backtrace_activation && !ctx.is_main {
-        abi::emit_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
+        // The reader is a local label inside the body: a GOT entry would resolve to its section's
+        // start on AArch64, i.e. to the function itself.
+        abi::emit_local_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
     } else {
         abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
     }
@@ -721,6 +748,26 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     abi::store_at_offset(ctx.emitter, scratch, offset - crate::codegen_support::try_handlers::ACTIVATION_OWNER_VISITOR_OFFSET);
     abi::emit_frame_slot_address(ctx.emitter, scratch, offset);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_call_frame_top", 0);
+}
+
+/// Withdraws the frame reader before a returning frame releases its locals.
+///
+/// A destructor run by that cleanup can request a backtrace or create an exception. PHP no longer
+/// lists the returning function there, and its parameter slots may already hold released values.
+fn emit_backtrace_reader_retire(ctx: &mut FunctionContext<'_>) {
+    let Some(offset) = ctx.exception_activation_offset else {
+        return;
+    };
+    let runs_destructors = ctx.function.locals.iter().any(|local| {
+        !matches!(
+            local.php_type.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Void
+        )
+    });
+    if !ctx.backtrace_activation || ctx.is_main || !runs_destructors {
+        return;
+    }
+    abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 24);
 }
 
 /// Removes the current PHP frame from the cleanup activation chain on return.
@@ -3215,6 +3262,7 @@ pub(super) fn emit_function_epilogue(ctx: &mut FunctionContext<'_>) {
         .clone()
         .expect("codegen bug: user function has no epilogue label");
     ctx.emitter.label(&label);
+    emit_backtrace_reader_retire(ctx);
     emit_function_local_epilogue_cleanup(ctx, None, None);
     emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);

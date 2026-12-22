@@ -254,6 +254,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_mixed_unbox(emitter);
     arrays::emit_mixed_write_stdout(emitter);
     io::emit_backtrace_print_arg(emitter);
+    io::emit_backtrace_print_variadic(emitter);
     arrays::emit_object_free_deep(emitter, features);
     arrays::emit_refcount(emitter);
     // Native `clone()` and Magician share this compact boxed adapter. Omit it when neither

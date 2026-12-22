@@ -63,6 +63,14 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
             }
         }
     }
+    // Any Throwable can be converted to a string through a boxed value, an interface or a runtime
+    // table (`_class_tostring_ptrs`), and the runtime raises its own errors without an `ObjectNew`,
+    // so no instruction can say which program needs the two `__toString` bodies.
+    for class_name in ["Error", "Exception"] {
+        push_supported_builtin_spl_method_for_receiver(
+            &mut methods, module, class_name, &php_method_key("__toString"),
+        );
+    }
     // Opaque eval can reach native methods without enabling optional providers. Regex iterator
     // bodies introduce preg_* calls, so only an already enabled regex surface may demand them
     // implicitly. Ordinary EIR references below still lower explicit iterator use as before.

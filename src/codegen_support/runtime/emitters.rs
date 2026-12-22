@@ -305,6 +305,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_exception_matches(emitter);
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter);
+    exceptions::emit_throwable_trace(emitter);
     exceptions::emit_memory_fatal_report(emitter);
     exceptions::emit_fatal_route(emitter);
     exceptions::emit_throw_current_for(emitter, features.web);

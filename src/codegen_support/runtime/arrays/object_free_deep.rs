@@ -126,6 +126,11 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("b __rt_object_free_deep_no_dyn_props");                // synthetic class id must not index declared-class layout tables
     emitter.label("__rt_object_free_deep_not_incomplete");
 
+    // -- a Throwable owns the trace cell referenced from its creation-line word --
+    emitter.instruction("ldr x0, [sp]");                                        // pass the object to the trace release
+    emitter.instruction("bl __rt_throwable_release_trace");                     // retire the cell; other classes have no metadata word
+    emitter.instruction("ldr x0, [sp]");                                        // restore the object pointer for the class-specific cleanup
+
     // -- Fiber special case: release the per-fiber stack before the standard struct free path --
     // The Fiber object has zero declared PHP properties. Its payload past the class_id is made
     // of runtime-managed fields, not Mixed/array/string slots, so walking those bytes through
@@ -438,6 +443,10 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFe
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "rax");
     emitter.instruction("jmp __rt_object_free_deep_no_dyn_props");              // synthetic class id must not index declared-class layout tables
     emitter.label("__rt_object_free_deep_not_incomplete_x");
+
+    // -- a Throwable owns the trace cell referenced from its creation-line word --
+    emitter.instruction("call __rt_throwable_release_trace");                   // retire the cell; other classes have no metadata word
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the object pointer for the class-specific cleanup
 
     // -- Fiber special case: release the per-fiber stack before the standard struct free path --
     // Gated exactly as the AArch64 arm above, on the same feature bit and over the same span:

@@ -30276,8 +30276,7 @@ try {
 ///
 /// The failure MODE still differs and is a pre-existing divergence, not one this change
 /// introduced: reference PHP reports a recoverable parse error and continues, while elephc treats
-/// an unparseable eval fragment as fatal (the same `Fatal error: eval() runtime failed` every
-/// other invalid-fragment test in this file asserts). Only WHICH fragments are invalid moved here.
+/// an unparseable eval fragment as fatal. Only WHICH fragments are invalid moved here.
 ///
 /// The scalar case is the positive half and is verified separately: `eval('eval("echo $v + 1;");')`
 /// with `$v = 41` prints `42` in both, so interpolation reaches nested fragments correctly.
@@ -30295,7 +30294,7 @@ try {
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
+        err.contains("Parse error: eval() fragment is invalid"),
         "an interpolated Exception makes the inner fragment unparseable, as it does in reference \
          PHP; stderr was: {err}"
     );

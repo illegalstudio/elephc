@@ -844,7 +844,8 @@ pub(super) fn lower_inc_dec(
         let one = lower_int_literal(ctx, 1, expr);
         let new = object_operators::lower_object_binary_values(ctx, old, &op, one, expr)
             .or_else(|| object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, true,
-                |ctx| lower_str_inc_dec(ctx, old, increment, expr)));
+                |ctx| object_operators::lower_with_pinned_operands(ctx, old, one, expr.span,
+                    |ctx| lower_str_inc_dec(ctx, old, increment, expr))));
         if let Some(new) = new {
             let stored_type = if plan.result_type(&op).is_int_float_union() { PhpType::Mixed } else { existing_type };
             ctx.store_local(name, new, stored_type, Some(expr.span));
@@ -888,7 +889,8 @@ pub(super) fn lower_inc_dec(
         let one = lower_int_literal(ctx, 1, expr);
         let op = if increment { BinOp::Add } else { BinOp::Sub };
         let new = object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, true,
-            |ctx| lower_str_inc_dec(ctx, old, increment, expr))
+            |ctx| object_operators::lower_with_pinned_operands(ctx, old, one, expr.span,
+                |ctx| lower_str_inc_dec(ctx, old, increment, expr)))
             .unwrap_or_else(|| lower_str_inc_dec(ctx, old, increment, expr));
         ctx.store_local(name, new, PhpType::Mixed, Some(expr.span));
         return if post {

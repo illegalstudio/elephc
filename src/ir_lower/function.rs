@@ -2255,7 +2255,9 @@ fn lower_body_into_function(
         }
         if let Some(class) = property_initializers {
             super::property_initializers::lower(ctx, class);
-        } else if !super::throwable_constructors::lower(ctx) && !super::core_methods::lower(ctx, body) {
+        } else if !super::throwable_constructors::lower(ctx)
+            && !super::throwable_to_string::lower(ctx)
+            && !super::core_methods::lower(ctx, body) {
             if eager_parameters {
                 // Generators check their parameters eagerly elsewhere; these keep their
                 // place at the start of the body. A declared `callable` is checked once, at

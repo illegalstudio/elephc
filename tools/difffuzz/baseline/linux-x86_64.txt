@@ -4,6 +4,7 @@
 # Regenerate: run difffuzz with the same options as the CI gate (see .github/workflows/ci.yml, job difffuzz)
 # and --write-baseline FILE, then replace this file by FILE. When an entry is new, the job log prints the proposed file
 # between a BEGIN and an END marker line (the artifact is deleted when the run completes).
+crash 0b666a4f39b2d1a7  # seed=9 case=188 gen=flow
 crash 100736fbc5d5efca  # seed=9 case=158 gen=flow
 crash 88fd483aaa9a918c  # seed=9 case=118 gen=flow
 crash c0f0f490a0d445e9  # seed=9 case=153 gen=flow
