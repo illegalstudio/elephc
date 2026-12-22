@@ -243,6 +243,7 @@ fn emit_user_error_level_deprecation(
     let skip = ctx.next_label("trigger_error_not_user_error");
     load_integer_operand(ctx, level)?;
     let level_reg = abi::int_result_reg(ctx.emitter);
+    ctx.emitter.comment("-- raise the 8.4 deprecation only for E_USER_ERROR --");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {level_reg}, #{E_USER_ERROR}"));     // only E_USER_ERROR carries the 8.4 deprecation
@@ -253,9 +254,22 @@ fn emit_user_error_level_deprecation(
             ctx.emitter.instruction(&format!("jne {skip}"));                    // other user levels report no deprecation
         }
     }
+    // A generated caller reads its line from a global that every call in the handler replaces,
+    // so the user error that follows needs the value from before the deprecation. A throwing
+    // handler drops the saved word with the rest of this frame's temporary stack.
+    if caller_site {
+        ctx.emitter.comment("-- save the caller line across the deprecation handler --");
+        abi::emit_load_symbol_to_reg(ctx.emitter, level_reg, "_php_diagnostic_line", 0);
+        abi::emit_push_reg(ctx.emitter, level_reg);
+    }
     emit_trigger_dispatch(
         ctx, message, deprecated_level, file, line, caller_site, Some(b"Deprecated: "),
     )?;
+    if caller_site {
+        ctx.emitter.comment("-- restore the caller line for the user error --");
+        abi::emit_pop_reg(ctx.emitter, level_reg);
+        abi::emit_store_reg_to_symbol(ctx.emitter, level_reg, "_php_diagnostic_line", 0);
+    }
     ctx.emitter.label(&skip);
     Ok(())
 }

@@ -406,6 +406,24 @@ fn test_core_trigger_error_aot_throwing_deprecation_handler_skips_user_error() {
     assert_eq!(out, "caught deprecated");
 }
 
+/// Verifies a dynamic `trigger_error()` reports its own line for both diagnostics, although the
+/// deprecation handler calls another function in between.
+#[test]
+fn test_core_dynamic_trigger_error_keeps_line_across_deprecation_handler() {
+    let out = compile_and_run(
+        r#"<?php
+function note(string $text): void { echo $text; }
+set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+    note($level . "@" . $line . "|");
+    return true;
+});
+$raise = "trigger_error";
+$raise("boom", E_USER_ERROR);
+"#,
+    );
+    assert_eq!(out, "8192@8|256@8|");
+}
+
 /// Verifies an unhandled eval `E_USER_ERROR` uses the same fatal path as AOT code.
 #[test]
 fn test_core_trigger_error_eval_unhandled_user_error_is_fatal() {
