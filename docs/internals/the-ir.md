@@ -1343,6 +1343,11 @@ pieces must stay in agreement:
    after the call. A string converted after the last check that can throw stays
    the call's own owned operand, so an accepted check persists it once, like
    the unchecked conversion; an earlier one is published for the later checks.
+   A box loaded from a local, static, global or static property is only borrowed,
+   so an argument bound to a scalar parameter (or a union of scalars) is pinned
+   when it is evaluated (`root_evaluated_param_argument`): `f($x, $x = "new")`
+   checks and converts the old value. The last argument is pinned only before an
+   earlier parameter's check or an omitted default that can run user code.
    A declared scalar variadic binds last: `variadic_scalar_args` evaluates and
    publishes the collected arguments, checks and converts each one after the
    regular parameters, and only then allocates the container. Its slot is

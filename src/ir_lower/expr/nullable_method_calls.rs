@@ -777,7 +777,8 @@ pub(super) fn release_owned_call_arg_temporaries_with_roots(
             let scalar_parameter_copy = signature.is_some_and(|signature| {
                 !signature.ref_params.get(parameter_index).copied().unwrap_or(false)
                     && signature.params.get(parameter_index).is_some_and(|(_, ty)|
-                        matches!(ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Void))
+                        matches!(ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool
+                            | PhpType::TaggedScalar | PhpType::Void))
             });
             if !independently_owned_result && !callee_owns && !independently_boxed
                 && !scalar_parameter_copy && result_reuses_arg {

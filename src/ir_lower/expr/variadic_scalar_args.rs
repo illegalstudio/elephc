@@ -150,7 +150,11 @@ pub(super) fn root_bound_operands(
         if sig.ref_params.get(index).copied().unwrap_or(false) {
             continue;
         }
-        *operand = root_converted_value(ctx, *operand).value;
+        let claimed = super::call_operand_owners::claim_owned_string_operand(ctx, *operand, Span::dummy());
+        let lowered = lowered_value_from_id(ctx, claimed);
+        *operand = super::call_operand_owners::root_evaluated_param_argument(
+            ctx, sig, index, lowered, Span::dummy(),
+        ).value;
     }
 }
 

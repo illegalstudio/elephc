@@ -938,7 +938,7 @@ fn root_prior_argument_preserving_reference_place(
         }
         return value;
     }
-    root_evaluated_call_argument(ctx, lowered, arg.span).value
+    super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, lowered, arg.span).value
 }
 
 /// Guards a boxed `Class|false` / `Class|null` argument for an object parameter.
@@ -2473,6 +2473,14 @@ pub(super) fn coerce_operands_to_params_before(
             } else {
                 root_evaluated_call_argument(ctx, lowered, Span::dummy()).value
             };
+            // An earlier parameter's check can run user code (`__toString()`, an error handler)
+            // that replaces the variable this operand's own binding still borrows its box from.
+            if (0..index).any(|earlier| needs_guard[earlier].is_some() || needs_coercion[earlier]) {
+                let lowered = lowered_value_from_id(ctx, operands[index]);
+                operands[index] = super::call_operand_owners::root_evaluated_param_argument(
+                    ctx, sig, index, lowered, Span::dummy(),
+                ).value;
+            }
         }
         // The operands after the regular parameters (a variadic's collected array, built from
         // extra named arguments after every source was evaluated) are owned too, so a check's
@@ -3605,7 +3613,20 @@ fn lower_runtime_spread_args(
     args: &[Expr],
     unrecorded_sources: bool,
 ) -> Vec<crate::ir::ValueId> {
-    let mut operands = lower_args(ctx, args);
+    // The prefix binds the regular parameters in order; everything after it is not bound here.
+    let mut in_prefix = true;
+    let mut operands = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        in_prefix &= !is_spread_arg(arg) && !matches!(arg.kind, ExprKind::NamedArg { .. });
+        let value = lower_expr(ctx, arg);
+        operands.push(if index + 1 == args.len() {
+            value.value
+        } else if in_prefix {
+            super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, value, arg.span).value
+        } else {
+            root_evaluated_call_argument(ctx, value, arg.span).value
+        });
+    }
     let prefix_len = args
         .iter()
         .take_while(|arg| !is_spread_arg(arg) && !matches!(arg.kind, ExprKind::NamedArg { .. }))

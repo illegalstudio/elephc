@@ -153,8 +153,8 @@ pub(super) fn root_evaluated_call_argument(
 /// Roots an evaluated argument like `root_evaluated_call_argument`, and also pins a borrowed
 /// `mixed` load of a variable or static property that rule leaves unpinned.
 ///
-/// A deferred class-like parameter check reads its source after every later argument ran, so
-/// a later write to the same local must not free the boxed value that check inspects.
+/// A deferred parameter check reads its source after every later argument ran, so a later write
+/// to the same variable must not free the boxed value that check inspects.
 pub(super) fn pin_evaluated_call_argument(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
@@ -164,6 +164,43 @@ pub(super) fn pin_evaluated_call_argument(
         && (matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadLocal | Op::LoadStaticLocal))
             || borrows_boxed_shared_storage(ctx, value));
     root_call_argument(ctx, value, span, pinnable)
+}
+
+/// Roots the argument bound to regular parameter `index` before a later argument, parameter
+/// check or default runs, and pins it when the parameter's scalar binding still has to read it.
+///
+/// PHP copies every argument when it evaluates it. A declared scalar parameter's check and
+/// conversion run after the whole argument list, from a box its variable still owns, so a later
+/// write to that variable (`f($x, $x = "new")`) would free the box they read.
+pub(super) fn root_evaluated_param_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    if scalar_binding_reads_box(sig, index, value) {
+        pin_evaluated_call_argument(ctx, value, span)
+    } else {
+        root_evaluated_call_argument(ctx, value, span)
+    }
+}
+
+/// Returns whether by-value regular parameter `index` binds the boxed `value` through a scalar
+/// check or conversion: a parameter stored as a scalar, or a declared union of scalars, which
+/// stays boxed (`?string`, a `null` default included).
+fn scalar_binding_reads_box(sig: &FunctionSig, index: usize, value: LoweredValue) -> bool {
+    if index >= crate::types::call_args::regular_param_count(sig)
+        || sig.ref_params.get(index).copied().unwrap_or(false)
+        || !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
+    {
+        return false;
+    }
+    sig.params.get(index).is_some_and(|(_, param_ty)| {
+        matches!(param_ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+            || (matches!(param_ty, PhpType::Union(_))
+                && crate::types::param_binding::strict_scalar_declaration(param_ty))
+    })
 }
 
 /// Returns whether `value` is a box still owned by the global or static property it was read
