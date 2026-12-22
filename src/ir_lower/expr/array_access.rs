@@ -358,6 +358,7 @@ fn lower_array_access_object_probe_from_values(
     result
 }
 
+/// Stores a lowered value in a hidden temp and returns its expression and name for later cleanup.
 fn hold_in_hidden_temp(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> (Expr, String) {
     let ty = ctx.builder.value_php_type(value.value);
     let temp = ctx.declare_hidden_temp(ty.clone());
@@ -399,10 +400,20 @@ fn lower_offset_exists_probe(
         }, span);
         return lower_expr(ctx, &probe);
     }
-    let matches_class = lower_expr(ctx, &Expr::new(ExprKind::InstanceOf {
+    let instance_of = |name: &str| Expr::new(ExprKind::InstanceOf {
         value: Box::new(object.clone()),
-        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(class.as_str())),
-    }, span));
+        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(name)),
+    }, span);
+    let mut condition = instance_of(&class);
+    // `ArrayAccess` also matches the internal class that answers silent reads itself.
+    if class == "ArrayAccess" && has_own_silent_read_dimension(ctx, OWN_SILENT_READ_CLASS) {
+        condition = Expr::new(ExprKind::BinaryOp {
+            left: Box::new(condition),
+            op: BinOp::And,
+            right: Box::new(Expr::new(ExprKind::Not(Box::new(instance_of(OWN_SILENT_READ_CLASS))), span)),
+        }, span);
+    }
+    let matches_class = lower_expr(ctx, &condition);
     let probe_block = ctx.builder.create_named_block("dimension.probe.object", Vec::new());
     let other_block = ctx.builder.create_named_block("dimension.probe.other", Vec::new());
     let merge = ctx.builder.create_named_block("dimension.probe.merge", Vec::new());

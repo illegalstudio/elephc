@@ -98,15 +98,18 @@ pub(crate) fn type_probes_offset_exists_at_runtime(ctx: &LoweringContext<'_, '_>
     }
 }
 
+/// The internal `ArrayAccess` class with its own silent `read_dimension` handler.
+pub(super) const OWN_SILENT_READ_CLASS: &str = "ResourceBundle";
+
 /// Recognizes internal classes (and their subclasses) whose php `read_dimension` handler
 /// ignores `BP_VAR_IS` and never consults `has_dimension`: `$bundle[$k] ?? $d` reads the
 /// element directly, while `isset($bundle[$k])` throws.
-fn has_own_silent_read_dimension(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+pub(super) fn has_own_silent_read_dimension(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
     let mut current = Some(name.trim_start_matches('\\'));
     for _ in 0..=ctx.classes.len() {
         let Some(name) = current else { return false; };
         let Some(info) = ctx.classes.get(name) else { return false; };
-        if info.is_internal && php_symbol_key(name) == php_symbol_key("ResourceBundle") {
+        if info.is_internal && php_symbol_key(name) == php_symbol_key(OWN_SILENT_READ_CLASS) {
             return true;
         }
         current = info.parent.as_deref();
