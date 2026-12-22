@@ -97,6 +97,13 @@ pub(super) fn lower_positional_spread_args_with_signature(
             }
         };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
+    // An `array<mixed>` local may be a variadic collector that holds named extras in a hash, so
+    // its keys are only known at run time: stage it boxed for the storage-aware slice.
+    let known_spread_type = known_spread_type.filter(|list| {
+        !(matches!(inner.kind, ExprKind::Variable(_))
+            && variadic_collects_mixed(sig)
+            && matches!(list, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed))
+    });
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
@@ -583,6 +590,7 @@ pub(super) fn static_indexed_spread_len(expr: &Expr) -> Option<usize> {
 /// variadic boundary is boxed and sliced by the runtime helper, which dispatches on the actual
 /// payload, unless it was lowered as a list of concrete elements: boxing such a list leaves the
 /// tail holding boxed cells under the variadic's element type, which read as heap addresses.
+/// The caller also withholds the list type of an `array<mixed>` local, which is then boxed.
 fn spread_temp_type(
     ctx: &LoweringContext<'_, '_>,
     known: Option<PhpType>,

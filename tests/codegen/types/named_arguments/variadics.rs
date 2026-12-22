@@ -214,3 +214,35 @@ $g(1, y: 7);
     );
     assert_eq!(out, "A1{\"extra\":5}\nA1{\"x\":2}\nA2[2,3]\nA1{\"y\":7}\n");
 }
+
+/// Forwarding a collector that holds named extras keeps their keys, for functions and methods,
+/// after positional extras, through an alias and behind an explicit prefix argument.
+#[test]
+fn test_forwarded_variadic_keeps_named_extras() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function sink(...$args) { echo count($args), json_encode($args), "\n"; }
+function relay(...$rest) { sink(...$rest); }
+relay(x: 1);
+relay(1, "b", x: "c");
+relay(1, "b");
+relay();
+function alias(...$rest) { $copy = $rest; sink(...$copy); }
+alias(y: 2);
+function tail(string $s, ...$rest) { echo $s, json_encode($rest), "\n"; }
+function prefixed(...$rest) { tail("t", ...$rest); }
+prefixed(3, z: 4);
+class C {
+    public function take(...$args) { echo json_encode($args), "\n"; }
+    public function relay(...$rest) { $this->take(...$rest); }
+}
+(new C)->relay(k: "v");
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "1{\"x\":1}\n3{\"0\":1,\"1\":\"b\",\"x\":\"c\"}\n2[1,\"b\"]\n0[]\n1{\"y\":2}\nt{\"0\":3,\"z\":4}\n{\"k\":\"v\"}\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
