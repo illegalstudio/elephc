@@ -542,3 +542,20 @@ rmdir("root");
     );
     assert_eq!(out, "child:wrapped:leaf.txt=root/child/leaf.txt\nhas|leaf=7\n");
 }
+
+/// Verifies `SplTempFileObject::fwrite()` answers a caller typed as its parent: PHP inherits
+/// `SplFileObject::fwrite(): int|false`, so both return the same representation, in memory and
+/// after the spill to a file.
+#[test]
+fn test_spl_temp_file_object_fwrite_through_the_parent_type() {
+    let out = compile_and_run(
+        r#"<?php
+function write(SplFileObject $file, string $data): int|false { return $file->fwrite($data); }
+$memory = new SplTempFileObject();
+var_dump(write($memory, "abc"), $memory->fwrite("de"), $memory->ftell());
+$spilled = new SplTempFileObject(4);
+var_dump(write($spilled, "abcdefgh"), write($spilled, "ij"), $spilled->fwrite("k"));
+"#,
+    );
+    assert_eq!(out, "int(3)\nint(2)\nint(5)\nint(8)\nint(2)\nint(1)\n");
+}

@@ -484,7 +484,7 @@ fn spl_temp_file_object_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Str),
             spl_temp_file_object_fread_body(),
         ),
-        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Int), spl_temp_file_object_fwrite_body()),
+        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(int_or_false_type()), spl_temp_file_object_fwrite_body()),
         method_with_body("fflush", Vec::new(), Some(TypeExpr::Bool), spl_temp_file_object_fflush_body()),
         method_with_body("ftruncate", vec![param("size", TypeExpr::Int)], Some(TypeExpr::Bool), spl_temp_file_object_ftruncate_body()),
         method_with_body("fstat", Vec::new(), Some(mixed_type()), spl_temp_file_object_fstat_body()),
