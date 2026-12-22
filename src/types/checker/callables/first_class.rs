@@ -352,7 +352,12 @@ impl Checker {
                     span,
                     env,
                 )?;
-                self.specialize_untyped_function_params(&function_name, &normalized_args, env)?;
+                self.specialize_untyped_function_params(
+                    &function_name,
+                    &normalized_args,
+                    &plan,
+                    env,
+                )?;
             }
             CallableTarget::StaticMethod { receiver, method } => {
                 let call_expr = Expr::new(

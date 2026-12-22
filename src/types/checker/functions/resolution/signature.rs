@@ -31,16 +31,24 @@ impl Checker {
     ///
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
-    /// its promotions. Denials only grow, which bounds the repetition.
+    /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
+    /// when a call inside it collected a variadic tail the current container cannot hold.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
         decl: &FnDecl,
-        param_types: Vec<(String, PhpType)>,
+        mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            if self.apply_in_flight_variadic_tail(name, decl, &mut param_types) {
+                continue;
+            }
+            if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
+                continue;
+            }
             if self.promotable_view_denials_within(name) == denials {
                 return result;
             }

@@ -505,6 +505,8 @@ impl Checker {
             self.resolve_function_signature(variant, &decl, param_types)?;
         }
 
+        self.reresolve_variants_behind_variadic_tail(&variants)?;
+
         // In-flight and failed bodies both leave placeholders. An in-flight group is
         // revisited after unchecked function resolution, rather than cached as complete.
         // Failed bodies must not invent a signature disagreement from those placeholders.
