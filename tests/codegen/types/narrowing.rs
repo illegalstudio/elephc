@@ -1373,3 +1373,32 @@ echo split(0), split(1), split(2), "|", thrice(0), thrice(1), thrice(2), thrice(
     );
     assert_eq!(out, "626|n7|57t|nstringinteger6|;7T;4;2;\n");
 }
+
+/// Verifies a local holding one array layout takes a value declared `array` in a branch or a loop,
+/// where the layout is only known at run time, and keeps PHP's copy-on-write through it (#1892).
+#[test]
+fn test_array_local_takes_a_value_declared_array() {
+    let source = r#"<?php
+function items(array|object $d): array { if (is_object($d)) { $i = (array) $d; } else { $i = $d; } return $i; }
+function cast(object $o, array $a, bool $b): array { $i = (array) $o; if ($b) { $i = $a; $i[] = 5; } $i["z"] = 1; return $i; }
+function ints(array $a, bool $b): string { $i = [1, 2]; if ($b) { $i = $a; } $s = ""; foreach ($i as $k => $v) { $s .= $k . $v; } return $s . count($i); }
+function loops(array $a, int $n): string { $i = ["s" => "t"]; $o = ""; for ($k = 0; $k < $n; $k++) { $o .= json_encode($i); $i = $a; $i[] = $k; } return $o . json_encode($i) . json_encode($a); }
+function shares(array $a, bool $b): string { $i = [[1], [2]]; $c = $i; if ($b) { $i = $a; } $i[0] = "w"; return json_encode($i) . json_encode($c) . json_encode($a); }
+function catches(array $a, bool $b): string { $i = ["x"]; try { if ($b) { $i = $a; throw new Exception("e"); } } catch (Exception $e) { return $e->getMessage() . json_encode($i); } return json_encode($i); }
+for ($i = 0; $i < 2; $i++) {
+    echo json_encode(items(["a" => 1])), json_encode(items([1, 2])), json_encode(items((object) ["b" => 2])), "|";
+    echo json_encode(cast((object) ["b" => 2], ["a" => 1], true)), json_encode(cast((object) ["b" => 2], [1], false)), json_encode(cast((object) ["b" => 2], [1], true)), "|";
+    echo ints(["k" => "v"], true), ints([7], true), ints([], false), "|", loops(["k" => "v"], 2), loops([4], 1), loops([], 0), "|";
+    echo shares(["k" => "v"], true), shares([[3]], true), shares([], false), catches(["k" => "v"], true), catches([], false), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, ARRAY_LOCAL_STORES.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the array-store program above.
+const ARRAY_LOCAL_STORES: &str = "\
+{\"a\":1}[1,2]{\"b\":2}|{\"a\":1,\"0\":5,\"z\":1}{\"b\":2,\"z\":1}{\"0\":1,\"1\":5,\"z\":1}|kv107101122|{\"s\":\"t\"}{\"k\":\"v\",\"0\":0}{\"k\":\"v\",\"0\":1}{\"k\":\"v\"}{\"s\":\"t\"}[4,0][4]{\"s\":\"t\"}[]|{\"k\":\"v\",\"0\":\"w\"}[[1],[2]]{\"k\":\"v\"}[\"w\"][[1],[2]][[3]][\"w\",[2]][[1],[2]][]e{\"k\":\"v\"}[\"x\"]\n\
+";

@@ -354,6 +354,8 @@ echo count($files);
 
 The same applies on the `else` side (`if ($files !== false) { … } else { $files = []; }`) and inside a `while` whose condition narrows. A value the variable's own type cannot hold either — `$files = new stdClass()` above — is still rejected, because re-binding a local to an unrelated type is only allowed in straight-line code; see [Local retyping](#local-retyping). Once the branch has assigned the variable once, later assignments in the same branch are checked against what that first one stored.
 
+A local holding a known array layout (`$i = (array) $object;`) may take a value declared `array` in a branch or a loop; it then reads as `array`.
+
 Storing a non-null member of a union-typed variable narrows its reads to that member until the next store or join, while the union stays its storage, so the usual normalisation forms compile:
 
 ```php

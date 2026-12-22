@@ -1522,6 +1522,18 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
+            // A local holding one array layout takes a value of the declared type `array`, whose
+            // layout is only known at run time: the local becomes such an array itself.
+            if ty.is_php_array()
+                && matches!(existing, PhpType::Array(_) | PhpType::AssocArray { .. })
+                && checker.type_contains_values(ty, existing)
+                && checker.local_flow_read_is_stable(name)
+                && !checker.local_parameter_names.contains(name)
+                && !checker.typed_local_names.contains_key(name)
+            {
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
             return Err(CompileError::new(
                 span,
                 &format!(
