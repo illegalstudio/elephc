@@ -61,8 +61,18 @@ pub(super) fn lower_object_echo_value(
         emit_missing_tostring_fatal(ctx, normalized);
         return Ok(());
     }
+    let eval_label = super::conversions::emit_eval_declared_value_string(
+        ctx,
+        value,
+        normalized,
+        super::conversions::MixedStringContextMode::Stdout,
+    )?;
     let return_ty = emit_object_tostring_call(ctx, value, normalized)?;
-    emit_owned_tostring_result_to_stdout(ctx, &return_ty.codegen_repr())
+    emit_owned_tostring_result_to_stdout(ctx, &return_ty.codegen_repr())?;
+    if let Some(label) = eval_label {
+        ctx.emitter.label(&label);
+    }
+    Ok(())
 }
 
 /// Writes an owned method string while preserving its pointer for the matching release.

@@ -240,7 +240,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_mixed_cast_float(emitter);
     arrays::emit_mixed_cast_int(emitter);
     arrays::emit_mixed_intval_base(emitter);
-    arrays::emit_mixed_cast_string(emitter);
+    arrays::emit_mixed_cast_string(emitter, features.eval_bridge);
     arrays::emit_mixed_count(emitter);
     arrays::emit_mixed_free_deep(emitter, features);
     arrays::emit_mixed_is_empty(emitter);

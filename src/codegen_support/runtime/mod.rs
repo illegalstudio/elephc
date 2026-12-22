@@ -33,6 +33,8 @@ mod handler_state;
 mod warning_dispatch;
 pub(crate) use warning_dispatch::{replace_reporting_mask, REPORTING_TEXT_INVALIDATED};
 mod emitters;
+#[cfg(test)]
+mod eval_tostring_tests;
 mod bcmath;
 mod eval_bridge;
 mod eval_scope;

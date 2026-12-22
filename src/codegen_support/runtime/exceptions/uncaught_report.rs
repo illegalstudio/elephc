@@ -83,6 +83,8 @@ use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNI
 use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
 use crate::codegen_support::{abi, emit::Emitter};
 
+mod eval_class_name;
+
 /// Byte length of `"\nFatal error: Uncaught "`.
 const UNCAUGHT_PREFIX_LEN: usize = 23;
 
@@ -143,9 +145,15 @@ pub(crate) const UNCAUGHT_EXIT_STATUS: u32 = 255;
 pub(crate) const UNCAUGHT_WARNING_MODE: i64 = 2;
 
 /// Emits `__rt_report_uncaught_exception` and its helpers; the report never returns.
-pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
+///
+/// With `eval_bridge`, an exception of an eval-declared class is named by the bridge, because its
+/// class id is its compiled parent's.
+pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) {
+    if eval_bridge {
+        eval_class_name::emit(emitter);
+    }
     if emitter.target.arch == Arch::X86_64 {
-        emit_report_uncaught_exception_x86_64(emitter);
+        emit_report_uncaught_exception_x86_64(emitter, eval_bridge);
         return;
     }
 
@@ -322,6 +330,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the frame pointer
     emitter.instruction("mov x19, x0");                                         // keep the throwable across the writes
 
+    if eval_bridge {
+        emitter.instruction("bl __rt_uncaught_write_eval_class_name");          // an eval class writes its own name; x0 = 1 when it did
+        emitter.instruction("cbnz x0, __rt_uncaught_no_name");                  // the class name is already on the output
+    }
     emitter.instruction("ldr x10, [x19]");                                      // runtime class id from the object header
     abi::emit_symbol_address(emitter, "x11", "_class_name_count");
     emitter.instruction("ldr x11, [x11]");                                      // number of named class ids
@@ -604,7 +616,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_report_uncaught_exception` and its helpers for Linux x86_64 (System V AMD64).
-fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
+fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.blank();
     emitter.comment("--- runtime: report_uncaught_exception ---");
     emitter.label_global("__rt_report_uncaught_exception");
@@ -787,6 +799,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // second push keeps the stack 16-byte aligned for calls
     emitter.instruction("mov r12, rax");                                        // keep the throwable across the writes
 
+    if eval_bridge {
+        emitter.instruction("call __rt_uncaught_write_eval_class_name");        // an eval class writes its own name; rax = 1 when it did
+        emitter.instruction("test rax, rax");                                   // did the eval bridge know this class?
+        emitter.instruction("jnz __rt_uncaught_no_name");                       // the class name is already on the output
+    }
     emitter.instruction("mov r9, QWORD PTR [r12]");                             // runtime class id from the object header
     abi::emit_symbol_address(emitter, "r10", "_class_name_count");
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // number of named class ids
@@ -1091,7 +1108,7 @@ mod tests {
             for pic in [false, true] {
                 let mut emitter = Emitter::new(target);
                 emitter.pic_data_refs = pic;
-                emit_report_uncaught_exception(&mut emitter);
+                emit_report_uncaught_exception(&mut emitter, false);
                 let assembly = emitter.output();
                 let start = assembly.find("__rt_report_debuginfo_exception:\n").unwrap();
                 let entry = &assembly[start..];
@@ -1119,7 +1136,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_arm64_reads_class_and_message() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_report_uncaught_exception:\n"));
         assert!(asm.contains("cbz x9, __rt_uncaught_fallback"));
@@ -1147,7 +1164,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_arm64_appends_the_source_location() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("cbz x1, __rt_uncaught_location"));
         assert!(asm.contains("__rt_uncaught_location:\n"));
@@ -1168,7 +1185,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_arm64_prints_trace_and_chain() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_uncaught_write_trace:\n"));
         assert!(asm.contains("_exc_call_frame_top"));
@@ -1193,7 +1210,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_x86_64_reads_class_and_message() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_report_uncaught_exception:\n"));
         assert!(asm.contains("jz __rt_uncaught_fallback"));
@@ -1238,7 +1255,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_x86_64_appends_the_source_location() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("jz __rt_uncaught_location"));
         assert!(asm.contains("__rt_uncaught_location:\n"));
@@ -1256,7 +1273,7 @@ mod tests {
     #[test]
     fn test_uncaught_report_x86_64_prints_trace_and_chain() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_report_uncaught_exception(&mut emitter);
+        emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_uncaught_write_trace:\n"));
         assert!(asm.contains("_exc_call_frame_top"));

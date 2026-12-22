@@ -47,7 +47,8 @@ fn debuginfo_report_assembles_on_all_targets_and_relocation_modes() {
                     emitter.cdylib_boundary = boundary;
                     if target.arch == Arch::X86_64 { emitter.raw(".intel_syntax noprefix"); }
                     emitter.raw(".text");
-                    emit_report_uncaught_exception(&mut emitter);
+                    // The eval helper shares every option; one flag value per boundary covers both.
+                    emit_report_uncaught_exception(&mut emitter, boundary);
                     if target.platform == Platform::MacOS && dead_strip {
                         emitter.raw(".subsections_via_symbols");
                     }
