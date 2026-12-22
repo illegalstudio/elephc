@@ -246,3 +246,31 @@ class C {
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An interface call reaches a by-reference method with an extra defaulted parameter through an
+/// adapter that forwards surplus arguments into the compiler's hidden collector. That collector
+/// stores the argument count first and stays a packed list, unlike a source variadic.
+#[test]
+fn test_interface_adapter_forwards_surplus_arguments_to_hidden_collector() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+interface RefContract { public function f(int &$value): int; }
+class RefValue implements RefContract {
+    public function f(int &$value, int $extra = 2): int {
+        $value += $extra;
+        echo func_num_args(), json_encode(func_get_args()), " ";
+        return $value;
+    }
+}
+function update(RefContract $object, int &$value): int { return $object->f($value); }
+function surplus(RefContract $object, int &$value): int { return $object->f($value, 5, 6); }
+$n = 3;
+echo update(new RefValue(), $n), ",", $n, "\n";
+echo surplus(new RefValue(), $n), ",", $n, "\n";
+echo count(debug_backtrace()), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1[5] 5,5\n3[10,5,6] 10,10\n0\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

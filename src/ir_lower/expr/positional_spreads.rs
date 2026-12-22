@@ -98,10 +98,12 @@ pub(super) fn lower_positional_spread_args_with_signature(
         };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
     // An `array<mixed>` local may be a variadic collector that holds named extras in a hash, so
-    // its keys are only known at run time: stage it boxed for the storage-aware slice.
+    // its keys are only known at run time: stage it boxed for the storage-aware slice. The
+    // compiler's hidden argument collector is positional only and keeps the indexed tail.
     let known_spread_type = known_spread_type.filter(|list| {
         !(matches!(inner.kind, ExprKind::Variable(_))
             && variadic_collects_mixed(sig)
+            && !crate::func_args::sig_collects_surplus_args(sig)
             && matches!(list, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed))
     });
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
