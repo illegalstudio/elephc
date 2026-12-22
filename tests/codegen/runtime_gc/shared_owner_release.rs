@@ -171,3 +171,51 @@ fn test_shared_owner_release_keeps_destructor_order() {
 fn test_shared_owner_release_keeps_destructor_order_without_ir_opt() {
     without_ir_opt(assert_shared_owner_behaviour);
 }
+
+/// A rebound loop variable is the receiver while the method drops the only other reference.
+const LOOP_RECEIVER_SOURCE: &str = r#"<?php
+class Registry { public static ?Worker $keep = null; }
+class Worker {
+    public function __construct(public string $tag) {}
+    public function leave(): string { Registry::$keep = null; echo 'left;'; return $this->tag; }
+    public function boom(): void { throw new RuntimeException('boom ' . $this->tag); }
+    public function __destruct() { echo 'd', $this->tag, ';'; }
+}
+/** The loop variable is the last owner once the method has dropped the registry reference. */
+function drain(int $n): void {
+    for ($i = 0; $i < 3 * $n; $i++) {
+        $w = new Worker('w' . $i);
+        Registry::$keep = $w;
+        echo $w->leave(), ';';
+    }
+    echo '|';
+}
+/** A throw out of the method releases the receiver with the rest of the frame. */
+function fail(int $n): void {
+    for ($i = 0; $i < 2 * $n; $i++) {
+        $w = new Worker('t' . $i);
+        if ($i === 1) { $w->boom(); }
+    }
+}
+drain($argc);
+echo "\n";
+try { fail($argc); } catch (RuntimeException $e) { echo $e->getMessage(), ';'; }
+echo "\n";
+"#;
+
+/// A loop-variable receiver stays alive for its own call and dies at the next rebinding, as in php.
+#[test]
+fn test_loop_receiver_without_lease_keeps_destructor_order() {
+    let check = || {
+        let out = compile_and_run_with_heap_debug(LOOP_RECEIVER_SOURCE);
+        assert!(out.success, "stdout={:?}
+stderr={}", out.stdout, out.stderr);
+        let expected = "left;w0;dw0;left;w1;dw1;left;w2;|dw2;
+dt0;dt1;boom t1;
+";
+        assert_eq!(out.stdout, expected, "{}", out.stderr);
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    };
+    check();
+    without_ir_opt(check);
+}

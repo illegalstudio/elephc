@@ -141,3 +141,68 @@ echo checked(new Renamed(), "x");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }
+
+/// A loop variable keeps no extra lease across a call, while rebinding, aliasing, handlers and
+/// main scope, where a callee could rewrite the local, keep theirs on every target.
+#[test]
+fn borrowed_receiver_roots_cover_rebound_loop_locals_on_all_targets() {
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut module = crate::ir_lower::tests::lower_source_at_for_target(r#"<?php
+final class LoopReceiver {
+    public function read(int $value): int { return $value; }
+}
+function rebound(int $rounds): int {
+    $all = [new LoopReceiver(), new LoopReceiver()];
+    $sum = 0;
+    for ($i = 0; $i < $rounds; $i++) { $current = $all[$i % 2]; $sum += $current->read(1); }
+    return $sum;
+}
+function replacedByArgument(int $rounds): int {
+    $current = new LoopReceiver();
+    for ($i = 0; $i < $rounds; $i++) {
+        $current = new LoopReceiver();
+        $current->read(($current = new LoopReceiver()) instanceof LoopReceiver ? 1 : 0);
+    }
+    return 0;
+}
+function aliasedLoop(int $rounds): int {
+    $sum = 0;
+    for ($i = 0; $i < $rounds; $i++) {
+        $current = new LoopReceiver();
+        $alias = &$current;
+        $sum += $current->read(1);
+    }
+    return $sum;
+}
+function guarded(int $rounds): int {
+    $sum = 0;
+    for ($i = 0; $i < $rounds; $i++) {
+        $current = new LoopReceiver();
+        try { $sum += $current->read(1); } catch (Exception $e) { $sum = 0; }
+    }
+    return $sum;
+}
+echo rebound($argc), replacedByArgument($argc), aliasedLoop($argc), guarded($argc);
+$top = new LoopReceiver();
+$top = new LoopReceiver();
+echo $top->read(1);
+"#, Path::new("main.php"), Path::new("."), Target::parse(target).unwrap());
+        let pass = BorrowedReceiverRoots::new(&module);
+        let mut checked = 0;
+        for function in &mut module.functions {
+            let stable = function.name == "rebound";
+            let refused = ["replacedByArgument", "aliasedLoop", "guarded"]
+                .contains(&function.name.as_str());
+            if !stable && !refused && !function.flags.is_main { continue; }
+            let before = receiver_op(function);
+            assert_eq!(before, Op::Acquire, "{target}: {}", function.name);
+            assert_eq!(pass.run(function, &mut module.data), stable, "{target}: {}", function.name);
+            let after = if stable { Op::LoadLocal } else { before };
+            assert_eq!(receiver_op(function), after, "{target}: {}", function.name);
+            crate::ir::validate_function(function).unwrap();
+            checked += 1;
+        }
+        assert_eq!(checked, 5, "{target}");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
