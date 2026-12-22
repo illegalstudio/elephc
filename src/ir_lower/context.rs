@@ -5464,6 +5464,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.fiber_return_sigs.get(name).cloned()
     }
 
+    /// Returns a user function's signature with the parameter storage its compiled body reads.
+    ///
+    /// Argument lowering must use this instead of `functions`, whose untyped parameters carry
+    /// the type the checker specialized from the calls it saw.
+    pub(crate) fn user_function_call_signature(&self, name: &str) -> Option<FunctionSig> {
+        self.functions.get(name).map(|signature| {
+            crate::ir_lower::function::user_function_call_signature(
+                name,
+                signature,
+                self.callable_param_sigs,
+            )
+        })
+    }
+
     /// Returns the specialized signature inferred for a callable parameter in this scope.
     ///
     /// A record the checker degraded because the callbacks that reach the parameter disagree
