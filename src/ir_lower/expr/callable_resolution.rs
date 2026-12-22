@@ -449,16 +449,26 @@ pub(super) fn lower_static_callable_call(
         StaticCallableBinding::Builtin(function_name) => {
             // `$f = "func_num_args"; $f()` folds to this binding, but the introspection
             // constructs only exist as the `func_args` rewrite. PHP evaluates the arguments
-            // and then throws `Error`, so do the same instead of emitting a construct call.
+            // and then throws `Error`, so do the same instead of emitting a construct call. The
+            // descriptor argument container walks spreads and keeps every argument alive until
+            // the throw unwinds it.
             if let Some(message) = crate::func_args::dynamic_call_error_message(&function_name) {
-                lower_callable_guard_arguments(ctx, callback_args);
-                return Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                let arguments = (!callback_args.is_empty()).then(|| {
+                    let container =
+                        lower_untyped_descriptor_invoker_arg_container(ctx, callback_args, expr.span);
+                    root_owned_call_operand(ctx, container, expr.span)
+                });
+                let error = crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
                     ctx,
                     "Error",
                     &message,
                     expr.span,
                     PhpType::Mixed,
-                ));
+                );
+                if let Some((_, Some(slot))) = arguments {
+                    retire_owned_call_operand(ctx, slot, expr.span);
+                }
+                return Some(error);
             }
             let sig = call_signature(
                 ctx,
