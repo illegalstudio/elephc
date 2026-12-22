@@ -201,31 +201,29 @@ impl Checker {
                 }
                 seen_idx += 1;
             }
-            if stored_sig.variadic.is_some()
-                && seen_idx > regular_param_count
-                && !variadic_param_is_by_ref(stored_sig)
-            {
-                let regular_names: Vec<String> = stored_sig.params[..regular_param_count]
-                    .iter()
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                if Self::has_unknown_named_variadic_arg(args, &regular_names) {
-                    if let Some((_, variadic_ty)) = stored_sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
-                    }
-                } else {
-                    let mut elem_ty = actual_arg_types[regular_param_count].clone();
-                    for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
-                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
-                    }
-                    elem_ty = Self::variadic_container_elem_ty(elem_ty);
-                    if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
-                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
-                    }
-                }
-            }
         }
+        self.specialize_undeclared_variadic(name, args, caller_env);
         Ok(())
+    }
+
+    /// Widens the stored element type of an undeclared variadic to what this call collects, or
+    /// marks the collector `Iterable` when an unknown named argument has to keep its key.
+    fn specialize_undeclared_variadic(&mut self, name: &str, args: &[Expr], env: &TypeEnv) {
+        let Some(sig) = self.functions.get(name) else { return };
+        let Some(index) = undeclared_value_variadic_index(sig) else { return };
+        let regular_names: Vec<String> =
+            sig.params[..index].iter().map(|(name, _)| name.clone()).collect();
+        let specialized = if Self::has_unknown_named_variadic_arg(args, &regular_names) {
+            Some(PhpType::Iterable)
+        } else if let PhpType::Array(existing) = sig.params[index].1.clone() {
+            self.widened_undeclared_variadic_element(name, index, &existing, args, env)
+                .map(|element| PhpType::Array(Box::new(element)))
+        } else {
+            None
+        };
+        if let (Some(ty), Some(sig)) = (specialized, self.functions.get_mut(name)) {
+            sig.params[index].1 = ty;
+        }
     }
 
     /// Infers concrete parameter types from actual argument types at a call site and
@@ -414,6 +412,17 @@ impl Checker {
                     }
                 }
             }
+        } else if let Some(index) = undeclared_value_variadic_index(stored_sig) {
+            // The body reads one element layout for every caller, so a call that collects
+            // anything else has to widen it.
+            if let PhpType::Array(existing) = &stored_sig.params[index].1 {
+                if let Some(element) =
+                    self.widened_undeclared_variadic_element(name, index, existing, args, caller_env)
+                {
+                    param_types[index].1 = PhpType::Array(Box::new(element));
+                    changed = true;
+                }
+            }
         }
 
         Ok(changed.then_some(param_types))
@@ -437,6 +446,13 @@ fn is_callable_array_type(ty: &PhpType) -> bool {
         PhpType::AssocArray { value, .. } => value.as_ref() == &PhpType::Callable,
         _ => false,
     }
+}
+
+/// Returns the parameter index of a by-value variadic the source declares without a type.
+fn undeclared_value_variadic_index(sig: &FunctionSig) -> Option<usize> {
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    let declared = sig.declared_params.get(index).copied().unwrap_or(false);
+    (!declared && !variadic_param_is_by_ref(sig)).then_some(index)
 }
 
 /// Returns whether a stored function signature has a by-reference variadic slot.

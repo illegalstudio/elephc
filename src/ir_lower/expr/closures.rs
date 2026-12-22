@@ -42,6 +42,22 @@ pub(super) fn lower_closure(
     )
 }
 
+/// Records the element type a closure literal declares for its variadic (`string ...$r`), so a
+/// direct call checks and converts what it collects. The storage stays `array<mixed>`, which
+/// the closure's descriptor fills.
+fn declare_variadic_type(signature: &mut FunctionSig, closure: &Expr) {
+    let ExprKind::Closure { variadic_type: Some(declared), .. } = &closure.kind else {
+        return;
+    };
+    let Some(index) = crate::types::signatures::variadic_param_index(signature) else {
+        return;
+    };
+    signature.param_type_exprs.resize(signature.params.len(), None);
+    signature.declared_params.resize(signature.params.len(), false);
+    signature.param_type_exprs[index] = Some(declared.clone());
+    signature.declared_params[index] = true;
+}
+
 /// Lowers a closure assigned to a local and specializes self by-reference captures as callable.
 pub(crate) fn lower_closure_for_assignment(
     ctx: &mut LoweringContext<'_, '_>,
@@ -399,6 +415,8 @@ pub(super) fn lower_closure_with_context(
             source_is_generator,
         )
     };
+    let mut signature = signature;
+    declare_variadic_type(&mut signature, expr);
     let data = ctx.intern_string(&name);
     let return_alias = crate::types::summarize_callable_return_alias(
         params

@@ -151,7 +151,7 @@ pub(super) fn root_evaluated_call_argument(
 }
 
 /// Roots an evaluated argument like `root_evaluated_call_argument`, and also pins a borrowed
-/// `mixed` local load that rule leaves unpinned.
+/// `mixed` load of a variable or static property that rule leaves unpinned.
 ///
 /// A deferred class-like parameter check reads its source after every later argument ran, so
 /// a later write to the same local must not free the boxed value that check inspects.
@@ -161,8 +161,21 @@ pub(super) fn pin_evaluated_call_argument(
     span: Span,
 ) -> LoweredValue {
     let pinnable = Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(value.value))
-        && matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadLocal | Op::LoadStaticLocal));
+        && (matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadLocal | Op::LoadStaticLocal))
+            || borrows_boxed_shared_storage(ctx, value));
     root_call_argument(ctx, value, span, pinnable)
+}
+
+/// Returns whether `value` is a box still owned by the global or static property it was read
+/// from. Finalization prunes the provisional release of a borrowed local load only, so a pin of
+/// this one must emit none.
+fn borrows_boxed_shared_storage(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadGlobal | Op::LoadStaticProperty))
+        && matches!(
+            ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_),
+        )
+        && !ctx.value_needs_release_after_use(value)
 }
 
 /// Shared body of the call-argument rooting helpers; `pin_borrowed` roots a borrowed load too.
@@ -196,7 +209,7 @@ fn root_call_argument(
     ctx.store_local(&temp_name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&temp_name];
     register_owned_call_operand(ctx, slot, span);
-    if !borrowed_ref_cell_value {
+    if !borrowed_ref_cell_value && !borrows_boxed_shared_storage(ctx, value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
     let borrowed_ty = ctx.builder.value_php_type(rooted.value);

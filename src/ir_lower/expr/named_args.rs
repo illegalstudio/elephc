@@ -63,6 +63,7 @@ pub(super) fn lower_named_args_with_signature_options(
     trim_trailing_defaults: bool,
     capture_values: bool,
     capture_output_index: Option<(usize, PhpType)>,
+    pending_tail: &mut Option<super::variadic_scalar_args::PendingVariadicTail>,
 ) -> Vec<crate::ir::ValueId> {
     let call_span = args
         .first()
@@ -89,6 +90,7 @@ pub(super) fn lower_named_args_with_signature_options(
             &assoc_spread_sources,
             capture_values,
             capture_output_index.as_ref(),
+            pending_tail,
         ) {
             return operands;
         }
@@ -196,7 +198,22 @@ pub(super) fn lower_named_args_with_signature_options(
             let actual_count = named_plan_actual_arg_count(&plan.source_values);
             operands.push(emit_i64_at_span(ctx, actual_count as i64, call_span).value);
         }
-        operands.push(lower_named_variadic_tail_array(ctx, sig, &plan.source_values, &source_values).value);
+        let declared = crate::types::param_binding::declared_scalar_variadic_element(sig)
+            .filter(|_| !capture_values);
+        let items = declared.is_some().then(|| super::variadic_scalar_args::planned_tail_items(
+            sig, &plan.source_values, 0, |index| source_values[index],
+        ));
+        match (declared, items) {
+            (Some(declared), Some(items)) if !items.is_empty() => {
+                let keyed = items.iter().any(|item| item.key.is_some());
+                super::variadic_scalar_args::place_tail(
+                    ctx, sig, declared, items, keyed, &mut operands, pending_tail, call_span,
+                );
+            }
+            _ => operands.push(
+                lower_named_variadic_tail_array(ctx, sig, &plan.source_values, &source_values).value,
+            ),
+        }
     }
     // Named arguments are lowered in source order and reordered into parameter order here.
     // Apply the same object-union ABI guard the positional path uses before the callee sees
@@ -547,7 +564,17 @@ fn lower_planned_source_arg_value(
         capture_call_argument_value(ctx, lowered, parameter, plan.source_args[source_index].span).value
     } else if root_before_later_evaluation {
         let lowered = lowered_value_from_id(ctx, value);
-        root_evaluated_call_argument(ctx, lowered, plan.source_args[source_index].span).value
+        let span = plan.source_args[source_index].span;
+        // A declared scalar variadic checks what it collects after every argument ran, so a
+        // later write to the same local must not free the box that check reads.
+        let checked_later = plan.source_values.iter()
+            .any(|source| source.source_index() == source_index && source.param_idx().is_none())
+            && crate::types::param_binding::declared_scalar_variadic_element(sig).is_some();
+        if checked_later {
+            super::call_operand_owners::pin_evaluated_call_argument(ctx, lowered, span).value
+        } else {
+            root_evaluated_call_argument(ctx, lowered, span).value
+        }
     } else {
         value
     }
@@ -719,6 +746,7 @@ pub(super) fn lower_named_args_with_spread_plan(
     assoc_spread_sources: &[bool],
     capture_values: bool,
     capture_output: Option<&(usize, PhpType)>,
+    pending_tail: &mut Option<super::variadic_scalar_args::PendingVariadicTail>,
 ) -> Option<Vec<crate::ir::ValueId>> {
     lower_named_args_with_spread_plan_impl(
         ctx,
@@ -728,6 +756,7 @@ pub(super) fn lower_named_args_with_spread_plan(
         capture_values,
         capture_output,
         &mut |_, _, _| None,
+        pending_tail,
     )
 }
 
@@ -743,10 +772,17 @@ pub(super) fn lower_named_args_with_spread_plan_hinted(
     assoc_spread_sources: &[bool],
     hinted: &mut dyn FnMut(&mut LoweringContext<'_, '_>, usize, &Expr) -> Option<crate::ir::ValueId>,
 ) -> Option<Vec<crate::ir::ValueId>> {
-    lower_named_args_with_spread_plan_impl(ctx, sig, plan, assoc_spread_sources, false, None, hinted)
+    // The hinted callers are builtin setters, which declare no variadic.
+    let mut pending_tail = None;
+    let operands = lower_named_args_with_spread_plan_impl(
+        ctx, sig, plan, assoc_spread_sources, false, None, hinted, &mut pending_tail,
+    );
+    debug_assert!(pending_tail.is_none(), "a hinted call has no declared scalar variadic");
+    operands
 }
 
 /// Applies optional per-parameter hints while preserving caller-selected value capture.
+#[allow(clippy::too_many_arguments)]
 fn lower_named_args_with_spread_plan_impl(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -755,6 +791,7 @@ fn lower_named_args_with_spread_plan_impl(
     capture_values: bool,
     capture_output: Option<&(usize, PhpType)>,
     hinted: &mut dyn FnMut(&mut LoweringContext<'_, '_>, usize, &Expr) -> Option<crate::ir::ValueId>,
+    pending_tail: &mut Option<super::variadic_scalar_args::PendingVariadicTail>,
 ) -> Option<Vec<crate::ir::ValueId>> {
     if assoc_spread_sources.iter().any(|is_assoc| *is_assoc) {
         return None;
@@ -887,18 +924,30 @@ fn lower_named_args_with_spread_plan_impl(
     }
     if sig.variadic.is_some() {
         let regular_param_count = crate::types::call_args::regular_param_count(sig);
-        let tail = lower_named_spread_static_variadic_tail_hash(
-            ctx,
-            sig,
-            &prefix_temp,
-            static_variadic_prefix_len.unwrap_or(regular_param_count),
-            regular_param_count,
-            plan,
-            &source_values,
-            first_named_pos,
-            call_span,
-        );
-        operands.push(tail.value);
+        let prefix_len = static_variadic_prefix_len.unwrap_or(regular_param_count);
+        let declared = crate::types::param_binding::declared_scalar_variadic_element(sig)
+            .filter(|_| !capture_values);
+        if let Some(declared) = declared {
+            let items = named_spread_static_tail_items(
+                ctx, sig, &prefix_temp, prefix_len, plan, &source_values, first_named_pos, call_span,
+            );
+            super::variadic_scalar_args::place_tail(
+                ctx, sig, declared, items, true, &mut operands, pending_tail, call_span,
+            );
+        } else {
+            let tail = lower_named_spread_static_variadic_tail_hash(
+                ctx,
+                sig,
+                &prefix_temp,
+                prefix_len,
+                regular_param_count,
+                plan,
+                &source_values,
+                first_named_pos,
+                call_span,
+            );
+            operands.push(tail.value);
+        }
     }
     Some(operands)
 }

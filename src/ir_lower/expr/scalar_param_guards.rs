@@ -8,6 +8,7 @@
 //!   effects precede the `TypeError` as in PHP.
 //! - `call_arg_coercion::coerce_scalar_arg_to_param_storage`, at argument time, only for
 //!   entries that do not normalize operands afterwards.
+//! - `variadic_scalar_args`, for the arguments a declared scalar variadic collects.
 //!
 //! Key details:
 //! - Only boxed `mixed`/union storage is checked; a statically typed argument emits nothing.
@@ -34,6 +35,8 @@
 //!   inline tag test stays the same. A call whose selection is unknown (a bound callable) is
 //!   left unchecked when an override differs.
 //! - `?T`, unions, `mixed` and a `T $p = null` default stay accepting `null`.
+//! - A collected argument ([`GuardSlot::Variadic`]) is reported by its number alone, without a
+//!   parameter name, as PHP does.
 //! - The checker records each such argument (`CheckResult::scalar_guard_arg_sites`) so the AST
 //!   optimizer keeps the call `may_throw`; both sides share `types::param_binding`'s predicates.
 
@@ -183,7 +186,7 @@ fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),
@@ -261,7 +264,7 @@ pub(super) fn guarded_scalar_param(
     }
     // The check uses the signature lowering resolved from the receiver's static class, but PHP
     // binds the method the object selects at run time: an override may accept more.
-    override_groups(ctx, description, sig, index, declared)?;
+    override_groups(ctx, description, sig, GuardSlot::Param(index), declared)?;
     if !matches!(
         ctx.builder.value_type(value),
         IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)
@@ -338,6 +341,49 @@ pub(crate) enum GuardDispatch {
     LateStatic { class: String, is_static: bool },
 }
 
+/// What a guarded argument binds to.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum GuardSlot {
+    /// The regular parameter at this signature index.
+    Param(usize),
+    /// The declared scalar variadic; `argument` is the 1-based number PHP's message prints.
+    Variadic { argument: usize },
+}
+
+impl GuardSlot {
+    /// Returns the type `sig` checks this slot against, or `None` when it accepts more.
+    fn declared(self, sig: &FunctionSig) -> Option<PhpType> {
+        match self {
+            Self::Param(index) => plain_scalar_guard_param(sig, index).cloned(),
+            Self::Variadic { .. } => crate::types::param_binding::declared_scalar_variadic_element(sig),
+        }
+    }
+
+    /// Returns the signature index of the parameter that takes the argument.
+    fn param_index(self, sig: &FunctionSig) -> Option<usize> {
+        match self {
+            Self::Param(index) => Some(index),
+            Self::Variadic { .. } => crate::types::signatures::variadic_param_index(sig),
+        }
+    }
+
+    /// Returns the `TypeError` message up to the given value's type name.
+    fn message_prefix(self, callee: &str, sig: &FunctionSig, declared: &PhpType) -> String {
+        match self {
+            Self::Param(index) => guard_message_prefix(callee, sig, index, declared),
+            Self::Variadic { argument } => format!(
+                "{callee}(): Argument #{argument} must be of type {}, ",
+                crate::types::diagnostic_names::php_type_name(declared),
+            ),
+        }
+    }
+
+    /// Returns where the parameter of `callee` that takes the argument is declared, if known.
+    fn decl_site(self, callee: &str, sig: &FunctionSig) -> Option<Span> {
+        self.param_index(sig).and_then(|index| param_decl_site(callee, index))
+    }
+}
+
 /// The receiver classes whose selected method binds a guarded parameter differently from the
 /// method the call names: they accept the value as before this check existed (`accept`), or
 /// refuse it with their own message and parameter line.
@@ -374,7 +420,7 @@ pub(super) fn plain_scalar_guard_param(sig: &FunctionSig, index: usize) -> Optio
         .filter(|declared| !matches!(declared, PhpType::Union(_)))
 }
 
-/// Decides how the check of parameter `index` follows the method PHP selects at run time.
+/// Decides how the check of `slot` follows the method PHP selects at run time.
 ///
 /// `None` leaves the argument unchecked; `Some` with no group checks it as `description`
 /// names it; each group lists the receiver classes whose selected method differs (see
@@ -383,7 +429,7 @@ pub(super) fn override_groups(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
     sig: &FunctionSig,
-    index: usize,
+    slot: GuardSlot,
     declared: &PhpType,
 ) -> Option<Vec<OverrideGroup>> {
     if !description.contains("::") {
@@ -395,7 +441,7 @@ pub(super) fn override_groups(
             (class.trim_start_matches('\\'), *is_static)
         }
         None => {
-            return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
+            return overrides_keep_scalar_param(ctx, description, slot, declared).then(Vec::new);
         }
     };
     let (_, method) = description.rsplit_once("::")?;
@@ -422,8 +468,8 @@ pub(super) fn override_groups(
     let default = OverrideGroup {
         accept: false,
         classes: Vec::new(),
-        prefix: guard_message_prefix(&label, sig, index, declared),
-        site: param_decl_site(description, index),
+        prefix: slot.message_prefix(&label, sig, declared),
+        site: slot.decl_site(description, sig),
     };
     let mut groups: Vec<OverrideGroup> = Vec::new();
     let mut names = ctx.classes.keys().collect::<Vec<_>>();
@@ -441,20 +487,19 @@ pub(super) fn override_groups(
             continue;
         };
         let selected_description = method_guard_description(ctx, name, method, is_static);
-        let outcome = match plain_scalar_guard_param(selected, index) {
+        let outcome = match slot.declared(selected) {
             // PHP requires an override's parameter to accept everything the overridden one
             // does, so a different guarded scalar cannot occur; stay unchecked if it does.
-            Some(other) if other != declared => return None,
+            Some(other) if other != *declared => return None,
             Some(_) => OverrideGroup {
                 accept: false,
                 classes: Vec::new(),
-                prefix: guard_message_prefix(
+                prefix: slot.message_prefix(
                     &guard_callee_label(ctx, &selected_description),
                     selected,
-                    index,
                     declared,
                 ),
-                site: param_decl_site(&selected_description, index),
+                site: slot.decl_site(&selected_description, selected),
             },
             None => OverrideGroup { accept: true, classes: Vec::new(), prefix: String::new(), site: None },
         };
@@ -514,7 +559,7 @@ fn encode_override_groups(kind: char, groups: &[OverrideGroup]) -> String {
 fn overrides_keep_scalar_param(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
-    index: usize,
+    slot: GuardSlot,
     declared: &PhpType,
 ) -> bool {
     let Some((declaring, method)) = description.rsplit_once("::") else {
@@ -536,7 +581,7 @@ fn overrides_keep_scalar_param(
         selected.into_iter().all(|(sig, implementation)| match sig {
             None => true,
             Some(sig) => implementation.map_or(is_declaring(class_name), |class| is_declaring(class))
-                && crate::types::param_binding::runtime_scalar_guard_param(sig, index) == Some(declared),
+                && slot.declared(sig).as_ref() == Some(declared),
         })
     })
 }
@@ -582,10 +627,61 @@ pub(super) fn guard_scalar_param(
     also_release: &[crate::ir::ValueId],
 ) -> Option<LoweredValue> {
     let declared = guarded_scalar_param(ctx, sig, index, value.value, source)?;
+    emit_slot_guard(
+        ctx, sig, GuardSlot::Param(index), value, &declared, &declared, span, release_on_refusal,
+        also_release,
+    )
+}
+
+/// Emits the check of one boxed argument that `sig`'s declared scalar variadic collects.
+///
+/// `declared` is the variadic's `T` or `?T`; the caller binds a `null` for `?T` itself, so the
+/// check is always against `T` while the message names the declaration. `argument` is the
+/// 1-based number PHP reports. The caller keeps `value` published, so a refusal releases it
+/// through the unwinder.
+///
+/// Returns `None` when the call has no PHP callee to name, or when the method PHP selects is
+/// unknown: the caller then converts without a check. Otherwise the inner value is the
+/// converted scalar for `int` and `float`, as in [`guard_scalar_param`].
+pub(super) fn guard_variadic_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    declared: &PhpType,
+    scalar: &PhpType,
+    value: LoweredValue,
+    argument: usize,
+    span: Span,
+) -> Option<Option<LoweredValue>> {
+    let description = ctx.call_description.as_deref()?;
+    if is_internal_uri_callee(description) && !crate::source::current_strict_types() {
+        return None;
+    }
+    let slot = GuardSlot::Variadic { argument };
+    override_groups(ctx, description, sig, slot, declared)?;
+    Some(emit_slot_guard(ctx, sig, slot, value, declared, scalar, span, false, &[]))
+}
+
+/// Emits the `Op::ScalarParamGuard` of one call argument, with the message, call site and
+/// per-class override table PHP's binding of `slot` needs.
+///
+/// `declared` is the type the message names and overrides are compared by, `scalar` the one the
+/// value is checked against; they differ only for a `?T` variadic.
+#[allow(clippy::too_many_arguments)]
+fn emit_slot_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    slot: GuardSlot,
+    value: LoweredValue,
+    declared: &PhpType,
+    scalar: &PhpType,
+    span: Span,
+    release_on_refusal: bool,
+    also_release: &[crate::ir::ValueId],
+) -> Option<LoweredValue> {
     let callable = ctx.call_description.clone().unwrap_or_default();
     // A call whose receiver selects an override at run time carries the per-class table after
     // the suffix, and the receiver (if the table reads one) as the guard's last operand.
-    let groups = override_groups(ctx, &callable, sig, index, &declared).unwrap_or_default();
+    let groups = override_groups(ctx, &callable, sig, slot, declared).unwrap_or_default();
     let (dispatch, dispatch_receiver) = match dispatch_receiver(ctx) {
         Some((kind, receiver)) if !groups.is_empty() => (encode_override_groups(kind, &groups), receiver),
         _ => (String::new(), None),
@@ -595,7 +691,7 @@ pub(super) fn guard_scalar_param(
     // internal method's refusal (`Exception::__construct()`, a URI method under
     // `strict_types=1`) has no such suffix.
     let line = ctx.call_site_span.map_or(span.line, |call| call.line);
-    let prefix = guard_message_prefix(&guard_callee_label(ctx, &callable), sig, index, &declared);
+    let prefix = slot.message_prefix(&guard_callee_label(ctx, &callable), sig, declared);
     let suffix = if is_internal_uri_callee(&callable) || is_internal_class_callee(ctx, &callable) {
         format!(" given{dispatch}")
     } else {
@@ -603,12 +699,12 @@ pub(super) fn guard_scalar_param(
     };
     // The instruction's span is the site its diagnostics report: an `int` binding's precision
     // deprecation names the parameter's declaration file and line, as in PHP.
-    let diagnostic_span = match declared {
-        PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
+    let diagnostic_span = match scalar {
+        PhpType::Int => slot.decl_site(&callable, sig).unwrap_or(span),
         _ => span,
     };
     emit_scalar_guard(
-        ctx, value, &declared, &prefix, &suffix, span,
+        ctx, value, scalar, &prefix, &suffix, span,
         ScalarGuardEmit {
             release_on_refusal,
             also_release: also_release.to_vec(),

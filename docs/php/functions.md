@@ -963,6 +963,17 @@ collects integers into `$nums`, and every argument passed to the variadic is che
 against the declared element type, so passing an argument of the wrong type is
 rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
 
+An argument whose type is only known at run time is checked and converted when the call
+runs, after every argument was evaluated and every regular parameter was checked:
+
+```php
+<?php
+function tags(string ...$tags): string { return json_encode($tags); }
+function tag(mixed $first): string { return tags($first, "z"); }
+echo tag(5);     // ["5","z"]
+echo tag([1]);   // TypeError: tags(): Argument #1 must be of type string, array given, called in … on line 3
+```
+
 ## Argument introspection
 
 `func_num_args()`, `func_get_args()` and `func_get_arg($position)` read the arguments the

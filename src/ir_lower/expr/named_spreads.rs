@@ -20,6 +20,43 @@ pub(super) fn static_indexed_variadic_prefix_len(prefix_expr: &Expr) -> Option<u
     Some(items.len())
 }
 
+/// Collects what [`lower_named_spread_static_variadic_tail_hash`] stores as unconverted items, for
+/// a declared scalar variadic that checks and converts each of them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn named_spread_static_tail_items(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    prefix_temp: &Expr,
+    prefix_len: usize,
+    plan: &crate::types::call_args::CallArgPlan,
+    source_values: &[Option<crate::ir::ValueId>],
+    first_named_pos: usize,
+    span: crate::span::Span,
+) -> Vec<super::variadic_scalar_args::VariadicTailItem> {
+    let regular_param_count = crate::types::call_args::regular_param_count(sig);
+    let mut items = Vec::new();
+    for prefix_idx in regular_param_count..prefix_len {
+        let expr = spread_element_expr_for_ir(prefix_temp, prefix_idx, None, false, span);
+        let value = lower_expr(ctx, &expr);
+        items.push(super::variadic_scalar_args::VariadicTailItem {
+            key: None,
+            value: root_evaluated_call_argument(ctx, value, span).value,
+            argument: prefix_idx + 1,
+            span,
+        });
+    }
+    let named = plan
+        .source_values
+        .iter()
+        .filter(|source| source.source_index() >= first_named_pos)
+        .cloned()
+        .collect::<Vec<_>>();
+    items.extend(super::variadic_scalar_args::planned_tail_items(sig, &named, items.len(), |index| {
+        source_values[index].expect("named spread variadic source was not evaluated")
+    }));
+    items
+}
+
 /// Builds a variadic tail hash from static spread overflow plus later named variadics.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_named_spread_static_variadic_tail_hash(

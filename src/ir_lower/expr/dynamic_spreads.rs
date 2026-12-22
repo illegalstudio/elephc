@@ -328,7 +328,7 @@ fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.
-fn initialize_owned_slot(
+pub(super) fn initialize_owned_slot(
     ctx: &mut LoweringContext<'_, '_>,
     ty: PhpType,
     expr: &Expr,
@@ -346,7 +346,7 @@ fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) 
 }
 
 /// Retires one published temporary after all consumers have acquired their own references.
-fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     retire_owned_call_operand(ctx, ctx.local_slots[slot], span);
 }
 

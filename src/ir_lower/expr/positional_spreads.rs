@@ -97,11 +97,16 @@ pub(super) fn lower_positional_spread_args_with_signature(
             }
         };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
+    let unpacked_list = known_spread_type.clone();
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
     let spread_value = lower_expr(ctx, &spread_expr);
+    // The unpacked tail's own checks run here, before the callee's: a `callable` parameter the
+    // callee would check on entry is then checked here too, to be refused first.
+    let checks_tail = !capture_values
+        && super::nullable_spread_tail::checks_unpacked_nullable_tail(ctx, sig, unpacked_list.as_ref());
     // The prefix parameters come before the unpacked ones, so their checks run before the
     // unpacked count is checked, as PHP's parameter-order binding does.
     if (!capture_values || !prefix_object_checks.is_empty()) && spread_idx > 0 {
@@ -114,8 +119,8 @@ pub(super) fn lower_positional_spread_args_with_signature(
             })
             .collect::<Vec<_>>();
         let sources = (!capture_values).then_some(sources.as_slice());
-        operands = super::call_arg_coercion::coerce_operands_to_params_with_checks(
-            ctx, sig, operands, sources, true, &prefix_object_checks,
+        operands = super::call_arg_coercion::coerce_operands_to_params_before(
+            ctx, sig, operands, sources, true, &prefix_object_checks, checks_tail,
         );
         // A deferred check converts without rooting its result (a `Stringable`'s string), but
         // the spread elements and defaults lowered next can still throw: root what it made.
@@ -225,10 +230,24 @@ pub(super) fn lower_positional_spread_args_with_signature(
         operands.push(tail.value);
     }
 
-    Some({
-        let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
-        coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), true)
-    })
+    let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
+    // PHP checks the collected elements after every regular parameter.
+    let callable_checks = if checks_tail {
+        super::call_arg_coercion::unpacked_callable_param_checks(
+            ctx, sig, &operands, spread_idx..regular_param_count, args[spread_idx].span,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut operands = super::call_arg_coercion::coerce_operands_to_params_before(
+        ctx, sig, operands, Some(&sources), true, &callable_checks, checks_tail,
+    );
+    if checks_tail {
+        super::nullable_spread_tail::bind_unpacked_nullable_tail(
+            ctx, sig, &mut operands, args[spread_idx].span,
+        );
+    }
+    Some(operands)
 }
 
 /// Checks the operands a positional spread call has bound so far, then roots them, before an

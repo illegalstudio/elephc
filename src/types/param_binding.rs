@@ -141,6 +141,38 @@ pub(crate) fn runtime_scalar_guard_param(
     Some(declared)
 }
 
+/// Returns the scalar contract (`T`, or the union `T|null` for `?T`) every argument collected by
+/// a declared by-value scalar variadic binds to, or `None` for any other collector.
+///
+/// The declaration is read, not the storage: a collector a descriptor can fill is stored as
+/// `array<mixed>`, and still converts each argument to the type the source wrote.
+pub(crate) fn declared_scalar_variadic_element(sig: &crate::types::FunctionSig) -> Option<PhpType> {
+    use crate::parser::ast::TypeExpr;
+    /// Maps the syntax of a plain scalar type.
+    fn scalar(annotation: &TypeExpr) -> Option<PhpType> {
+        Some(match annotation {
+            TypeExpr::Int => PhpType::Int,
+            TypeExpr::Float => PhpType::Float,
+            TypeExpr::Bool => PhpType::Bool,
+            TypeExpr::Str => PhpType::Str,
+            _ => return None,
+        })
+    }
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    if sig.ref_params.get(index).copied().unwrap_or(false) {
+        return None;
+    }
+    let nullable = |inner: PhpType| PhpType::Union(vec![inner, PhpType::Void]);
+    match crate::types::signatures::variadic_source_element_type_expr(sig)? {
+        TypeExpr::Nullable(inner) => scalar(inner).map(nullable),
+        TypeExpr::Union(members) => match members.as_slice() {
+            [TypeExpr::Void, inner] | [inner, TypeExpr::Void] => scalar(inner).map(nullable),
+            _ => None,
+        },
+        plain => scalar(plain),
+    }
+}
+
 /// Returns whether an argument of static type `actual` can hold a value PHP rejects for a
 /// declared scalar parameter, so the runtime check must run.
 ///

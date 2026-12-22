@@ -119,6 +119,8 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+mod nullable_spread_tail;
+mod variadic_scalar_args;
 pub(crate) use variadic_args::expand_static_call_spread_args;
 mod call_return_types;
 mod indexed_array_literals;

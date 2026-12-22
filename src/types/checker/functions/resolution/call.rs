@@ -27,6 +27,80 @@ impl Checker {
         }
     }
 
+    /// Joins the types of every argument a call hands to an undeclared variadic, or returns
+    /// `None` when it hands none.
+    ///
+    /// An unpacked source counts with its element type wherever it stands, because it can fill
+    /// the regular parameters and still have elements left.
+    pub(super) fn undeclared_variadic_element(
+        &mut self,
+        args: &[Expr],
+        regular_param_count: usize,
+        env: &crate::types::TypeEnv,
+    ) -> Option<PhpType> {
+        let mut element = None;
+        let mut unpacked = false;
+        for (index, arg) in args.iter().enumerate() {
+            unpacked |= matches!(arg.kind, ExprKind::Spread(_));
+            if matches!(arg.kind, ExprKind::NamedArg { .. }) || !unpacked && index < regular_param_count {
+                continue;
+            }
+            let ty = if self.spreads_reference_entry_hash(arg, env) {
+                PhpType::Mixed
+            } else {
+                self.infer_type(arg, env).unwrap_or(PhpType::Mixed)
+            };
+            // An empty literal (`...[]`) has no element and proves nothing.
+            if ty == PhpType::Never {
+                continue;
+            }
+            element = Some(match element {
+                Some(current) => Self::join_undeclared_variadic_element(&current, &ty),
+                None => Self::join_undeclared_variadic_element(&ty, &ty),
+            });
+        }
+        element
+    }
+
+    /// Joins two element types of an undeclared variadic into one its storage can hold.
+    ///
+    /// The list has one layout for every caller, so types stored differently need boxed
+    /// `mixed` elements, as `null` always does.
+    pub(super) fn join_undeclared_variadic_element(left: &PhpType, right: &PhpType) -> PhpType {
+        let same_layout = left.codegen_repr() == right.codegen_repr()
+            || matches!((left, right), (PhpType::Object(_), PhpType::Object(_)));
+        let joined = Self::variadic_container_elem_ty(Self::union_param_type(left, right));
+        let unstorable = matches!(joined.codegen_repr(), PhpType::Void | PhpType::Never | PhpType::TaggedScalar);
+        if same_layout && !unstorable {
+            joined
+        } else {
+            PhpType::Mixed
+        }
+    }
+
+    /// Returns the element type an undeclared variadic of `name` needs once this call's
+    /// arguments are collected too, or `None` when `existing` already holds them.
+    ///
+    /// The `int` a signature starts with is only a fallback: the first call that collects
+    /// something replaces it, and every later call widens.
+    pub(super) fn widened_undeclared_variadic_element(
+        &mut self,
+        name: &str,
+        variadic_index: usize,
+        existing: &PhpType,
+        args: &[Expr],
+        env: &crate::types::TypeEnv,
+    ) -> Option<PhpType> {
+        let incoming = self.undeclared_variadic_element(args, variadic_index, env)?;
+        let first = self.param_specialization_seen.insert((name.to_string(), variadic_index));
+        let widened = if first && *existing == PhpType::Int {
+            incoming
+        } else {
+            Self::join_undeclared_variadic_element(existing, &incoming)
+        };
+        (widened != *existing).then_some(widened)
+    }
+
     /// Reports whether `arg` unpacks an int-keyed hash local whose checked value type may not
     /// describe its storage.
     ///
@@ -510,6 +584,10 @@ impl Checker {
                         param_types.push((decl.params[i].clone(), ty.clone()));
                     }
                 }
+                // So is one collected by a declared variadic.
+                if decl.variadic_type.is_some() && !decl.variadic_by_ref {
+                    self.record_scalar_guard_arg_site(arg.span);
+                }
                 arg_idx = decl.params.len();
             } else if arg_idx < decl.params.len() {
                 let supplied_reference = decl.ref_params.get(arg_idx).copied().unwrap_or(false)
@@ -800,7 +878,7 @@ impl Checker {
                     // PHP applies `strict_types` to a variadic element exactly like a regular
                     // declared parameter, so the strict rejection runs here too; the coercive
                     // widenings `require_compatible_arg_type` allows are unchanged otherwise.
-                    self.require_strict_types_param_binding(
+                    self.require_strict_types_variadic_binding(
                         &elem_ty,
                         &ty,
                         arg.span,
@@ -873,21 +951,18 @@ impl Checker {
                     decl.span,
                     &format!("Variadic parameter ${}", vp),
                 )?;
-                param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
+                param_types.push((vp.clone(), crate::types::signatures::declared_variadic_storage(elem_ty)));
             } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
-                let variadic_elem_ty = if args.len() > decl.params.len() {
-                    let first = &args[decl.params.len()];
-                    if self.spreads_reference_entry_hash(first, caller_env) {
-                        PhpType::Mixed
-                    } else {
-                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
-                    }
-                } else {
-                    PhpType::Int
-                };
-                let variadic_elem_ty = Self::variadic_container_elem_ty(variadic_elem_ty);
+                // Without a collected argument the element stays the `int` fallback, which the
+                // first call that collects something discards.
+                let evidence =
+                    self.undeclared_variadic_element(args, decl.params.len(), caller_env);
+                if evidence.is_some() {
+                    self.param_specialization_seen.insert((name.to_string(), param_types.len()));
+                }
+                let variadic_elem_ty = evidence.unwrap_or(PhpType::Int);
                 param_types.push((vp.clone(), PhpType::Array(Box::new(variadic_elem_ty))));
             }
         }

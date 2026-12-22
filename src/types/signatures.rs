@@ -283,6 +283,18 @@ pub(crate) fn descriptor_variadic_container() -> PhpType {
     PhpType::Array(Box::new(PhpType::Mixed))
 }
 
+/// Returns the storage a by-value variadic declared with element type `element` collects into.
+///
+/// A nullable `int` has no list layout of its own that `foreach` or `json_encode()` can read, so
+/// `?int ...$xs` collects boxed `mixed` values. Call sites are still checked against the
+/// declaration, which stays in `FunctionSig::param_type_exprs`.
+pub(crate) fn declared_variadic_storage(element: PhpType) -> PhpType {
+    if element.codegen_repr() == PhpType::TaggedScalar {
+        return PhpType::Array(Box::new(PhpType::Mixed));
+    }
+    PhpType::Array(Box::new(element))
+}
+
 /// The parameter slot `sig`'s variadic collector occupies, when it declares one.
 ///
 /// The collector is the last slot today, including for a `func_get_args()` body: the hidden

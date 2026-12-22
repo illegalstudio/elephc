@@ -1505,6 +1505,25 @@ fn defer_callable_param_check(
     defer_param_check(ctx, sig, check).then(|| pin_evaluated_call_argument(ctx, value, span))
 }
 
+/// Lists the `callable` checks of the boxed `operands` an unpacked list bound to the regular
+/// parameters in `params`, for a call that checks an argument after them itself.
+pub(super) fn unpacked_callable_param_checks(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    operands: &[crate::ir::ValueId],
+    params: std::ops::Range<usize>,
+    span: Span,
+) -> Vec<DeferredObjectParamCheck> {
+    params
+        .filter(|index| {
+            !sig.ref_params.get(*index).copied().unwrap_or(false)
+                && matches!(sig.params.get(*index), Some((_, PhpType::DeclaredCallable)))
+                && matches!(ctx.builder.value_php_type(operands[*index]), PhpType::Mixed | PhpType::Union(_))
+        })
+        .map(|index| DeferredObjectParamCheck { index, span, reference_local: None, callable: true })
+        .collect()
+}
+
 /// Records the class check a named or unpacked source bound to parameter `index` needs.
 ///
 /// Called right after the source was evaluated, so a later argument that writes the same local
@@ -2374,10 +2393,25 @@ pub(super) fn boxed_slot_object_param(sig: &FunctionSig, index: usize) -> bool {
 pub(super) fn coerce_operands_to_params_with_checks(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
+    operands: Vec<crate::ir::ValueId>,
+    sources: Option<&[super::scalar_param_guards::GuardSource]>,
+    positional: bool,
+    object_checks: &[DeferredObjectParamCheck],
+) -> Vec<crate::ir::ValueId> {
+    coerce_operands_to_params_before(ctx, sig, operands, sources, positional, object_checks, false)
+}
+
+/// Does what [`coerce_operands_to_params_with_checks`] does. `later_check` says the caller
+/// checks an argument after these operands (a declared scalar variadic), so a declared
+/// `callable`, which the callee would otherwise check on entry, is checked here to stay first.
+pub(super) fn coerce_operands_to_params_before(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
     mut operands: Vec<crate::ir::ValueId>,
     sources: Option<&[super::scalar_param_guards::GuardSource]>,
     positional: bool,
     object_checks: &[DeferredObjectParamCheck],
+    later_check: bool,
 ) -> Vec<crate::ir::ValueId> {
     use super::scalar_param_guards::GuardSource;
     let object_check = |index: usize| object_checks.iter()
@@ -2398,7 +2432,7 @@ pub(super) fn coerce_operands_to_params_with_checks(
                 .map(|_| source)
         })
         .collect::<Vec<_>>();
-    let check_callables = object_checks.iter().any(|check| !check.callable)
+    let check_callables = later_check || object_checks.iter().any(|check| !check.callable)
         || needs_guard.iter().any(Option::is_some);
     let reference_check = |index: usize| object_checks.iter()
         .find(|check| check.index == index)
@@ -3098,14 +3132,18 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     }
     if crate::types::call_args::has_named_args(args) {
         begin_deferred_object_param_checks(ctx);
+        let mut pending_tail = None;
         let operands = lower_named_args_with_signature_options(
             ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index,
+            &mut pending_tail,
         );
         let object_checks = finish_deferred_object_param_checks(ctx);
         let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
-        return coerce_operands_to_params_with_checks(
-            ctx, sig, operands, Some(&sources), false, &object_checks,
+        let mut operands = coerce_operands_to_params_before(
+            ctx, sig, operands, Some(&sources), false, &object_checks, pending_tail.is_some(),
         );
+        super::variadic_scalar_args::finish_pending_tail(ctx, sig, &mut operands, pending_tail);
+        return operands;
     }
     if let Some(operands) = lower_positional_spread_args_with_signature(
         ctx, sig, args, None, capture_values, capture_output_index.as_ref(), unrecorded_sources,
@@ -3158,35 +3196,25 @@ pub(super) fn lower_args_with_signature_options_for_capture(
         ctx.scalar_guard_deferral = Some((ctx.expression_depth, expanded_spread || unrecorded_sources));
     }
     begin_deferred_object_param_checks(ctx);
+    let mut pending_tail = None;
     let operands = lower_positional_operands(
         ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index,
-        regular_param_count, fixed_arg_count,
+        regular_param_count, fixed_arg_count, &mut pending_tail,
     );
     ctx.scalar_guard_deferral = previous_deferral;
     let object_checks = finish_deferred_object_param_checks(ctx);
     let sources = (!capture_values).then_some(guard_sources.as_slice());
-    let mut operands = coerce_operands_to_params_with_checks(
-        ctx, sig, operands, sources, true, &object_checks,
+    let mut operands = coerce_operands_to_params_before(
+        ctx, sig, operands, sources, true, &object_checks, pending_tail.is_some(),
     );
+    super::variadic_scalar_args::finish_pending_tail(ctx, sig, &mut operands, pending_tail);
     // PHP binds the supplied parameters before it evaluates an omitted default, so a refused
     // argument throws `TypeError` before a throwing default (`int $n = 1 % 0`) runs.
     if !trim_trailing_defaults && fixed_arg_count < regular_param_count {
         let throwing_default = sig.defaults.iter().take(regular_param_count).skip(fixed_arg_count)
             .flatten().any(|default| !default_is_inert(default));
         if !capture_values && throwing_default {
-            // The checks leave what they converted (a `mixed`-to-string cast) unrooted: claim
-            // it as an owned string so the root releases it if the default throws.
-            for index in 0..operands.len() {
-                if sig.ref_params.get(index).copied().unwrap_or(false) {
-                    continue;
-                }
-                let claimed = super::call_operand_owners::claim_owned_string_operand(
-                    ctx, operands[index], Span::dummy(),
-                );
-                let lowered = lowered_value_from_id(ctx, claimed);
-                operands[index] =
-                    root_evaluated_call_argument(ctx, lowered, Span::dummy()).value;
-            }
+            super::variadic_scalar_args::root_bound_operands(ctx, sig, &mut operands);
         }
         lower_omitted_defaults_and_tail(
             ctx, sig, args, &mut operands, regular_param_count, fixed_arg_count, capture_values,
@@ -3268,7 +3296,8 @@ fn lower_omitted_defaults_and_tail(
 /// Lowers fixed positional arguments in source order, then the variadic tail.
 ///
 /// When a parameter is omitted, only the supplied arguments are returned: the caller checks
-/// them and then appends the defaults and the (empty) tail.
+/// them and then appends the defaults and the (empty) tail. A declared scalar variadic's tail
+/// whose binding can throw is left in `pending_tail` for the caller to bind after its checks.
 #[allow(clippy::too_many_arguments)]
 fn lower_positional_operands(
     ctx: &mut LoweringContext<'_, '_>,
@@ -3279,6 +3308,7 @@ fn lower_positional_operands(
     capture_output_index: Option<(usize, PhpType)>,
     regular_param_count: usize,
     fixed_arg_count: usize,
+    pending_tail: &mut Option<super::variadic_scalar_args::PendingVariadicTail>,
 ) -> Vec<crate::ir::ValueId> {
     if sig.variadic.is_none() && fixed_arg_count >= regular_param_count {
         let operands = args
@@ -3338,7 +3368,17 @@ fn lower_positional_operands(
         if crate::func_args::sig_has_hidden_argc_param(sig) {
             operands.push(emit_i64_at_span(ctx, args.len() as i64, crate::span::Span::dummy()).value);
         }
-        operands.push(lower_variadic_tail_array(ctx, sig, tail, args.len()).value);
+        let declared = crate::types::param_binding::declared_scalar_variadic_element(sig)
+            .filter(|_| !capture_values && !tail.is_empty());
+        if let Some(declared) = declared {
+            let span = tail[0].span;
+            let items = super::variadic_scalar_args::evaluate_tail(ctx, sig, tail);
+            super::variadic_scalar_args::place_tail(
+                ctx, sig, declared, items, false, &mut operands, pending_tail, span,
+            );
+        } else {
+            operands.push(lower_variadic_tail_array(ctx, sig, tail, args.len()).value);
+        }
     }
     operands
 }
