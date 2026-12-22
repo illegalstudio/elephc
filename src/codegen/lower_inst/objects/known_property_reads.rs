@@ -55,6 +55,11 @@ pub(in crate::codegen::lower_inst) fn lower_prop_get(ctx: &mut FunctionContext<'
         return lower_extern_prop_get(ctx, inst, object, &class_name, &property);
     }
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Object(_)) {
+        // `$this` is the bound receiver of a method call: never null and never the sentinel of
+        // a missed element read, so the null-container guard would be dead code on every read.
+        if object_is_this_receiver(ctx, object)? {
+            return lower_prop_get_nonnull(ctx, inst, object, &property);
+        }
         return lower_object_prop_get_with_null_guard(ctx, inst, object, &property);
     }
     lower_prop_get_nonnull(ctx, inst, object, &property)
