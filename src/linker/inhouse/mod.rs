@@ -22,6 +22,11 @@
 
 mod encode;
 
+/// The in-tree encoder's bitmask-immediate predicate, shared with codegen unit tests that check
+/// the compiler's own predicate against the encoder it must produce loadable text for.
+#[cfg(test)]
+pub(crate) use encode::logical_immediate;
+
 use crate::fast_hash::FastMap as HashMap;
 
 use object::write::{Object, Relocation, StandardSection, Symbol, SymbolId, SymbolSection};
