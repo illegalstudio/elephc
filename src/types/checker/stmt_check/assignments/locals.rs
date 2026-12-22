@@ -490,6 +490,8 @@ pub(super) fn check_ref_assign(
                 checker
                     .reference_property_promotions
                     .insert((class, property.clone()));
+            } else if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+                promote_unknown_receiver_reference_property(checker, property);
             }
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
@@ -624,7 +626,33 @@ pub(super) fn check_ref_assign(
     Ok(())
 }
 
-/// Type-checks `$target =& $source` where the source is a plain variable.
+/// Gives `$property` a reference cell on every user class that declares it.
+///
+/// `$x = &$o->prop` with an unknown receiver class is resolved by runtime class, and the alias
+/// is `mixed`. An untyped property accepts any value, so its storage is boxed to match; a typed
+/// one keeps its own representation.
+fn promote_unknown_receiver_reference_property(checker: &mut Checker, property: &str) {
+    let owners: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(_, info)| {
+            !info.is_internal
+                && info.visible_property_index(property).is_some()
+                && !info.readonly_properties.contains(property)
+                && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    for owner in owners {
+        checker
+            .reference_property_storage_widenings
+            .insert((owner.clone(), property.to_string()));
+        checker
+            .reference_property_promotions
+            .insert((owner, property.to_string()));
+    }
+}
+
 /// Promotes a property passed to a by-reference call so `=&` can later alias its storage.
 ///
 /// `function &grab(&$x) { return $x; } $r = &grab($obj->prop);` must leave `$r` aliasing the

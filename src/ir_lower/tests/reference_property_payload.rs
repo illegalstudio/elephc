@@ -11,7 +11,8 @@
 //! - A statically decided mismatch is a source diagnostic; a `Mixed` receiver is never refused
 //!   wholesale, because the same function is reached by compatible and incompatible classes.
 //! - The guarded load is a distinct opcode from the plain `$x = &$obj->prop` alias, which carries
-//!   no payload claim and must keep its unguarded lowering.
+//!   no payload claim and must keep its unguarded lowering. An alias of a closure's boxed `$this`
+//!   is the exception: it is typed from the lexical class, so it carries that claim.
 //! - A `Closure::bind` by-reference specialization learns the bound property's type BEFORE the
 //!   closure body is lowered, so the body, the descriptor signature and the call site agree.
 //! - It also materializes the bound descriptor as a second `closure_new` over the same compiled
@@ -180,6 +181,46 @@ aliasValue();
             .any(|inst| inst.op == Op::LoadPropRefCellChecked),
         "an alias carries no declared-result payload claim to check"
     );
+}
+
+/// `$x = &$this->prop` in a closure claims the lexical class's payload, because `$this` is boxed.
+///
+/// Typing the alias from the boxed receiver would make it read a raw string cell as a `Mixed`
+/// pointer, and a rebound receiver may store another representation, so the load is checked.
+#[test]
+fn closure_this_property_alias_checks_the_lexical_payload_on_every_target() {
+    let source = r#"<?php
+class ClosureAliasHolder {
+    public string $text = 'init';
+    public function write(): void {
+        $f = function () { $alias = &$this->text; $alias = 'set'; };
+        $f();
+        echo $this->text;
+    }
+}
+(new ClosureAliasHolder())->write();
+"#;
+    for name in TARGETS {
+        let module = super::lower_source_at_for_target(
+            source,
+            Path::new("main.php"),
+            Path::new("."),
+            Target::parse(name).unwrap(),
+        );
+        let closure = module
+            .closures
+            .iter()
+            .find(|function| function.flags.is_closure)
+            .expect("the aliasing closure is lowered");
+        let load = closure
+            .instructions
+            .iter()
+            .find(|inst| inst.op == Op::LoadPropRefCellChecked)
+            .unwrap_or_else(|| panic!("{name}: the boxed `$this` alias goes through the guard"));
+        assert_eq!(load.result_php_type, PhpType::Str, "{name}");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    }
 }
 
 /// A `Mixed` receiver is never refused wholesale, however many candidate classes disagree.

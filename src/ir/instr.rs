@@ -1545,10 +1545,13 @@ pub enum Op {
     /// result, i.e. the representation the caller will dereference the transferred cell with.
     ///
     /// This is deliberately a distinct opcode from `LoadPropRefCell` rather than a flag on it:
-    /// an ordinary `$x = &$obj->prop` alias produces a bare `Pointer` with no payload claim and
+    /// an `$x = &$obj->prop` alias of a typed receiver produces a bare `Pointer` with no payload claim and
     /// must never be guarded against a property type, while this form carries exactly that claim
     /// and must be. A receiver whose class is only known at run time raises a catchable `Error`
     /// when the matched class stores an incompatible payload, so the effects below admit a throw.
+    ///
+    /// An alias `$x = &$obj->prop` through a BOXED receiver uses it too: the alias local is typed
+    /// with one payload while the runtime class decides the cell, which is such a claim.
     LoadPropRefCellChecked,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///

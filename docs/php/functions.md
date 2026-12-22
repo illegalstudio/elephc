@@ -911,6 +911,11 @@ Both the compile-time rejection and the run-time `Error` are compiler subset lim
 PHP restrictions on reference returns: PHP's references are untyped and have no equivalent
 condition.
 
+`$x = &$this->prop` inside a closure is decided the same way, because `Closure::bind` can
+replace `$this`: the alias uses the storage of the class the closure is written in, and
+rebinding the closure to a class whose slot differs raises that same `Error` when the
+reference is taken.
+
 Runtime-selected callable reference arguments must also match the selected parameter's
 physical storage. Fresh local arguments use boxed storage so an untyped reference can change
 their value type. A selected inline `?int` reference parameter cannot alias that box and raises

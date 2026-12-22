@@ -120,7 +120,14 @@ pub(crate) fn lower_ref_assign_property(
     // lowered once and not recorded, because re-evaluating it would not name the same object.
     let stable_object = matches!(object.kind, ExprKind::Variable(_) | ExprKind::This)
         .then(|| (**object).clone());
+    let this_payload = closure_this_property_payload(ctx, object, property);
     let object = lower_expr(ctx, object);
+    if this_payload.is_some() {
+        bind_property_reference_cell(
+            ctx, target, object, property, source, span, stable_object.as_ref(), this_payload,
+        );
+        return;
+    }
     // SimpleXML properties are views into the document tree, not shared reference cells.
     // PHP seeds the new reference with the (auto-vivified) child view, so writes through
     // `$ref` replace only that independent cell and leave the XML tree untouched.
@@ -131,8 +138,56 @@ pub(crate) fn lower_ref_assign_property(
         return;
     }
     bind_property_reference_cell(
-        ctx, target, object, property, source, span, stable_object.as_ref(),
+        ctx, target, object, property, source, span, stable_object.as_ref(), None,
     );
+}
+
+/// Returns the concrete cell payload of `$this->property` inside a closure, if it has one.
+///
+/// A closure's `$this` arrives boxed because `Closure::bind` can replace it, but the checker
+/// types the alias from the enclosing class, so that class decides the payload.
+fn closure_this_property_payload(
+    ctx: &LoweringContext<'_, '_>, object: &Expr, property: &str,
+) -> Option<PhpType> {
+    if !matches!(object.kind, ExprKind::This)
+        || !ctx.has_local_slot("this")
+        || ctx.local_type("this").codegen_repr() != PhpType::Mixed
+    {
+        return None;
+    }
+    property_access_expr_type_for_ir(ctx, object, property)
+        .filter(|ty| ty.codegen_repr() != PhpType::Mixed)
+}
+
+/// Returns the payload an alias of a boxed receiver's `$property` cell must be read with.
+///
+/// The cell holds its class's own representation, so typing the alias `Mixed` because the
+/// RECEIVER is boxed would store a box pointer into, say, a string cell. A nullable receiver
+/// still names its class. Otherwise the classes that keep the property in a reference cell
+/// decide together, and `Mixed` is the answer when they disagree: the checked load then raises
+/// for the classes whose cell is not boxed.
+fn boxed_receiver_property_payload(
+    ctx: &LoweringContext<'_, '_>, object: crate::ir::ValueId, property: &str,
+) -> PhpType {
+    let cell_payload = |class: &str| {
+        let info = ctx.classes.get(class)?;
+        let index = scoped_property_index(ctx, class, property)?;
+        info.property_slot_is_reference(index, property)
+            .then(|| normalize_value_php_type(info.properties[index].1.codegen_repr()))
+    };
+    if let Some((class, _)) = singular_object_class(&ctx.builder.value_php_type(object)) {
+        if let Some(payload) = cell_payload(class.trim_start_matches('\\')) {
+            return payload;
+        }
+    }
+    let mut payloads = ctx.classes.keys().filter_map(|class| cell_payload(class));
+    let Some(first) = payloads.next() else { return PhpType::Mixed; };
+    // Exact agreement: two object classes share a layout, but the alias must not claim either.
+    if payloads.all(|payload| payload == first) {
+        first
+    } else {
+        PhpType::Mixed
+    }
 }
 
 /// Returns whether a property reference must follow the native XML selection protocol.
@@ -203,7 +258,7 @@ fn lower_native_xml_property_reference(
     let native_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(regular);
     ctx.restore_initialized_slots(initial.clone());
-    bind_property_reference_cell(ctx, target, object, property, source, span, stable_object);
+    bind_property_reference_cell(ctx, target, object, property, source, span, stable_object, None);
     branch_to(ctx, merge);
     let regular_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(merge);
@@ -222,21 +277,32 @@ fn bind_independent_property_reference(
 }
 
 /// Binds the target to the object's shared reference-property cell.
+///
+/// A boxed receiver's load checks the runtime class, so one that stores another layout raises
+/// instead of being misread. `this_payload` is the payload a closure's `$this` settles.
 fn bind_property_reference_cell(
     ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
     property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
+    this_payload: Option<PhpType>,
 ) {
-    let value_type = property_get_result_type(ctx, object.value, property, Op::PropGet, source);
+    let boxed_receiver = matches!(
+        ctx.builder.value_php_type(object.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    );
+    let (op, pointer_type, value_type) = if boxed_receiver {
+        let payload = this_payload
+            .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
+        (Op::LoadPropRefCellChecked, payload.clone(), payload)
+    } else {
+        (
+            Op::LoadPropRefCell,
+            PhpType::Pointer(None),
+            property_get_result_type(ctx, object.value, property, Op::PropGet, source),
+        )
+    };
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
         PhpType::Object(class) => {
-            let index = match crate::types::resolve_property_name(
-                ctx.classes, &class, property, ctx.current_class.as_deref(),
-            ) {
-                crate::types::PropertyNameResolution::ScopePrivate { index, .. } => Some(index),
-                crate::types::PropertyNameResolution::Visible => ctx.classes.get(class.as_str())
-                    .and_then(|info| info.visible_property_index(property)),
-                _ => None,
-            };
+            let index = scoped_property_index(ctx, &class, property);
             ctx.classes.get(class.as_str()).is_some_and(|info|
                 index.is_some_and(|index| info.property_slot_owns_reference(index)))
         }
@@ -244,11 +310,11 @@ fn bind_property_reference_cell(
     };
     let data = ctx.intern_string(property);
     let cell_ptr = ctx.emit_value(
-        Op::LoadPropRefCell,
+        op,
         vec![object.value],
         Some(Immediate::Data(data)),
-        PhpType::Pointer(None),
-        Op::LoadPropRefCell.default_effects(),
+        pointer_type,
+        op.default_effects(),
         Some(span),
     );
     // A later write-back re-reads this alias source for a *borrowed* property cell. Snapshot a

@@ -6,18 +6,34 @@
 //! - `crate::types::checker::inference::expr`
 //!
 //! Key details:
+//! - One exhaustive walk answers both `$this` questions, with no wildcard arm: a missed node would
+//!   silently drop the capture, so a new AST node must be a compile error here.
 //! - Expression inference shares environments with statement checking, so variable and effect updates must stay synchronized.
 
 use crate::errors::CompileError;
-use crate::parser::ast::{CallableTarget, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind};
+use crate::parser::ast::{
+    CallableTarget, Expr, ExprKind, InstanceOfTarget, StaticReceiver, Stmt, StmtKind,
+};
 use crate::span::Span;
+
+/// How the `$this` walk treats `isset()`.
+#[derive(Clone, Copy, PartialEq)]
+enum IssetRule {
+    /// Every `isset()` counts as a use, so a closure that probes `$this` captures it.
+    Counts,
+    /// A bare `isset($this)` argument does not count; PHP allows the probe in static closures.
+    ExemptsBareThis,
+}
 
 /// Walk a static closure body and reject any reference to `$this`. PHP forbids
 /// `$this` inside `static function() {}` and `static fn() => ...` because the
 /// closure isn't bound to an object instance.
 pub(super) fn body_must_not_use_this(body: &[Stmt], span: Span) -> Result<(), CompileError> {
-    for stmt in body {
-        stmt_must_not_use_this(stmt, span)?;
+    if body_uses_this(body, IssetRule::ExemptsBareThis) {
+        return Err(CompileError::new(
+            span,
+            "Cannot use $this inside a static closure",
+        ));
     }
     Ok(())
 }
@@ -26,19 +42,21 @@ pub(super) fn body_must_not_use_this(body: &[Stmt], span: Span) -> Result<(), Co
 /// nested closures (which capture `$this` transitively from the enclosing
 /// scope) and inside `isset($this)` probes. Unlike `body_must_not_use_this`,
 /// which exempts bare `isset($this)` arguments (PHP allows the probe inside
-/// static closures), this walker counts every `$this` mention so EIR lowering
+/// static closures), this counts every `$this` mention so EIR lowering
 /// captures `$this` for non-static closures that probe it via `isset`.
 pub(crate) fn closure_body_uses_this(body: &[Stmt]) -> bool {
-    body_uses_this(body)
+    body_uses_this(body, IssetRule::Counts)
 }
 
-/// Walks statements looking for any `$this` mention, including inside `isset()`.
-fn body_uses_this(body: &[Stmt]) -> bool {
-    body.iter().any(stmt_uses_this)
+/// Returns true if any statement in the list references `$this`.
+fn body_uses_this(body: &[Stmt], isset: IssetRule) -> bool {
+    body.iter().any(|stmt| stmt_uses_this(stmt, isset))
 }
 
 /// Returns true if the statement references `$this` anywhere.
-fn stmt_uses_this(stmt: &Stmt) -> bool {
+fn stmt_uses_this(stmt: &Stmt, isset: IssetRule) -> bool {
+    let in_expr = |expr: &Expr| expr_uses_this(expr, isset);
+    let in_body = |body: &[Stmt]| body_uses_this(body, isset);
     match &stmt.kind {
         StmtKind::Echo(e)
         | StmtKind::Throw(e)
@@ -47,479 +65,295 @@ fn stmt_uses_this(stmt: &Stmt) -> bool {
         | StmtKind::ConstDecl { value: e, .. }
         | StmtKind::StaticVar { init: e, .. }
         | StmtKind::ListUnpack { value: e, .. }
-        | StmtKind::Return(Some(e))
+        | StmtKind::RefAssign { source: e, .. }
         | StmtKind::Assign { value: e, .. }
         | StmtKind::TypedAssign { value: e, .. }
-        | StmtKind::ArrayPush { value: e, .. } => expr_uses_this(e),
-        StmtKind::RefAssign { .. } => false,
-        StmtKind::ArrayAssign { index, value, .. } => {
-            expr_uses_this(index) || expr_uses_this(value)
-        }
-        StmtKind::NestedArrayAssign { target, value } => {
-            expr_uses_this(target) || expr_uses_this(value)
-        }
+        | StmtKind::ArrayPush { value: e, .. } => in_expr(e),
+        StmtKind::Return(value) => value.as_ref().is_some_and(in_expr),
+        StmtKind::ArrayAssign { index, value, .. } => in_expr(index) || in_expr(value),
+        StmtKind::NestedArrayAssign { target, value } => in_expr(target) || in_expr(value),
         StmtKind::PropertyAssign { object, value, .. }
-        | StmtKind::PropertyArrayPush { object, value, .. } => {
-            expr_uses_this(object) || expr_uses_this(value)
+        | StmtKind::PropertyArrayPush { object, value, .. } => in_expr(object) || in_expr(value),
+        StmtKind::PropertyArrayAssign { object, index, value, .. } => {
+            in_expr(object) || in_expr(index) || in_expr(value)
         }
-        StmtKind::PropertyArrayAssign {
-            object,
-            index,
-            value,
-            ..
-        } => expr_uses_this(object) || expr_uses_this(index) || expr_uses_this(value),
-        StmtKind::StaticPropertyAssign { value, .. }
-        | StmtKind::StaticPropertyArrayPush { value, .. } => expr_uses_this(value),
-        StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
-            expr_uses_this(index) || expr_uses_this(value)
+        StmtKind::StaticPropertyAssign { receiver, value, .. }
+        | StmtKind::StaticPropertyArrayPush { receiver, value, .. } => {
+            static_receiver_uses_this(receiver, isset) || in_expr(value)
         }
-        StmtKind::If {
-            condition,
-            then_body,
-            elseif_clauses,
-            else_body,
-        } => {
-            expr_uses_this(condition)
-                || body_uses_this(then_body)
-                || elseif_clauses
-                    .iter()
-                    .any(|(cond, body)| expr_uses_this(cond) || body_uses_this(body))
-                || else_body.as_deref().is_some_and(body_uses_this)
+        StmtKind::StaticPropertyArrayAssign { receiver, index, value, .. } => {
+            static_receiver_uses_this(receiver, isset) || in_expr(index) || in_expr(value)
+        }
+        StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
+            in_expr(condition)
+                || in_body(then_body)
+                || elseif_clauses.iter().any(|(cond, body)| in_expr(cond) || in_body(body))
+                || else_body.as_deref().is_some_and(in_body)
+        }
+        StmtKind::IfDef { then_body, else_body, .. } => {
+            in_body(then_body) || else_body.as_deref().is_some_and(in_body)
         }
         StmtKind::While { condition, body } | StmtKind::DoWhile { body, condition } => {
-            expr_uses_this(condition) || body_uses_this(body)
+            in_expr(condition) || in_body(body)
         }
-        StmtKind::For {
-            init,
-            condition,
-            update,
-            body,
-        } => {
-            init.as_deref().is_some_and(stmt_uses_this)
-                || condition.as_ref().is_some_and(expr_uses_this)
-                || update.as_deref().is_some_and(stmt_uses_this)
-                || body_uses_this(body)
+        StmtKind::For { init, condition, update, body } => {
+            init.as_deref().is_some_and(|stmt| stmt_uses_this(stmt, isset))
+                || condition.as_ref().is_some_and(in_expr)
+                || update.as_deref().is_some_and(|stmt| stmt_uses_this(stmt, isset))
+                || in_body(body)
         }
-        StmtKind::Foreach { array, body, .. } => expr_uses_this(array) || body_uses_this(body),
-        StmtKind::Switch {
-            subject,
-            cases,
-            default,
-        } => {
-            expr_uses_this(subject)
-                || cases.iter().any(|(patterns, body)| {
-                    patterns.iter().any(expr_uses_this) || body_uses_this(body)
-                })
-                || default.as_deref().is_some_and(body_uses_this)
+        StmtKind::Foreach { array, body, .. } => in_expr(array) || in_body(body),
+        StmtKind::Switch { subject, cases, default } => {
+            in_expr(subject)
+                || cases
+                    .iter()
+                    .any(|(patterns, body)| patterns.iter().any(in_expr) || in_body(body))
+                || default.as_deref().is_some_and(in_body)
         }
-        StmtKind::Try {
-            try_body,
-            catches,
-            finally_body,
-        } => {
-            body_uses_this(try_body)
-                || catches.iter().any(|catch| body_uses_this(&catch.body))
-                || finally_body.as_deref().is_some_and(body_uses_this)
+        StmtKind::Try { try_body, catches, finally_body } => {
+            in_body(try_body)
+                || catches.iter().any(|catch| in_body(&catch.body))
+                || finally_body.as_deref().is_some_and(in_body)
         }
-        StmtKind::NamespaceBlock { body, .. } => body_uses_this(body),
+        // A multi-operand `echo` parses to `Synthetic`, and included files are inlined as one.
+        StmtKind::Synthetic(body)
+        | StmtKind::NamespaceBlock { body, .. }
+        | StmtKind::IncludeOnceGuard { body, .. } => in_body(body),
+        // A nested declaration has its own `$this`, or none.
         StmtKind::FunctionDecl { .. }
         | StmtKind::ClassDecl { .. }
+        | StmtKind::EnumDecl { .. }
         | StmtKind::TraitDecl { .. }
-        | StmtKind::InterfaceDecl { .. } => false,
-        _ => false,
+        | StmtKind::InterfaceDecl { .. }
+        | StmtKind::PackedClassDecl { .. }
+        | StmtKind::ExternFunctionDecl { .. }
+        | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ExternGlobalDecl { .. }
+        | StmtKind::Break(_)
+        | StmtKind::Continue(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
+        | StmtKind::Global { .. }
+        | StmtKind::NamespaceDecl { .. }
+        | StmtKind::UseDecl { .. }
+        | StmtKind::FunctionVariantGroup { .. }
+        | StmtKind::FunctionVariantMark { .. }
+        | StmtKind::IncludeOnceMark { .. } => false,
     }
 }
 
-/// Returns true if the expression references `$this` anywhere, including
-/// inside `isset()` arguments (unlike `expr_must_not_use_this` which exempts
-/// bare `$this` inside `isset`).
-fn expr_uses_this(expr: &Expr) -> bool {
+/// Returns true if the expression references `$this` anywhere, treating `isset()` arguments
+/// as `isset` says.
+fn expr_uses_this(expr: &Expr, isset: IssetRule) -> bool {
+    let in_expr = |expr: &Expr| expr_uses_this(expr, isset);
+    let in_args = |args: &[Expr]| args.iter().any(in_expr);
     match &expr.kind {
         ExprKind::This => true,
-        ExprKind::BinaryOp { left, right, .. } => expr_uses_this(left) || expr_uses_this(right),
+        // Simple string interpolation (`"$this->n"`) spells the receiver as a plain variable.
+        ExprKind::Variable(name) => name == "this",
+        ExprKind::Runtime(runtime) => runtime.exprs().any(in_expr),
+        ExprKind::BinaryOp { left, right, .. } => in_expr(left) || in_expr(right),
         ExprKind::InstanceOf { value, target } => {
-            expr_uses_this(value) || instanceof_target_uses_this(target)
+            in_expr(value)
+                || match target {
+                    InstanceOfTarget::Name(_) | InstanceOfTarget::Generic(_) => false,
+                    InstanceOfTarget::Expr(target) => in_expr(target),
+                }
         }
-        ExprKind::Negate(inner)
+        ExprKind::Reference(inner)
+        | ExprKind::Negate(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)
         | ExprKind::Throw(inner)
         | ExprKind::ErrorSuppress(inner)
         | ExprKind::Print(inner)
         | ExprKind::Spread(inner)
+        | ExprKind::Clone(inner)
+        | ExprKind::YieldFrom(inner)
         | ExprKind::PtrCast { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. } => expr_uses_this(inner),
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::NamedArg { value: inner, .. }
+        | ExprKind::BufferNew { len: inner, .. }
+        | ExprKind::IncludeValue { path: inner, .. }
+        | ExprKind::ObjectClassName { object: inner }
+        | ExprKind::PropertyAccess { object: inner, .. }
+        | ExprKind::NullsafePropertyAccess { object: inner, .. } => in_expr(inner),
         ExprKind::NullCoalesce { value, default }
-        | ExprKind::ShortTernary { value, default } => {
-            expr_uses_this(value) || expr_uses_this(default)
+        | ExprKind::ShortTernary { value, default }
+        | ExprKind::Pipe { value, callable: default } => in_expr(value) || in_expr(default),
+        ExprKind::Assignment { target, value, result_target, prelude, .. } => {
+            body_uses_this(prelude, isset)
+                || in_expr(target)
+                || in_expr(value)
+                || result_target.as_deref().is_some_and(in_expr)
         }
-        ExprKind::FunctionCall { name, args } => {
-            name.as_str().eq_ignore_ascii_case("isset") || args.iter().any(expr_uses_this)
+        ExprKind::FunctionCall { name, args } if name.as_str().eq_ignore_ascii_case("isset") => {
+            match isset {
+                IssetRule::Counts => true,
+                IssetRule::ExemptsBareThis => args
+                    .iter()
+                    .any(|arg| !matches!(arg.kind, ExprKind::This) && in_expr(arg)),
+            }
         }
-        ExprKind::ClosureCall { args, .. }
+        ExprKind::FunctionCall { args, .. }
+        | ExprKind::ClosureCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewScopedObject { args, .. }
-        | ExprKind::StaticMethodCall { args, .. } => args.iter().any(expr_uses_this),
-        ExprKind::ExprCall { callee, args } => expr_uses_this(callee) || args.iter().any(expr_uses_this),
-        ExprKind::MethodCall { object, args, .. }
-        | ExprKind::NullsafeMethodCall { object, args, .. } => {
-            expr_uses_this(object) || args.iter().any(expr_uses_this)
+        | ExprKind::NewGeneric { args, .. } => in_args(args),
+        ExprKind::NewScopedObject { receiver, args }
+        | ExprKind::StaticMethodCall { receiver, args, .. } => {
+            static_receiver_uses_this(receiver, isset) || in_args(args)
         }
-        ExprKind::ArrayLiteral(items) => items.iter().any(expr_uses_this),
-        ExprKind::ArrayLiteralAssoc(pairs) => {
-            pairs.iter().any(|(k, v)| expr_uses_this(k) || expr_uses_this(v))
+        ExprKind::ExprCall { callee: head, args }
+        | ExprKind::NewDynamic { name_expr: head, args }
+        | ExprKind::NewDynamicObject { class_name: head, args, .. }
+        | ExprKind::MethodCall { object: head, args, .. }
+        | ExprKind::NullsafeMethodCall { object: head, args, .. } => in_expr(head) || in_args(args),
+        ExprKind::NullsafeDynamicMethodCall { object, method, args } => {
+            in_expr(object) || in_expr(method) || in_args(args)
         }
+        ExprKind::ArrayLiteral(items) => in_args(items),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().any(|(k, v)| in_expr(k) || in_expr(v)),
         ExprKind::ArrayLiteralMixed(entries) => {
-            entries.iter().flat_map(|entry| entry.exprs()).any(expr_uses_this)
+            entries.iter().flat_map(|entry| entry.exprs()).any(in_expr)
         }
-        ExprKind::ArrayAccess { array, index } => expr_uses_this(array) || expr_uses_this(index),
-        ExprKind::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => expr_uses_this(condition) || expr_uses_this(then_expr) || expr_uses_this(else_expr),
-        ExprKind::Match {
-            subject,
-            arms,
-            default,
-        } => {
-            expr_uses_this(subject)
-                || arms.iter().any(|(patterns, value)| {
-                    patterns.iter().any(expr_uses_this) || expr_uses_this(value)
-                })
-                || default.as_deref().is_some_and(expr_uses_this)
+        ExprKind::ArrayAccess { array, index } => in_expr(array) || in_expr(index),
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            in_expr(condition) || in_expr(then_expr) || in_expr(else_expr)
         }
-        ExprKind::PropertyAccess { object, .. }
-        | ExprKind::NullsafePropertyAccess { object, .. } => expr_uses_this(object),
+        ExprKind::Match { subject, arms, default } => {
+            in_expr(subject)
+                || arms.iter().any(|(patterns, value)| in_args(patterns) || in_expr(value))
+                || default.as_deref().is_some_and(in_expr)
+        }
         ExprKind::DynamicPropertyAccess { object, property }
         | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
-            expr_uses_this(object) || expr_uses_this(property)
+            in_expr(object) || in_expr(property)
         }
-        ExprKind::NamedArg { value, .. } => expr_uses_this(value),
-        ExprKind::BufferNew { len, .. } => expr_uses_this(len),
-        ExprKind::FirstClassCallable(target) => callable_target_uses_this(target),
-        ExprKind::Closure { body, .. } => body_uses_this(body),
-        _ => false,
+        ExprKind::StaticPropertyAccess { receiver, .. }
+        | ExprKind::ClassConstant { receiver }
+        | ExprKind::ScopedConstantAccess { receiver, .. } => {
+            static_receiver_uses_this(receiver, isset)
+        }
+        ExprKind::FirstClassCallable(target) => match target {
+            CallableTarget::Function(_) => false,
+            CallableTarget::StaticMethod { receiver, .. } => {
+                static_receiver_uses_this(receiver, isset)
+            }
+            CallableTarget::Method { object, .. } => in_expr(object),
+        },
+        ExprKind::Yield { key, value } => {
+            key.as_deref().is_some_and(in_expr) || value.as_deref().is_some_and(in_expr)
+        }
+        // Parameter defaults are constant expressions, which cannot name `$this`.
+        ExprKind::Closure { body, .. } => body_uses_this(body, isset),
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostDecrement(_)
+        | ExprKind::ConstRef(_)
+        | ExprKind::MagicConstant(_) => false,
     }
 }
 
-/// Returns true if a callable target references `$this`.
-fn callable_target_uses_this(target: &CallableTarget) -> bool {
-    match target {
-        CallableTarget::Method { object, .. } => expr_uses_this(object),
-        CallableTarget::Function(_) | CallableTarget::StaticMethod { .. } => false,
+/// Returns true if a static receiver is a runtime class expression that references `$this`.
+fn static_receiver_uses_this(receiver: &StaticReceiver, isset: IssetRule) -> bool {
+    match receiver {
+        StaticReceiver::Dynamic(class) => expr_uses_this(class, isset),
+        StaticReceiver::Named(_)
+        | StaticReceiver::Generic(_)
+        | StaticReceiver::Self_
+        | StaticReceiver::Static
+        | StaticReceiver::Parent => false,
     }
 }
 
-/// Returns true if an instanceof target references `$this`.
-fn instanceof_target_uses_this(target: &InstanceOfTarget) -> bool {
-    match target {
-        InstanceOfTarget::Name(_) => false,
-        InstanceOfTarget::Generic(_) => false,
-        InstanceOfTarget::Expr(expr) => expr_uses_this(expr),
-    }
-}
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Covers `$this` in AST nodes that no accepted program delivers to the walk today, because
+    //! an earlier pass expands them or the checker rejects them.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - Both callers are asked about each node, since they share one walk.
 
-/// Recursively checks a statement and its children, rejecting any `$this` usage.
-/// Used to enforce the PHP rule that static closures cannot capture `$this`.
-fn stmt_must_not_use_this(stmt: &Stmt, span: Span) -> Result<(), CompileError> {
-    match &stmt.kind {
-        StmtKind::Echo(e)
-        | StmtKind::Throw(e)
-        | StmtKind::ExprStmt(e)
-        | StmtKind::Include { path: e, .. }
-        | StmtKind::ConstDecl { value: e, .. }
-        | StmtKind::StaticVar { init: e, .. }
-        | StmtKind::ListUnpack { value: e, .. }
-        | StmtKind::Return(Some(e))
-        | StmtKind::Assign { value: e, .. }
-        | StmtKind::TypedAssign { value: e, .. }
-        | StmtKind::ArrayPush { value: e, .. } => expr_must_not_use_this(e, span),
-        StmtKind::RefAssign { .. } => Ok(()),
-        StmtKind::ArrayAssign { index, value, .. } => {
-            expr_must_not_use_this(index, span)?;
-            expr_must_not_use_this(value, span)
-        }
-        StmtKind::NestedArrayAssign { target, value } => {
-            expr_must_not_use_this(target, span)?;
-            expr_must_not_use_this(value, span)
-        }
-        StmtKind::PropertyAssign { object, value, .. }
-        | StmtKind::PropertyArrayPush { object, value, .. } => {
-            expr_must_not_use_this(object, span)?;
-            expr_must_not_use_this(value, span)
-        }
-        StmtKind::PropertyArrayAssign {
-            object,
-            index,
-            value,
-            ..
-        } => {
-            expr_must_not_use_this(object, span)?;
-            expr_must_not_use_this(index, span)?;
-            expr_must_not_use_this(value, span)
-        }
-        StmtKind::StaticPropertyAssign { value, .. }
-        | StmtKind::StaticPropertyArrayPush { value, .. } => expr_must_not_use_this(value, span),
-        StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
-            expr_must_not_use_this(index, span)?;
-            expr_must_not_use_this(value, span)
-        }
-        StmtKind::If {
-            condition,
-            then_body,
-            elseif_clauses,
-            else_body,
-        } => {
-            expr_must_not_use_this(condition, span)?;
-            body_must_not_use_this(then_body, span)?;
-            for (cond, body) in elseif_clauses {
-                expr_must_not_use_this(cond, span)?;
-                body_must_not_use_this(body, span)?;
-            }
-            if let Some(body) = else_body {
-                body_must_not_use_this(body, span)?;
-            }
-            Ok(())
-        }
-        StmtKind::While { condition, body } | StmtKind::DoWhile { body, condition } => {
-            expr_must_not_use_this(condition, span)?;
-            body_must_not_use_this(body, span)
-        }
-        StmtKind::For {
-            init,
-            condition,
-            update,
-            body,
-        } => {
-            if let Some(s) = init {
-                stmt_must_not_use_this(s, span)?;
-            }
-            if let Some(c) = condition {
-                expr_must_not_use_this(c, span)?;
-            }
-            if let Some(s) = update {
-                stmt_must_not_use_this(s, span)?;
-            }
-            body_must_not_use_this(body, span)
-        }
-        StmtKind::Foreach { array, body, .. } => {
-            expr_must_not_use_this(array, span)?;
-            body_must_not_use_this(body, span)
-        }
-        StmtKind::Switch {
-            subject,
-            cases,
-            default,
-        } => {
-            expr_must_not_use_this(subject, span)?;
-            for (patterns, body) in cases {
-                for pattern in patterns {
-                    expr_must_not_use_this(pattern, span)?;
-                }
-                body_must_not_use_this(body, span)?;
-            }
-            if let Some(body) = default {
-                body_must_not_use_this(body, span)?;
-            }
-            Ok(())
-        }
-        StmtKind::Try {
-            try_body,
-            catches,
-            finally_body,
-        } => {
-            body_must_not_use_this(try_body, span)?;
-            for catch in catches {
-                body_must_not_use_this(&catch.body, span)?;
-            }
-            if let Some(body) = finally_body {
-                body_must_not_use_this(body, span)?;
-            }
-            Ok(())
-        }
-        StmtKind::NamespaceBlock { body, .. } => body_must_not_use_this(body, span),
-        StmtKind::FunctionDecl { .. }
-        | StmtKind::ClassDecl { .. }
-        | StmtKind::TraitDecl { .. }
-        | StmtKind::InterfaceDecl { .. } => Ok(()),
-        _ => Ok(()),
-    }
-}
+    use super::*;
+    use crate::names::Name;
+    use crate::parser::ast::{RuntimeExpr, TypeExpr};
 
-/// Recursively checks an expression and its children, rejecting any `$this` usage.
-/// Traverses all expression variants including nested expressions, call arguments,
-/// array elements, and closure bodies. Returns an error if a `This` expression is found.
-fn expr_must_not_use_this(expr: &Expr, span: Span) -> Result<(), CompileError> {
-    match &expr.kind {
-        ExprKind::This => Err(CompileError::new(
-            span,
-            "Cannot use $this inside a static closure",
-        )),
-        ExprKind::BinaryOp { left, right, .. } => {
-            expr_must_not_use_this(left, span)?;
-            expr_must_not_use_this(right, span)
-        }
-        ExprKind::InstanceOf { value, target } => {
-            expr_must_not_use_this(value, span)?;
-            instanceof_target_must_not_use_this(target, span)
-        }
-        ExprKind::Negate(inner)
-        | ExprKind::Not(inner)
-        | ExprKind::BitNot(inner)
-        | ExprKind::Throw(inner)
-        | ExprKind::ErrorSuppress(inner)
-        | ExprKind::Print(inner)
-        | ExprKind::Spread(inner)
-        | ExprKind::PtrCast { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. } => expr_must_not_use_this(inner, span),
-        ExprKind::NullCoalesce { value, default } => {
-            expr_must_not_use_this(value, span)?;
-            expr_must_not_use_this(default, span)
-        }
-        ExprKind::ShortTernary { value, default } => {
-            expr_must_not_use_this(value, span)?;
-            expr_must_not_use_this(default, span)
-        }
-        ExprKind::FunctionCall { name, args } => {
-            if name.as_str().eq_ignore_ascii_case("isset") {
-                for arg in args {
-                    if matches!(&arg.kind, ExprKind::This) {
-                        continue;
-                    }
-                    expr_must_not_use_this(arg, span)?;
-                }
-                Ok(())
-            } else {
-                for arg in args {
-                    expr_must_not_use_this(arg, span)?;
-                }
-                Ok(())
-            }
-        }
-        ExprKind::ClosureCall { args, .. }
-        | ExprKind::NewObject { args, .. }
-        | ExprKind::NewScopedObject { args, .. }
-        | ExprKind::StaticMethodCall { args, .. } => {
-            for arg in args {
-                expr_must_not_use_this(arg, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::ExprCall { callee, args } => {
-            expr_must_not_use_this(callee, span)?;
-            for arg in args {
-                expr_must_not_use_this(arg, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::MethodCall { object, args, .. }
-        | ExprKind::NullsafeMethodCall { object, args, .. } => {
-            expr_must_not_use_this(object, span)?;
-            for arg in args {
-                expr_must_not_use_this(arg, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::NullsafeDynamicMethodCall {
-            object,
-            method,
-            args,
-        } => {
-            expr_must_not_use_this(object, span)?;
-            expr_must_not_use_this(method, span)?;
-            for arg in args {
-                expr_must_not_use_this(arg, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::ArrayLiteral(items) => {
-            for item in items {
-                expr_must_not_use_this(item, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::ArrayLiteralAssoc(pairs) => {
-            for (k, v) in pairs {
-                expr_must_not_use_this(k, span)?;
-                expr_must_not_use_this(v, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::ArrayLiteralMixed(entries) => {
-            for entry in entries {
-                for expr in entry.exprs() {
-                    expr_must_not_use_this(expr, span)?;
-                }
-            }
-            Ok(())
-        }
-        ExprKind::ArrayAccess { array, index } => {
-            expr_must_not_use_this(array, span)?;
-            expr_must_not_use_this(index, span)
-        }
-        ExprKind::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => {
-            expr_must_not_use_this(condition, span)?;
-            expr_must_not_use_this(then_expr, span)?;
-            expr_must_not_use_this(else_expr, span)
-        }
-        ExprKind::Match {
-            subject,
-            arms,
-            default,
-        } => {
-            expr_must_not_use_this(subject, span)?;
-            for (patterns, value) in arms {
-                for p in patterns {
-                    expr_must_not_use_this(p, span)?;
-                }
-                expr_must_not_use_this(value, span)?;
-            }
-            if let Some(d) = default {
-                expr_must_not_use_this(d, span)?;
-            }
-            Ok(())
-        }
-        ExprKind::PropertyAccess { object, .. }
-        | ExprKind::NullsafePropertyAccess { object, .. } => expr_must_not_use_this(object, span),
-        ExprKind::DynamicPropertyAccess { object, property }
-        | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
-            expr_must_not_use_this(object, span)?;
-            expr_must_not_use_this(property, span)
-        }
-        ExprKind::NamedArg { value, .. } => expr_must_not_use_this(value, span),
-        ExprKind::BufferNew { len, .. } => expr_must_not_use_this(len, span),
-        ExprKind::FirstClassCallable(target) => callable_target_must_not_use_this(target, span),
-        ExprKind::Closure { body, .. } => body_must_not_use_this(body, span),
-        _ => Ok(()),
+    /// Builds an expression without a source position.
+    fn expr(kind: ExprKind) -> Expr {
+        Expr::new(kind, Span::dummy())
     }
-}
 
-/// Checks a callable target, rejecting `$this` if the target is a method call with an object expression.
-/// Static method and bare function targets are always allowed since they have no `$this` binding.
-fn callable_target_must_not_use_this(
-    target: &CallableTarget,
-    span: Span,
-) -> Result<(), CompileError> {
-    match target {
-        CallableTarget::Method { object, .. } => expr_must_not_use_this(object, span),
-        CallableTarget::Function(_) | CallableTarget::StaticMethod { .. } => Ok(()),
+    /// Builds a boxed `$this`.
+    fn this() -> Box<Expr> {
+        Box::new(expr(ExprKind::This))
     }
-}
 
-/// Checks an instanceof target, rejecting `$this` if the target is a dynamic expression.
-/// Name-only targets (class identifiers) are always allowed since they have no `$this` binding.
-fn instanceof_target_must_not_use_this(
-    target: &InstanceOfTarget,
-    span: Span,
-) -> Result<(), CompileError> {
-    match target {
-        InstanceOfTarget::Name(_) => Ok(()),
-        InstanceOfTarget::Generic(_) => Ok(()),
-        InstanceOfTarget::Expr(expr) => expr_must_not_use_this(expr, span),
+    /// Wraps an expression as a one-statement closure body.
+    fn body(kind: ExprKind) -> Vec<Stmt> {
+        vec![Stmt::new(StmtKind::ExprStmt(expr(kind)), Span::dummy())]
+    }
+
+    /// Every listed node is a use of `$this` for the capture and for the static closure check.
+    #[test]
+    fn transient_and_dynamic_nodes_use_this() {
+        let dynamic = || StaticReceiver::Dynamic(this());
+        let class = || Name::unqualified("C");
+        for kind in [
+            ExprKind::Reference(this()),
+            ExprKind::Pipe { value: this(), callable: Box::new(expr(ExprKind::Null)) },
+            ExprKind::Pipe { value: Box::new(expr(ExprKind::Null)), callable: this() },
+            ExprKind::IncludeValue { path: this(), once: false, required: true },
+            ExprKind::NewGeneric { class_type: TypeExpr::Named(class()), args: vec![*this()] },
+            ExprKind::NewDynamic { name_expr: this(), args: Vec::new() },
+            ExprKind::NewDynamicObject {
+                class_name: this(),
+                fallback_class: class(),
+                required_parent: class(),
+                args: Vec::new(),
+            },
+            ExprKind::StaticPropertyAccess { receiver: dynamic(), property: "p".into() },
+            ExprKind::ScopedConstantAccess { receiver: dynamic(), name: "K".into() },
+            ExprKind::ClassConstant { receiver: dynamic() },
+            ExprKind::NewScopedObject { receiver: dynamic(), args: Vec::new() },
+            ExprKind::StaticMethodCall {
+                receiver: dynamic(),
+                method: "m".into(),
+                args: Vec::new(),
+            },
+            ExprKind::FirstClassCallable(CallableTarget::StaticMethod {
+                receiver: dynamic(),
+                method: "m".into(),
+            }),
+            ExprKind::Runtime(Box::new(RuntimeExpr::UnaryPlus(*this()))),
+        ] {
+            let body = body(kind);
+            assert!(closure_body_uses_this(&body), "{body:?}");
+            assert!(body_must_not_use_this(&body, Span::dummy()).is_err(), "{body:?}");
+        }
+    }
+
+    /// Only a bare `$this` operand of `isset()` separates the two questions.
+    #[test]
+    fn bare_isset_this_is_captured_but_allowed_in_a_static_closure() {
+        let isset = |operand: Expr| {
+            body(ExprKind::FunctionCall { name: Name::unqualified("isset"), args: vec![operand] })
+        };
+        let bare = isset(*this());
+        assert!(closure_body_uses_this(&bare));
+        assert!(body_must_not_use_this(&bare, Span::dummy()).is_ok());
+
+        let property = isset(expr(ExprKind::PropertyAccess { object: this(), property: "p".into() }));
+        assert!(closure_body_uses_this(&property));
+        assert!(body_must_not_use_this(&property, Span::dummy()).is_err());
     }
 }
