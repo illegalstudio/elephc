@@ -333,6 +333,26 @@ pub(super) fn coerce_container_to_return_type(
 ) -> Option<LoweredValue> {
     let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
     let return_ty = ctx.return_php_type.codegen_repr();
+    // Keyed writes can leave the checker's return contract a hash while the local keeps boxed
+    // indexed storage; `ArrayToHash` reads the runtime heap kind, so either storage converts.
+    if matches!(&source_ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+        && matches!(&return_ty, PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Mixed)
+    {
+        // `ArrayToHash` consumes one owner: lend it a reference, then drop an owning temporary.
+        let source = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, span);
+        let converted = ctx.emit_value(
+            Op::ArrayToHash,
+            vec![source.value],
+            None,
+            return_ty,
+            Op::ArrayToHash.default_effects(),
+            span,
+        );
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+        }
+        return Some(converted);
+    }
     let op = match (source_ty, return_ty.clone()) {
         (PhpType::Array(source_elem), PhpType::Array(return_elem))
             if source_elem.codegen_repr() != PhpType::Mixed

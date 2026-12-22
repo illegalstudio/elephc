@@ -171,6 +171,25 @@ run($argc + 3);
     assert!(format!("{}{}", out.stdout, out.stderr).contains("Undefined array key 13"), "{}{}", out.stdout, out.stderr);
 }
 
+/// A hash-returning contract meets boxed indexed storage after several keyed writes.
+#[test]
+fn test_keyed_writes_then_return_of_a_float_array_match_php() {
+    check(
+        r#"<?php
+function f(int $n) {
+    $a = [];
+    for ($i = 0; $i < $n; $i++) { $a[] = 1.0 / ($i + 1); }
+    $a[$n + 2] += 1.5; $a[0] *= 3.0; $a[1]++;
+    return $a;
+}
+function g(array $a) { return $a[0] + $a[1] * 2.0; }
+function lit(int $n) { $a = [1.5]; $a[$n] = 1.0; $a[1] = 3; return $a; }
+$r = f($argc + 4); var_dump(g($r), array_sum($r), $r, lit($argc));
+"#,
+        "\nWarning: Undefined array key 7 in FILE on line 5\nfloat(6)\nfloat(6.783333333333333)\narray(6) {\n  [0]=>\n  float(3)\n  [1]=>\n  float(1.5)\n  [2]=>\n  float(0.3333333333333333)\n  [3]=>\n  float(0.25)\n  [4]=>\n  float(0.2)\n  [7]=>\n  float(1.5)\n}\narray(2) {\n  [0]=>\n  float(1.5)\n  [1]=>\n  int(3)\n}\n",
+    );
+}
+
 /// A miss on a boxed element read names the line of the read, not of the previous statement.
 #[test]
 fn test_boxed_element_miss_warning_names_its_own_line() {
