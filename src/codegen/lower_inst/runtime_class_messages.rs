@@ -17,6 +17,8 @@
 //! - `emit_static_diagnostic()` is the third copy of the suppressible-diagnostic fragment
 //!   sequence this backend needs, so it lives here once instead of being re-spelled beside
 //!   each guard that emits one.
+//! - Only `emit_runtime_class_type_error()` names an eval-declared class: the table answers
+//!   with the compiled parent whose class id such an object carries.
 //! - The name is BORROWED from the table. A caller that hands the composed message to a
 //!   throwable must persist it (`__rt_str_persist`) exactly as it would for any other runtime
 //!   string, because `__rt_concat` produces scratch storage.
@@ -51,6 +53,48 @@ pub(in crate::codegen::lower_inst) fn emit_runtime_class_name_to_string_result(
         &fallback_label,
         &done_label,
     );
+}
+
+/// Throws a `TypeError` whose message is `prefix`, the class name of the raw object in the
+/// integer result register, and `suffix`.
+///
+/// An object of an eval-declared class carries its compiled parent's class id, so with the eval
+/// bridge linked its name comes from there, as an owned string released here. `fallback_name`
+/// has the meaning it has for `emit_runtime_class_name_to_string_result()`.
+pub(in crate::codegen::lower_inst) fn emit_runtime_class_type_error(
+    ctx: &mut FunctionContext<'_>,
+    fallback_name: &str,
+    prefix: &str,
+    suffix: &str,
+) {
+    let object_reg = abi::int_result_reg(ctx.emitter);
+    let eval_bridge = ctx.module.required_runtime_features.eval_bridge;
+    if eval_bridge {
+        let native_label = ctx.next_label("runtime_class_name_native");
+        let named_label = ctx.next_label("runtime_class_name_known");
+        super::builtins::emit_eval_object_class_name(ctx, &native_label, &named_label);
+        ctx.emitter.label(&native_label);
+        emit_runtime_class_name_to_string_result(ctx, object_reg, fallback_name);
+        ctx.emitter.label(&named_label);
+        let (name_ptr, name_len) = abi::string_result_regs(ctx.emitter);
+        abi::emit_push_reg_pair(ctx.emitter, name_ptr, name_len);
+    } else {
+        emit_runtime_class_name_to_string_result(ctx, object_reg, fallback_name);
+    }
+    emit_concat_static_prefix(ctx, prefix);
+    emit_concat_static_suffix(ctx, suffix);
+    // `__rt_concat` leaves its result in scratch storage, and the throwable keeps the message.
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    if eval_bridge {
+        // -- release the bridge's name; a name borrowed from the table is not a heap block --
+        let (message_ptr, message_len) = abi::string_result_regs(ctx.emitter);
+        abi::emit_push_reg_pair(ctx.emitter, message_ptr, message_len);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 16);
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        abi::emit_pop_reg_pair(ctx.emitter, message_ptr, message_len);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    super::exceptions::emit_type_error_from_string_result(ctx);
 }
 
 /// The target-specific half of the lookup, written against the emitter alone so both

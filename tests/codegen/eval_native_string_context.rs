@@ -195,3 +195,128 @@ throw $e;
     assert!(out.stdout.contains("Fatal error: Uncaught Inner: inner"), "{}", out.stdout);
     assert!(out.stdout.contains("Next Outer: outer"), "{}", out.stdout);
 }
+
+/// A typed property with a `string` member converts an eval class that ADDS `__toString()` to a
+/// compiled parent without one, and refuses an eval class without it under its own name.
+#[test]
+fn test_eval_added_tostring_converts_in_typed_properties() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class Plain {}
+class Holder { public string $s = "old"; public ?string $n = "old"; public string|int $u = "old"; }
+$all = eval('class Adds extends Plain { public function __toString(): string { return "ad" . strtolower("DS"); } }
+class Child extends Adds {}
+class Lone { public function __toString(): string { return "lo" . strtolower("NE"); } }
+class Bare extends Plain {}
+class Throws extends Plain { public function __toString(): string { throw new LogicException("boom"); } }
+return [new Adds(), new Child(), new Lone(), new Bare(), new Throws(), new Plain()]; //' . $argc);
+function storeS(Holder $h, mixed $v): void { $h->s = $v; }
+function storeN(Holder $h, mixed $v): void { $h->n = $v; }
+function storeU(Holder $h, mixed $v): void { $h->u = $v; }
+foreach ($all as $v) {
+    $h = new Holder();
+    try { storeS($h, $v); } catch (Throwable $e) { echo $e->getMessage(), "|"; }
+    try { storeN($h, $v); } catch (Throwable $e) { echo $e->getMessage(), "|"; }
+    try { storeU($h, $v); } catch (Throwable $e) { echo $e->getMessage(), "|"; }
+    echo $h->s, ",", $h->n, ",", $h->u, "\n";
+}
+$h->s = eval('return new Adds(); //' . $argc);
+$h->u = eval('return new Adds(); //' . $argc);
+echo $h->s, $h->u;
+unset($all, $v, $h, $e);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    let refused = |class: &str| {
+        format!(
+            "Cannot assign {class} to property Holder::$s of type string|\
+             Cannot assign {class} to property Holder::$n of type ?string|\
+             Cannot assign {class} to property Holder::$u of type string|int|old,old,old\n"
+        )
+    };
+    let expected = format!(
+        "adds,adds,adds\nadds,adds,adds\nlone,lone,lone\n{}boom|boom|boom|old,old,old\n{}addsadds",
+        refused("Bare"),
+        refused("Plain"),
+    );
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A union stores the object itself when the eval class satisfies one of its class members, also
+/// an interface only the eval class implements, and converts it to a string otherwise.
+#[test]
+fn test_eval_added_tostring_keeps_exact_union_members() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class Plain {}
+class Holder {
+    public Plain|string $p = "old"; public Countable|string $c = "old"; public Stringable|string $t = "old";
+}
+$all = eval('class Adds extends Plain { public function __toString(): string { return "adds"; } }
+class Counts extends Adds implements Countable { public function count(): int { return 3; } }
+class Lone { public function __toString(): string { return "lone"; } }
+return [new Adds(), new Counts(), new Lone()]; //' . $argc);
+function store(Holder $h, mixed $v): void { $h->p = $v; $h->c = $v; $h->t = $v; }
+function show(mixed $v): string { return is_object($v) ? "object " . get_class($v) : "string " . $v; }
+foreach ($all as $v) {
+    $h = new Holder();
+    store($h, $v);
+    echo show($h->p), ",", show($h->c), ",", show($h->t), "\n";
+}
+unset($all, $v, $h);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, concat!(
+        "object Adds,string adds,object Adds\n",
+        "object Counts,object Counts,object Counts\n",
+        "string lone,string lone,object Lone\n",
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The `assert()` fixture body both `strict_types` modes run: a borrowed and an owned
+/// description cell, for a failed and a passed assertion.
+const ASSERT_DESCRIPTIONS: &str = r#"
+class Plain {}
+$all = eval('class Adds extends Plain { public function __toString(): string { return "ad" . strtolower("DS"); } }
+class Lone { public function __toString(): string { return "lone"; } }
+class Bare extends Plain {}
+class Throws extends Plain { public function __toString(): string { throw new LogicException("boom"); } }
+return [new Adds(), new Lone(), new Bare(), new Throws(), new Plain()]; //' . $argc);
+function viaMixed(bool $ok, mixed $d): void { assert($ok, $d); }
+function viaPlain(bool $ok, Plain $d): void { assert($ok, $d); }
+function report(Throwable $e): void {
+    echo str_replace("assert(): Argument #2 (\$description) must be of type Throwable|string|null, ", "", $e->getMessage()), "|";
+}
+foreach ($all as $v) {
+    try { viaMixed(false, $v); } catch (Throwable $e) { report($e); }
+    try { viaMixed(true, $v); echo "passed|"; } catch (Throwable $e) { report($e); }
+    if ($v instanceof Plain) { try { viaPlain(false, $v); } catch (Throwable $e) { report($e); } }
+}
+unset($all, $v, $e);
+"#;
+
+/// `assert()` converts a description whose eval class adds `__toString()`, and refuses one
+/// without it under the eval class's name.
+#[test]
+fn test_eval_added_tostring_converts_in_assert_descriptions() {
+    let out = compile_and_run_with_heap_debug(&format!("<?php{ASSERT_DESCRIPTIONS}"));
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, concat!(
+        "adds|passed|adds|lone|passed|Bare given|Bare given|Bare given|",
+        "boom|boom|boom|Plain given|Plain given|Plain given|",
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Under `strict_types` `assert()` refuses every object description, still by its eval name.
+#[test]
+fn test_strict_assert_names_the_eval_class_of_a_description() {
+    let out = compile_and_run_with_heap_debug(&format!(
+        "<?php declare(strict_types=1);{ASSERT_DESCRIPTIONS}"
+    ));
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, concat!(
+        "Adds given|Adds given|Adds given|Lone given|Lone given|Bare given|Bare given|Bare given|",
+        "Throws given|Throws given|Throws given|Plain given|Plain given|Plain given|",
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

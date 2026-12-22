@@ -134,6 +134,7 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
         if let TagAction::ObjectClasses(plan) = action {
             let mut plan = plan.clone();
             plan.stringable.clear();
+            plan.accepts_string = false;
             return TagAction::ObjectClasses(plan);
         }
         TagAction::Reject
@@ -168,6 +169,26 @@ mod tests {
         let plans = strict_actions(&PhpType::Union(vec![PhpType::False, PhpType::Void]), &weak);
         assert!(matches!(plans[3], TagAction::FalseOrScalar(None)));
         assert!(matches!(plans[7], TagAction::Accept));
+    }
+
+    /// A strict plan converts no object to a string, compiled or eval-declared, and still knows
+    /// the class members an eval class can satisfy by itself.
+    #[test]
+    fn strict_reference_candidates_never_convert_objects_to_strings() {
+        let weak = actions_for(|_| TagAction::ObjectClasses(ObjectPlan {
+            accepted: vec![3],
+            stringable: vec![4],
+            accepts_string: true,
+            accepted_names: vec!["Countable".to_string()],
+            ..ObjectPlan::default()
+        }));
+        let declared = PhpType::Union(vec![PhpType::Object("Countable".to_string()), PhpType::Str]);
+        let plans = strict_actions(&declared, &weak);
+        let TagAction::ObjectClasses(plan) = &plans[usize::from(OBJECT_TAG)] else {
+            panic!("an object is still decided by its class");
+        };
+        assert!(plan.stringable.is_empty() && !plan.accepts_string);
+        assert_eq!((plan.accepted.as_slice(), plan.accepted_names.len()), ([3].as_slice(), 1));
     }
 
     /// Inherited and hidden declarations retain their owners independently of receiver class names.
