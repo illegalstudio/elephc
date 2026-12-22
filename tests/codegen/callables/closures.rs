@@ -1323,6 +1323,108 @@ $h = new H; $h->own();"#,
     assert_eq!(out, "1:hh:2");
 }
 
+/// Verifies `clone $this` alone makes a closure, or an arrow function, capture `$this`.
+#[test]
+fn test_closure_captures_this_used_only_by_clone() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh";
+function own() {
+    $f = function () { $c = clone $this; echo $c->n; };
+    $f();
+    $g = fn() => clone $this;
+    echo $g()->n;
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "hhhh");
+}
+
+/// Verifies a reference to a `$this` property makes a closure capture `$this`, and that writing
+/// through the reference reaches the object for each payload layout. The boxed receiver used to
+/// give the alias a `Mixed` payload, which overwrote a string cell with a box pointer.
+#[test]
+fn test_closure_captures_this_used_only_as_reference_source() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh"; public int $i = 1; public float $d = 1.5; public $a = [1];
+function own() {
+    $f = function () { $x = &$this->n; $x = "z" . "z"; };
+    $f(); $f();
+    echo $this->n;
+    $g = function () { $x = &$this->i; $x += 4; };
+    $g(); echo ":", $this->i;
+    $h = function () { $x = &$this->d; $x = 2.5; };
+    $h(); echo ":", $this->d;
+    $k = function () { $x = &$this->a; $x[] = 7; };
+    $k(); echo ":", count($this->a), $this->a[1];
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "zz:5:2.5:27");
+}
+
+/// Verifies `yield` keys and values and `yield from` make a generator closure capture `$this`.
+#[test]
+fn test_generator_closure_captures_this_used_only_by_yield() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh";
+function own() {
+    $f = function () { yield $this->n; };
+    foreach ($f() as $v) { echo $v; }
+    $g = function () { yield $this->n => 5; };
+    foreach ($g() as $k => $v) { echo $k, $v; }
+    $i = function () { yield from [$this->n, "x"]; };
+    foreach ($i() as $v) { echo $v; }
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "hhhh5hhx");
+}
+
+/// Verifies `$this` inside an assignment used as an expression makes a closure capture it.
+#[test]
+fn test_closure_captures_this_used_only_in_assignment_expression() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh";
+function own() {
+    $f = function () { $a = $b = $this->n; echo $a; echo $b; };
+    $f();
+    $g = function () { if (($q = $this->n) !== "") { echo $q; } };
+    $g();
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "hhhhhh");
+}
+
+/// Verifies `$this::class` makes a closure capture `$this`.
+#[test]
+fn test_closure_captures_this_used_only_for_class_name() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh";
+function own() {
+    $f = function () { echo $this::class; };
+    $f();
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "H");
+}
+
+/// Verifies a nullsafe dynamic method call on `$this` makes a closure capture `$this`.
+#[test]
+fn test_closure_captures_this_used_only_by_nullsafe_dynamic_method() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh";
+function m($x) { return "m$x"; }
+function own() {
+    $f = function () { $d = "m"; echo $this?->$d(3); };
+    $f();
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "m3");
+}
+
 /// Verifies a non-static closure defined in a method auto-captures `$this`, so
 /// reading a property through `$this->prop` works without an explicit `use`.
 #[test]

@@ -1549,6 +1549,9 @@ pub enum Op {
     /// must never be guarded against a property type, while this form carries exactly that claim
     /// and must be. A receiver whose class is only known at run time raises a catchable `Error`
     /// when the matched class stores an incompatible payload, so the effects below admit a throw.
+    ///
+    /// The one alias that uses it is `$x = &$this->prop` in a closure: its `$this` is boxed and
+    /// can be rebound, yet the alias is typed from the enclosing class, which is such a claim.
     LoadPropRefCellChecked,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///

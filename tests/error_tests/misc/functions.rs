@@ -726,6 +726,24 @@ fn test_error_static_closure_uses_this_in_multi_operand_echo() {
     );
 }
 
+/// Verifies that a static closure rejects `$this` in every expression shape that makes a
+/// non-static closure capture it.
+#[test]
+fn test_error_static_closure_uses_this_in_nested_expression_shapes() {
+    for body in [
+        "$c = clone $this;",
+        "$x = &$this->count;",
+        "yield $this->count;",
+        "$a = $b = $this->count;",
+        "echo $this::class;",
+    ] {
+        expect_error(
+            &format!("<?php class C {{ public int $count = 5; public function bad() {{ $f = static function() {{ {body} }}; return $f; }} }}"),
+            "Cannot use $this inside a static closure",
+        );
+    }
+}
+
 /// Verifies that a static arrow function (`static fn()`) cannot capture `$this`
 /// from the enclosing scope.
 #[test]
