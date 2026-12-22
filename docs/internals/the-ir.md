@@ -1370,6 +1370,17 @@ in agreement:
    `call_user_func_array([$o, "m"], [$v])`, `$f = "f"; $f($v)`) does not reach
    the invoker: lowering emits the direct call with `scalar_guards_unrecorded`
    set, so its arguments are checked from their value types.
+   A dynamic constructor (`new $class(...)`, `new static(...)`) has no checker
+   record either: `ir_lower::expr::dynamic_new_scalar_binding` evaluates the
+   arguments once into hidden locals (boxing a value some candidate
+   constructor must convert), then emits one class-name arm per user class
+   whose constructor binds an argument differently from the generic opcode's
+   pass-through. Each arm is a fixed-class `ObjectNew` lowered with
+   `scalar_guards_unrecorded`, so it binds with that class's own signature and
+   message; the refcounted locals are call-operand owners, retired after the
+   merge or released by the unwinder. A site whose arguments may
+   reach a by-reference constructor parameter, or that unpacks arguments, keeps
+   the generic opcode.
 8. **Exemptions.** Builtins (`declared_params: false`) and `extern` calls (their
    `call_description` is cleared) are never checked. The methods of the
    internal `ext/uri` prelude classes, called directly or through an invoker
@@ -1399,7 +1410,9 @@ in agreement:
    every `mixed`/union one, since its constructor is unknown), each class whose
    constructor checks it is constructed in a fixed-class branch of the planned
    class-name dispatch (`dynamic_constructors.rs`), which checks it as `new A`
-   does. The other classes keep the generic dynamic-new instruction.
+   does. The other classes keep the generic dynamic-new instruction. A site
+   whose arguments some constructor must convert (item 7's
+   `dynamic_new_scalar_binding`) is staged and dispatched there first.
 
 9. **Declared return values** reuse the same instruction. A `return` from a
    function declaring `string`, `float` or `bool` whose expression the checker
