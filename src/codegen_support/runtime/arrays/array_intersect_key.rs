@@ -33,6 +33,8 @@ use crate::codegen_support::platform::Arch;
 /// * Probes each key in `hash2` via `__rt_hash_get`; copies on match.
 /// * Heap-backed values (strings, arrays, objects) are retained via `__rt_incref`
 ///   before insertion into the result. Scalar values are copied directly.
+/// * Reference entries (tag 11) go through `__rt_reference_cell_clone`: a shared
+///   reference set stays shared in the result, as in PHP, while an unaliased cell is copied.
 /// * The result hash table is allocated with the same capacity as `hash1`.
 /// * Dispatches to `emit_array_intersect_key_linux_x86_64` on x86_64; uses ARM64
 ///   codegen otherwise.
@@ -73,7 +75,7 @@ pub fn emit_array_intersect_key(emitter: &mut Emitter) {
     emitter.label("__rt_array_isect_key_loop");
     emitter.instruction("ldr x0, [sp, #0]");                                    // x0 = hash1 pointer
     emitter.instruction("ldr x1, [sp, #24]");                                   // x1 = current iterator cursor
-    emitter.instruction("bl __rt_hash_iter_next_value");                        // get next entry, x0=next_cursor, x1=key_ptr, x2=key_len, x3=val_lo, x4=val_hi, x5=val_tag
+    emitter.instruction("bl __rt_hash_iter_next");                              // get next raw entry, x0=next_cursor, x1=key_ptr, x2=key_len, x3=val_lo, x4=val_hi, x5=val_tag
 
     // -- check if iteration is done --
     emitter.instruction("cmn x0, #1");                                          // check if x0 == -1 (end of iteration)
@@ -104,6 +106,8 @@ pub fn emit_array_intersect_key(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_isect_key_retain");                    // strings need retain via the uniform dispatcher
     emitter.instruction("cmp x9, #10");                                         // is the copied value an owned callable descriptor?
     emitter.instruction("b.eq __rt_array_isect_key_retain");                    // retain callable descriptors for the result owner
+    emitter.instruction("cmp x9, #11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("b.eq __rt_array_isect_key_reference");                 // keep a shared reference instead of copying its value
     emitter.instruction("cmp x9, #4");                                          // is the borrowed value in the remaining heap-backed range?
     emitter.instruction("b.lt __rt_array_isect_key_copy");                      // scalar values need no retain
     emitter.instruction("cmp x9, #7");                                          // do heap-backed tags stay within range?
@@ -111,6 +115,13 @@ pub fn emit_array_intersect_key(emitter: &mut Emitter) {
     emitter.label("__rt_array_isect_key_retain");
     emitter.instruction("ldr x0, [sp, #16]");                                   // load borrowed heap pointer from saved value_lo
     emitter.instruction("bl __rt_incref");                                      // retain copied heap value for the result hash
+    emitter.instruction("b __rt_array_isect_key_copy");                         // insert the retained value
+
+    // -- reference entries stay in their reference set when it is shared --
+    emitter.label("__rt_array_isect_key_reference");
+    emitter.instruction("ldr x0, [sp, #16]");                                   // pass the borrowed managed cell from saved value_lo
+    emitter.instruction("bl __rt_reference_cell_clone");                        // copy a singleton cell or retain an externally aliased reference set
+    emitter.instruction("str x0, [sp, #16]");                                   // publish the owned cloned or retained cell as value_lo
 
     // -- key found in hash2: add to result hash table --
     emitter.label("__rt_array_isect_key_copy");
@@ -174,7 +185,7 @@ fn emit_array_intersect_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_isect_key_loop");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the source associative-array pointer for the next insertion-order iteration step
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // reload the current insertion-order iterator cursor
-    emitter.instruction("call __rt_hash_iter_next_value");                      // advance one associative-array insertion-order entry and return its key plus payload
+    emitter.instruction("call __rt_hash_iter_next");                            // advance one raw associative-array insertion-order entry and return its key plus payload
     emitter.instruction("cmp rax, -1");                                         // has associative-array iteration reached the done sentinel?
     emitter.instruction("je __rt_array_isect_key_done");                        // finish once every source associative-array entry has been visited
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the updated insertion-order iterator cursor for the next loop step
@@ -194,6 +205,8 @@ fn emit_array_intersect_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_isect_key_retain");                      // strings need a retain because the filtered result becomes a new owner
     emitter.instruction("cmp r10, 10");                                         // is the copied value an owned callable descriptor?
     emitter.instruction("je __rt_array_isect_key_retain");                      // retain callable descriptors for the result owner
+    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("je __rt_array_isect_key_reference");                   // keep a shared reference instead of copying its value
     emitter.instruction("cmp r10, 4");                                          // is the copied value in the remaining heap-backed range?
     emitter.instruction("jl __rt_array_isect_key_copy");                        // scalar payloads can be copied directly into the filtered result
     emitter.instruction("cmp r10, 7");                                          // do heap-backed associative-array value tags stay within the supported retainable range?
@@ -201,6 +214,12 @@ fn emit_array_intersect_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_array_isect_key_retain");
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // move the copied associative-array heap pointer into the incref helper input register
     emitter.instruction("call __rt_incref");                                    // retain the copied associative-array heap payload for the filtered result hash table
+    emitter.instruction("jmp __rt_array_isect_key_copy");                       // insert the retained value
+
+    emitter.label("__rt_array_isect_key_reference");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // pass the borrowed managed cell to reference-aware cloning
+    emitter.instruction("call __rt_reference_cell_clone");                      // copy a singleton cell or retain an externally aliased reference set
+    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // publish the owned cloned or retained cell as the low payload word
 
     emitter.label("__rt_array_isect_key_copy");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // load the filtered result associative-array pointer for insertion
