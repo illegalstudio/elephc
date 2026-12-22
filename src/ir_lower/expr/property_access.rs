@@ -145,8 +145,7 @@ pub(crate) fn lower_ref_assign_property(
 /// Returns the concrete cell payload of `$this->property` inside a closure, if it has one.
 ///
 /// A closure's `$this` arrives boxed because `Closure::bind` can replace it, but the checker
-/// types the alias from the enclosing class. The class's cell holds that raw payload, so an
-/// alias typed `Mixed` would store a box pointer into, say, a string cell.
+/// types the alias from the enclosing class, so that class decides the payload.
 fn closure_this_property_payload(
     ctx: &LoweringContext<'_, '_>, object: &Expr, property: &str,
 ) -> Option<PhpType> {
@@ -158,6 +157,38 @@ fn closure_this_property_payload(
     }
     property_access_expr_type_for_ir(ctx, object, property)
         .filter(|ty| ty.codegen_repr() != PhpType::Mixed)
+}
+
+/// Returns the payload an alias of a boxed receiver's `$property` cell must be read with.
+///
+/// The cell holds its class's own representation, so typing the alias `Mixed` because the
+/// RECEIVER is boxed would store a box pointer into, say, a string cell. A nullable receiver
+/// still names its class. Otherwise the classes that keep the property in a reference cell
+/// decide together, and `Mixed` is the answer when they disagree: the checked load then raises
+/// for the classes whose cell is not boxed.
+fn boxed_receiver_property_payload(
+    ctx: &LoweringContext<'_, '_>, object: crate::ir::ValueId, property: &str,
+) -> PhpType {
+    let cell_payload = |info: &crate::types::ClassInfo| {
+        let index = info.visible_property_index(property)?;
+        info.property_slot_is_reference(index, property)
+            .then(|| normalize_value_php_type(info.properties[index].1.codegen_repr()))
+    };
+    if let Some((class, _)) = singular_object_class(&ctx.builder.value_php_type(object)) {
+        if let Some(payload) =
+            ctx.classes.get(class.trim_start_matches('\\')).and_then(cell_payload)
+        {
+            return payload;
+        }
+    }
+    let mut payloads = ctx.classes.values().filter_map(cell_payload);
+    let Some(first) = payloads.next() else { return PhpType::Mixed; };
+    // Exact agreement: two object classes share a layout, but the alias must not claim either.
+    if payloads.all(|payload| payload == first) {
+        first
+    } else {
+        PhpType::Mixed
+    }
 }
 
 /// Returns whether a property reference must follow the native XML selection protocol.
@@ -248,20 +279,27 @@ fn bind_independent_property_reference(
 
 /// Binds the target to the object's shared reference-property cell.
 ///
-/// `boxed_payload` is the payload the alias expects from a boxed receiver. The load then checks
-/// the runtime class, so a receiver that stores another layout raises instead of being misread.
+/// A boxed receiver's load checks the runtime class, so one that stores another layout raises
+/// instead of being misread. `this_payload` is the payload a closure's `$this` settles.
 fn bind_property_reference_cell(
     ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
     property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
-    boxed_payload: Option<PhpType>,
+    this_payload: Option<PhpType>,
 ) {
-    let (op, pointer_type, value_type) = match boxed_payload {
-        Some(payload) => (Op::LoadPropRefCellChecked, payload.clone(), payload),
-        None => (
+    let boxed_receiver = matches!(
+        ctx.builder.value_php_type(object.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    );
+    let (op, pointer_type, value_type) = if boxed_receiver {
+        let payload = this_payload
+            .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
+        (Op::LoadPropRefCellChecked, payload.clone(), payload)
+    } else {
+        (
             Op::LoadPropRefCell,
             PhpType::Pointer(None),
             property_get_result_type(ctx, object.value, property, Op::PropGet, source),
-        ),
+        )
     };
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
         PhpType::Object(class) => {
