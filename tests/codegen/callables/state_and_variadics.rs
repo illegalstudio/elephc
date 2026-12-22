@@ -1441,3 +1441,144 @@ echo $total, "\n";
     assert_eq!(out.stdout, "10060\n");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// Compiles and runs one program under heap debugging, asserting its output and a clean heap.
+fn assert_clean_reference_program(source: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected, "wrong output for: {source}");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "leaked for: {source}\n{}",
+        out.stderr
+    );
+}
+
+/// Verifies that a `global` argument of an opaque closure call passes the global's value, both
+/// for a value parameter and for a by-reference one that writes it back.
+#[test]
+fn test_global_argument_of_opaque_closure_call() {
+    assert_clean_reference_program(
+        r#"<?php
+function mk(int $n): mixed { return $n > 0 ? str_repeat("12", $n) : $n; }
+function go(int $n): string {
+    global $g;
+    $c = function (?string $a, mixed $b) { return json_encode([$a, $b]); };
+    static $z;
+    $g = mk($n);
+    return $c($g, 1);
+}
+function show(): void { global $m; echo $m; }
+echo go($argc), go($argc + 1);
+$h = [function (mixed &$a) { $a = $a . "q"; }];
+$m = mk($argc);
+$h[0]($m);
+show();
+echo $m;
+"#,
+        "[\"12\",1][\"1212\",1]12q12q",
+    );
+}
+
+/// Verifies that a static bound by reference keeps what the alias, the parameter, the capture
+/// or the array element wrote, on later calls too.
+#[test]
+fn test_static_bound_by_reference_persists_across_calls() {
+    assert_clean_reference_program(
+        r#"<?php
+function mk(int $n): mixed { return $n > 0 ? str_repeat("12", $n) : $n; }
+function inc(int &$a): void { $a += 2; }
+function param(): int { static $x = 0; inc($x); return $x; }
+function alias(): int { static $x = 0; $r = &$x; $r += 2; return $x; }
+function capture(): string {
+    static $x = "a";
+    $f = function () use (&$x) { $x .= "z"; };
+    $f();
+    return $x;
+}
+function element(): int { static $x = 0; $x++; $a = [&$x]; $a[0] += 10; $x++; return $x; }
+function spread(int $n): string {
+    static $x;
+    $x = mk($n);
+    return call_user_func_array(function (...$a) { return json_encode($a); }, [&$x, 1]);
+}
+echo param(), param(), "|", alias(), alias(), "|", capture(), capture(), "|";
+echo element(), ",", element(), "|", spread($argc), spread($argc);
+"#,
+        "24|24|azazz|12,24|[\"12\",1][\"12\",1]",
+    );
+}
+
+/// Verifies the binding itself: it survives loops, recursion, exceptions and generators, a
+/// closure that outlives the call shares it, and `unset()` or a new `=&` only detaches the name.
+#[test]
+fn test_static_reference_binding_lifetime() {
+    assert_clean_reference_program(
+        r#"<?php
+function inc(int &$a): void { $a += 2; }
+function odd(int &$a): void { $a++; if ($a % 2) { throw new Exception("e$a"); } }
+function loop(): int { for ($i = 0; $i < 3; $i++) { static $x = 0; inc($x); } return $x; }
+function rec(int $d): int { static $x = 0; inc($x); if ($d > 0) { rec($d - 1); } return $x; }
+function thrown(): string {
+    static $x = 0;
+    try { odd($x); } catch (Exception $e) { return $e->getMessage(); }
+    return (string) $x;
+}
+function gen() { static $x = 0; inc($x); yield $x; inc($x); yield $x; }
+function escape() {
+    static $x = ["c" => 0];
+    return function () use (&$x) { return ++$x["c"]; };
+}
+function detach(): string {
+    static $x = 0;
+    inc($x);
+    $seen = $x;
+    unset($x);
+    return $seen . (isset($x) ? "y" : "n");
+}
+function rebind(): int { static $x = 0; $y = 7; inc($x); $x = &$y; $x++; return $y; }
+echo loop(), ",", loop(), "|", rec(3), ",", rec(0), "|";
+echo thrown(), thrown(), thrown(), "|";
+foreach (gen() as $v) { echo $v; }
+foreach (gen() as $v) { echo $v; }
+$a = escape();
+$b = escape();
+echo "|", $a(), $b(), $a(), "|", detach(), detach(), "|", rebind(), rebind();
+"#,
+        "6,12|8,10|e12e3|2468|123|2n4n|88",
+    );
+}
+
+/// Verifies that mutating builtins work on a static array, including when a later write in the
+/// same body needs another element type than the initializer's.
+#[test]
+fn test_static_array_mutated_by_reference_builtins() {
+    assert_clean_reference_program(
+        r#"<?php
+function sorted(int $n): string { static $x = ["b", "a"]; sort($x); $x[] = $n; return json_encode($x); }
+function shifted(int $n): string { static $x = ["b", "a"]; array_shift($x); $x["k"] = $n; return json_encode($x); }
+function pushed(int $n): string { static $x = []; array_push($x, $n); return json_encode($x); }
+echo sorted($argc), sorted($argc), "|", shifted($argc), shifted($argc), "|";
+echo pushed($argc), pushed($argc);
+"#,
+        "[\"a\",\"b\",1][1,\"a\",\"b\",1]|{\"0\":\"a\",\"k\":1}{\"k\":1}|[1][1,1]",
+    );
+}
+
+/// Verifies that a static whose cell must be both a raw `int` for the callee and a boxed value
+/// for an array element is refused at compile time instead of printing a wrong value.
+#[test]
+fn test_static_reference_with_conflicting_payloads_is_refused() {
+    let error = compile_cli_file_with_flags_expect_failure(
+        r#"<?php
+function inc(int &$a): void { $a += 2; }
+function go(): int { static $x = 0; $a = [&$x]; inc($x); return $x; }
+echo go();
+"#,
+        &[],
+    );
+    assert!(
+        error.contains("Static $x cannot be bound to a typed by-reference parameter here"),
+        "{error}"
+    );
+}

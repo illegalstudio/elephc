@@ -1196,6 +1196,8 @@ pub enum Op {
     /// An optional third operand borrows a temporary source parking slot, which a canonical
     /// publisher clears and retires before the displaced value's destructor can execute.
     StoreRefCell,
+    /// With one operand, binds the local to that borrowed managed cell (retaining it for the
+    /// owner slot) instead of allocating one from the local's raw value.
     PromoteLocalRefCell,
     AliasLocalRefCell,
     /// Retains a nullable owner or authenticates an incoming managed by-ref parameter cell.
@@ -1910,7 +1912,8 @@ impl Op {
             Cast => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::ALLOC_CONCAT | E::MAY_WARN | E::MAY_FATAL
             }
-            InvokerRefArg => E::READS_LOCAL | E::ALLOC_HEAP,
+            // The marked storage is a frame slot or a program global.
+            InvokerRefArg => E::READS_LOCAL | E::READS_GLOBAL | E::ALLOC_HEAP,
             // Rewrites the (possibly split) array's slots and releases the boxed cells it replaces.
             ArrayToPointerWords => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP

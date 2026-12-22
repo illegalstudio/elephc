@@ -301,6 +301,27 @@ enum RefArgStorage {
     WidenedToMixed,
 }
 
+/// Builds the marker for a program global, whose boxed value lives in its symbol.
+///
+/// The alias slot a function declares for `global $x` never holds the value, so the marker must
+/// name the symbol. A request superglobal keeps a raw hash instead of a box and is passed by value.
+fn lower_invoker_global_ref_arg_marker(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    span: Span,
+) -> LoweredValue {
+    if ctx.global_alias_type(name) != PhpType::Mixed {
+        let value = ctx.load_local(name, Some(span));
+        return ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+    }
+    let global = ctx.intern_global_name(name);
+    let effects = Op::InvokerRefArg.default_effects() | crate::ir::Effects::READS_GLOBAL;
+    ctx.emit_value(
+        Op::InvokerRefArg, Vec::new(), Some(Immediate::GlobalName(global)),
+        PhpType::Mixed, effects, Some(span),
+    )
+}
+
 /// Builds the runtime marker that lets a callee update a caller-local reference cell.
 ///
 /// `storage` selects whether the caller slot keeps its declared representation or is widened
@@ -311,6 +332,9 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
+    if ctx.local_uses_global_storage(var_name) && !ctx.is_ref_bound_local(var_name) {
+        return lower_invoker_global_ref_arg_marker(ctx, var_name, span);
+    }
     if storage == RefArgStorage::WidenedToMixed {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }

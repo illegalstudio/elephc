@@ -28,7 +28,7 @@ impl SharedCodegenState {
                 .chain(&module.fiber_wrappers).chain(&module.callback_wrappers)
                 .chain(&module.extern_callback_trampolines).chain(&module.runtime_callable_invokers)
                 .flat_map(|function| &function.instructions)
-                .filter(|inst| inst.op == Op::LoadGlobalRefCell)
+                .filter(|inst| matches!(inst.op, Op::LoadGlobalRefCell | Op::InvokerRefArg))
                 .filter_map(|inst| match inst.immediate {
                     Some(Immediate::GlobalName(id)) => module.data.global_names.get(id.as_raw() as usize).cloned(),
                     _ => None,

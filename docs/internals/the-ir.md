@@ -364,6 +364,7 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    StaticRefCell,
     RefCell,
     HiddenTemp,
     BorrowedTemp,
@@ -551,7 +552,9 @@ materializer, using target-aware runtime cleanup on every supported target.
 
 ### A reference cell must be as wide as what the callee may write
 
-`InvokerRefArg` aliases a caller local so a callee can write back through it. The
+`InvokerRefArg` aliases a caller local so a callee can write back through it. A program
+global is named by a `GlobalName` immediate instead of a slot, because its boxed value lives
+in the global symbol and the function's alias slot never holds it. For a local, the
 cell is the local's own frame storage, which keeps the write cheap and keeps every
 alias of the local in agreement — but it also means the callee writes at the
 slot's declared type. Whether that is sound depends on which by-reference form
@@ -768,7 +771,7 @@ Each instruction has:
 | `StoreLocal(slot, value)` | value | `Void` | `writes_local`, maybe `refcount_op` |
 | `UnsetLocal(slot)` | none | `Void` | `writes_local` |
 | `ZeroLocalSlot(slot)` | none | `Void` | `writes_local` |
-| `PromoteLocalRefCell(slot, owner)` | none | `Void` | `reads_local`, `writes_local`, `writes_heap`, `alloc_heap`, `refcount_op` |
+| `PromoteLocalRefCell(slot, owner, cell?)` | none, or an existing managed cell | `Void` | `reads_local`, `writes_local`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `LoadRefCell(slot)` | none | value or address | `reads_local`, maybe `reads_heap` |
 | `StoreRefCell(slot, value)` | value | `Void` | `writes_local`, maybe `writes_heap`, `refcount_op` |
 | `LoadGlobal(name)` | none | declared type | `reads_global` |
@@ -779,6 +782,17 @@ Each instruction has:
 | `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects |
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
+
+A function static that its body binds by reference (an `=&` alias, a by-reference capture or
+argument, an `&$x` array element) does not use a `StaticLocal` slot. Its symbol, a
+`StaticRefCell` slot, owns a managed reference cell. `InitStaticLocal` publishes the first cell
+and retains it; every execution of the declaration then loads the cell with `LoadStaticLocal`
+and binds the ordinary PHP local to it through the one-operand form of `PromoteLocalRefCell`.
+The next call therefore sees what an alias, a capture or a callee wrote. If any use in the body
+stores or needs another payload type, lowering starts the body again with the cell boxed as
+`Mixed` from its declaration. A body that also passes such a static to a typed scalar
+by-reference parameter, which needs the raw payload, is refused. Bodies that call `eval()` keep
+the raw `StaticLocal` storage.
 
 A `PromoteLocalRefCell` for a typed property carries the
 `Immediate::PropertyRefCell { slot, owner, suffix_and_type }` shape instead of a
@@ -2505,7 +2519,7 @@ them — the property that makes an int/bool fold sound where a name redirect wo
 not be. The victim's `.globl` entry stays addressable through the thunk, so
 exports, vtables, callables and reflection all keep resolving it.
 
-Two state classes are refused up front: a body with a `StaticLocal` or
+Two state classes are refused up front: a body with a `StaticLocal`, `StaticRefCell` or
 `GlobalAlias` local (its storage symbol is derived from the instantiated name, and
 the erasure would fuse two counters into one), and the usual wrapper shapes
 (`main`, generators, closures, synthetic and invoker bodies).

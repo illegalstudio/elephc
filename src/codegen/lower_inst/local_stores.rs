@@ -283,7 +283,32 @@ pub(super) fn lower_promote_local_ref_cell(ctx: &mut FunctionContext<'_>, inst: 
         );
     }
     let (slot, owner_slot) = expect_local_slot_pair(inst)?;
+    if let Some(cell) = inst.operands.first().copied() {
+        return bind_local_slot_to_managed_cell(ctx, slot, owner_slot, cell);
+    }
     promote_local_slot_for_ref_capture(ctx, slot, Some(owner_slot), &inst.result_php_type, true)
+}
+
+/// Publishes a borrowed managed cell as a local's storage and retains it for the owner slot.
+///
+/// Lowering retires the local's previous owner first, so both slots are simply overwritten.
+fn bind_local_slot_to_managed_cell(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    owner_slot: LocalSlotId,
+    cell: ValueId,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_result(cell)?;
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    // The retain helper may clobber its argument register, so publish from the SSA value.
+    ctx.load_value_to_result(cell)?;
+    for target in [slot, owner_slot] {
+        let offset = ctx.local_offset(target)?;
+        abi::store_at_offset(ctx.emitter, result, offset);
+    }
+    ctx.mark_promoted_ref_cell(slot);
+    Ok(())
 }
 
 /// Binds a target local slot to the source local's existing ref-cell pointer.

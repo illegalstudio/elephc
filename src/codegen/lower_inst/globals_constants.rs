@@ -300,12 +300,20 @@ fn mixed_box_payload_type(source_ty: PhpType, raw_source_ty: PhpType) -> PhpType
 
 /// Lowers an invoker-only by-reference argument marker for descriptor calls.
 pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let slot = expect_local_slot(inst)?;
-    let source_ty = ctx.local_php_type(slot)?.codegen_repr();
     let ref_cell_reg = abi::secondary_scratch_reg(ctx.emitter);
     let marker_tag_reg = abi::tertiary_scratch_reg(ctx.emitter);
     let source_tag_reg = abi::symbol_scratch_reg(ctx.emitter);
-    ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+    let source_ty = if let Some(Immediate::GlobalName(data)) = inst.immediate {
+        // The second word is reserved for the persistent wrapper a callee may install.
+        let symbol = ir_global_symbol(ctx.global_name_data(data)?);
+        ctx.data.add_comm(symbol.clone(), 16);
+        abi::emit_symbol_address(ctx.emitter, ref_cell_reg, &symbol);
+        PhpType::Mixed
+    } else {
+        let slot = expect_local_slot(inst)?;
+        ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+        ctx.local_php_type(slot)?.codegen_repr()
+    };
     abi::emit_load_int_immediate(
         ctx.emitter,
         marker_tag_reg,

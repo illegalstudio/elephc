@@ -293,6 +293,8 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    /// Hidden persistent slot owning the managed reference cell a function static binds to.
+    StaticRefCell,
     RefCell,
     /// A reference-return lease transferred on normal exit and retired if frame cleanup throws.
     ReturnRefCell,

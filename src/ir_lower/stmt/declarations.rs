@@ -168,22 +168,34 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
     let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
+    let binds_cell = ctx.static_needs_ref_cell(name);
+    let boxed_cell = binds_cell && ctx.boxed_static_cells.contains(name);
+    let storage_type = if initialized_type == PhpType::Void || empty_array || boxed_cell {
         PhpType::Mixed
     } else {
         initialized_type
     };
-    let slot = ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal);
-    ctx.builder.emit_with_effects(
-        Op::InitStaticLocal,
-        vec![value.value],
-        Some(Immediate::LocalSlot(slot)),
-        IrType::Void,
-        PhpType::Void,
-        Ownership::NonHeap,
-        Op::InitStaticLocal.default_effects(),
-        Some(span),
-    );
+    let slot = if binds_cell { ctx.declare_static_ref_cell(name) }
+        else { ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal) };
+    if binds_cell {
+        let value = if storage_type == PhpType::Mixed {
+            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+        } else {
+            value
+        };
+        ctx.publish_static_ref_cell(name, slot, value, storage_type.clone(), span);
+    } else {
+        ctx.builder.emit_with_effects(
+            Op::InitStaticLocal,
+            vec![value.value],
+            Some(Immediate::LocalSlot(slot)),
+            IrType::Void,
+            PhpType::Void,
+            Ownership::NonHeap,
+            Op::InitStaticLocal.default_effects(),
+            Some(span),
+        );
+    }
     branch_to(ctx, after_block);
 
     ctx.builder.position_at_end(entry_block);
@@ -208,6 +220,10 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(after_block);
+    if binds_cell {
+        // Both paths bind here, so a recursive initializer's cell wins on the outer call too.
+        ctx.bind_static_ref_cell(name, slot, storage_type.clone(), span);
+    }
     ctx.set_local_type(name, storage_type);
     ctx.clear_static_callable_locals();
 }

@@ -343,6 +343,7 @@ fn lower_array_reference_assignment(
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
+            || ctx.is_static_cell_local(source_name)
             || ctx.local_type(source_name).codegen_repr() == PhpType::Mixed);
     if matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source {
         lower_concrete_array_reference_bind(

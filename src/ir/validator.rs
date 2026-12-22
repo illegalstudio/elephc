@@ -778,9 +778,11 @@ fn validate_instruction_immediate(
         | LoadRefCellValue | StoreRefCell
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
-        | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
-        | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
+        | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
+        }),
+        InvokerRefArg => require_immediate(inst_id, inst, "local slot or global name", |imm| {
+            matches!(imm, Imm::LocalSlot(_) | Imm::GlobalName(_))
         }),
         BindRefCellPtr => require_immediate(inst_id, inst, "reference alias slot or alias/owner pair", |imm| {
             matches!(imm, Imm::LocalSlot(_) | Imm::LocalSlotPair { .. })
@@ -1056,6 +1058,9 @@ fn validate_opcode_rules(
         | ExternGlobalLoad => check_count(inst_id, inst, 0, "0"),
         ThrowError => check_count(inst_id, inst, 0, "0"),
         ThrowErrorValue => check_unary(function, inst_id, inst, IrType::Str, "Str"),
+        // An existing persistent cell replaces the allocation of a fresh one.
+        PromoteLocalRefCell if matches!(inst.immediate, Some(Immediate::LocalSlotPair { .. }))
+            && inst.operands.len() == 1 => check_unary(function, inst_id, inst, IrType::I64, "I64"),
         UnsetLocal | ZeroLocalSlot | PromoteLocalRefCell | AliasLocalRefCell | RetainLocalRefCell
         | ReleaseLocalRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner => {

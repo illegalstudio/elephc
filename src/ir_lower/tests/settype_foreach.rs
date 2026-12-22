@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - All five supported targets use explicit casts and ordinary local stores.
+//! - A converted static writes through its persistent reference cell, which stays boxed.
 
 use std::path::Path;
 
@@ -70,10 +71,19 @@ function convert_static_mixed(): void {
         }
         for name in ["convert_static", "convert_static_mixed"] {
             let function = module.functions.iter().find(|function| function.name == name).unwrap();
-            assert!(function.instructions.iter().any(|instruction| instruction.op == Op::StoreStaticLocal),
-                "{name} on {target}: fixture must write static storage");
-            assert!(function.instructions.iter().filter(|instruction| instruction.op == Op::LoadStaticLocal)
-                .all(|instruction| instruction.result_php_type == PhpType::Mixed),
+            // `settype()` takes its operand by reference, so the static owns a persistent cell.
+            let slot = function.instructions.iter().find_map(|instruction| match instruction.immediate {
+                Some(Immediate::LocalSlotPair { first, .. })
+                    if instruction.op == Op::PromoteLocalRefCell && !instruction.operands.is_empty() => Some(first),
+                _ => None,
+            }).unwrap_or_else(|| panic!("{name} on {target}: the static must bind its persistent cell"));
+            let on_cell = |op: Op| function.instructions.iter()
+                .filter(move |instruction| instruction.op == op
+                    && instruction.immediate == Some(Immediate::LocalSlot(slot)));
+            assert!(on_cell(Op::StoreRefCell).count() >= 2,
+                "{name} on {target}: the conversion and the assignment must write the static's cell");
+            assert!(on_cell(Op::LoadRefCell).count() > 0
+                && on_cell(Op::LoadRefCell).all(|instruction| instruction.result_php_type == PhpType::Mixed),
                 "{name} on {target}: converted static reads must retain their boxed runtime tag");
         }
         crate::codegen::generate_user_asm_from_ir(&module, false, false)

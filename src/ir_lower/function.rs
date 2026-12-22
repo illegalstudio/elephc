@@ -2274,6 +2274,13 @@ fn lower_body_into_function(
                 crate::ir_lower::expr::assert_callback::bind_startup(ctx);
             }
             crate::ir_lower::reflection_deprecations::emit_pending_prologue(ctx);
+            // Eval resolves statics by name through their raw symbol, so those bodies keep it.
+            if !crate::ir_lower::body_contains_eval_call(body) {
+                ctx.statics_used_by_reference =
+                    crate::ir_lower::expr::statics_used_by_reference(
+                        body, ctx.functions, ctx.classes,
+                    );
+            }
             crate::ir_lower::numeric_storage::lower_body(ctx, body);
         }
     });

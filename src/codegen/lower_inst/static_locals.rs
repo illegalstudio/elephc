@@ -14,13 +14,15 @@
 //!   a recursive call made by the initializer can initialize the slot first; PHP keeps
 //!   that innermost value and the outer one is released. Assignments retain refcounted
 //!   values before publishing a second owner.
+//! - A static used by reference owns a managed reference cell instead of a raw value
+//!   (`LocalKind::StaticRefCell`); its loads and initializer move that one pointer word.
 //! - Both symbols come from `crate::names::static_local_symbol()` /
 //!   `static_local_init_symbol()`, which encode the (function, variable) pair injectively.
 //!   Building them by string concatenation merged unrelated statics onto one cell.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Instruction, LocalSlot, LocalSlotId, ValueId};
+use crate::ir::{Instruction, LocalKind, LocalSlot, LocalSlotId, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -37,7 +39,15 @@ struct StaticLocalSlot {
 
 /// Lowers a static-local read into the current result register(s).
 pub(super) fn lower_load_static_local(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let holds_cell = static_slot_holds_cell(ctx, inst)?;
     let slot = resolve_static_local_slot(ctx, inst)?;
+    if holds_cell {
+        let result = inst.result.ok_or_else(|| {
+            CodegenIrError::invalid_module("static cell load missing result value")
+        })?;
+        abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol, 0);
+        return ctx.store_int_result_value(result);
+    }
     ensure_static_local_type_supported(&slot, inst)?;
     let result = inst.result.ok_or_else(|| {
         CodegenIrError::invalid_module("load_static_local missing result value")
@@ -119,7 +129,11 @@ pub(super) fn lower_static_local_uninitialized(
 /// Lowers a static-local declaration initializer guarded by the per-slot marker.
 pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
+    let holds_cell = static_slot_holds_cell(ctx, inst)?;
     let slot = resolve_static_local_slot(ctx, inst)?;
+    if holds_cell {
+        return publish_static_ref_cell(ctx, &slot, value);
+    }
     ensure_static_local_type_supported(&slot, inst)?;
     ensure_static_local_value_supported(ctx, &slot, value, inst)?;
     let initialized_label = ctx.next_label("static_local_initialized");
@@ -173,6 +187,35 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     Ok(())
 }
 
+/// Returns whether the instruction's slot persists a managed reference cell.
+fn static_slot_holds_cell(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
+    let slot = expect_local_slot(inst)?;
+    Ok(local_slot(ctx, slot)?.kind == LocalKind::StaticRefCell)
+}
+
+/// Retains the first cell built for a static and publishes it with the initialization marker.
+///
+/// A recursive call made by the initializer can publish its own cell first; that one stays,
+/// and the caller's cell remains owned only by the local it was built for.
+fn publish_static_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    slot: &StaticLocalSlot,
+    cell: ValueId,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    let done = ctx.next_label("static_ref_cell_published");
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &slot.init_symbol, 0);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
+    ctx.load_value_to_result(cell)?;
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    ctx.load_value_to_result(cell)?;
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &slot.symbol, 0);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &slot.init_symbol, 0);
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
 /// Resolves a local-slot immediate into static-local symbol metadata.
 fn resolve_static_local_slot(
     ctx: &mut FunctionContext<'_>,
@@ -202,7 +245,9 @@ fn static_local_storage(
             slot.as_raw()
         ))
     })?;
-    let php_type = local.php_type.codegen_repr();
+    // `Iterable` selects the kind-dispatching release helper, which also retires managed cells.
+    let php_type = if local.kind == LocalKind::StaticRefCell { PhpType::Iterable }
+        else { local.php_type.codegen_repr() };
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
     let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
     ctx.data.add_comm(symbol.clone(), 16);

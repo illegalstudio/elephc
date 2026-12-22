@@ -63,6 +63,9 @@ fn lower_reference_property_bind(
         let property_ty = object_property_type(ctx, receiver.value, property)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr();
+        if property_ty == PhpType::Mixed {
+            ctx.widen_static_cell_local(source);
+        }
         let source_ty = ctx.local_reference_payload_type(source).codegen_repr();
         if property_ty != source_ty {
             crate::ir_lower::diagnostics::refuse(
