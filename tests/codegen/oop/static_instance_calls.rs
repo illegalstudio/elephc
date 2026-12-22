@@ -76,3 +76,54 @@ class E extends C { public string $tag = "e"; }
 fn test_static_call_to_instance_method_late_bound_no_ir_opt() {
     without_ir_opt(test_static_call_to_instance_method_late_bound);
 }
+
+/// `$r =& static::m()` binds the reference an instance method returns, for a public method and
+/// for a private one whose late-bound class may redeclare it.
+#[test]
+fn test_static_call_to_instance_method_keeps_returned_reference() {
+    let source = r#"<?php
+class A {
+    protected int $n = 1;
+    public function &m(): int { return $this->n; }
+    private function &p(): int { return $this->n; }
+    public function run(): void {
+        $r =& static::m();
+        $r = 5;
+        $q =& static::p();
+        $q += 2;
+        echo static::class, ": ", $this->n, "\n";
+    }
+}
+class B extends A {
+    private int $own = 40;
+    public function &p(): int { return $this->own; }
+    public function own(): int { return $this->own; }
+}
+(new A)->run();
+$b = new B;
+$b->run();
+echo $b->own(), "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "A: 7\nB: 5\n42\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An untyped caller returns a redeclaration's own result type, not the private method's.
+#[test]
+fn test_static_call_to_private_instance_method_joins_result_types() {
+    let source = r#"<?php
+class A {
+    private function m(): int { return 7; }
+    public function run() { return static::m(); }
+}
+class B extends A { public function m(): string { return "text"; } }
+class C extends A { public function m(): ?array { return [1, 2]; } }
+var_dump((new A)->run(), (new B)->run(), (new C)->run() === [1, 2]);
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "int(7)\nstring(4) \"text\"\nbool(true)\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

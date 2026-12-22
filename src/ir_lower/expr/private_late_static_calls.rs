@@ -80,7 +80,7 @@ pub(super) fn try_lower_private_late_static_call(
     if arms.is_empty() {
         // A non-private instance `m` is the one `$this`'s class selects, as for `$this->m()`.
         return late_static_instance_method(ctx, &scope, method)
-            .then(|| lower_expr(ctx, &this_method_call(method, args, expr.span)));
+            .then(|| super::lower_expr_inner(ctx, &this_method_call(method, args, expr.span)));
     }
     if let Some(dispatch) = same_signature_dispatch(ctx, receiver, method, &arms) {
         return Some(lower_static_method_call_bound(
@@ -105,6 +105,9 @@ pub(super) fn late_static_instance_method(
 }
 
 /// Builds `$this->m(args)`, the call `static::m()` makes for an instance method.
+///
+/// Callers lower it at the depth of the call it replaces: `$r =& static::m()` adopts a returned
+/// reference only from the expression at its own depth.
 fn this_method_call(method: &str, args: &[Expr], span: Span) -> Expr {
     let this = Box::new(Expr::new(ExprKind::This, span));
     Expr::new(
@@ -503,7 +506,7 @@ fn lower_private_late_static_dispatch(
     }
     // A private instance `m` of the scope is what `$this->m()` calls from the scope.
     let value = if late_static_instance_method(ctx, scope, method) {
-        lower_expr(ctx, &this_method_call(method, args, span))
+        super::lower_expr_inner(ctx, &this_method_call(method, args, span))
     } else {
         lower_static_method_call_bound(
             ctx, receiver, method, args, expr, None, StaticCallBinding::Resolved,
