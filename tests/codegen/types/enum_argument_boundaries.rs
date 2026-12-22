@@ -379,3 +379,21 @@ restore_error_handler();
 fn test_enum_argument_boundaries_named_hole_diagnostics_no_ir_opt() {
     without_ir_opt(test_enum_argument_boundaries_named_hole_diagnostics);
 }
+
+/// The float-string precision deprecation of an int-backed `from()` names the call's line.
+#[test]
+fn test_enum_backing_from_precision_names_call_line() {
+    let out = compile_and_run(r#"<?php
+enum LineBacked: int { case B = 1; }
+set_error_handler(function (int $no, string $msg, string $file, int $line): bool {
+    echo "$line: $msg\n"; return true;
+});
+function line_mixed(mixed $v): void {
+    var_dump(LineBacked::tryFrom($v));
+}
+$s = str_repeat('1.5', 1);
+var_dump(LineBacked::from($s));
+line_mixed($s);
+"#);
+    assert_eq!(out, "10: Implicit conversion from float-string \"1.5\" to int loses precision\nenum(LineBacked::B)\n7: Implicit conversion from float-string \"1.5\" to int loses precision\nenum(LineBacked::B)\n");
+}

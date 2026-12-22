@@ -494,6 +494,9 @@ pub(super) fn lower_enum_backing_string_to_int(
         ));
     };
     let (message_label, message_len) = ctx.intern_string_data(data_id)?;
+    // A float-form string raises PHP's precision deprecation at the call's line.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     ctx.load_value_to_result(input)?;
     let type_error_label = ctx.next_label("enum_from_type_error");
     let done_label = ctx.next_label("enum_from_coerce_done");
@@ -587,6 +590,8 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     abi::emit_jump(ctx.emitter, &done);
     // string: move the payload ptr/len into the string-result regs, then coerce strictly.
     ctx.emitter.label(&l_string);
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     emit_move_reg(ctx, string_ptr_reg, lo_reg);
     emit_move_reg(ctx, string_len_reg, hi_reg);

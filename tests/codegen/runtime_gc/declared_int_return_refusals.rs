@@ -147,3 +147,25 @@ foreach (["1e999", "9223372036854775808", "9223372036854775807", " 7 "] as $s) {
     assert_eq!(output.stdout, "pass(): Return value must be of type int, string returned\npass(): Return value must be of type int, string returned\nint(9223372036854775807)\nint(7)\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// A throwing handler for the float-string precision deprecation of a declared `int` return
+/// still releases the returned temporary, and it sees the `return` statement's line.
+#[test]
+fn test_declared_int_return_precision_handler_throw_releases_temporary() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function (int $no, string $msg, string $file, int $line): bool {
+    throw new Exception("$line: $msg");
+});
+function mk(): mixed { return str_repeat('1.5', 1); }
+function f(): int {
+    return mk();
+}
+try { var_dump(f()); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+restore_error_handler();
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "7: Implicit conversion from float-string \"1.5\" to int loses precision\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}

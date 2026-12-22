@@ -653,7 +653,7 @@ pub(in crate::codegen::lower_inst) fn emit_link_operand_owners(
 }
 
 /// Unlinks the owners `emit_link_operand_owners` linked, newest first, without releasing them.
-fn emit_unlink_operand_owners(ctx: &mut FunctionContext<'_>, count: usize) {
+pub(in crate::codegen::lower_inst) fn emit_unlink_operand_owners(ctx: &mut FunctionContext<'_>, count: usize) {
     for _ in 0..count {
         abi::emit_pop_call_operand_owner(ctx.emitter);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
