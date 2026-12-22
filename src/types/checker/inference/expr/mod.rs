@@ -261,6 +261,12 @@ fn merge_match_arm_result_type(checker: &Checker, acc: PhpType, next: PhpType) -
     if next == PhpType::Never {
         return acc;
     }
+    // A Closure proven by `instanceof` beside any other callable: `$v instanceof Closure ? $v : fn`.
+    if (&acc, &next) == (&PhpType::closure_view(), &PhpType::Callable)
+        || (&acc, &next) == (&PhpType::Callable, &PhpType::closure_view())
+    {
+        return PhpType::Callable;
+    }
     if acc == PhpType::Void {
         return nullable_match_arm_type(next);
     }

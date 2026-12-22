@@ -69,6 +69,10 @@ impl Checker {
         if expected == actual {
             return true;
         }
+        // A proven Closure is a callable and an object at once: one accepted reading is enough.
+        if let Some(readings) = actual.closure_view_readings() {
+            return readings.iter().any(|reading| self.type_accepts(expected, reading));
+        }
         // `int|callable` and other unions with a coercible scalar keep the descriptor-typed
         // callable member, exactly as `Checker::types_compatible` judges them.
         if let PhpType::Union(members) = expected {

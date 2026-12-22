@@ -1534,14 +1534,17 @@ pub(super) fn record_object_param_source(
         .map_or(value, |deferred| deferred.value)
 }
 
-/// Returns the runtime class or array check a `mixed` or `object|null` argument needs at
-/// `param_ty`.
+/// Returns the runtime class or array check a `mixed`, `object|null` or boxed Closure argument
+/// needs at `param_ty`.
 fn runtime_object_param_boundary(
     ctx: &LoweringContext<'_, '_>, param_ty: &PhpType, value: crate::ir::ValueId, arg: &Expr,
 ) -> Option<crate::types::object_boundary::ObjectBoundary> {
     let source_ty = argument_static_type(ctx, arg)
         .unwrap_or_else(|| ctx.builder.value_php_type(value));
-    crate::types::object_boundary::runtime_param_boundary(param_ty, &source_ty)
+    if !crate::types::object_boundary::lowering_checks_object_source(&source_ty) {
+        return None;
+    }
+    crate::types::object_boundary::declared_param_boundary(param_ty)
 }
 
 /// Returns the checker-facing type of one argument expression when lowering still knows it.

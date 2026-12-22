@@ -89,7 +89,7 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        let obj_ty = self.infer_type(object, env)?;
+        let obj_ty = self.infer_type(object, env)?.closure_view_as_callable();
         let class = match &obj_ty {
             PhpType::Object(name) if !name.is_empty() => Some(name.clone()),
             PhpType::Union(_) => self.union_single_object_class(&obj_ty),

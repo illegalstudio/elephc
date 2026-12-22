@@ -362,7 +362,7 @@ impl Checker {
                 Ok(PhpType::Str)
             }
             ExprKind::ObjectClassName { object } => {
-                let object_type = self.infer_type(object, env)?;
+                let object_type = self.infer_type(object, env)?.closure_view_as_callable();
                 let object_only = match &object_type {
                     // A callable is a Closure object (or an invokable object) at runtime;
                     // get_class() answers for it, and refuses an implicit string or array

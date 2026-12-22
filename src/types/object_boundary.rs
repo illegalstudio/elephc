@@ -105,6 +105,19 @@ pub(crate) fn runtime_checked_object_source(actual: &PhpType) -> bool {
     }
 }
 
+/// Returns whether EIR lowering checks a value stored as `source` at a class-like boundary.
+///
+/// Besides the sources the checker leaves to run time, it covers a boxed union (or declared
+/// `callable`) that can hold a Closure. The checker admits those only behind an
+/// `instanceof Closure` guard, but the storage keeps its declared type there, and raw `object`
+/// storage cannot hold the Closure.
+pub(crate) fn lowering_checks_object_source(source: &PhpType) -> bool {
+    runtime_checked_object_source(source)
+        || *source == PhpType::DeclaredCallable
+        || matches!(source, PhpType::Union(members)
+            if members.iter().any(PhpType::is_callable_like))
+}
+
 /// Returns the runtime check a `mixed` or wider-object `actual` needs at an `expected` boundary.
 pub(crate) fn runtime_object_boundary(expected: &PhpType, actual: &PhpType) -> Option<ObjectBoundary> {
     if !runtime_checked_object_source(actual) {

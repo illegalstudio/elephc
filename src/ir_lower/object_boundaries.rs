@@ -359,7 +359,8 @@ pub(super) fn guard_runtime_object_return(
     let source = ctx.builder.value_php_type(value.value);
     if !ctx.return_type_is_declared || source == ctx.return_php_type { return value; }
     let declared = late_static_return_type(ctx);
-    let Some(boundary) = crate::types::object_boundary::runtime_object_boundary(&declared, &source)
+    if !crate::types::object_boundary::lowering_checks_object_source(&source) { return value; }
+    let Some(boundary) = crate::types::object_boundary::declared_object_boundary(&declared)
     else { return value; };
     let callable = callable_label(ctx);
     let expected = return_type_label(ctx).unwrap_or_else(||
