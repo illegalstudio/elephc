@@ -714,12 +714,12 @@ fn test_stream_get_wrappers_lists_known_wrappers() {
 fn test_stream_get_transports_and_filters() {
     // Full PHP-published transport and filter lists. tlsv1.0/1.1/1.2/1.3
     // + sslv2/3 route through the same enable_crypto path; the extended
-    // filter list registers strip_tags / base64-* / qp-* / dechunk as
+    // filter list registers base64-* / qp-* / dechunk as
     // passthrough stubs so stream_filter_append succeeds.
     let out = compile_and_run(
         r#"<?php echo count(stream_get_transports()) . "," . count(stream_get_filters());"#,
     );
-    assert_eq!(out, "12,14");
+    assert_eq!(out, "12,13");
 }
 
 /// Verifies compiled PHP output for stream filter rot13 on read.
@@ -1402,21 +1402,36 @@ echo "'" . $s . "' len=" . strlen($s);
     assert_eq!(out, "'Café brûlé' len=13");
 }
 
-/// Verifies compiled PHP output for stream filter strip tags removes html.
+/// Verifies `string.strip_tags`, removed in PHP 8.0, is not a built-in stream filter.
 #[test]
-fn test_stream_filter_strip_tags_removes_html() {
-    // The string.strip_tags read filter elides everything between '<' and '>'.
+fn test_stream_filter_strip_tags_is_not_builtin() {
     let out = compile_and_run(
         r#"<?php
 $m = fopen("php://memory", "r+");
 fwrite($m, "<p>Hello <b>World</b></p>");
 rewind($m);
-stream_filter_append($m, "string.strip_tags", STREAM_FILTER_READ);
-echo fread($m, 64);
+var_dump(@stream_filter_append($m, "string.strip_tags", STREAM_FILTER_READ));
+echo fread($m, 64), "\n";
 fclose($m);
+$name = "string.strip_tags";
+$m = fopen("php://memory", "r+");
+fwrite($m, "<i>x</i>");
+rewind($m);
+var_dump(@stream_filter_prepend($m, $name, STREAM_FILTER_READ));
+echo fread($m, 64), "\n";
+fclose($m);
+$f = @fopen("php://filter/read=string.strip_tags/resource=php://temp", "r+");
+fwrite($f, "<u>y</u>");
+rewind($f);
+echo fread($f, 64), "\n";
+fclose($f);
+var_dump(in_array("string.strip_tags", stream_get_filters()));
 "#,
     );
-    assert_eq!(out, "Hello World");
+    assert_eq!(
+        out,
+        "bool(false)\n<p>Hello <b>World</b></p>\nbool(false)\n<i>x</i>\n<u>y</u>\nbool(false)\n"
+    );
 }
 
 /// Verifies compiled PHP output for stream filter dechunk parses chunked encoding.
