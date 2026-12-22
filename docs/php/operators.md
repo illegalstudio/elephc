@@ -122,7 +122,7 @@ for loose equality as statically typed strings.
 
 | Operator | Example | Notes |
 |---|---|---|
-| `==` | `$a == $b` | Loose equality using PHP-style coercions for bool, null, numeric `int`/`float` comparison, numeric strings, non-numeric strings, arrays, and objects |
+| `==` | `$a == $b` | Loose equality using PHP-style coercions for bool, null, numeric `int`/`float` comparison, numeric strings, non-numeric strings, arrays, and objects. An object compared with a string uses its `__toString()`; without that method they are unequal |
 | `!=` | `$a != $b` | Loose inequality using the same coercions as `==` |
 | `<>` | `$a <> $b` | PHP's alias for `!=`: identical semantics, identical precedence and associativity |
 | `===` | `$a === $b` | Strict equality (type and value) |

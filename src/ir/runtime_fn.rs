@@ -1838,11 +1838,12 @@ impl RuntimeFnId {
                     | crate::ir::Effects::MAY_FATAL.bits(),
             ),
             // String conversions, flip warnings and cleanup destructors may execute
-            // arbitrary PHP. Discarded calls must retain these observable effects.
+            // arbitrary PHP, and a loose search converts objects with `__toString()`.
+            // Discarded calls must retain these observable effects.
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
             RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags
-            | RuntimeFnId::ArrayChangeKeyCase => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::ArrayChangeKeyCase | RuntimeFnId::InArray | RuntimeFnId::ArraySearch => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
@@ -1863,7 +1864,6 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayMergeRecursive |
             RuntimeFnId::ArrayReplace |
             RuntimeFnId::ArrayReplaceRecursive |
-            RuntimeFnId::ArraySearch |
             RuntimeFnId::ArraySlice |
             RuntimeFnId::ArrayUnique |
             RuntimeFnId::Asin |
