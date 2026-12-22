@@ -26,7 +26,9 @@ pub(super) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
 /// Runtime id of `convert.quoted-printable-encode` attached with a `$params` operand.
 /// PHP keeps space and tab literal without options; with options the runtime keeps
 /// escaping them, which covers the line-break-chars end-of-chunk whitespace case.
-pub(super) const QP_ENCODE_WITH_PARAMS_FILTER_ID: u8 = 10;
+/// The id must stay clear of the ones `__rt_fwrite` dispatches itself: 4 (`zlib.deflate`),
+/// 10 (`bzip2.compress`) and 12 (`convert.iconv`).
+pub(super) const QP_ENCODE_WITH_PARAMS_FILTER_ID: u8 = 13;
 
 /// Maps runtime-supported built-in stream filter names to byte-table ids.
 pub(super) fn stream_filter_id(name: &str) -> Option<u8> {

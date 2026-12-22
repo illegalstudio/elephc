@@ -9,6 +9,8 @@
 //! Key details:
 //! - Filter ids: 1 = `string.toupper`, 2 = `string.tolower`, 3 = `string.rot13`.
 //!   All three are 1:1 byte transforms, so the buffer length never changes.
+//! - Id 13 = `convert.quoted-printable-encode` attached with `$params`. `__rt_fwrite`
+//!   claims 10 (`bzip2.compress`) and 12 (`convert.iconv`) before calling this helper.
 //! - This is a leaf helper: it transforms the buffer in place and preserves the
 //!   pointer/length registers so callers can return them unchanged.
 
@@ -52,7 +54,7 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_asf_qp_decode");                             // dispatch to the QP decoder
     emitter.instruction("cmp x3, #8");                                          // filter id 8 = convert.quoted-printable-encode
     emitter.instruction("b.eq __rt_asf_qp_encode");                             // dispatch to the QP encoder
-    emitter.instruction("cmp x3, #10");                                         // filter id 10 = convert.quoted-printable-encode with $params
+    emitter.instruction("cmp x3, #13");                                         // filter id 13 = convert.quoted-printable-encode with $params
     emitter.instruction("b.eq __rt_asf_qp_encode");                             // dispatch to the QP encoder
     emitter.instruction("b __rt_asf_next");                                     // unknown id: leave the byte unchanged
 
@@ -541,7 +543,7 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("cmp w8, #9");                                          // test for a literal tab
     emitter.instruction("b.ne __rt_asf_qpe_printable");                         // other bytes use the printable range check
     emitter.label("__rt_asf_qpe_ws");
-    emitter.instruction("cmp x3, #10");                                         // filter id 10 = encoder attached with $params
+    emitter.instruction("cmp x3, #13");                                         // filter id 13 = encoder attached with $params
     emitter.instruction("b.eq __rt_asf_qpe_escape");                            // the $params variant still escapes whitespace
     emitter.instruction("strb w8, [x4, x6]");                                   // copy the whitespace byte into the scratch buffer
     emitter.instruction("add x6, x6, #1");                                      // advance the write cursor
@@ -629,7 +631,7 @@ fn emit_apply_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_asf_qp_decode_x86");                           // dispatch to the QP decoder
     emitter.instruction("cmp rcx, 8");                                          // filter id 8 = convert.quoted-printable-encode
     emitter.instruction("je __rt_asf_qp_encode_x86");                           // dispatch to the QP encoder
-    emitter.instruction("cmp rcx, 10");                                         // filter id 10 = convert.quoted-printable-encode with $params
+    emitter.instruction("cmp rcx, 13");                                         // filter id 13 = convert.quoted-printable-encode with $params
     emitter.instruction("je __rt_asf_qp_encode_x86");                           // dispatch to the QP encoder
     emitter.instruction("jmp __rt_asf_next_x86");                               // unknown id: leave the byte unchanged
 
@@ -1110,7 +1112,7 @@ fn emit_apply_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8b, 9");                                          // test for a literal tab
     emitter.instruction("jne __rt_asf_qpe_printable_x86");                      // other bytes use the printable range check
     emitter.label("__rt_asf_qpe_ws_x86");
-    emitter.instruction("cmp QWORD PTR [rsp], 10");                             // filter id 10 = encoder attached with $params
+    emitter.instruction("cmp QWORD PTR [rsp], 13");                             // filter id 13 = encoder attached with $params
     emitter.instruction("je __rt_asf_qpe_escape_x86");                          // the $params variant still escapes whitespace
     emitter.instruction("mov BYTE PTR [r11 + r10], r8b");                       // copy the whitespace byte into the scratch buffer
     emitter.instruction("inc r10");                                             // advance the write cursor

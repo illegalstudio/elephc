@@ -1277,6 +1277,34 @@ foreach ([" " => " \n", "\t" => "\t\n"] as $tail => $line_break) {
     );
 }
 
+/// A write filter attached with `$params` reaches the encoder: its id must not match one of the
+/// ids `__rt_fwrite` hands to the bzip2, zlib or iconv helpers, which are null when unused.
+#[test]
+fn test_quoted_printable_encode_write_filter_with_params() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([[], ["line-break-chars" => " \n", "line-length" => 100000000]] as $params) {
+    $m = fopen("php://memory", "r+");
+    stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_WRITE, $params);
+    fwrite($m, "a=\xc3\xa9");
+    rewind($m);
+    echo fread($m, 64), "\n";
+    fclose($m);
+}
+$m = fopen("php://memory", "r+");
+stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_WRITE, [
+    "line-break-chars" => " \n",
+    "line-length" => 100000000,
+]);
+fwrite($m, str_repeat("A", 15) . " ");
+rewind($m);
+echo fread($m, 64);
+fclose($m);
+"#,
+    );
+    assert_eq!(out, "a=3D=C3=A9\na=3D=C3=A9\nAAAAAAAAAAAAAAA=20");
+}
+
 /// Verifies compiled PHP output for stream filter base64 decode decompacts.
 #[test]
 fn test_stream_filter_base64_decode_decompacts() {
