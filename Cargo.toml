@@ -145,7 +145,7 @@ elephc-builtin-contract = { workspace = true }
 # The shared mbstring engine's pure text routines are also used to fold constant
 # mb_* calls at compile time; emitted programs still link the staticlib only when
 # the program requires it.
-elephc-mbstring = { path = "crates/elephc-mbstring" }
+elephc-mbstring = { workspace = true }
 elephc-monitoring-contract = { workspace = true }
 # Shares the native validation ABI layout with its independently linked runtime bridge.
 elephc-reference = { workspace = true }
@@ -324,6 +324,7 @@ opt-level = 3
 elephc-builtin-contract = { path = "crates/elephc-builtin-contract", version = "=0.27.12" }
 elephc-chopper = { path = "crates/elephc-chopper", version = "=0.27.12" }
 elephc-generics = { path = "crates/elephc-generics", version = "=0.27.12" }
+elephc-mbstring = { path = "crates/elephc-mbstring", version = "=0.27.12" }
 elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract", version = "=0.27.12" }
 elephc-pcntl = { path = "crates/elephc-pcntl", version = "=0.27.12" }
 elephc-phar = { path = "crates/elephc-phar", version = "=0.27.12" }
@@ -347,6 +348,7 @@ registered = [
     "elephc-builtin-contract",
     "elephc-chopper",
     "elephc-generics",
+    "elephc-mbstring",
     "elephc-monitoring-contract",
     "elephc-pcntl",
     "elephc-phar",

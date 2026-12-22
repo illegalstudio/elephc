@@ -241,7 +241,7 @@ jobs:
           VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
           WORKFLOW_FILE: ci.yml
           EXTENDED_LABEL: ci:package
-          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
+          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|mbstring|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
         run: bash scripts/ci/plan_tiers.sh
 
       - name: Choose optional PDO coverage
