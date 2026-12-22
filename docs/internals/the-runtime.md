@@ -942,7 +942,13 @@ activation prefix plus the owner, and selects either ordinary heap release or
 callable-descriptor release from its concrete PHP type. Guards form parameter-order
 cleanup groups while argument expressions retain PHP source evaluation order.
 Successful invocations remove guards with `exception.unguard_owned` and use ordinary
-EIR temporary cleanup. Failed argument evaluation and failed invocations both use
+EIR temporary cleanup. A builtin that binds its arguments itself at run time
+(`RuntimeFnId::binds_arguments_at_runtime`) receives an object argument boxed; the box
+consumes the object's captured reference, so its guard moves to the box, which a throw from
+the call then releases instead of the object's reference a second time. That binding converts
+a `Stringable` through `__toString()`; when the program hosts eval, through the formatter's
+`__rt_sprintf_mixed_to_string`, because an eval-declared class has a synthetic class id the
+compiled `__toString` table behind `__rt_mixed_cast_string` cannot index. Failed argument evaluation and failed invocations both use
 the common exception walker. Protected callbacks continue to later guards after a
 destructor throws; scoped native deep release also finishes the interrupted
 container's remaining children and storage before propagating the exception.
