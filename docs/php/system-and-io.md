@@ -361,7 +361,9 @@ echo php_strip_whitespace(__DIR__ . "/example.php");
 - A file that cannot be opened warns as the open does, then `highlight_file()` and
   `show_source()` warn `Failed opening '…' for highlighting` and answer `false`, and
   `php_strip_whitespace()` answers `""`. Those warnings reach the caller's output even in return
-  mode. An empty name or a negative `php://temp/maxmemory:` size throws `ValueError` after the
+  mode, and like every stream warning they show a URL without its password
+  (`http://...@host/x`), as in PHP. An empty name or a negative `php://temp/maxmemory:` size
+  throws `ValueError` after the
   "Failed opening" warning, which a user error handler then does not see, as in PHP; a name with
   a NUL byte throws before any open.
 - The scanner's one warning in this mode, `Octal escape sequence overflow \400 is greater than

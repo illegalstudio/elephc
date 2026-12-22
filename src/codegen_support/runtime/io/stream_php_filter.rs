@@ -826,7 +826,7 @@ fn emit_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_pfc_fail_quiet");                            // an inner open fails silently
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(P_FN, P_FN_LEN),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(P_URL, P_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(P_URL, P_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_pfc_fail_quiet");
@@ -1251,7 +1251,7 @@ fn emit_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_pfc_fail_quiet_x86");                         // an inner open fails silently
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(P_FN, P_FN_LEN),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(P_URL, P_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(P_URL, P_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_pfc_fail_quiet_x86");

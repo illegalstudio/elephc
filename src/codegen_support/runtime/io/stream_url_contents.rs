@@ -150,6 +150,7 @@ pub(crate) fn emit_stream_url_data(out: &mut String, target: Target) {
     super::stream_php_filter::emit_php_filter_data(out);
     super::include_open::emit_include_open_data(out, target);
     super::include_read::emit_include_read_data(out);
+    super::url_password::emit_url_password_data(out);
 }
 
 /// One piece of a diagnostic line built from fragments.
@@ -158,6 +159,9 @@ pub(super) enum DiagPart {
     Text(&'static str),
     /// A string whose pointer and length live in two stack slots of the current frame.
     Slot(usize, usize),
+    /// A stream URL in two stack slots, shown with its password stripped as
+    /// `php_strip_url_passwd()` shows it. Never the last part.
+    Url(usize, usize),
 }
 
 /// Emits the fragment calls that print one diagnostic, finishing it on the last part.
@@ -173,13 +177,21 @@ pub(super) fn emit_diag(emitter: &mut Emitter, parts: &[DiagPart]) {
                 abi::emit_symbol_address(emitter, ptr, symbol);
                 abi::emit_load_int_immediate(emitter, len, text_len(symbol) as i64);
             }
-            DiagPart::Slot(ptr_slot, len_slot) => {
+            DiagPart::Slot(ptr_slot, len_slot) | DiagPart::Url(ptr_slot, len_slot) => {
                 abi::emit_load_temporary_stack_slot(emitter, ptr, *ptr_slot);
                 abi::emit_load_temporary_stack_slot(emitter, len, *len_slot);
             }
         }
         let last = index + 1 == parts.len();
-        abi::emit_call_label(emitter, if last { "__rt_diag_warning" } else { "__rt_diag_warning_fragment" });
+        let entry = match part {
+            DiagPart::Url(..) => {
+                assert!(!last, "a URL part is followed by the rest of its diagnostic");
+                super::url_password::URL_FRAGMENT
+            }
+            _ if last => "__rt_diag_warning",
+            _ => "__rt_diag_warning_fragment",
+        };
+        abi::emit_call_label(emitter, entry);
     }
 }
 
@@ -799,7 +811,7 @@ fn emit_url_contents_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x9, __rt_suc_fail_quiet");                        // an inner open fails silently
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(C_URL, C_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(C_URL, C_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_suc_fail_quiet");
@@ -1028,7 +1040,7 @@ fn emit_url_contents_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_suc_fail_quiet_x86");                         // an inner open fails silently
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Slot(C_FN, C_FN_LEN),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(C_URL, C_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(C_URL, C_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_suc_fail_quiet_x86");
@@ -1496,7 +1508,7 @@ fn emit_url_fopen_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_suf_refuse");
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Text("_stream_fn_fopen"),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(F_URL, F_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(F_URL, F_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_suf_failed");
@@ -1617,7 +1629,7 @@ fn emit_url_fopen_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_suf_refuse_x86");
     emit_diag(emitter, &[
         DiagPart::Text("_stream_diag_warning"), DiagPart::Text("_stream_fn_fopen"),
-        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Slot(F_URL, F_URL_LEN),
+        DiagPart::Text("_stream_diag_open_paren"), DiagPart::Url(F_URL, F_URL_LEN),
         DiagPart::Text("_stream_diag_open_failed"),
     ]);
     emitter.label("__rt_suf_failed_x86");

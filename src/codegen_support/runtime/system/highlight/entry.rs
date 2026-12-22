@@ -28,7 +28,7 @@
 //!   error handler or an output callback throws.
 
 use super::*;
-use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol};
+use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol, send_url};
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
 use crate::codegen_support::runtime::portable::Cond;
 use crate::codegen_support::abi;
@@ -339,10 +339,11 @@ fn open_failed(a: &mut Asm<'_>) {
     function_name(a, t1, t2);
     send(a, t1, t2);
     send_symbol(a, "_highlight_failed", text_len("_highlight_failed"));
+    a.note("-- php_strip_url_passwd(): the name without its URL password --");
     a.load(t0, ARG_A);
     a.load_word(t1, t0, 0);
     a.load_word(t2, t0, 8);
-    send(a, t1, t2);
+    send_url(a, t1, t2);
     send_symbol(a, "_highlight_failed_end", text_len("_highlight_failed_end"));
     finish(a);
     a.label("failure_reported");

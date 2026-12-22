@@ -495,6 +495,253 @@ string(97) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?
     );
 }
 
+/// Every warning that names a stream URL shows it as php's `php_strip_url_passwd()` does: the
+/// include-style open's `Failed to open stream`, the shared reader's, the stream layer's for
+/// `compress.*://` and `php://filter/`, and the "Failed opening" warning, for one to three
+/// dots, an empty user part, an `@` in the path and a name without `://`.
+#[test]
+fn test_highlight_open_warnings_strip_url_passwords() {
+    let out = run(r###"$names = [
+    'http://user:secret@example.invalid/x.php',
+    'ftp://a@h/x',
+    'data://ab@x',
+    'https://@h/x',
+    'compress.zlib://http://a:b@h/x',
+    'php://filter/resource=http://a:b@h/x',
+    'foo://u:p@h/x',
+    'http://h/p@q',
+    'user@host:pass',
+];
+foreach ($names as $n) {
+    echo "== $n\n";
+    var_dump(highlight_file($n));
+    var_dump(show_source($n, true));
+    var_dump(php_strip_whitespace($n));
+    var_dump(parse_ini_file($n));
+}
+echo "== readers\n";
+var_dump(file_get_contents('compress.zlib://' . __DIR__ . '/u:p@missing'));
+var_dump(fopen('php://filter/resource=' . __DIR__ . '/u:p@missing', 'r'));
+"###);
+    assert_eq!(out, r###"== http://user:secret@example.invalid/x.php
+
+Warning: highlight_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 16
+
+Warning: highlight_file(http://...@example.invalid/x.php): Failed to open stream: no suitable wrapper could be found in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'http://...@example.invalid/x.php' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 17
+
+Warning: show_source(http://...@example.invalid/x.php): Failed to open stream: no suitable wrapper could be found in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'http://...@example.invalid/x.php' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 18
+
+Warning: php_strip_whitespace(http://...@example.invalid/x.php): Failed to open stream: no suitable wrapper could be found in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 19
+
+Warning: parse_ini_file(http://...@example.invalid/x.php): Failed to open stream: no suitable wrapper could be found in D/test.php on line 19
+bool(false)
+== ftp://a@h/x
+
+Warning: highlight_file(): ftp:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 16
+
+Warning: highlight_file(ftp://.@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'ftp://.@h/x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): ftp:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 17
+
+Warning: show_source(ftp://.@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'ftp://.@h/x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): ftp:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 18
+
+Warning: php_strip_whitespace(ftp://.@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): ftp:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 19
+
+Warning: parse_ini_file(ftp://.@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 19
+bool(false)
+== data://ab@x
+
+Warning: highlight_file(): data:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 16
+
+Warning: highlight_file(data://..@x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'data://..@x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): data:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 17
+
+Warning: show_source(data://..@x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'data://..@x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): data:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 18
+
+Warning: php_strip_whitespace(data://..@x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): data:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 19
+
+Warning: parse_ini_file(data://..@x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 19
+bool(false)
+== https://@h/x
+
+Warning: highlight_file(): https:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 16
+
+Warning: highlight_file(https://@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'https://@h/x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): https:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 17
+
+Warning: show_source(https://@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'https://@h/x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): https:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 18
+
+Warning: php_strip_whitespace(https://@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): https:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 19
+
+Warning: parse_ini_file(https://@h/x): Failed to open stream: no suitable wrapper could be found in D/test.php on line 19
+bool(false)
+== compress.zlib://http://a:b@h/x
+
+Warning: highlight_file(compress.zlib://...@h/x): Failed to open stream: operation failed in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'compress.zlib://...@h/x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(compress.zlib://...@h/x): Failed to open stream: operation failed in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'compress.zlib://...@h/x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(compress.zlib://...@h/x): Failed to open stream: operation failed in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(compress.zlib://...@h/x): Failed to open stream: operation failed in D/test.php on line 19
+bool(false)
+== php://filter/resource=http://a:b@h/x
+
+Warning: highlight_file(php://...@h/x): Failed to open stream: operation failed in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'php://...@h/x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(php://...@h/x): Failed to open stream: operation failed in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'php://...@h/x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(php://...@h/x): Failed to open stream: operation failed in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(php://...@h/x): Failed to open stream: operation failed in D/test.php on line 19
+bool(false)
+== foo://u:p@h/x
+
+Warning: highlight_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 16
+
+Warning: highlight_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 16
+
+Warning: highlight_file(foo://...@h/x): Failed to open stream: No such file or directory in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'foo://...@h/x' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 17
+
+Warning: show_source(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 17
+
+Warning: show_source(foo://...@h/x): Failed to open stream: No such file or directory in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'foo://...@h/x' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 18
+
+Warning: php_strip_whitespace(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 18
+
+Warning: php_strip_whitespace(foo://...@h/x): Failed to open stream: No such file or directory in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 19
+
+Warning: parse_ini_file(): Unable to find the wrapper "foo" - did you forget to enable it when you configured PHP? in D/test.php on line 19
+
+Warning: parse_ini_file(foo://...@h/x): Failed to open stream: No such file or directory in D/test.php on line 19
+bool(false)
+== http://h/p@q
+
+Warning: highlight_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 16
+
+Warning: highlight_file(http://...@q): Failed to open stream: no suitable wrapper could be found in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'http://...@q' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 17
+
+Warning: show_source(http://...@q): Failed to open stream: no suitable wrapper could be found in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'http://...@q' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 18
+
+Warning: php_strip_whitespace(http://...@q): Failed to open stream: no suitable wrapper could be found in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(): http:// wrapper is disabled in the server configuration by allow_url_include=0 in D/test.php on line 19
+
+Warning: parse_ini_file(http://...@q): Failed to open stream: no suitable wrapper could be found in D/test.php on line 19
+bool(false)
+== user@host:pass
+
+Warning: highlight_file(user@host:pass): Failed to open stream: No such file or directory in D/test.php on line 16
+
+Warning: highlight_file(): Failed opening 'user@host:pass' for highlighting in D/test.php on line 16
+bool(false)
+
+Warning: show_source(user@host:pass): Failed to open stream: No such file or directory in D/test.php on line 17
+
+Warning: show_source(): Failed opening 'user@host:pass' for highlighting in D/test.php on line 17
+bool(false)
+
+Warning: php_strip_whitespace(user@host:pass): Failed to open stream: No such file or directory in D/test.php on line 18
+string(0) ""
+
+Warning: parse_ini_file(user@host:pass): Failed to open stream: No such file or directory in D/test.php on line 19
+bool(false)
+== readers
+
+Warning: file_get_contents(compress.zlib://...@missing): Failed to open stream: operation failed in D/test.php on line 22
+bool(false)
+
+Warning: fopen(php://...@missing): Failed to open stream: operation failed in D/test.php on line 23
+bool(false)
+"###);
+}
+
 /// Every path releases what it allocates: the file bytes, the internal buffer's copy, the boxed
 /// answer, the colour texts `ini_set()` stores and the "Failed opening" warning's flush; the
 /// output lengths are PHP 8.5's.

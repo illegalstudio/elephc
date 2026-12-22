@@ -61,6 +61,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_inner_sources(emitter);
     io::emit_include_open(emitter);
     io::emit_include_read(emitter);
+    io::emit_url_password(emitter);
     io::emit_stream_php_filter(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);

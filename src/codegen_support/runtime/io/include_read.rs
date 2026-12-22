@@ -33,9 +33,9 @@
 
 use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::runtime::io::include_open::{
-    self, ci_equal, ci_prefix, finish, fstat, libc, load_errno, send, send_slots, send_strerror,
-    send_symbol, INCLUDE_OPEN, INCLUDE_REPORT, INCLUDE_WRAPPER, STARTUP_INCLUDE_PATH_WORDS, W_BZIP2,
-    W_FILTER, W_PHAR, W_PHP, W_ZLIB,
+    self, ci_equal, ci_prefix, finish, fstat, libc, load_errno, send, send_strerror,
+    send_symbol, send_url_slots, INCLUDE_OPEN, INCLUDE_REPORT, INCLUDE_WRAPPER,
+    STARTUP_INCLUDE_PATH_WORDS, W_BZIP2, W_FILTER, W_PHAR, W_PHP, W_ZLIB,
 };
 use crate::codegen_support::runtime::io::FLAG_INCLUDE;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -305,7 +305,7 @@ fn php_open(a: &mut Asm<'_>) {
     send_text(a, "_rt_warning_prefix");
     send_caller(a);
     send_text(a, "_include_read_open");
-    send_slots(a, NAME, NAME_LEN);
+    send_url_slots(a, NAME, NAME_LEN);
     send_text(a, "_include_read_failed");
     send_text(a, "_include_read_operation_failed");
     finish(a);
