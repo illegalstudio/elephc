@@ -86,7 +86,7 @@ const S_RIGHT: usize = 16;
 const S_KIND: usize = 24;
 const S_LEFT_INVOCATION: usize = 32;
 const S_RIGHT_INVOCATION: usize = 40;
-const SAME_FRAME: usize = 48;
+const SAME_FRAME: usize = 64;
 
 /// Words of a descriptor's invocation record: the shape, the receiver class name and its length,
 /// then the method name and its length.
@@ -110,7 +110,7 @@ const LATE_STATIC_RECEIVER: &[u8; 6] = b"static";
 pub fn emit_tick_functions(emitter: &mut Emitter) {
     assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE);
     assert!(UNREGISTER_FRAME - 32 >= U_CALLBACK && RELEASE_FRAME - 32 >= RELEASE_ARGUMENTS);
-    assert!(SAME_FRAME - 16 >= S_RIGHT);
+    assert!(SAME_FRAME - 16 >= S_RIGHT_INVOCATION && SAME_FRAME.is_multiple_of(16));
     emit_count(emitter);
     emit_register(emitter);
     emit_run(emitter);
