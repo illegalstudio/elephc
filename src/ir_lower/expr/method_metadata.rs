@@ -148,6 +148,9 @@ pub(super) fn method_return_arg_alias(
 
 /// Merges the return-alias summaries of every class that declares `method_key`, for a receiver
 /// whose runtime class can be any of them. `Unknown` behind an eval barrier or when none does.
+///
+/// The candidates need not share one signature, so the caller may have none to consult when it
+/// retires its arguments. Each summary is therefore narrowed by its own signature here.
 fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key: &str) -> ReturnArgAlias {
     if ctx.has_eval_barrier() {
         return ReturnArgAlias::Unknown;
@@ -156,6 +159,10 @@ fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key:
     for candidate in ctx.classes.keys() {
         let Some(alias) = class_method_return_arg_alias(ctx, candidate, method_key) else {
             continue;
+        };
+        let alias = match class_method_signature(ctx, candidate, method_key) {
+            Some(signature) => alias.narrowed_by_signature(signature),
+            None => alias,
         };
         summary = Some(match summary {
             Some(current) => current.merge(&alias),
