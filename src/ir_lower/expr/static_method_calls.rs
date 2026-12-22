@@ -560,7 +560,7 @@ pub(super) fn lower_static_method_descriptor_call(
     let (descriptor, descriptor_owner) = root_owned_call_operand(ctx, descriptor, expr.span);
     let mut operands = vec![descriptor.value];
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    operands.extend(lower_args_with_signature(ctx, wrapper_sig.as_ref(), args));
+    operands.extend(dynamic_spreads::lower_user_call_args(ctx, wrapper_sig.as_ref(), args, ""));
     let conversion_roots =
         root_unpublished_argument_conversions(ctx, &mut operands[1..], expr.span);
     let result = emit_descriptor_invoker_value(

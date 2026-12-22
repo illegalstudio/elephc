@@ -279,6 +279,7 @@ pub(crate) fn lower_user_function(
         body,
         signature.is_generator,
     );
+    function.flags.boxes_variadic_collector = boxes_keyed_collector(name, signature, check_result);
     let closures = lower_body_into_function(
         &mut function,
         None,
@@ -392,6 +393,9 @@ pub(crate) fn lower_class_method(
     function.source_signature = Some(source_signature(&name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
     let mut env = env_from_signature(&signature, web);
+    let body_key = format!("{}::{}", class_name, crate::names::php_symbol_key(method_name));
+    function.flags.boxes_variadic_collector =
+        boxes_keyed_collector(&body_key, &signature, check_result);
     let mut body_params = signature.params.clone();
     if is_static {
         // The hidden late-static-binding argument keeps its leading position and its `Int`
@@ -2840,6 +2844,21 @@ fn env_from_signature(signature: &FunctionSig, web: bool) -> TypeEnv {
         }
     }
     env
+}
+
+/// Returns whether a function or method body reads its by-value variadic collector as PHP's exact
+/// `array` because calls put string keys into it, which is how the checker typed that body
+/// (`Checker::keyed_variadic_body_type`). The parameter itself keeps `array<mixed>`.
+fn boxes_keyed_collector(
+    body_key: &str,
+    signature: &FunctionSig,
+    check_result: &CheckResult,
+) -> bool {
+    check_result.keyed_variadic_collectors.contains(body_key)
+        && crate::types::signatures::variadic_param_index(signature).is_some_and(|index| {
+            !signature.ref_params.get(index).copied().unwrap_or(false)
+                && signature.params[index].1 == crate::types::signatures::descriptor_variadic_container()
+        })
 }
 
 /// Creates a closure environment that includes hidden captured locals.

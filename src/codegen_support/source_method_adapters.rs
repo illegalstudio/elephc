@@ -12,7 +12,8 @@
 //! - The wrapper roots synthesized Mixed arguments and collectors before entering PHP.
 //! - It preserves every return word while releasing temporary owners after the call.
 //! - Shorter variadic implementations use EIR and shared argument planning, not assembly packing.
-//! - Equally variadic typed-to-Mixed promotion uses EIR unpacking rather than raw-word forwarding.
+//! - Equally variadic typed-to-Mixed promotion, and a boxed collector whose implementation adds
+//!   the hidden actual count, use EIR unpacking rather than raw-word forwarding.
 
 use std::collections::{HashMap, HashSet};
 
@@ -181,6 +182,8 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
 }
 
 /// Requires an EIR unpack/rebox boundary for a by-value typed collector promoted to Mixed.
+/// A physical method that adds the hidden actual count needs it too, whatever its collector
+/// stores, because only the unpacked call can count the arguments.
 /// Unchanged collectors retain their direct ABI; reference collectors cannot be rebuilt.
 fn has_promoted_variadic_transport(
     caller: &FunctionSig, physical: &FunctionSig, source: &[usize], target: &[usize],
@@ -190,10 +193,12 @@ fn has_promoted_variadic_transport(
         && physical.variadic.as_deref() == Some(physical.params[target].0.as_str())
         && !caller.ref_params.get(source).copied().unwrap_or(false)
         && !physical.ref_params.get(target).copied().unwrap_or(false)
-        && matches!(&caller.params[source].1, PhpType::Array(element)
-            if element.codegen_repr() != PhpType::Mixed)
         && matches!(&physical.params[target].1, PhpType::Array(element)
             if element.codegen_repr() == PhpType::Mixed)
+        && matches!(&caller.params[source].1, PhpType::Array(element)
+            if element.codegen_repr() != PhpType::Mixed
+                || (crate::func_args::sig_has_hidden_argc_param(physical)
+                    && !crate::func_args::sig_has_hidden_argc_param(caller)))
 }
 
 /// Routes fixed source parameters absorbed by a shorter implementation variadic through EIR.

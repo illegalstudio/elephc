@@ -121,6 +121,9 @@ impl Checker {
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
             let view_denials_before_pass = self.promotable_view_denied.len();
+            // A call in a method body can put string keys into the collector of a method this
+            // pass has already checked, without changing any signature.
+            let keyed_collectors_before_pass = self.keyed_variadic_collectors.len();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -238,6 +241,10 @@ impl Checker {
                         }
                         method_env.insert(pname.clone(), ty);
                     }
+                    let body_key = format!("{}::{}", class.name, method_key);
+                    let keyed_collector = method.variadic.clone().filter(|_| {
+                        !method.variadic_by_ref && self.keyed_variadic_collectors.contains(&body_key)
+                    });
                     if let Some(variadic_name) = &method.variadic {
                         let fallback_ty = if method.variadic_by_ref {
                             PhpType::Array(Box::new(PhpType::Mixed))
@@ -249,6 +256,11 @@ impl Checker {
                             .and_then(|p| p.get(method.params.len()))
                             .map(|(_, t)| t.clone())
                             .unwrap_or(fallback_ty);
+                        let ty = if keyed_collector.is_some() {
+                            self.keyed_variadic_body_type(&body_key, &ty)
+                        } else {
+                            ty
+                        };
                         method_env.insert(variadic_name.clone(), ty);
                     }
                     if method_key == "__construct" {
@@ -304,6 +316,7 @@ impl Checker {
                         pre_bound_own_storage,
                         &method.body,
                         |checker| {
+                            checker.keyed_variadic_locals.extend(keyed_collector.clone());
                             checker.boxed_parameter_locals.extend(method.params.iter()
                                 .filter(|(_, annotation, _, _)| annotation.is_none())
                                 .map(|(name, _, _, _)| name.clone()));
@@ -336,7 +349,10 @@ impl Checker {
 
             // A pass that denied a view is never the kept one, and it does not spend the class
             // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // New keyed collectors are bounded the same way.
+            if self.promotable_view_denied.len() != view_denials_before_pass
+                || self.keyed_variadic_collectors.len() != keyed_collectors_before_pass
+            {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

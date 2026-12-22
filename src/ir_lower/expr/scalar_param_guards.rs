@@ -183,7 +183,7 @@ pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),

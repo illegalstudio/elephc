@@ -12,3 +12,4 @@ mod closures;
 mod extern_calls;
 mod first_class;
 pub(crate) mod keyed_closure_tail;
+mod keyed_variadic_tail;

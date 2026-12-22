@@ -735,7 +735,7 @@ pub(super) fn lower_planned_guarded_static_new(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    if let Some(object) = lower_unpacked_static_new(ctx, class_name, fallback, args, expr) {
+    if let Some(object) = lower_keyed_or_unpacked_static_new(ctx, class_name, fallback, args, expr) {
         return Some(object);
     }
     if !args.iter().any(|arg| ctx.scalar_guard_arg_sites.contains(&arg.span)) {
@@ -765,25 +765,28 @@ pub(super) fn lower_planned_guarded_static_new(
 }
 
 /// Constructs `new static(...$args)` through fixed-class branches when `$args` is only known at
-/// run time.
+/// run time, and `new static(name: $value)` when a constructor can collect the name.
 ///
 /// The late-bound opcode passes one operand per argument expression, so it would hand the array
-/// itself to the constructor. Each class of `fallback`'s subtree binds the elements to its own
-/// constructor instead, as `new B(...$args)` does.
-fn lower_unpacked_static_new(
+/// itself to the constructor, or lose the name. Each class of `fallback`'s subtree binds the
+/// arguments to its own constructor instead, as `new B(...$args)` does. A constructor with a
+/// variadic always takes this path: whatever its lowering is, the unpacked array is not one
+/// element of the collector.
+fn lower_keyed_or_unpacked_static_new(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: LoweredValue,
     fallback: &str,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    if !args.iter().any(is_spread_arg) {
+    if !args.iter().any(is_spread_arg) && !crate::types::call_args::has_named_args(args) {
         return None;
     }
     let mut candidates = ctx.classes.iter()
         .filter(|(name, info)| !info.is_abstract && class_extends_class(ctx, name, fallback))
         .filter(|(name, _)| constructor_signature(ctx, &Name::from(name.to_string()))
-            .is_some_and(|sig| super::dynamic_spreads::binds_user_call_at_run_time(ctx, sig, args)))
+            .is_some_and(|sig| super::dynamic_spreads::collects_source_variadic(sig)
+                || super::dynamic_spreads::binds_user_call_at_run_time(ctx, sig, args)))
         // An inaccessible constructor keeps the generic dispatch, which refuses the call.
         .filter(|(name, _)| super::dynamic_constructors::dynamic_new_constructor_is_accessible(ctx, name))
         .map(|(name, _)| name.clone())

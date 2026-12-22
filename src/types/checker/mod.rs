@@ -896,6 +896,11 @@ pub(crate) struct Checker {
     /// that walk made them promotable. It only grows, so re-walking a body until it stops growing
     /// terminates, and the last walk gives the view exactly to the locals it promotes.
     pub promotable_view_denied: HashSet<(String, String)>,
+    /// Functions, and `Class::method` keys, a call puts string keys into the collector of. See
+    /// `CheckResult::keyed_variadic_collectors`. It only grows, so re-checking bodies ends.
+    pub keyed_variadic_collectors: HashSet<String>,
+    /// The collector parameter of the body being checked, when that body is such a callee.
+    pub keyed_variadic_locals: HashSet<String>,
     /// AST address of the expression that forms the ENTIRE expression-statement currently being
     /// checked, or `None` outside one.
     ///
@@ -1999,6 +2004,7 @@ fn check_types_on_compiler_stack(
         sparse_key_write_sites: checker.sparse_key_write_sites,
         array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,
+        keyed_variadic_collectors: checker.keyed_variadic_collectors,
     })
 }
 

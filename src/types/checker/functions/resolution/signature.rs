@@ -32,7 +32,8 @@ impl Checker {
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
     /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
-    /// when a call inside it collected a variadic tail the current container cannot hold.
+    /// when a call inside it collected a variadic tail the current container cannot hold, or put
+    /// string keys into its variadic collector.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
@@ -42,6 +43,12 @@ impl Checker {
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
+            let keyed = self.keyed_variadic_collectors.contains(name);
+            if keyed && !decl.variadic_by_ref {
+                if let (Some(_), Some((_, collector))) = (&decl.variadic, param_types.last_mut()) {
+                    *collector = crate::types::signatures::descriptor_variadic_container();
+                }
+            }
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
             if self.apply_in_flight_variadic_tail(name, decl, &mut param_types) {
                 continue;
@@ -49,7 +56,9 @@ impl Checker {
             if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
                 continue;
             }
-            if self.promotable_view_denials_within(name) == denials {
+            if self.promotable_view_denials_within(name) == denials
+                && self.keyed_variadic_collectors.contains(name) == keyed
+            {
                 return result;
             }
         }
@@ -75,6 +84,13 @@ impl Checker {
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
+        }
+        let keyed_collector = decl.variadic.clone()
+            .filter(|_| !decl.variadic_by_ref && self.keyed_variadic_collectors.contains(name));
+        if let Some(collector) = &keyed_collector {
+            if let Some(storage) = local_env.get_mut(collector) {
+                *storage = self.keyed_variadic_body_type(name, storage);
+            }
         }
         // Seed the request superglobals so a function body can read/write
         // `$_SERVER`/`$_GET`/`$_POST` without a `global` declaration. `or_insert`
@@ -193,7 +209,9 @@ impl Checker {
         // call site specialized them to. The superglobals `local_env` also carries are not the
         // frame's own storage and are excluded from marking outright, so they are left out.
         let pre_bound_own_storage: std::collections::HashMap<String, PhpType> =
-            param_types.iter().cloned().collect();
+            param_types.iter()
+                .map(|(pname, _)| (pname.clone(), local_env[pname].clone()))
+                .collect();
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(decl.return_type.as_ref(),
             decl.params.iter().zip(&decl.param_types).map(|(name, hint)| (name.as_str(), hint.as_ref())), &decl.body);
         let body_check_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
@@ -202,6 +220,7 @@ impl Checker {
             pre_bound_own_storage,
             &decl.body,
             |checker| {
+                checker.keyed_variadic_locals.extend(keyed_collector.clone());
                 checker.boxed_parameter_locals.extend(decl.params.iter().enumerate()
                     .filter(|(index, _)| decl.param_types.get(*index).is_none_or(Option::is_none))
                     .map(|(_, name)| name.clone()));
