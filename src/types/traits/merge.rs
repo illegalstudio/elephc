@@ -22,7 +22,9 @@ use super::{ImportedMethod, TraitMethod};
 /// Conflicts (same name, incompatible modifiers) are reported as errors.
 /// If `replace_compatible_existing` is true, a compatible imported property
 /// replaces an existing one (trait-precedence rule); otherwise the local property wins.
-/// Returns the merged list in declaration order.
+/// Returns the merged list in declaration order. When the local properties win
+/// (`replace_compatible_existing`), they are the owner's own declarations: php-src binds trait
+/// properties after them, so the list holds the locals first, then the remaining imports.
 pub(super) fn merge_properties(
     imported: &[ClassProperty],
     local: &[ClassProperty],
@@ -30,6 +32,16 @@ pub(super) fn merge_properties(
     owner_label: &str,
     replace_compatible_existing: bool,
 ) -> Result<Vec<ClassProperty>, CompileError> {
+    if replace_compatible_existing {
+        let mut merged = Vec::new();
+        for property in local {
+            merge_property_into(&mut merged, property.clone(), span, owner_label, true)?;
+        }
+        for property in imported {
+            merge_property_into(&mut merged, property.clone(), span, owner_label, false)?;
+        }
+        return Ok(merged);
+    }
     let mut merged = imported.to_vec();
     for property in local {
         merge_property_into(

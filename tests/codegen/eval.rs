@@ -16388,6 +16388,33 @@ class EvalTraitMissingConcrete {
     );
 }
 
+/// Verifies an eval-declared class lists its own properties before the trait-imported ones,
+/// and an eval-declared trait using another trait lists its own before the nested trait's.
+#[test]
+fn test_eval_declared_trait_imported_properties_follow_own_declarations() {
+    let out = compile_and_run_capture(
+        r#"<?php
+eval('trait EvalOrderInner { public $i1 = 5; }
+trait EvalOrderTrait { use EvalOrderInner; public $t1 = 1; public $t2 = 2; }
+class EvalOrderBox {
+    use EvalOrderTrait;
+    public $d1 = 3;
+    public $t2 = 2;
+    public $d2 = 4;
+}
+echo implode(",", array_keys(get_class_vars("EvalOrderBox"))), "\n";
+foreach (get_object_vars(new EvalOrderBox()) as $k => $v) { echo $k, "=", $v, ","; }
+echo "\n";');
+"#,
+    );
+    assert!(
+        out.success,
+        "program failed: stdout={:?} stderr={}",
+        out.stdout, out.stderr
+    );
+    assert_eq!(out.stdout, "d1,t2,d2,t1,i1\nd1=3,t2=2,d2=4,t1=1,i1=5,\n");
+}
+
 /// Verifies eval-declared trait property conflicts follow PHP compatibility rules.
 #[test]
 fn test_eval_declared_trait_property_conflict_rules() {
