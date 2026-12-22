@@ -484,7 +484,7 @@ fn lower_method_call_with_binding(
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
     let arg_values =
-        enum_args.unwrap_or_else(|| lower_args_with_signature(ctx, sig.as_ref(), call_args));
+        enum_args.unwrap_or_else(|| dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, ""));
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;

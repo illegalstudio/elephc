@@ -232,6 +232,8 @@ pub(super) enum GuardSource {
     Unrecorded,
     /// Never guarded (an omitted parameter's default, or a variadic tail).
     Skip,
+    /// The caller already ran every check of the parameter, a scalar union's included.
+    Checked,
 }
 
 /// Returns the declared scalar a runtime-typed argument must be checked against.
@@ -277,7 +279,7 @@ pub(super) fn guarded_scalar_param(
             &ctx.builder.value_php_type(value),
             crate::source::current_strict_types(),
         ),
-        GuardSource::Skip => false,
+        GuardSource::Skip | GuardSource::Checked => false,
     };
     needed.then(|| declared.clone())
 }

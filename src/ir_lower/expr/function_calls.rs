@@ -276,14 +276,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
             .live_property_reference_arguments = !args.iter().any(is_spread_arg);
     }
     let mut operands = if is_user_function {
-        // A source-declared `array` has packed-or-hash Mixed storage. Its unpack must walk
-        // runtime keys and bind each boxed cell before entering the direct function ABI, just
-        // like the same fixed signature reached through a builtin descriptor surface.
-        sig.as_ref()
-            .and_then(|signature| {
-                dynamic_spreads::lower_boxed_spread_args(ctx, signature, args, canonical, false)
-            })
-            .unwrap_or_else(|| lower_args_with_signature(ctx, sig.as_ref(), args))
+        dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), args, canonical)
     } else if is_extern {
         lower_args_with_signature(ctx, sig.as_ref(), args)
     } else {

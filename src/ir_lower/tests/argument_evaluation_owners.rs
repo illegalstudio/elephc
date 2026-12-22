@@ -756,9 +756,10 @@ fn mixed_named_string_and_callable_evaluation_owners_linux_x86_64() {
     assert_mixed_named_string_and_callable_evaluation_owners("linux-x86_64");
 }
 
-/// The runtime-key binder publishes its spread source through later argument evaluation.
+/// The runtime-key binder publishes its spread source through the unpack and the bound values
+/// through later argument evaluation.
 #[test]
-fn boxed_spread_source_stays_published_through_later_argument_evaluation() {
+fn boxed_spread_values_stay_published_through_later_argument_evaluation() {
     use crate::ir::{Immediate, LocalKind, Op};
 
     let source = r#"<?php
@@ -838,26 +839,38 @@ function exerciseOwnedSpread(string $text): void {
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
         let release = owner_op(Op::ReleaseLocalSlot);
-        // A source holding a converted `Stringable` is released early, before its owner record
-        // is popped, so a throwing destructor still finds the converted string owned; every
-        // release still comes after the later arguments are evaluated.
-        let last_release = function
+        let unpack = function
             .instructions
             .iter()
-            .rposition(|inst| {
-                inst.op == Op::ReleaseLocalSlot && inst.immediate == Some(Immediate::LocalSlot(slot))
-            })
-            .unwrap();
+            .position(|inst| inst.op == Op::IterNext)
+            .expect("spread binder must iterate its source");
+        // PHP frees the source once it is unpacked, before it evaluates the next argument.
         assert!(
             source_call < acquire
                 && acquire < store
                 && store < push
-                && push < later_call
-                && later_call < release
-                && later_call < pop
-                && pop < last_release,
-            "{target}: the spread source stays unwind-visible through later argument evaluation",
+                && push < unpack
+                && unpack < pop
+                && pop < release
+                && release < later_call,
+            "{target}: the spread source stays unwind-visible through its unpack only",
         );
+        let published = |op, slot, range: std::ops::Range<usize>| {
+            function.instructions[range]
+                .iter()
+                .any(|inst| inst.op == op && inst.immediate == Some(Immediate::LocalSlot(slot)))
+        };
+        let end = function.instructions.len();
+        let bound = (0..function.locals.len())
+            .map(|index| crate::ir::LocalSlotId::from_raw(index as u32))
+            .filter(|slot| {
+                function.locals[slot.as_raw() as usize].php_type == crate::types::PhpType::Mixed
+                    && published(Op::PushCallOperandOwner, *slot, 0..unpack)
+                    && !published(Op::PopCallOperandOwner, *slot, 0..later_call)
+                    && published(Op::PopCallOperandOwner, *slot, later_call..end)
+            })
+            .count();
+        assert_eq!(bound, 2, "{target}: both parameter slots stay unwind-visible");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }

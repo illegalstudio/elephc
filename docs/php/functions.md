@@ -1047,6 +1047,28 @@ $args = ["b" => 20];
 show(...$args, a: 10);            // 10:20:0
 ```
 
+Functions, methods, static methods and constructors (`new C(...$args)`,
+`new static(...$args)`) with fixed by-value parameters share this mapping when
+`$args` is a declared `array` whose elements are only known at run time: each
+element is converted or checked against its own parameter, omitted optional
+parameters take their defaults, surplus positional elements are ignored, and an
+array that is too short throws `ArgumentCountError`. When an override runs, that
+error names the method of the receiver's declared class, where PHP names the
+override.
+
+```php
+<?php
+class Point {
+    public function __construct(public int $x, public int $y = 0) {}
+}
+
+function point(array $args): Point {
+    return new Point(...$args);
+}
+
+echo point(["y" => 2, "x" => "1"])->x;    // 1
+```
+
 The same mapping applies when the call TARGET is only known at run time — a class
 name in a variable, a method name in a variable, or a static call through a
 variable class:
