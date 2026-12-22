@@ -42,6 +42,7 @@ pub(super) mod reference_return;
 mod string_return;
 mod scalar_param_args;
 mod tagged_args;
+mod variadic_tail;
 
 pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 
@@ -843,9 +844,11 @@ fn emit_loaded_indexed_array_callback_call(
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
         emit_add_reg(emitter, data_reg, offset_reg);
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
-        let (stored_ty, boxed_to_mixed) =
-            coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
-        if !boxed_to_mixed {
+        // A raw string slot is released with the array, so it must hold its own buffer: a scalar's
+        // concat scratch is detached here and a `__toString` result keeps its single owner.
+        let (stored_ty, owns_stored) =
+            owned_value_args::coerce(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
+        if !owns_stored {
             abi::emit_incref_if_refcounted(emitter, &stored_ty);
         }
         abi::emit_load_temporary_stack_slot(emitter, peek_reg, 0);
@@ -3458,6 +3461,11 @@ fn emit_loaded_assoc_variadic_array_arg(
     data: &mut DataSection,
 ) -> PhpType {
     let variadic_elem_ty = invoker_variadic_elem_ty(sig, elem_ty);
+    if variadic_tail::needs_indexed_storage(sig, shape) {
+        return variadic_tail::emit_indexed_from_hash(
+            source_hash_reg, sig, shape, &variadic_elem_ty, emitter, ctx, data,
+        );
+    }
     let variadic_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(variadic_elem_ty.clone()),
