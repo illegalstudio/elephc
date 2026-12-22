@@ -205,3 +205,21 @@ f($argc + 4);
         "int(5)\n\nWarning: Undefined array key 5 in FILE on line 5\n\nWarning: Undefined array key 5 in FILE on line 5\nNULL\nfloat(1.5)\n",
     );
 }
+
+/// A missing key of a float-valued hash reads as `null`, and as `0.0` only in float arithmetic.
+#[test]
+fn test_float_hash_read_misses_match_php() {
+    check(
+        r#"<?php
+function f(int $n): void {
+    $h = ["x" => 1.5];
+    var_dump($h["y" . $n], $h["x"], $h["y" . $n] === null, $h["y" . $n] ?? 2.5);
+    var_dump($h["y" . $n] * 2.0, $h["x"] + 1.0, (float) $h["y" . $n]);
+    $v = $h["y" . $n]; var_dump($v);
+    $h["x"] += 0.5; var_dump($h);
+}
+f($argc);
+"#,
+        "\nWarning: Undefined array key \"y1\" in FILE on line 4\n\nWarning: Undefined array key \"y1\" in FILE on line 4\nNULL\nfloat(1.5)\nbool(true)\nfloat(2.5)\n\nWarning: Undefined array key \"y1\" in FILE on line 5\n\nWarning: Undefined array key \"y1\" in FILE on line 5\nfloat(0)\nfloat(2.5)\nfloat(0)\n\nWarning: Undefined array key \"y1\" in FILE on line 6\nNULL\narray(1) {\n  [\"x\"]=>\n  float(2)\n}\n",
+    );
+}

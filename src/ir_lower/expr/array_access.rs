@@ -962,7 +962,13 @@ pub(super) fn array_access_result_type(
         },
         Op::HashGet | Op::HashGetSilent => match ctx.builder.value_php_type(array).codegen_repr() {
             PhpType::AssocArray { value, .. } => {
-                array_access_element_result_type(normalize_value_php_type(*value))
+                let value = normalize_value_php_type(*value);
+                // As for packed floats, only float arithmetic may see a miss as `0.0`.
+                if value.codegen_repr() == PhpType::Float && ctx.float_consumed != Some(expr.span) {
+                    PhpType::Mixed
+                } else {
+                    array_access_element_result_type(value)
+                }
             }
             _ => fallback_expr_type(expr),
         },
