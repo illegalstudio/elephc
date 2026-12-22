@@ -80,6 +80,42 @@ echo "|after";
     assert_eq!(out, "false|false|after");
 }
 
+/// Verifies `$length` stops the read itself, so an endless device does not exhaust the heap.
+/// Fixture: `/dev/zero` never reaches EOF; the regular file checks each window form, and a user
+/// wrapper checks that a limit does not reach the reads its own methods perform.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_file_get_contents_length_bounds_the_read() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class InnerRead {
+    public $context;
+    private string $data = "";
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool {
+        $this->data = (string) file_get_contents("limit.txt");
+        return true;
+    }
+    public function stream_read(int $count): string { $out = $this->data; $this->data = ""; return $out; }
+    public function stream_eof(): bool { return $this->data === ""; }
+    public function stream_stat(): array { return []; }
+}
+function window(string $path, int $offset, mixed $length): string {
+    return (string) file_get_contents($path, false, null, $offset, $length);
+}
+file_put_contents("limit.txt", "0123456789");
+stream_wrapper_register("inner", "InnerRead");
+echo strlen(file_get_contents("/dev/zero", false, null, 0, 1024)), "|";
+echo strlen(window("/dev/zero", 5, 9000)), "|", strlen(window("/dev/zero", 0, 0)), "|";
+echo window("limit.txt", 2, 3), "|", window("limit.txt", 7, PHP_INT_MAX), "|", window("limit.txt", 4, null), "|";
+echo file_get_contents("limit.txt"), "|", window("inner://x", 0, 4), "|", file_get_contents("limit.txt"), "\n";
+unlink("limit.txt");
+"#,
+    );
+    assert!(output.success, "{:?}\n{}", output.status, output.stderr);
+    assert_eq!(output.stdout, "1024|9000|0|234|789|456789|0123456789|0123|0123456789\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies `file_get_contents` reads procfs files that report `st_size == 0` until EOF.
 /// Fixture: reads `/proc/self/status` (one 4096-byte buffer) and `/proc/self/smaps` (tens of
 /// KiB, so the buffer has to grow several times), each twice.

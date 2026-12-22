@@ -125,6 +125,7 @@ pub(super) fn text_len(symbol: &str) -> usize {
 /// Emits the stream-layer texts, the quiet-open flag and the filter-name table.
 pub(crate) fn emit_stream_url_data(out: &mut String, target: Target) {
     out.push_str(&crate::codegen_support::data_section::comm_directive("_stream_open_quiet", 8, target));
+    out.push_str(&crate::codegen_support::data_section::comm_directive("_file_get_contents_limit", 8, target));
     for (symbol, value) in STREAM_TEXTS {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));

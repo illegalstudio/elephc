@@ -1719,6 +1719,7 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_flock` | Call libc `flock()`, translating PHP's `LOCK_UN` constant and exposing would-block state for the optional output parameter |
 | `__rt_tmpfile` | Create an anonymous temporary file descriptor through `mkstemp()` plus immediate unlink |
 | `__rt_file_get_contents` | Read entire file into string until EOF (`stat()` only sizes the first buffer, so procfs files that report size 0 still read), or return a null pointer after emitting a suppressible warning on failure |
+| `__rt_file_get_contents_limited` | Same, but stop after the byte count published in `_file_get_contents_limit` (stored plus one, 0 = no limit), which it clears: `file_get_contents()` with a `$length` publishes `$offset + $length`, so `/dev/zero` never has to reach EOF |
 | `__rt_file_put_contents` | Write string to file (create/truncate) |
 | `__rt_file` | Read file into array of lines |
 | `__rt_file_exists` / `__rt_is_file` / `__rt_is_dir` | Existence and path-type checks backed by `stat()` |

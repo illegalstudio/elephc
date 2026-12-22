@@ -12,6 +12,8 @@
 //! - `st_size` only sizes the first buffer: the helper reads until `read()` answers 0, growing
 //!   the buffer when it fills, so procfs/sysfs files that report size 0 and short reads still
 //!   return the whole content.
+//! - `__rt_file_get_contents_limited` consumes `_file_get_contents_limit`, so a read with a
+//!   `$length` stops there: `/dev/zero` never reaches EOF.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -27,6 +29,8 @@ pub(super) const FILE_GET_CONTENTS_FAILED_WARNING: &str =
 /// unless `_stream_open_quiet` is set (`__rt_file_get_contents_quiet`, a wrapper's inner open).
 /// Uses stat64 to size the first buffer, then open+read (until EOF, growing the buffer)+close.
 /// Calls `__rt_cstr` to null-terminate the filename before passing to stat/open.
+/// `__rt_file_get_contents_limited` takes the same registers and stops after the byte count
+/// published in `_file_get_contents_limit` (stored plus one, 0 = no limit), which it clears.
 pub fn emit_file_get_contents(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_file_get_contents_linux_x86_64(emitter);
@@ -44,17 +48,32 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     let heap_off = locals_start + 8;          // +8: heap buffer ptr
     let bread_off = locals_start + 16;        // +16: bytes read
     let grown_off = locals_start + 24;        // +24: grown heap buffer ptr
-    let frame_size = (locals_start + 32 + 16 + 15) & !15; // +32 locals + 16 saved regs, aligned
+    let limit_off = locals_start + 32;        // +32: byte limit plus one
+    let frame_size = (locals_start + 40 + 16 + 15) & !15; // +40 locals + 16 saved regs, aligned
     let save_offset = frame_size - 16;
 
     emitter.blank();
     emitter.comment("--- runtime: file_get_contents ---");
+    // -- limited entry: take the published limit and clear it for the next read --
+    emitter.label_global("__rt_file_get_contents_limited");
+    abi::emit_symbol_address(emitter, "x9", "_file_get_contents_limit");
+    emitter.instruction("ldr x3, [x9]");                                        // limit plus one, 0 when the call has none
+    emitter.instruction("str xzr, [x9]");                                       // the limit applies to this read only
+    emitter.instruction("cmp x3, #0");                                          // was a limit published?
+    emitter.instruction("csinv x3, x3, xzr, ne");                               // no limit is the largest unsigned value
+    emitter.instruction("b __rt_file_get_contents_bounded");                    // read up to the limit
+
+    // -- unlimited entry --
     emitter.label_global("__rt_file_get_contents");
+    emitter.instruction("mov x3, #-1");                                         // no limit is the largest unsigned value
+    emitter.instruction("b __rt_file_get_contents_bounded");                    // read until EOF
+    emitter.label_global("__rt_file_get_contents_bounded");
 
     // -- set up stack frame --
     emitter.instruction(&format!("sub sp, sp, #{}", frame_size));               // allocate stack for stat buf + locals + frame
     emitter.instruction(&format!("stp x29, x30, [sp, #{}]", save_offset));      // save frame pointer and return address
     emitter.instruction(&format!("add x29, sp, #{}", save_offset));             // establish new frame pointer
+    emitter.instruction(&format!("str x3, [sp, #{}]", limit_off));              // save the limit plus one
 
     // -- null-terminate the filename --
     emitter.instruction("bl __rt_cstr");                                        // convert filename to C string, x0=cstr path
@@ -77,6 +96,9 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction("mov x10, #4096");                                      // procfs and sysfs files report st_size 0 but have content
     emitter.instruction("cmp x9, #1");                                          // did stat report an empty file?
     emitter.instruction("csel x9, x10, x9, eq");                                // start a zero-size file with a 4096-byte buffer
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", limit_off));             // limit plus one
+    emitter.instruction("cmp x9, x10");                                         // is the file larger than the limit?
+    emitter.instruction("csel x9, x9, x10, ls");                                // never allocate past the limit
     emitter.instruction("str x9, [sp, #8]");                                    // save the buffer capacity on stack
 
     // -- open the file for reading --
@@ -108,6 +130,12 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction("add x1, x1, x9");                                      // read after the bytes already in the buffer
     emitter.instruction("ldr x2, [sp, #8]");                                    // buffer capacity
     emitter.instruction("sub x2, x2, x9");                                      // free room left in the buffer
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", limit_off));             // limit plus one
+    emitter.instruction("sub x10, x10, #1");                                    // byte limit
+    emitter.instruction("sub x10, x10, x9");                                    // bytes still allowed
+    emitter.instruction("cmp x2, x10");                                         // does the free room exceed them?
+    emitter.instruction("csel x2, x2, x10, ls");                                // read no further than the limit
+    emitter.instruction("cbz x2, __rt_file_get_contents_read_done");            // the limit is reached: stop before EOF
     emitter.syscall(3);
     if plat.needs_cmp_before_error_branch() {
         emitter.instruction("cmp x0, #0");                                      // compare the Linux read result against the success sentinel
@@ -192,21 +220,40 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
 fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     let stat_buf = emitter.platform.stat_buf_size();
     let size_off = emitter.platform.stat_size_offset();
-    let frame_size = ((stat_buf + 48) + 15) & !15;
+    // glibc's x86_64 `struct stat` is 144 bytes, 16 more than `stat_buf_size()`, and `stat()`
+    // clears that tail, so the slots must stay above it.
+    let frame_size = ((stat_buf + 16 + 64) + 15) & !15;
     let path_off = 8usize;
     let size_slot_off = 16usize;
     let fd_off = 24usize;
     let heap_off = 32usize;
     let bread_off = 40usize;
     let grown_off = 48usize;
+    let limit_off = 56usize;
 
     emitter.blank();
     emitter.comment("--- runtime: file_get_contents ---");
+    // -- limited entry: take the published limit and clear it for the next read --
+    emitter.label_global("__rt_file_get_contents_limited");
+    abi::emit_load_symbol_to_reg(emitter, "rcx", "_file_get_contents_limit", 0);
+    emitter.instruction("xor r10d, r10d");                                      // the limit applies to this read only
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_file_get_contents_limit", 0);
+    emitter.instruction("mov r10, -1");                                         // no limit is the largest unsigned value
+    emitter.instruction("test rcx, rcx");                                       // was a limit published?
+    emitter.instruction("cmovz rcx, r10");                                      // read until EOF without one
+    emitter.instruction("jmp __rt_file_get_contents_bounded");                  // read up to the limit
+
+    // -- unlimited entry --
     emitter.label_global("__rt_file_get_contents");
+    emitter.instruction("mov rcx, -1");                                         // no limit is the largest unsigned value
+    emitter.instruction("jmp __rt_file_get_contents_bounded");                  // read until EOF
+    emitter.label_global("__rt_file_get_contents_bounded");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while file_get_contents uses stat and I/O spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the temporary path, size, fd, and heap pointer slots
     emitter.instruction(&format!("sub rsp, {}", frame_size));                   // reserve an aligned Linux stat buffer plus local spill slots for the read-path helper
+
+    emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rcx", limit_off));  // save the limit plus one
 
     emitter.instruction("call __rt_cstr");                                      // convert the elephc filename in rax/rdx into a null-terminated C path in rax
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", path_off));   // preserve the C path pointer across the libc stat(), open(), read(), and close() calls
@@ -222,6 +269,9 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, 4096");                                       // procfs and sysfs files report st_size 0 but have content
     emitter.instruction("cmp r10, 1");                                          // did stat report an empty file?
     emitter.instruction("cmove r10, r11");                                      // start a zero-size file with a 4096-byte buffer
+    emitter.instruction(&format!("mov r11, QWORD PTR [rbp - {}]", limit_off));  // limit plus one
+    emitter.instruction("cmp r10, r11");                                        // is the file larger than the limit?
+    emitter.instruction("cmova r10, r11");                                      // never allocate past the limit
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], r10", size_slot_off)); // preserve the buffer capacity across the later open(), heap_alloc(), and read() calls
 
     emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", path_off));   // reload the C path pointer before opening the input file for reading
@@ -246,6 +296,13 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsi, r10");                                        // read after the bytes already in the buffer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {}]", size_slot_off)); // load the buffer capacity
     emitter.instruction("sub rdx, r10");                                        // pass the free room left in the buffer as the libc read() count
+    emitter.instruction(&format!("mov r11, QWORD PTR [rbp - {}]", limit_off));  // limit plus one
+    emitter.instruction("sub r11, 1");                                          // byte limit
+    emitter.instruction("sub r11, r10");                                        // bytes still allowed
+    emitter.instruction("cmp rdx, r11");                                        // does the free room exceed them?
+    emitter.instruction("cmova rdx, r11");                                      // read no further than the limit
+    emitter.instruction("test rdx, rdx");                                       // is anything left to read?
+    emitter.instruction("jz __rt_file_get_contents_read_done");                 // the limit is reached: stop before EOF
     emitter.instruction("call read");                                           // read the next chunk of the file payload through libc read()
     emitter.instruction("cmp rax, 0");                                          // libc read() answers -1 for a directory or an I/O error
     emitter.instruction("jge __rt_file_get_contents_read_ok");                  // a byte count, zero included, is a successful read

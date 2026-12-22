@@ -243,7 +243,7 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore the ordinary path
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("b __rt_file_get_contents");                            // tail-call the generic reader (args intact)
+    emitter.instruction("b __rt_file_get_contents_limited");                    // tail-call the generic reader (args intact)
 }
 
 /// x86_64 Linux variant of the runtime `phar://` read helpers.
@@ -453,7 +453,7 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the ordinary path length
     emitter.instruction("add rsp, 32");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("jmp __rt_file_get_contents");                          // tail-call the generic reader (args intact)
+    emitter.instruction("jmp __rt_file_get_contents_limited");                  // tail-call the generic reader (args intact)
 }
 
 #[cfg(test)]
