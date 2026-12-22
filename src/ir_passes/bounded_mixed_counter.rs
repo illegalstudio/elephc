@@ -8,6 +8,8 @@
 //! - A private trial function is scalarized, promoted to SSA and checked by IntegerRange.
 //! - Unproven overflow, type changes, references, implicit scope access and pointer escapes fail closed.
 //! - Both `$i++`/`$i--` and constant compound steps (`$i += c`, `$i -= c`) are counter updates.
+//! - An element write may take the counter as its key when its writer handles a raw integer
+//!   without changing PHP key semantics (`raw_key_write`).
 //! - Private slots in the executable main frame are eligible; a runtime `include` that exposes
 //!   the frame, or dynamic `eval`, keeps them boxed.
 //! - Existing direct calls keep their target and ABI; this pass never authorizes a closure call.
@@ -333,6 +335,15 @@ impl CounterProof {
                     Op::Cast if observational_cast(inst) => {}
                     // Integer arithmetic reads the proven scalar bits by value; a result stored
                     // back into the slot still has to pass the seed check below.
+                    // Checked arithmetic reads it the same way: its overflow check covers the
+                    // result, and the counter's own steps were matched as updates above.
+                    Op::ICheckedAdd
+                    | Op::ICheckedSub
+                    | Op::ICheckedMul
+                    | Op::ICheckedAddToInt
+                    | Op::ICheckedSubToInt
+                    | Op::ICheckedMulToInt
+                    | Op::ICheckedNumericChainToInt => {}
                     Op::ISMod
                     | Op::IDiv
                     | Op::ISDiv
@@ -350,6 +361,14 @@ impl CounterProof {
                     // the typed index path is strictly cheaper than a boxed-key lookup.
                     Op::ArrayGet | Op::ArrayGetSilent
                         if inst.operands.get(1) == Some(&value) => {}
+                    // A write consumes its key by value too, through writers that handle a raw
+                    // key: the runtime-keyed, hash and promotable ones. A plain packed store
+                    // would zero-fill a skipped slot, so it is not admitted. The stored operand
+                    // is only admitted where the proof is replayed through ordinary lowering.
+                    Op::ArraySet | Op::ArraySetMixedKey | Op::HashSet
+                        if raw_key_write(inst)
+                            && inst.operands.first() != Some(&value)
+                            && (readonly_calls.is_some() || inst.operands.get(2) != Some(&value)) => {}
                     // Numeric helpers borrow their inputs. The unchanged opcode accepts
                     // a raw integer after the recurrence's complete range proof succeeds.
                     Op::MixedNumericBinop if matches!(inst.immediate,
@@ -637,7 +656,8 @@ impl CounterProof {
                 if function.instructions[id.as_raw() as usize].op == Op::Call
                     || (self.copy_readonly_calls
                         && matches!(function.instructions[id.as_raw() as usize].op,
-                            Op::RuntimeCall | Op::ArrayPush | Op::MethodCall))
+                            Op::RuntimeCall | Op::ArrayPush | Op::MethodCall
+                                | Op::ArraySet | Op::ArraySetMixedKey | Op::HashSet))
                 {
                     let operands = function.instructions[id.as_raw() as usize].operands.clone();
                     for (position, source) in operands.into_iter().enumerate() {
@@ -891,6 +911,11 @@ fn int_constant(function: &Function, mut value: ValueId) -> Option<i64> {
         }
     }
     None
+}
+
+/// Returns whether an element write keeps PHP's keys when its boxed key becomes a raw integer.
+fn raw_key_write(inst: &Instruction) -> bool {
+    inst.op != Op::ArraySet || inst.immediate == Some(Immediate::PromotableArray)
 }
 
 /// Returns whether a typed runtime call accepts `value` as a concrete integer operand.

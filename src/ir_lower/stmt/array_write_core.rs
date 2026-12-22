@@ -658,6 +658,22 @@ pub(super) fn finish_array_local_set(
     // string key onto int 0. A foreach key over a concretely-indexed array is
     // known to be int-valued, so it is left on the coerce path to avoid
     // needlessly dispatching.
+    // A counter the storage proof unboxed is still an unbounded key: it may skip a slot or go
+    // negative, so its write keeps the runtime writer a boxed key used, without the box.
+    let unboxed_counter_key = op == Op::ArraySet
+        && index_value.ir_type == IrType::I64
+        && matches!(&index.kind, ExprKind::Variable(name) if ctx.is_unboxed_counter_binding(name));
+    if unboxed_counter_key {
+        crate::ir_lower::expr::unpin_in_flight_owners(
+            ctx,
+            std::mem::take(&mut index_pins),
+            index.span,
+        );
+        lower_mixed_key_array_set(
+            ctx, array, array_value, index_value, value_value, span, key_already_diagnosed,
+        );
+        return;
+    }
     let empty_sparse_key = matches!(ctx.builder.value_php_type(array_value.value).codegen_repr(),
         PhpType::Array(element) if is_empty_indexed_array_element(&element))
         && crate::types::empty_array_key_requires_hash_storage(index)
@@ -726,7 +742,15 @@ pub(super) fn finish_array_local_set(
         let release_detached_string_key = index_value.ir_type == IrType::Str
             && !ctx.value_is_owning_temporary(index_value)
             && ctx.value_needs_release_after_use(index_value);
-        let key = ctx.box_value_as_mixed(index_value, PhpType::Mixed, Some(index.span));
+        // The shared writer takes a raw integer key directly: it applies the same gap and
+        // negative-key promotion, so an unboxed loop counter needs no per-write box.
+        let raw_int_key = index_value.ir_type == IrType::I64
+            && ctx.builder.value_php_type(index_value.value).codegen_repr() == PhpType::Int;
+        let key = if raw_int_key {
+            index_value
+        } else {
+            ctx.box_value_as_mixed(index_value, PhpType::Mixed, Some(index.span))
+        };
         crate::ir_lower::expr::unpin_in_flight_owners(
             ctx,
             std::mem::take(&mut index_pins),
@@ -738,7 +762,9 @@ pub(super) fn finish_array_local_set(
         if release_detached_string_key {
             crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         }
-        crate::ir_lower::ownership::release_if_owned(ctx, key, Some(index.span));
+        if !raw_int_key {
+            crate::ir_lower::ownership::release_if_owned(ctx, key, Some(index.span));
+        }
         return;
     }
     if op == Op::ArraySet && index_value.ir_type == IrType::TaggedScalar {

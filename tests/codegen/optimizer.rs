@@ -122,6 +122,8 @@ mod min_max_selection;
 mod min_max_comparison_modes;
 mod min_max_result_ownership;
 mod foreach_key_cells;
+#[path = "optimizer/counter_array_writes.rs"]
+mod counter_array_writes;
 mod counter_fast_paths;
 mod counter_region_comparisons;
 mod integer_property_updates;

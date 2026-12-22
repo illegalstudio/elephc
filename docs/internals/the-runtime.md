@@ -2133,7 +2133,7 @@ they are internal assembly interfaces.
 | `__rt_array_filter_int_direct` | `arrays/array_filter_int_direct.rs` | Filter packed integers with a capture-free typed predicate while preserving keys. |
 | `__rt_array_map_body` | `arrays/array_map.rs` | Shared indexed-map body after public entry setup. |
 | `__rt_array_reduce_int_direct` | `arrays/array_reduce_int_direct.rs` | Reduce packed integers through a capture-free typed integer callback. |
-| `__rt_array_set_mixed_key_entry`, `__rt_array_set_mixed_key_owned_refusal`, `__rt_array_set_mixed_key_owned_refusal_already_diagnosed` | `arrays/array_set_mixed_key.rs` | Shared boxed-key write entry and owned-value refusal cleanup, including an already-reported diagnostic. |
+| `__rt_array_set_mixed_key_entry`, `__rt_array_set_mixed_key_int`, `__rt_array_set_mixed_key_int_owned_refusal`, `__rt_array_set_mixed_key_owned_refusal`, `__rt_array_set_mixed_key_owned_refusal_already_diagnosed` | `arrays/array_set_mixed_key.rs` | Shared keyed-write entry (boxed or raw integer key) and owned-value refusal cleanup, including an already-reported diagnostic. |
 | `__rt_array_to_mixed_entry` | `arrays/array_to_mixed.rs` | Shared indexed-array widening entry after source ownership setup. |
 | `__rt_array_unbox_slots` | `arrays/array_unbox_slots.rs` | Build raw payload slots from a boxed indexed array for typed writeback. |
 | `__rt_call_argument_collect_entry` | `arrays/call_argument_unpack.rs` | Shared ordered collection body for validated named and positional unpacking. |

@@ -284,6 +284,16 @@ fn lower_numeric_binary_values(
             Some(expr.span),
         );
     }
+    // `?int` beside a raw int is checked integer arithmetic: narrowing it first keeps the pair
+    // on the unboxed operands (and on numeric fusion) instead of the boxed dispatcher.
+    let (mut lhs, mut rhs) = (lhs, rhs);
+    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+        if lhs.ir_type == IrType::TaggedScalar && rhs.ir_type == IrType::I64 {
+            lhs = narrow_tagged_scalar_numeric_operand(ctx, lhs, IrType::I64, Some(expr.span));
+        } else if rhs.ir_type == IrType::TaggedScalar && lhs.ir_type == IrType::I64 {
+            rhs = narrow_tagged_scalar_numeric_operand(ctx, rhs, IrType::I64, Some(expr.span));
+        }
+    }
     if let Some(mixed_op) = mixed_numeric_op(op) {
         if should_use_mixed_numeric_binop(lhs.ir_type, rhs.ir_type) {
             let (lhs_ir, rhs_ir) = (lhs.ir_type, rhs.ir_type);
@@ -522,7 +532,8 @@ pub(super) fn should_use_mixed_numeric_binop(lhs: IrType, rhs: IrType) -> bool {
 /// Narrows a `?int` TaggedScalar operand to PHP's null-as-zero integer value.
 ///
 /// A boxed Mixed operand used to box the TaggedScalar pair into a fresh heap cell before the
-/// numeric helper. The pair is PHP int|null only, and the existing null-to-zero cast turns it
+/// numeric helper. Beside a raw int the caller narrows only for `+`, `-` and `*`. The pair is
+/// PHP int|null only, and the existing null-to-zero cast turns it
 /// into a raw I64, which keeps the borrowed-integer-rhs path and lets the accumulator's numeric
 /// domain proof accept the update as a plain integer.
 fn narrow_tagged_scalar_numeric_operand(
@@ -531,7 +542,9 @@ fn narrow_tagged_scalar_numeric_operand(
     other: IrType,
     span: Option<Span>,
 ) -> LoweredValue {
-    if operand.ir_type != IrType::TaggedScalar || other != IrType::Heap(IrHeapKind::Mixed) {
+    if operand.ir_type != IrType::TaggedScalar
+        || !matches!(other, IrType::Heap(IrHeapKind::Mixed) | IrType::I64)
+    {
         return operand;
     }
     let narrowed = super::unary_logic::lower_tagged_scalar_to_int(ctx, operand, span);

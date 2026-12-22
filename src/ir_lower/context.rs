@@ -766,6 +766,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Set on replay only (`numeric_storage::lower_body`); `lower_assign` then records such a seed
     /// as `int`, so the loop reads the counter exactly as after a `$j = 0` seed.
     pub(crate) int_seed_bindings: HashMap<String, HashSet<usize>>,
+    /// Named storage epochs that replay unboxed after the proof, keyed like `final_mixed_locals`.
+    ///
+    /// A write keyed by one keeps the runtime writer the boxed key used, so a skipped or
+    /// negative key still promotes the array instead of zero-filling it.
+    pub(crate) unboxed_counter_bindings: HashMap<String, HashSet<usize>>,
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
@@ -975,6 +980,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
+            unboxed_counter_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
@@ -1627,6 +1633,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// store mints its slot.
     pub(crate) fn is_int_seed_binding(&self, name: &str) -> bool {
         self.int_seed_bindings.get(name).is_some_and(|bindings| {
+            bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
+        })
+    }
+
+    /// Returns whether the current binding of `name` was unboxed by the numeric storage proof.
+    pub(crate) fn is_unboxed_counter_binding(&self, name: &str) -> bool {
+        self.unboxed_counter_bindings.get(name).is_some_and(|bindings| {
             bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
         })
     }

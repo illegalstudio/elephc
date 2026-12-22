@@ -1801,7 +1801,8 @@ fn lower_runtime_polymorphic_array_set(
 /// Lowers a boxed-Mixed-key write into a statically `Array(Mixed)` indexed local.
 ///
 /// The key tag is only known at runtime (PHP `foreach` keys are always `Mixed`
-/// in EIR), so the write goes through `__rt_array_set_mixed_key`, which keeps
+/// in EIR), or the key is an unboxed integer counter that may still leave a gap,
+/// so the write goes through `__rt_array_set_mixed_key`, which keeps
 /// integer keys on indexed storage and promotes string keys to a hash. The value
 /// is consumed as a boxed `Mixed` cell exactly like `__rt_array_set_mixed`; the
 /// key is read (not consumed) by the helper.
@@ -1819,7 +1820,7 @@ pub(super) fn lower_array_set_mixed_key(
         ctx.prepare_mutated_source_local_owner(slot, array)?;
     }
     let key_ty = ctx.value_php_type(key)?.codegen_repr();
-    if !matches!(key_ty, PhpType::Mixed | PhpType::Union(_)) {
+    if !matches!(key_ty, PhpType::Int | PhpType::Mixed | PhpType::Union(_)) {
         return Err(CodegenIrError::unsupported(format!(
             "array_set_mixed_key key PHP type {:?}",
             key_ty
@@ -1828,6 +1829,9 @@ pub(super) fn lower_array_set_mixed_key(
     let value_ty = ctx.value_php_type(value)?.codegen_repr();
     let helper = match (mixed_key_storeback_retires_source(ctx, array)?,
         matches!(inst.immediate, Some(Immediate::Bool(true)))) {
+        // A raw integer key has no float diagnostic left to suppress.
+        (true, _) if key_ty == PhpType::Int => "__rt_array_set_mixed_key_int_owned_refusal",
+        (false, _) if key_ty == PhpType::Int => "__rt_array_set_mixed_key_int",
         (true, true) => "__rt_array_set_mixed_key_owned_refusal_already_diagnosed",
         (true, false) => "__rt_array_set_mixed_key_owned_refusal",
         (false, true) => "__rt_array_set_mixed_key_already_diagnosed",

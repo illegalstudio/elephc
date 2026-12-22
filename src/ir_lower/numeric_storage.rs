@@ -158,7 +158,8 @@ pub(crate) fn lower_body(
     let mut final_force = if suppress { scalar_force } else { force };
     let mut int_seeds: HashMap<String, HashSet<usize>> = HashMap::new();
     ctx.restore(checkpoint.clone());
-    replay(ctx, body, &sites, suppress, &final_force, &int_seeds);
+    let mut unboxed: HashMap<String, HashSet<usize>> = HashMap::new();
+    replay(ctx, body, &sites, suppress, &final_force, &int_seeds, &unboxed);
     // Every trial sees all not-yet-proven recurrences widened. A promoted float bound
     // cannot masquerade as integer. Removing proven constraints can expose a copied
     // counter's integer seed or a surrounding loop, so repeat to a bounded fixed point.
@@ -171,6 +172,9 @@ pub(crate) fn lower_body(
         let safe_bindings: Vec<_> = proven.slots.into_iter().filter_map(|slot| binding(ctx, slot)).collect();
         let mut changed = false;
         for (name, ordinal) in safe_bindings {
+            // Every proven binding was boxed storage in this trial, including a compound
+            // write's key copy that was never forced by name.
+            unboxed.entry(name.clone()).or_default().insert(ordinal);
             if let Some(bindings) = final_force.get_mut(&name) {
                 changed |= bindings.remove(&ordinal);
             }
@@ -180,7 +184,7 @@ pub(crate) fn lower_body(
         }
         if !changed { break; }
         ctx.restore(checkpoint.clone());
-        replay(ctx, body, &sites, suppress, &final_force, &int_seeds);
+        replay(ctx, body, &sites, suppress, &final_force, &int_seeds, &unboxed);
     }
 }
 
@@ -216,14 +220,17 @@ pub(crate) fn is_checked_int_seed(ctx: &LoweringContext<'_, '_>, mut value: Valu
 
 /// Replays one body with a binding-scoped storage contract and the original call-site proofs.
 ///
-/// `int_seeds` names the counters whose checked seed the previous trial proved integer.
+/// `int_seeds` names the counters whose checked seed the previous trial proved integer, and
+/// `unboxed` the bindings it moved from boxed to scalar storage.
 fn replay(
     ctx: &mut LoweringContext<'_, '_>, body: &[Stmt], sites: &HashSet<crate::span::Span>,
     suppress: bool, force: &HashMap<String, HashSet<usize>>,
     int_seeds: &HashMap<String, HashSet<usize>>,
+    unboxed: &HashMap<String, HashSet<usize>>,
 ) {
     ctx.numeric_proof_sealed = true;
     ctx.int_seed_bindings = int_seeds.clone();
+    ctx.unboxed_counter_bindings = unboxed.clone();
     if !suppress {
         ctx.numeric_closure_sites = sites.clone();
     }
