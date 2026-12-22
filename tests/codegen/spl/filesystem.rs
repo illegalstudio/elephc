@@ -559,3 +559,35 @@ var_dump(write($spilled, "abcdefgh"), write($spilled, "ij"), $spilled->fwrite("k
     );
     assert_eq!(out, "int(3)\nint(2)\nint(5)\nint(8)\nint(2)\nint(1)\n");
 }
+
+/// The `SplFileInfo` factories build their result from a class name held in a property or an
+/// argument; neither that name nor the constructor's argument temporaries may outlive the call.
+/// `MyFile` replaces the `SplFileObject` constructor, which leaks one string by itself.
+#[test]
+fn test_spl_file_info_factories_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class MyInfo extends SplFileInfo {}
+class MyFile extends SplFileObject {
+    public function __construct(string $path, string $mode = "r", bool $include = false, mixed $context = null) {}
+}
+file_put_contents("factory.txt", "line\n");
+function build(string $name): void {
+    $info = new SplFileInfo($name . ".txt");
+    $info->setInfoClass("My" . "Info");
+    $info->setFileClass("My" . "File");
+    $class = "My" . "Info";
+    $a = $info->getFileInfo();
+    $b = $info->getFileInfo($class);
+    $c = $info->getPathInfo($class);
+    $d = $info->openFile();
+    echo get_class($a), get_class($b), get_class($c), get_class($d), $class, ";";
+}
+for ($i = 0; $i < 3; $i++) { build("factory"); }
+unlink("factory.txt");
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "MyInfoMyInfoMyInfoMyFileMyInfo;".repeat(3));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
