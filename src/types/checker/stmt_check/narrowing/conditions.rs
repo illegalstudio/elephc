@@ -11,6 +11,8 @@
 
 use super::{guard_receiver_and_target, Checker, CompileError, Expr, ExprKind, GuardNarrowing, GuardTarget};
 use crate::parser::ast::BinOp;
+use crate::span::Span;
+use crate::types::checker::OperandBinding;
 use crate::types::{PhpType, TypeEnv};
 use std::collections::{HashMap, HashSet};
 
@@ -156,6 +158,8 @@ impl Checker {
                 for right in &operands[1..] {
                     let survival = self.operand_guard_survival(right, env);
                     let mut flow = self.snapshot_conditional_flow(env);
+                    let rebindable: HashSet<String> = self.operand_bound_locals.keys()
+                        .filter(|name| self.operand_binding_is_current(name, env)).cloned().collect();
                     let mut right_env = env.clone();
                     let right_guards = self.with_conditional_flow_arm(&mut flow,
                         &mut right_env, |checker, env| {
@@ -165,6 +169,7 @@ impl Checker {
                     if with_effects {
                         Self::merge_short_circuit_storage_effects(env, &right_env);
                         self.finish_conditional_flow(flow, env);
+                        self.publish_operand_bindings(env, &right_env, &rebindable, right.span);
                     } else {
                         self.restore_conditional_bindings(&flow);
                     }
@@ -186,15 +191,69 @@ impl Checker {
         self.guard_narrowings(condition, env)
     }
 
+    /// Publishes the locals a later operand binds for the first time.
+    ///
+    /// The operand ran wherever the chain's value proves it did, so `if ($a && $t = f())` reads
+    /// the assigned `$t` in its body, as a store under `if ($a)` is read after it. Without the
+    /// entry the local would be an undefined variable there, typed `null`. A nullable binding
+    /// also stays readable as `null` where the operand may have been skipped. A second chain that
+    /// binds the same local to another type joins both, since either operand may have run:
+    /// `rebindable` names the locals that still held only such a binding before this operand.
+    fn publish_operand_bindings(
+        &mut self, env: &mut TypeEnv, operand: &TypeEnv, rebindable: &HashSet<String>, span: Span,
+    ) {
+        let mut published = Vec::new();
+        for (name, bound) in operand {
+            if Self::narrowed_place_key_is_property(name) { continue; }
+            let ty = match env.get(name) {
+                None => bound.clone(),
+                Some(current) if current != bound && rebindable.contains(name) =>
+                    self.join_flow_views(current, bound),
+                Some(_) => continue,
+            };
+            published.push((name.clone(), ty));
+        }
+        if published.is_empty() { return; }
+        env.extend(published.iter().cloned());
+        self.publish_binding_read_views(env);
+        for (name, _) in published {
+            let (published, bound) = (env[&name].clone(), operand[&name].clone());
+            self.operand_bound_locals.insert(name, OperandBinding { published, bound, operand: span });
+        }
+    }
+
+    /// Whether `name` still holds only what a boolean operand bound it to, seen directly or
+    /// through a guard's narrower view of that binding.
+    pub(in crate::types::checker) fn operand_binding_is_current(&self, name: &str, env: &TypeEnv) -> bool {
+        self.operand_bound_locals.get(name).is_some_and(|binding| {
+            let same = |ty: &PhpType| self.type_contains_values(ty, &binding.published)
+                && self.type_contains_values(&binding.published, ty);
+            env.get(name).is_some_and(same)
+                || self.guarded_local_storage_type(&Expr::var(name), env).is_some_and(same)
+        })
+    }
+
+    /// Returns the locals `operand` itself bound at the type it left them, which excludes the
+    /// `null` of the paths that skipped it.
+    fn operand_bindings(&self, operand: &Expr, env: &TypeEnv) -> HashMap<String, PhpType> {
+        if !operand.span.identifies_a_node() { return HashMap::new(); }
+        self.operand_bound_locals.iter()
+            .filter(|(name, binding)| binding.operand == operand.span
+                && self.operand_binding_is_current(name, env))
+            .map(|(name, binding)| (name.clone(), binding.bound.clone())).collect()
+    }
+
     /// Joins one new operand with an already-composed boolean prefix using indexed key lookups.
     fn compose_boolean_guards(
         &mut self, left_guards: Vec<GuardNarrowing>, right: &Expr, op: &BinOp,
         env: &TypeEnv, known_right: Option<Vec<GuardNarrowing>>, survival: &GuardSurvival,
     ) -> Result<Vec<GuardNarrowing>, CompileError> {
+        let bound = self.operand_bindings(right, env);
         let right_guards = if let Some(guards) = known_right {
             guards
         } else {
             let mut right_env = env.clone();
+            right_env.extend(bound.clone());
             for guard in &left_guards {
                 if survival.keeps(self, &guard.var) {
                     right_env.insert(guard.var.clone(), if *op == BinOp::And {
@@ -208,20 +267,22 @@ impl Checker {
         };
         let left: HashMap<_, _> = left_guards.into_iter().map(|guard| (guard.var.clone(), guard)).collect();
         let right: HashMap<_, _> = right_guards.into_iter().map(|guard| (guard.var.clone(), guard)).collect();
-        let mut keys: Vec<_> = left.keys().chain(right.keys()).cloned().collect();
+        let mut keys: Vec<_> = left.keys().chain(right.keys()).chain(bound.keys()).cloned().collect();
         keys.sort();
         keys.dedup();
         let mut guards = Vec::with_capacity(keys.len());
         for var in keys {
             let left = left.get(&var);
             let right = right.get(&var);
+            // A key without a guard was bound by the operand, so the environment holds it.
             let original = env.get(&var).cloned().unwrap_or_else(|| {
                 let guard = left.or(right).expect("key collected from a guard");
                 self.normalize_union_type(vec![guard.then_ty.clone(), guard.else_ty.clone()])
             });
             let left_true = left.map_or(&original, |guard| &guard.then_ty);
             let left_false = left.map_or(&original, |guard| &guard.else_ty);
-            let evaluated_left = if !survival.keeps(self, &var) { &original }
+            let evaluated_left = if let Some(bound) = bound.get(&var) { bound }
+                else if !survival.keeps(self, &var) { &original }
                 else if *op == BinOp::And { left_true } else { left_false };
             let right_true = right.map_or(evaluated_left, |guard| &guard.then_ty);
             let right_false = right.map_or(evaluated_left, |guard| &guard.else_ty);

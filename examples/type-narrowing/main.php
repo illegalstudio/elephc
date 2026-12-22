@@ -129,6 +129,20 @@ function centsOf(array|Money $price): int
     }
 }
 
+function nickname(string $name): ?string
+{
+    return ["Robert" => "Bob", "Elizabeth" => "Liz"][$name] ?? null;
+}
+
+// A truthy assignment drops null: `$nick` is a string inside the branch.
+function greet(string $name): string
+{
+    if ($name !== "" && $nick = nickname($name)) {
+        return "hi " . strtoupper($nick);
+    }
+    return "hello " . $name;
+}
+
 // A guard narrows what the branch READS. An assignment inside it is still measured
 // against the variable's own type, so the standard fallback idiom compiles: `$found`
 // reads as `false` in the branch, yet `string[]|false` holds an empty array perfectly
@@ -166,6 +180,7 @@ echo "kept discount ", (new Cart(new Money(900)))->discountAtLeast(500)->format(
 echo "quantities ", count(quantities(3)), count(quantities("1,2")), count(quantities([1, 2, 3])), "\n";
 echo "labels ", labels("a"), " ", labels(["b", "c"]), " ", labels(new ArrayIterator(["d"])), "\n";
 
+echo greet("Robert"), ", ", greet("Ada"), "\n";
 echo "cents ", centsOf(new Money(125)), " ", centsOf([100, 50]), "\n";
 
 foreach (metaFiles($dir) as $path) {

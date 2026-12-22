@@ -281,6 +281,17 @@ Inside an `if` (or `if`/`elseif`*/`else` chain) guarded by a type predicate on a
 
 `is_object()` splits a union the same way: `array|object $d` reads as its object members where the guard holds and as `array` in the `else`. A `callable` member stays on both sides, since a closure is an object while a function name or a callable array is not, and a `mixed` value stays `mixed`. A local with a reference alias or a by-reference capture is not narrowed by `is_object()`.
 
+A bare local, or an assignment to one, is a guard on its truthiness. The true side drops `null` and `false`; the false side keeps the whole type, because `""`, `"0"`, `0`, `0.0` and `[]` are falsy too. As with `is_object()`, a local another reference can rewrite is not narrowed. A local that a later `&&` operand assigns is readable in the guarded code at the type the assignment left:
+
+```php
+function linkOf(string $path): string {
+    if (is_link($path) && $target = readlink($path)) {   // string|false
+        return $target;                                   // string
+    }
+    return $path;
+}
+```
+
 ```php
 function describe($x): string {        // $x may be int or a Point across call sites
     if (is_int($x)) {

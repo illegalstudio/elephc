@@ -9,7 +9,8 @@
 //! - Recognizes scalar, null, array, object, resource, and callable `is_*($var)` predicates (and aliases),
 //!   `$var instanceof Class`, `=== null` / `=== false` and their `!==` forms, and single-operand
 //!   `isset(...)`. `!==` and `isset` are self-negating guards, which combine with a leading `!`
-//!   the same way two negations cancel. Narrowing is applied to each clause in an if/elseif*/else
+//!   the same way two negations cancel. A bare local, or an assignment to one, guards on its
+//!   truthiness: the true side drops `null` and `false` and the false side proves nothing. Narrowing is applied to each clause in an if/elseif*/else
 //!   chain (each subsequent clause, and the else, see the accumulated complement from previous
 //!   guards). For a chain with no else where *every* clause body cannot fall through to the
 //!   following statement — via `src/termination.rs`'s structural analysis
@@ -65,6 +66,9 @@ enum GuardTarget {
     AnyResource,
     /// Any object, regardless of its class. Closures are objects too.
     AnyObject,
+    /// Any value PHP converts to `true`. Only `null` and the `false` literal type never are;
+    /// `""`, `"0"`, `0`, `0.0`, `[]` and a plain `false` keep their members on the false side.
+    Truthy,
 }
 
 impl GuardTarget {
@@ -75,14 +79,14 @@ impl GuardTarget {
             Self::AnyArray => PhpType::Mixed,
             // A generic resource would satisfy every kind-specific parameter.
             // `mixed` keeps its dynamic member access, and nothing else is known about the object.
-            Self::AnyResource | Self::AnyObject => current.clone(),
+            Self::AnyResource | Self::AnyObject | Self::Truthy => current.clone(),
         }
     }
 
     /// Whether a guard is only published for a local no alias can rewrite, and only when it
     /// selects a proper subset of the current type.
     fn requires_unaliased_subset(&self) -> bool {
-        matches!(self, Self::AnyObject)
+        matches!(self, Self::AnyObject | Self::Truthy)
     }
 }
 
@@ -484,8 +488,9 @@ impl Checker {
     /// drops its matching members, while `Mixed` and concrete types are returned unchanged (the
     /// complement of `Mixed` is not representable). An empty result falls back to `current`.
     fn narrow_complement(&self, current: &PhpType, target: &GuardTarget) -> PhpType {
-        // Closed handles retain their resource type but fail is_resource().
-        if matches!(target, GuardTarget::AnyResource) {
+        // Closed handles retain their resource type but fail is_resource(), and every type has
+        // a falsy value or, as an object, may still convert to false.
+        if matches!(target, GuardTarget::AnyResource | GuardTarget::Truthy) {
             return current.clone();
         }
         match current {
@@ -579,8 +584,8 @@ fn guard_receiver_place(expr: &Expr) -> Option<&Expr> {
 /// (syntactically non-negated) guard expression.
 ///
 /// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_object`, `is_resource`, `is_callable`,
-/// `instanceof <Name>`, `=== false` / `=== null`, their `!==` counterparts, and single-operand
-/// `isset()`. The third tuple element is `true` for guards that are true when the target does
+/// `instanceof <Name>`, `=== false` / `=== null`, their `!==` counterparts, single-operand
+/// `isset()`, and the truthiness of a local or of an assignment to one. The third tuple element is `true` for guards that are true when the target does
 /// NOT match (`isset`, `!==`), so `guard_narrowing` can combine it with a leading `!`. The
 /// receiver may be any expression here — `guard_env_key` decides which receivers narrowing can
 /// actually key.
@@ -650,6 +655,15 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
                 ExprKind::Null => Some((receiver, GuardTarget::Exact(PhpType::Void), negates)),
                 _ => None,
             }
+        }
+        ExprKind::Variable(_) => Some((cond, GuardTarget::Truthy, false)),
+        // The assignment's value is what the local now holds. A desugared form can evaluate to
+        // another value (`$x++` yields the old one), so it proves nothing here.
+        ExprKind::Assignment { target, result_target, .. }
+            if matches!(target.kind, ExprKind::Variable(_))
+                && result_target.as_deref().is_none_or(|result| result == target.as_ref()) =>
+        {
+            Some((target, GuardTarget::Truthy, false))
         }
         _ => None,
     }
@@ -734,6 +748,7 @@ fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> b
     match target {
         GuardTarget::AnyArray => matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. }),
         GuardTarget::AnyResource => matches!(member, PhpType::Resource(_)),
+        GuardTarget::Truthy => !matches!(member, PhpType::Void | PhpType::False),
         GuardTarget::AnyObject => {
             matches!(member, PhpType::Object(_)) || member.is_callable_like()
         }

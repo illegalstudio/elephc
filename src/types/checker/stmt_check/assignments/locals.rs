@@ -1516,6 +1516,12 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
+            // The operand that bound the name may not have run, and no declaration or earlier
+            // statement fixed its type: `if ($a && $t = f()) { $t = (int) $t; }`.
+            if checker.operand_binding_is_current(name, env) {
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
             return Err(CompileError::new(
                 span,
                 &format!(
@@ -1525,6 +1531,7 @@ fn merge_local_assignment_type(
             ));
         }
         if let Some(merged_ty) = merged_ty {
+            checker.operand_bound_locals.remove(name);
             // A storage-only re-bind (see `splits_numeric_binding`), at the eligibility the
             // retype above uses. Nothing typing-visible changes: the environment still takes the
             // merged type and no warning is filed, so the decision is only which frame slot the
@@ -1607,6 +1614,7 @@ fn merge_local_assignment_type(
         // A fresh binding: remember the conditional depth it was created at, so a later
         // depth-0 `unset`/retype knows whether the store that created it definitely ran.
         checker.regex_output_locals.remove(name);
+        checker.operand_bound_locals.remove(name);
         checker
             .local_binding_depth
             .insert(name.to_string(), checker.local_conditional_depth);

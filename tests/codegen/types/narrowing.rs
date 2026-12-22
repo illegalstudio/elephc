@@ -1300,3 +1300,76 @@ for ($i = 0; $i < 2; $i++) {
     assert_eq!(output.stdout, expected.repeat(2), "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Verifies a local assigned by a later operand of a `&&` chain is readable in the guarded code at
+/// the type the assignment left, and that a truthy local or assignment drops `null` and `false`
+/// (#2317). The false side keeps every falsy value (`""`, `"0"`, `0`, `[]`).
+#[test]
+fn test_truthy_guard_narrows_a_local_assigned_in_the_condition() {
+    let source = r#"<?php
+class A { public int $n = 1; public function a(): string { return "a"; } }
+function text(string $p): ?string { return $p === "a" ? "7t" : ($p === "z" ? "0" : null); }
+function wrap(string $p): string { return "[$p]"; }
+function lists(int $p): array|false { return $p > 1 ? [1, 2] : ($p ? [] : false); }
+function size(array $a): int { return count($a); }
+function number(int $p): ?int { return $p ? $p - 1 : null; }
+function twice(int $x): int { return $x * 2; }
+function object(int $n): ?A { return $n ? new A : null; }
+function chained(string $f): string { if (strlen($f) > 0 && $t = text($f)) { return wrap($t); } return "none"; }
+function single(string $f): string { if ($t = text($f)) { return wrap($t); } return var_export($t, true); }
+function early(string $f): string { $t = text($f); if (!$t) { return "n" . var_export($t, true); } return wrap($t); }
+function choice(string $f): string { return ($t = text($f)) ? wrap($t) : var_export($t, true); }
+function sized(int $f): string { if ($f < 5 && $t = lists($f)) { return "c" . size($t); } return "x"; }
+function strict(int $f): string { if ($f < 5 && ($t = lists($f)) !== false) { return "c" . size($t); } return "x"; }
+function measured(int $f): string { if ($f < 5 && strlen($t = "v" . $f) > 1) { return "l" . strlen($t); } return "x"; }
+function counted(int $n): string { $s = ""; while ($t = number($n--)) { $s .= twice($t) . ","; } return $s . var_export($t, true); }
+function member(int $n): string { if ($n < 9 && $o = object($n)) { return $o->a() . $o->n; } return "x"; }
+function kept(int $a): string { if (!($a && $t = text("a"))) { return "x"; } return wrap($t); }
+function several(int $a): string { if ($a && ($t = text("a")) && $u = text($t === "7t" ? "a" : "b")) { return wrap($t) . wrap($u); } return "n"; }
+function falsy(string|int|false|null $t): string { if ($t) { return gettype($t); } return var_export($t, true); }
+function retyped(int $a): string { if ($a && $t = text("a")) { $t = (int) $t; } else { $t = 0; } return "" . ($t + 1); }
+for ($i = 0; $i < 2; $i++) {
+    foreach (["a", "b", "", "z"] as $f) { echo chained($f), single($f), early($f), choice($f), " "; }
+    echo "\n";
+    foreach ([0, 1, 2, 9] as $n) { echo sized($n), strict($n), counted($n), member($n), " "; }
+    echo "\n", measured(9), measured(1), kept(0), kept(1), several(0), several(1), "|";
+    foreach (["a", "", "0", 0, 3, false, null] as $v) { echo falsy($v), ","; }
+    echo "|", retyped(0), retyped(1), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, TRUTHY_GUARDS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the truthy-guard program above.
+const TRUTHY_GUARDS: &str = "\
+[7t][7t][7t][7t] noneNULLnNULLNULL noneNULLnNULLNULL none'0'n'0''0' \n\
+xxNULLx xc00a1 c2c22,0a1 xx16,14,12,10,8,6,4,2,0x \n\
+xl2x[7t]n[7t][7t]|string,'','0',0,integer,false,NULL,|18\n\
+";
+
+/// Verifies a local that only a boolean operand bound may still take another type from a later
+/// store or a later chain, as it did before its type was known to the guarded code.
+#[test]
+fn test_operand_bound_local_takes_another_type_from_a_later_store() {
+    let out = compile_and_run(
+        r#"<?php
+function text(int $a): ?string { return $a ? "7t" : null; }
+function after(int $a): string { if ($a && $t = strrev("ab")) { echo strlen($t); } $t = 5; return "" . ($t + 1); }
+function parts(int $a): string { if ($a && $t = text($a)) { $t = explode("t", $t); return $t[0]; } return "n"; }
+function otherwise(int $a): string { if ($a && $t = text($a)) { return $t; } else { $t = 4; } return "" . ($t + 1); }
+function split(int $a): string { if ($a === 1 && $t = strrev("ab")) { return gettype($t); } elseif ($a === 2 && $t = 5) { return gettype($t) . ($t + 1); } return "n"; }
+function thrice(int $a): string {
+    $out = "";
+    if ($a === 1 && $t = text($a)) { $out .= strtoupper($t); } elseif ($a === 2 && $t = strlen("abc")) { $out .= $t + 1; }
+    if ($a === 3 && $t = [1, 2]) { $out .= count($t); }
+    return $out . ";";
+}
+echo after(0), after(1), "|", parts(0), parts(1), "|", otherwise(0), otherwise(1), "|";
+echo split(0), split(1), split(2), "|", thrice(0), thrice(1), thrice(2), thrice(3), "\n";
+"#,
+    );
+    assert_eq!(out, "626|n7|57t|nstringinteger6|;7T;4;2;\n");
+}

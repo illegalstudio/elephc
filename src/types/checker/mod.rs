@@ -838,6 +838,11 @@ pub(crate) struct Checker {
     /// typed parameters here made them permanently monomorphic and rejected that valid PHP
     /// with `cannot reassign $v from float to string`.
     pub typed_local_names: HashMap<String, PhpType>,
+    /// Locals first bound by a later operand of a boolean chain (`$a && $t = f()`). The binding
+    /// exists so the guarded body can read it; a store that cannot merge with it starts over, as
+    /// it does for an unbound local. The permission ends with the first ordinary store and never
+    /// covers a value stored since.
+    pub operand_bound_locals: HashMap<String, OperandBinding>,
     /// The `unset()` ARGUMENTS whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed there. EIR lowering consults these to abandon the old frame slot instead of
     /// null-storing into it. The name is half the key: a `Span` has no file identity and include
@@ -1069,6 +1074,7 @@ pub(crate) struct SavedLocalBindingScope {
     parameters: HashSet<String>,
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
+    operand_bound: HashMap<String, OperandBinding>,
     mixed_storage: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
@@ -1112,6 +1118,17 @@ pub struct NarrowedLocalOrigin {
     /// `$a = 1; if (is_string($a)) { if (is_float($a)) { $a = 1.5; } $a = 2; }` compiled while
     /// the same two stores written flat did not (raised in review on #509).
     pub stored_in_region: bool,
+}
+
+/// A local that a later operand of a boolean chain bound for the first time.
+#[derive(Clone)]
+pub(crate) struct OperandBinding {
+    /// Type the environment took after the chain, where the operand may have been skipped.
+    published: PhpType,
+    /// Type the operand itself left, for the guards that only see it evaluated.
+    bound: PhpType,
+    /// Position of that operand.
+    operand: Span,
 }
 
 /// A storage contract retained independently of a local's current read type.
@@ -1300,6 +1317,7 @@ impl Checker {
             parameters: std::mem::take(&mut self.local_parameter_names),
             boxed_parameters: std::mem::take(&mut self.boxed_parameter_locals),
             typed: std::mem::take(&mut self.typed_local_names),
+            operand_bound: std::mem::take(&mut self.operand_bound_locals),
             // The mixed-storage marking describes ONE frame: a name boxed in the caller says
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
@@ -1351,6 +1369,7 @@ impl Checker {
         self.local_parameter_names = saved.parameters;
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
+        self.operand_bound_locals = saved.operand_bound;
         self.mixed_storage_locals = saved.mixed_storage;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
@@ -1502,6 +1521,7 @@ impl Checker {
     pub(crate) fn clear_local_binding_metadata(&mut self, name: &str) {
         self.record_loop_binding_end(name);
         self.guarded_union_types.remove(name);
+        self.operand_bound_locals.remove(name);
         self.pending_ref_capture_invalidations.remove(name);
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);
