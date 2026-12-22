@@ -59,7 +59,7 @@ default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitor
 resolver = "2"
 exclude = ["third_party/mysql-28.0.4"]
 
-# The one version of every published crate: the compiler and the nine crates it depends on.
+# The one version of every published crate: the compiler and the ten crates it depends on.
 # Release automation sets it here, and in the exact requirements of the workspace
 # dependencies below, from the tag (scripts/ci/set_workspace_version.py).
 [workspace.package]
