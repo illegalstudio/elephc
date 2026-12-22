@@ -7,7 +7,8 @@
 //! Key details:
 //! - Each step borrows the original PHP frame and clears its owner slot before releasing it.
 //! - Pending child exceptions replace or chain the active exception without skipping later owners.
-//! - Raw reference-cell storage is freed after its payload cleanup, including when that cleanup throws.
+//! - Raw reference-cell storage is freed after its payload cleanup, including when that cleanup throws,
+//!   once no other alias (such as a by-reference result's lease) still owns the cell.
 //! - Tracked Mixed references release their managed wrapper, preserving any other identity owners.
 
 use super::*;
@@ -27,7 +28,10 @@ pub(in crate::codegen) fn is_destructor(function: &Function) -> bool {
 }
 
 /// Calls the complete cleanup walker on normal return and propagates throws after removing its activation.
-pub(super) fn emit_call(ctx: &mut FunctionContext<'_>) {
+///
+/// `saved_return` is the result type preserved on the stack across the walker. Its owner was
+/// already detached from the frame, so a throwing walker releases it before propagating.
+pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, saved_return: Option<&PhpType>) {
     let entry = ctx.epilogue_label.as_deref().unwrap().strip_suffix("_epilogue").unwrap();
     let callback = format!("{entry}__cdylib_exception_cleanup");
     let arm = ctx.emitter.target.arch == Arch::AArch64;
@@ -35,9 +39,52 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, &callback);
     let done = ctx.next_label("destructor_cleanup_complete");
     abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    if let Some(ty) = saved_return {
+        emit_release_saved_return(ctx, ty);
+    }
     super::emit_exception_activation_pop(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(&done);
+}
+
+/// Releases the stack-saved result an abandoned destructor return no longer hands to its caller.
+fn emit_release_saved_return(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+    super::pop_return_value(ctx, ty);
+    let result = abi::int_result_reg(ctx.emitter);
+    if ctx.function.flags.by_ref_return {
+        let payload = ctx.function.return_php_type.codegen_repr();
+        abi::emit_release_local_ref_cell_preserving_exception(ctx.emitter, result, &payload);
+    } else if *ty == PhpType::Str {
+        let (ptr, _) = abi::string_result_regs(ctx.emitter);
+        abi::emit_unary_cleanup_preserving_exception(ctx.emitter, "__rt_heap_free_safe", ptr);
+    } else {
+        abi::emit_decref_preserving_exception(ctx.emitter, ty);
+    }
+}
+
+/// Clears the local whose value this return path moved into the result, so the walker skips it.
+pub(super) fn emit_detach_returned_local(
+    ctx: &mut FunctionContext<'_>, skip_return_slot: Option<LocalSlotId>, selection: Option<usize>,
+) {
+    let return_cells = super::ref_cell_owner_locals(ctx).into_iter().filter(|(_, slot, _, _)| {
+        ctx.function.locals[slot.as_raw() as usize].kind == LocalKind::ReturnRefCell
+    });
+    let owners = return_cells.chain(super::function_cleanup_locals(ctx, None)).collect::<Vec<_>>();
+    for (_, slot, _, offset) in owners {
+        if skip_return_slot == Some(slot) {
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        } else if let Some(selection) = selection {
+            let done = ctx.next_label("destructor_return_detach_done");
+            let result = abi::int_result_reg(ctx.emitter);
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, result, selection);
+            abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(slot.as_raw()) + 1);
+            ctx.emitter.instruction(&format!("cmp {result}, {scratch}"));       // compare this local with the path's transferred owner
+            abi::emit_branch_if_not_equal_wide(ctx.emitter, &done);
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+            ctx.emitter.label(&done);
+        }
+    }
 }
 
 /// Emits the shared normal/exceptional cleanup walker and its individual protected owner steps.
@@ -128,6 +175,18 @@ fn emit_reference_cleanup(ctx: &mut FunctionContext<'_>, ty: &PhpType, offset: u
         abi::emit_release_local_ref_cell(ctx.emitter, result, ty);
         ctx.emitter.label(&done);
         return;
+    }
+    if arm {
+        ctx.emitter.instruction("ldr w9, [x0, #-12]");                          // load the raw cell's owner count shared with any returned lease
+        ctx.emitter.instruction(&format!("cbz w9, {done}"));                    // skip a cell another owner already retired
+        ctx.emitter.instruction("subs w9, w9, #1");                             // retire only this frame's alias of the cell
+        ctx.emitter.instruction("str w9, [x0, #-12]");                          // publish the remaining owner count
+        ctx.emitter.instruction(&format!("b.ne {done}"));                       // keep the cell and payload while a returned reference still owns them
+    } else {
+        ctx.emitter.instruction("cmp DWORD PTR [rax - 12], 0");                 // detect a cell another owner already retired
+        ctx.emitter.instruction(&format!("je {done}"));                         // already retired cells own no payload
+        ctx.emitter.instruction("sub DWORD PTR [rax - 12], 1");                 // retire only this frame's alias of the cell
+        ctx.emitter.instruction(&format!("jne {done}"));                        // keep the cell and payload while a returned reference still owns them
     }
     ctx.emitter.instruction(if arm { "str x0, [sp]" } else { "mov QWORD PTR [rsp], rax" }); // retain the raw cell owner until its payload cleanup finishes
     ctx.emitter.instruction(if arm { "str xzr, [sp, #8]" } else { "mov QWORD PTR [rsp + 8], 0" }); // keep this cell's pending flag separate from the enclosing owner walk

@@ -2118,7 +2118,22 @@ fn emit_function_local_epilogue_cleanup(
     runtime_return_slot: Option<usize>,
 ) {
     if ctx.exception_activation_offset.is_some() && is_destructor(ctx.function) {
-        destructor_cleanup::emit_call(ctx);
+        // An explicit `$o->__destruct()` call reads this result, so the cleanup walker's
+        // status register must not replace it, nor release the local it was moved out of.
+        let return_ty = if ctx.function.flags.by_ref_return {
+            PhpType::Pointer(None)
+        } else {
+            ctx.function.return_php_type.codegen_repr()
+        };
+        let preserves_return = !matches!(return_ty, PhpType::Void | PhpType::Never);
+        if preserves_return {
+            push_return_value(ctx, &return_ty);
+        }
+        destructor_cleanup::emit_detach_returned_local(ctx, skip_return_slot, runtime_return_slot);
+        destructor_cleanup::emit_call(ctx, preserves_return.then_some(&return_ty));
+        if preserves_return {
+            pop_return_value(ctx, &return_ty);
+        }
         return;
     }
     // Instrument exit runs FIRST — before the early return for cleanup-free
@@ -2177,7 +2192,7 @@ fn emit_function_local_epilogue_cleanup(
 /// `skip_return_slot` excludes the one local whose refcounted owner is transferred by the
 /// current return terminator. It is deliberately path-local: another `return` in the same
 /// function may return a scalar or a different value and must still release this slot.
-fn function_cleanup_locals(
+pub(super) fn function_cleanup_locals(
     ctx: &FunctionContext<'_>,
     skip_return_slot: Option<LocalSlotId>,
 ) -> Vec<(String, LocalSlotId, PhpType, usize)> {
@@ -2530,7 +2545,7 @@ fn push_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 }
 
 /// Restores a typed return value preserved by `push_return_value`.
-fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+pub(super) fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));

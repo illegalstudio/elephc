@@ -964,6 +964,12 @@ pub fn narrowed_return_vtable_slot_key(method_key: &str, slot: usize) -> String 
     format!("{method_key}#ret{slot}")
 }
 
+/// Returns the EIR function name of the adapter the runtime calls for `owner`'s destructor
+/// when that destructor returns a value the runtime must release.
+pub fn destructor_discard_adapter_name(owner: &str) -> String {
+    join_php_symbol("_destruct_discard", &[owner])
+}
+
 /// Returns the EIR function name of the adapter behind one retired vtable slot.
 ///
 /// `source_abi` selects the entry published in the source-visible vtable when the retired

@@ -474,11 +474,11 @@ fn emit_throw_value_error_from_string_result_x86_64(ctx: &mut FunctionContext<'_
 }
 
 /// Lowers `Op::EnumBackingStringToInt`: coerces a PHP numeric string operand into the
-/// integer backing value for an int-backed enum `from()`/`tryFrom()`. A valid PHP numeric
-/// string (whitespace-tolerant, float-form truncated toward zero) is accepted by the
-/// int-parameter coercion probe and converted via `__rt_str_to_int`; a non-numeric string
-/// throws a catchable `TypeError` whose message is carried by the instruction's data
-/// immediate, matching PHP's coercive-typing behavior.
+/// integer backing value for an int-backed enum `from()`/`tryFrom()`. A PHP numeric string
+/// that fits the int range (whitespace-tolerant, float-form truncated toward zero) binds
+/// through the weak int-parameter rules; a non-numeric or out-of-range string throws a
+/// catchable `TypeError` whose message is carried by the instruction's data immediate,
+/// matching PHP's coercive-typing behavior.
 /// The integer result flows to the enum `from()` call as an ordinary scalar operand, so
 /// the backing scan and its refcount handling run on a plain int (not a heap string).
 pub(super) fn lower_enum_backing_string_to_int(
@@ -494,13 +494,15 @@ pub(super) fn lower_enum_backing_string_to_int(
         ));
     };
     let (message_label, message_len) = ctx.intern_string_data(data_id)?;
+    // A float-form string raises PHP's precision deprecation at the call's line.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     ctx.load_value_to_result(input)?;
     let type_error_label = ctx.next_label("enum_from_type_error");
     let done_label = ctx.next_label("enum_from_coerce_done");
     emit_string_result_to_int_checked(ctx, &type_error_label);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&type_error_label);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
     match ctx.emitter.target.arch {
         Arch::AArch64 => emit_throw_enum_from_type_error_aarch64(ctx, &message_label, message_len),
         Arch::X86_64 => emit_throw_enum_from_type_error_x86_64(ctx, &message_label, message_len),
@@ -509,36 +511,17 @@ pub(super) fn lower_enum_backing_string_to_int(
     store_if_result(ctx, inst)
 }
 
-/// Probes PHP numeric validity of a string already in the string-result registers. On a
-/// valid numeric string the integer value (float-form truncated toward zero) is left in the
-/// int-result register and control falls through. On a non-numeric string, control branches
-/// to `invalid_label` with the 16-byte temporary still on the stack — the caller is
-/// responsible for releasing it and emitting the `TypeError` there.
+/// Coerces a string already in the string-result registers to an `int` with PHP's weak
+/// int-parameter rules. An integer-form string binds its exact value; a float-form string
+/// binds when it fits the int range (with PHP's float-string precision deprecation), so
+/// `"1e999"` and `"9223372036854775808"` are refused like a non-numeric string. The integer
+/// is left in the int-result register; a refused string branches to `invalid_label` with
+/// the stack balanced, where the caller emits the `TypeError`.
 pub(super) fn emit_string_result_to_int_checked(ctx: &mut FunctionContext<'_>, invalid_label: &str) {
-    let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
-    let int_reg = abi::int_result_reg(ctx.emitter);
-    // Preserve the input string across the numeric-validity probe, which clobbers the
-    // string-result registers.
-    abi::emit_push_reg_pair(ctx.emitter, string_ptr_reg, string_len_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_str_looks_like_int_for_coercion");
-    // The coercion probe returns 1 in the int-result register for strings PHP accepts
-    // for an int parameter, 0 otherwise; rejected strings throw `TypeError`.
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(
-                &format!("cbz {}, {}", int_reg, invalid_label)
-            );                                                                  // non-numeric string throws TypeError
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test {}, {}", int_reg, int_reg)); // set flags from the numeric-validity result
-            ctx.emitter.instruction(&format!("jz {}", invalid_label));          // non-numeric string throws TypeError
-        }
-    }
-    // Valid numeric string: restore it and convert to the integer backing value.
-    abi::emit_load_temporary_stack_slot(ctx.emitter, string_ptr_reg, 0);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, string_len_reg, 8);
-    abi::emit_call_label(ctx.emitter, "__rt_str_to_int");
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+    let (string_ptr_reg, _) = abi::string_result_regs(ctx.emitter);
+    emit_move_reg(ctx, payload, string_ptr_reg);
+    super::scalar_param_guard::emit_string_to_int_parameter(ctx, invalid_label);
 }
 
 /// Lowers `Op::EnumBackingMixedToInt`: coerces a `Mixed` operand to the integer backing
@@ -607,6 +590,8 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     abi::emit_jump(ctx.emitter, &done);
     // string: move the payload ptr/len into the string-result regs, then coerce strictly.
     ctx.emitter.label(&l_string);
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     emit_move_reg(ctx, string_ptr_reg, lo_reg);
     emit_move_reg(ctx, string_len_reg, hi_reg);
@@ -614,7 +599,6 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     emit_string_result_to_int_checked(ctx, &string_invalid);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&string_invalid);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
     emit_throw_int_arg_type_error(ctx, &prefix_label, prefix_len, "string given");
     // Non-coercible types throw a TypeError naming the runtime type, like PHP.
     ctx.emitter.label(&l_array);

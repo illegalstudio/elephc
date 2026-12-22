@@ -2107,8 +2107,11 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
-            | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
+            // A float-form string raises the precision deprecation, whose handler is PHP code.
+            EnumBackingStringToInt | EnumBackingMixedToInt | ReturnBoundaryMixedToInt => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW | E::MAY_WARN
+            }
+            PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
             | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
