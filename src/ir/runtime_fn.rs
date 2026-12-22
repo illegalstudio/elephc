@@ -3979,6 +3979,18 @@ impl RuntimeFnId {
                 // 70 KB subject on every call.
                 | RuntimeFnId::Md5
                 | RuntimeFnId::Sha1
+                // The formatters write into concat storage, and the literal `"%s"` shortcut
+                // copies its string operand, so no result aliases the format or a value. The
+                // default `MayAliasArguments` bucket suppressed the release of owned operands:
+                // `sprintf($formats[$i], $f)` leaked its format on every call, which
+                // `var_export()` of a float did once per probed precision.
+                | RuntimeFnId::Sprintf
+                | RuntimeFnId::Vsprintf
+                // Both write the formatted date into concat storage and only read the format.
+                // `date()` persists its format operand, so the default bucket leaked that copy
+                // on every call, including through `DateTime::format()` and `__debugInfo()`.
+                | RuntimeFnId::Date
+                | RuntimeFnId::Gmdate
         ) {
             BuiltinResultOwnership::Independent
         } else {
@@ -4873,7 +4885,15 @@ mod tests {
         ] {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
-        for target in [RuntimeFnId::StrRepeat, RuntimeFnId::StrReplace, RuntimeFnId::Fread] {
+        for target in [
+            RuntimeFnId::StrRepeat,
+            RuntimeFnId::StrReplace,
+            RuntimeFnId::Fread,
+            RuntimeFnId::Sprintf,
+            RuntimeFnId::Vsprintf,
+            RuntimeFnId::Date,
+            RuntimeFnId::Gmdate,
+        ] {
             assert_eq!(
                 target.result_ownership(),
                 BuiltinResultOwnership::Independent

@@ -100,7 +100,8 @@ pub(crate) fn persist_string_byte_view(
 ///
 /// `trim((string)$s)` and a hash key `(string)$s` own that copy separately from
 /// the value a caller sees. After the caller has copied or finished reading it,
-/// the copy is released here.
+/// the copy is released here. A call whose result cannot alias its operands (`md5`,
+/// `strtolower`, `sprintf`) already released them, so only aliasing results are followed.
 pub(crate) fn release_marked_normalized_cast_copies(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
@@ -111,7 +112,7 @@ pub(crate) fn release_marked_normalized_cast_copies(
     };
     let copies = if inst.op == Op::StrPersist && inst.immediate == Some(crate::ir::Immediate::Bool(true)) {
         vec![value.value]
-    } else if inst.op == Op::RuntimeCall {
+    } else if inst.runtime_result_may_alias_operands() {
         inst.operands
             .iter()
             .copied()

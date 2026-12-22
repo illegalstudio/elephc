@@ -155,6 +155,30 @@ impl Instruction {
         )
     }
 
+    /// Returns whether this runtime call's result may be a view of one of its operands.
+    ///
+    /// Only then must an owned operand outlive the call and be released with its result. Every
+    /// other result contract lets call lowering release owned operands right after the call, so
+    /// releasing them again with the result would free a block another string may have reused.
+    pub fn runtime_result_may_alias_operands(&self) -> bool {
+        let ownership = match &self.immediate {
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(target)
+                | RuntimeCallTarget::ProfiledFunction { target, .. },
+            )) => target.result_ownership(),
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => {
+                target.result_ownership()
+            }
+            _ => return false,
+        };
+        self.op == Op::RuntimeCall
+            && matches!(
+                ownership,
+                crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments
+                    | crate::builtins::semantics::BuiltinResultOwnership::Aliases(_)
+            )
+    }
+
     /// Returns whether ordinary string cleanup must skip this producer.
     ///
     /// Scratch values and borrowed views do not carry an owned string reference here. Producers
