@@ -97,6 +97,7 @@ use super::integer_range::IntegerRange;
 use super::licm::Licm;
 use super::loop_optimize::LoopOptimize;
 use super::mem2reg::Mem2Reg;
+use super::owned_temporary_transfer::OwnedTemporaryTransfer;
 use super::peephole::Peephole;
 
 /// Maximum fixed-point sweeps before the driver gives up on a function. Real
@@ -249,6 +250,7 @@ fn default_passes(module: &Module) -> Vec<Box<dyn IrPass>> {
         Box::new(ConcatResetElim),
         Box::new(ConcatResetHoist),
         Box::new(FreshMixedTransfer),
+        Box::new(OwnedTemporaryTransfer),
     ]
 }
 
