@@ -166,6 +166,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
             return value;
         }
     }
+    if let Some(value) = lower_static_strval(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_static_settype(ctx, canonical, args, expr) {
         return value;
     }

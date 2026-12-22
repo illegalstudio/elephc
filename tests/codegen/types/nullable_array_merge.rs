@@ -1147,3 +1147,64 @@ var_dump($null[0] ?? 1);
     assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// `strval()`, `settype()` and static locals turn a missing entry into `""`.
+#[test]
+fn test_missing_string_conversions_are_empty() {
+    assert_missing_string_conversions();
+}
+
+/// The same conversions stay empty strings when EIR optimization is off.
+#[test]
+fn test_missing_string_conversions_are_empty_no_ir_opt() {
+    without_ir_opt(assert_missing_string_conversions);
+}
+
+/// Runs the conversion fixture and checks PHP's stdout, warnings, and heap.
+fn assert_missing_string_conversions() {
+    assert_merge(
+        MISSING_STRING_CONVERSIONS,
+        MISSING_STRING_CONVERSIONS_OUT,
+        0,
+    );
+}
+
+/// Fixture for the conversions listed in issue #2131.
+const MISSING_STRING_CONVERSIONS: &str = r#"<?php
+function st(int $key): string {
+    static $s = "st";
+    $vals = ["a"];
+    $r = (string)$s;
+    $s = @$vals[$key];
+    return $r;
+}
+function probe(int $key): void {
+    $values = ["a"];
+    var_dump(strval(@$values[$key]));
+    $s = @$values[$key];
+    var_dump(strval($s));
+    $t = @$values[$key];
+    settype($t, "string");
+    var_dump($t);
+    var_dump($s);
+    var_dump(strval(@$values[0]));
+    $u = @$values[0];
+    settype($u, "string");
+    var_dump($u);
+}
+probe($argc + 9);
+for ($i = 0; $i < 3; $i++) { var_dump(st($argc + 5)); }
+"#;
+
+/// PHP 8.5 stdout for [`MISSING_STRING_CONVERSIONS`].
+const MISSING_STRING_CONVERSIONS_OUT: &str = "\
+string(0) \"\"
+string(0) \"\"
+string(0) \"\"
+NULL
+string(1) \"a\"
+string(1) \"a\"
+string(2) \"st\"
+string(0) \"\"
+string(0) \"\"
+";
