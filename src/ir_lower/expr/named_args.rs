@@ -347,6 +347,14 @@ fn check_supplied_scalar_params_before_defaults(
         ).is_some()
     });
     if !any_scalar {
+        // A union of scalars (`?string`) was checked with its argument and stays boxed: the
+        // default can still replace the variable that box is borrowed from.
+        for (param_index, source_index) in supplied {
+            let lowered = lowered_value_from_id(ctx, source_values[source_index]);
+            source_values[source_index] = super::call_operand_owners::root_evaluated_param_argument(
+                ctx, sig, param_index, lowered, Span::dummy(),
+            ).value;
+        }
         return;
     }
     // Every owned source is rooted before the first check can throw: the regular parameters'
@@ -360,8 +368,9 @@ fn check_supplied_scalar_params_before_defaults(
         }
         let source_index = source.source_index();
         let lowered = lowered_value_from_id(ctx, source_values[source_index]);
-        source_values[source_index] =
-            super::call_operand_owners::root_evaluated_call_argument(ctx, lowered, Span::dummy()).value;
+        source_values[source_index] = super::call_operand_owners::root_evaluated_param_argument(
+            ctx, sig, param, lowered, Span::dummy(),
+        ).value;
     }
     let last_supplied = supplied.last().map_or(0, |(param_index, _)| *param_index);
     for (param_index, arg) in plan.regular_args.iter().enumerate().take(last_supplied) {
@@ -463,7 +472,9 @@ fn lower_normalized_args(
                 None => lower_expr(ctx, arg),
             };
             if index + 1 < normalized.len() {
-                root_evaluated_call_argument(ctx, value, arg.span).value
+                super::call_operand_owners::root_evaluated_param_argument(
+                    ctx, sig, index, value, arg.span,
+                ).value
             } else {
                 value.value
             }
@@ -570,8 +581,13 @@ fn lower_planned_source_arg_value(
         let checked_later = plan.source_values.iter()
             .any(|source| source.source_index() == source_index && source.param_idx().is_none())
             && crate::types::param_binding::declared_scalar_variadic_element(sig).is_some();
+        let param_index = plan.source_values.iter()
+            .find(|source| source.source_index() == source_index)
+            .and_then(|source| source.param_idx());
         if checked_later {
             super::call_operand_owners::pin_evaluated_call_argument(ctx, lowered, span).value
+        } else if let Some(index) = param_index {
+            super::call_operand_owners::root_evaluated_param_argument(ctx, sig, index, lowered, span).value
         } else {
             root_evaluated_call_argument(ctx, lowered, span).value
         }
@@ -840,7 +856,9 @@ fn lower_named_args_with_spread_plan_impl(
                         && !sig.ref_params.get(param_idx).copied().unwrap_or(false)
                     {
                         let lowered = lowered_value_from_id(ctx, value);
-                        root_evaluated_call_argument(ctx, lowered, expr.span).value
+                        super::call_operand_owners::root_evaluated_param_argument(
+                            ctx, sig, param_idx, lowered, expr.span,
+                        ).value
                     } else {
                         value
                     }

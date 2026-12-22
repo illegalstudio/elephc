@@ -49,6 +49,8 @@ mod param_coercion;
 mod implicit_nullable_params;
 #[path = "types/mixed_scalar_param_guards.rs"]
 mod mixed_scalar_param_guards;
+#[path = "types/scalar_param_pinning.rs"]
+mod scalar_param_pinning;
 #[path = "types/scalar_variadic_binding.rs"]
 mod scalar_variadic_binding;
 #[path = "types/mixed_scalar_return_guards.rs"]

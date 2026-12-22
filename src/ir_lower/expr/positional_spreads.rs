@@ -68,7 +68,9 @@ pub(super) fn lower_positional_spread_args_with_signature(
             operands.push(value);
         } else {
             let lowered = lowered_value_from_id(ctx, value);
-            operands.push(root_evaluated_call_argument(ctx, lowered, arg.span).value);
+            operands.push(super::call_operand_owners::root_evaluated_param_argument(
+                ctx, sig, index, lowered, arg.span,
+            ).value);
         }
     }
     ctx.scalar_guard_deferral = previous_deferral;
