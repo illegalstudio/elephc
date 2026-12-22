@@ -976,6 +976,21 @@ g(...[5]);
     assert_eq!(out, "[2,3,[4]]\n[1,\"x\",[2.5,true]]\n[5,9,[]]\n");
 }
 
+/// A plain argument collected after an earlier string spread widens the untyped variadic tail
+/// instead of being stored in a string slot.
+#[test]
+fn test_plain_argument_widens_variadic_tail_typed_by_earlier_spread() {
+    let out = compile_and_run(
+        r#"<?php
+function f($v, ...$rest) { echo json_encode([$v, $rest]), "\n"; }
+$s = ["y", "z"];
+f(...$s);
+f(0, 42);
+"#,
+    );
+    assert_eq!(out, "[\"y\",[\"z\"]]\n[0,[42]]\n");
+}
+
 /// Verifies that two spread arrays in an array literal `[...$a, ...$b]` produce a flattened array of four elements.
 #[test]
 fn test_spread_in_array_literal() {
