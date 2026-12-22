@@ -1704,6 +1704,15 @@ fn eval_native_default_helper_literal(expr: &ExprKind) -> bool {
     }
 }
 
+/// How a closure body receives its by-value variadic collector.
+#[derive(Clone, Default)]
+pub(crate) struct ClosureCollector {
+    /// The body was checked against PHP's exact `array`, so the raw argument is boxed on entry.
+    pub(crate) boxed: bool,
+    /// The declared scalar (or nullable scalar) each element is converted to on entry.
+    pub(crate) element: Option<PhpType>,
+}
+
 /// Lowers one closure literal into an EIR function plus any nested closure functions.
 pub(crate) fn lower_closure_function(
     parent: &mut LoweringContext<'_, '_>,
@@ -1720,6 +1729,7 @@ pub(crate) fn lower_closure_function(
     by_ref_return: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
+    collector: ClosureCollector,
 ) -> FunctionSig {
     let mut signature = closure_signature_from_ast(
         params,
@@ -1730,6 +1740,7 @@ pub(crate) fn lower_closure_function(
         signature_captures,
         parent,
         source_is_generator,
+        collector.boxed,
     );
     signature.by_ref_return = by_ref_return;
     lower_closure_function_with_signature(
@@ -1743,6 +1754,7 @@ pub(crate) fn lower_closure_function(
         self_ref_callable_capture,
         loop_storage_scope,
         None,
+        collector,
     )
 }
 
@@ -1772,6 +1784,7 @@ pub(crate) fn lower_closure_function_with_context(
     by_ref_return: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
+    collector: ClosureCollector,
 ) -> FunctionSig {
     let mut signature = closure_signature_from_ast(
         params,
@@ -1782,6 +1795,7 @@ pub(crate) fn lower_closure_function_with_context(
         signature_captures,
         parent,
         source_is_generator,
+        collector.boxed,
     );
     signature.by_ref_return = by_ref_return;
     if let Some(contextual_return_type) = contextual_return_type {
@@ -1809,6 +1823,7 @@ pub(crate) fn lower_closure_function_with_context(
         self_ref_callable_capture,
         loop_storage_scope,
         None,
+        collector,
     )
 }
 
@@ -1824,6 +1839,7 @@ fn lower_closure_function_with_signature(
     self_ref_callable_capture: Option<&str>,
     loop_storage_scope: String,
     callable_default: Option<Expr>,
+    collector: ClosureCollector,
 ) -> FunctionSig {
     closure_defaults::lower_helpers(parent, name, &signature);
     // Closure descriptors adapt boxed eval reference markers to the declared payload slot.
@@ -1838,11 +1854,13 @@ fn lower_closure_function_with_signature(
     );
     function.lexical_class = parent.current_class.clone();
     function.callable_default = callable_default;
+    function.closure_variadic_element = collector.element;
     function.display_name = parent.take_closure_display_name(name);
     function.flags = FunctionFlags {
         is_closure: true,
         is_synthetic: function.callable_default.is_some(),
         by_ref_return: signature.by_ref_return,
+        boxes_variadic_collector: collector.boxed,
         ..FunctionFlags::default()
     };
     function.params = function_params(&signature);
@@ -2023,24 +2041,39 @@ fn lower_body_into_function(
     // Reuse full lowering so reference/collector validation and exception cleanup stay shared.
     let mut eager_validators = Vec::new();
     if function.flags.is_generator && function.signature.as_ref().is_some_and(|signature|
-        super::object_boundaries::needs_parameter_guards(signature, classes, interfaces)) {
+        function.closure_variadic_element.is_some()
+            || super::object_boundaries::needs_parameter_guards(signature, classes, interfaces)) {
+        // A closure's declared scalar variadic is converted here, before the call returns. The
+        // constructor captures the collector this function returns in place of the argument.
+        let converted = function.closure_variadic_element.as_ref()
+            .and_then(|_| function.signature.as_ref()?.variadic.clone());
+        let validator_return = if converted.is_some() { PhpType::Mixed } else { PhpType::Void };
+        let validator_body = converted.map(|name| {
+            let span = crate::span::Span::synthetic();
+            Stmt::new(StmtKind::Return(Some(Expr::new(ExprKind::Variable(name), span))), span)
+        }).into_iter().collect::<Vec<_>>();
         let mut validator = Function::new(crate::names::generator_parameter_guard_name(&function.name),
-            IrType::Void, PhpType::Void);
+            return_ir_type(&validator_return), validator_return.clone());
         validator.params = function.params.clone();
         validator.lexical_class = function.lexical_class.clone();
         validator.display_name = Some(function.display_name.clone().unwrap_or_else(|| function.name.clone()));
         validator.flags.is_internal = true;
         validator.flags.is_synthetic = true;
         validator.flags.is_eager_parameter_validator = true;
+        // Converting an exact `array` keeps a list a list, which a body that reads the raw
+        // collector relies on.
+        validator.flags.boxes_variadic_collector = function.flags.boxes_variadic_collector
+            || function.closure_variadic_element.is_some();
+        validator.closure_variadic_element = function.closure_variadic_element.clone();
         validator.signature = function.signature.clone();
         if let Some(signature) = &mut validator.signature {
             signature.is_generator = false;
-            signature.return_type = PhpType::Void;
+            signature.return_type = validator_return.clone();
             signature.declared_return = false;
             signature.by_ref_return = false;
         }
         eager_validators.extend(lower_body_into_function(
-            &mut validator, None, data, &[], env.clone(), top_level_env.clone(), functions,
+            &mut validator, None, data, &validator_body, env.clone(), top_level_env.clone(), functions,
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
@@ -2053,7 +2086,7 @@ fn lower_body_into_function(
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
-            current_class.clone(), PhpType::Void, false, params, None, false,
+            current_class.clone(), validator_return, false, params, None, false,
             all_global_var_names.clone(), global_write_names.clone(), None, source_path.clone(), None, web,
         ));
         eager_validators.push(validator);
@@ -2126,6 +2159,21 @@ fn lower_body_into_function(
         }
         guards
     };
+    let boxed_collector = function.flags.boxes_variadic_collector
+        .then(|| function.signature.as_ref()?.variadic.clone())
+        .flatten();
+    // Hidden ABI parameters take no PHP argument position; a closure has no other leading ones.
+    // A generator's collector arrives converted by its eager validator.
+    let scalar_collector = function.closure_variadic_element.clone().filter(|_| !eager_parameters)
+        .and_then(|element| {
+        let signature = function.signature.as_ref()?;
+        let index = crate::types::signatures::variadic_param_index(signature)?;
+        let position = 1 + signature.params[..index].iter().filter(|(name, _)| {
+            name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
+        }).count();
+        let display = function.display_name.clone().unwrap_or_else(|| function.name.clone());
+        Some((display, position, signature.params[index].0.clone(), element))
+    });
     let reference_variadic = function.signature.as_ref().and_then(|signature| {
         let name = signature.variadic.as_ref()?;
         let index = signature.params.iter().position(|(candidate, _)| candidate == name)?;
@@ -2243,7 +2291,11 @@ fn lower_body_into_function(
         ) {
             continue;
         }
-        ctx.privatize_container_param(name, php_type, None);
+        if boxed_collector.as_deref() == Some(name.as_str()) {
+            ctx.privatize_boxed_collector_param(name);
+        } else {
+            ctx.privatize_container_param(name, php_type, None);
+        }
     }
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
     ctx.lower_with_final_string_storage(|ctx| {
@@ -2254,6 +2306,11 @@ fn lower_body_into_function(
                     ctx, display, *position, name, element,
                 );
             }
+        }
+        if let Some((display, position, name, element)) = &scalar_collector {
+            crate::ir_lower::expr::bind_declared_scalar_variadic_entry(
+                ctx, display, *position, name, element,
+            );
         }
         if let Some(class) = property_initializers {
             super::property_initializers::lower(ctx, class);
@@ -2823,6 +2880,7 @@ fn closure_signature_from_ast(
     captures: &[(String, PhpType, bool)],
     ctx: &LoweringContext<'_, '_>,
     source_is_generator: bool,
+    boxed_collector: bool,
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
@@ -2840,11 +2898,18 @@ fn closure_signature_from_ast(
         return signature;
     }
     if return_type.is_none() {
+        // A returned collector has the type the body reads it with, not its ABI storage.
+        let mut body_params = signature.params.clone();
+        if let (true, Some(index)) =
+            (boxed_collector, crate::types::signatures::variadic_param_index(&signature))
+        {
+            body_params[index].1 = PhpType::php_array();
+        }
         if let Some(return_ty) =
             direct_closure_return_type(
                 body,
                 captures,
-                &signature.params,
+                &body_params,
                 ctx,
             )
         {

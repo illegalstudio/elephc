@@ -71,15 +71,12 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     })?;
     // Without `preserve_keys` the chunks are lists of values, so a bare `array` reaches the runtime
     // as the `array<mixed>` list of its values (`BuiltinArgumentLowering::BareArrayValues`). WITH it,
-    // the chunks keep the source keys, which that list has thrown away — so that form still needs a
-    // typed array and is refused below with the message that says so.
-    let ty = if ty.is_php_array() && !preserve { PhpType::Array(Box::new(PhpType::Mixed)) } else { ty };
-    if ty.is_php_array() {
-        return Err(CompileError::new(
-            cx.span,
-            "array_chunk() with preserve_keys needs the array's key type, which a bare `array` does not state",
-        ));
-    }
+    // the chunks keep the source keys, so the runtime reads the array through its hash view.
+    let ty = if ty.is_php_array() && !preserve {
+        PhpType::Array(Box::new(PhpType::Mixed))
+    } else {
+        crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty, false)
+    };
     match ty {
         PhpType::Array(elem_ty) if preserve => Ok(PhpType::Array(Box::new(PhpType::AssocArray {
             key: Box::new(PhpType::Int),

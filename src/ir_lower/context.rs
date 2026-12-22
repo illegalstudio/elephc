@@ -457,6 +457,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
+    /// The generated local whose `(int)` cast binds an `int` parameter, with its deprecation.
+    pub(crate) implicit_int_local: Option<String>,
     /// A by-reference array receiver whose builtin runs on a copy in another layout, published
     /// back into the local once the call returns. See `PendingReceiverLayout`.
     pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
@@ -981,6 +983,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflected_invoke_call_span: None,
             caller_argument_strict_types: None,
             call_site_span: None,
+            implicit_int_local: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
@@ -1747,6 +1750,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.local_kinds
             .insert(name.to_string(), LocalKind::PhpLocal);
         self.store_local(name, value, php_type.clone(), span);
+    }
+
+    /// Rebinds a raw `array<mixed>` variadic collector to an owning slot of PHP's exact `array`.
+    ///
+    /// The argument may hold a hash behind its indexed type. Boxing records the layout from the
+    /// block's heap kind and retains the payload, so the body reads the collector exactly as it
+    /// reads an `array` parameter and its first write splits the caller's storage.
+    pub(crate) fn privatize_boxed_collector_param(&mut self, name: &str) {
+        let php_type = PhpType::php_array();
+        let borrowed = self.load_local(name, None);
+        let boxed = self.box_value_as_mixed(borrowed, PhpType::Mixed, None);
+        let shadow = self.builder.add_local(
+            Some(format!("{}#cow", name)),
+            value_ir_type(&php_type),
+            php_type.clone(),
+            LocalKind::PhpLocal,
+        );
+        self.local_slots.insert(name.to_string(), shadow);
+        self.local_kinds
+            .insert(name.to_string(), LocalKind::PhpLocal);
+        self.local_types.insert(name.to_string(), php_type.clone());
+        self.store_local(name, boxed, php_type, None);
     }
 
     /// Marks a local slot as initialized by caller or synthetic setup.

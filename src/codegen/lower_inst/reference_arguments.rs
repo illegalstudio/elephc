@@ -1530,6 +1530,15 @@ pub(super) fn lower_mixed_unbox(ctx: &mut FunctionContext<'_>, inst: &Instructio
     store_if_result(ctx, inst)
 }
 
+/// Reads the runtime tag of a boxed Mixed cell's payload, leaving the cell with its owner.
+pub(super) fn lower_mixed_tag_of(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let value = expect_operand(inst, 0)?;
+    ctx.load_value_to_result(value)?;
+    // The helper takes the cell in the integer result register and returns the tag there.
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    store_if_result(ctx, inst)
+}
+
 /// Stores an unboxed scalar Mixed payload back through the original by-reference source.
 pub(super) fn store_current_scalar_result_to_ref_source(
     ctx: &mut FunctionContext<'_>,

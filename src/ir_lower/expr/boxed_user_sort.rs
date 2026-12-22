@@ -1,5 +1,5 @@
 //! Purpose:
-//! Sorts boxed PHP arrays through a private dense working array and a rooted comparator.
+//! Sorts boxed PHP arrays through a private working array and a rooted comparator.
 //!
 //! Called from:
 //! - Direct and statically resolved callable builtin lowering before property write-back rewriting.
@@ -7,6 +7,7 @@
 //! Key details:
 //! - Argument expressions run in source order before the referenced array is copied.
 //! - Comparators see the original receiver, with the working array published on return or throw.
+//! - `usort()` works on a dense list; `uasort()` and `uksort()` keep keys, so they work on a hash.
 //! - Reference anchors and object roots preserve the destination across callback side effects.
 
 use super::*;
@@ -33,7 +34,9 @@ pub(super) fn lower_boxed_usort(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    if php_symbol_key(name.trim_start_matches('\\')) != "usort"
+    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    let keeps_keys = matches!(canonical.as_str(), "uasort" | "uksort");
+    if !(keeps_keys || canonical == "usort")
         || ctx.functions.contains_key(name)
         || args.iter().any(is_spread_arg)
     {
@@ -58,15 +61,33 @@ pub(super) fn lower_boxed_usort(
             ctx.builder.local_php_type(**slot).codegen_repr() == PhpType::Mixed)
             .map(|_| name)
     } else { None };
-    if (ref_place_args::static_place_type(ctx, array)?.codegen_repr() != PhpType::Mixed
+    let place_ty = ref_place_args::static_place_type(ctx, array)?;
+    // A nullable typed array keeps its payload's own layout, which the ordinary path sorts.
+    if keeps_keys && array_builtin_args::nullable_concrete_container_payload(&place_ty).is_some() {
+        return None;
+    }
+    if (place_ty.codegen_repr() != PhpType::Mixed
         && boxed_local.is_none()) || !supported_place(ctx, array)
     {
         return None;
     }
     // Eval can have fixed boxed storage while a subsequent literal restored a narrower
     // logical array view. Capture the actual cell before callback construction mutates it.
-    if let Some(name) = boxed_local { ctx.set_local_logical_type(name, PhpType::Mixed); }
+    // An exact `array` already is that cell, and later builtins rely on the type.
+    if let Some(name) = boxed_local.filter(|name| !ctx.local_type(name).is_php_array()) {
+        ctx.set_local_logical_type(name, PhpType::Mixed);
+    }
     let callback_binding = static_callable_binding_for_expr(ctx, callback);
+    // Only a first-class callable registers a builtin's descriptor; its name as a string would
+    // not be found at run time.
+    let builtin_callback = match (&callback_binding, &callback.kind) {
+        (Some(StaticCallableBinding::Builtin(name)), ExprKind::StringLiteral(_) | ExprKind::Variable(_)) =>
+            Some(Expr::new(ExprKind::FirstClassCallable(
+                crate::parser::ast::CallableTarget::Function(Name::from(name.as_str())),
+            ), callback.span)),
+        _ => None,
+    };
+    let callback = builtin_callback.as_ref().unwrap_or(callback);
 
     let handler = ctx.builder.create_named_block("usort.catch", Vec::new());
     let started = ctx.declare_hidden_temp(PhpType::Bool);
@@ -87,13 +108,19 @@ pub(super) fn lower_boxed_usort(
     // Capturing a reference must not take a snapshot before a later callback
     // factory runs: that factory can replace the referenced PHP array.
     let source = lower_expr(ctx, &place.target);
-    require_array(ctx, source, expr);
-    let work_ty = PhpType::Array(Box::new(PhpType::Mixed));
-    let work = ctx.emit_owned_value(
-        Op::RuntimeCall, vec![source.value],
-        Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayValues))),
-        work_ty.clone(), effects_lookup::runtime_effects(), Some(expr.span),
-    );
+    require_array(ctx, source, &canonical, expr);
+    let (work, work_ty) = if keeps_keys {
+        let work_ty = exact_array_builtins::hash_view_type();
+        (unbox_hash_param_storage(ctx, source, work_ty.clone(), Some(expr.span)), work_ty)
+    } else {
+        let work_ty = PhpType::Array(Box::new(PhpType::Mixed));
+        let work = ctx.emit_owned_value(
+            Op::RuntimeCall, vec![source.value],
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayValues))),
+            work_ty.clone(), effects_lookup::runtime_effects(), Some(expr.span),
+        );
+        (work, work_ty)
+    };
     let work_slot = ctx.declare_hidden_temp(work_ty.clone());
     ctx.store_local(&work_slot, work, work_ty, Some(expr.span));
 
@@ -107,7 +134,7 @@ pub(super) fn lower_boxed_usort(
     if let Some(binding) = callback_binding {
         ctx.bind_static_callable_temp(&descriptor_slot, binding);
     }
-    sort_and_publish(ctx, &place, &work_slot, &descriptor_slot, &callback_source, &guard, expr);
+    sort_and_publish(ctx, &canonical, &place, &work_slot, &descriptor_slot, &callback_source, &guard, expr);
     Some(lower_bool_literal(ctx, true, expr))
 }
 
@@ -167,7 +194,12 @@ fn root_expression(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
 }
 
 /// Rejects non-arrays before callback validation and before any receiver mutation.
-fn require_array(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, expr: &Expr) {
+fn require_array(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    name: &str,
+    expr: &Expr,
+) {
     let valid = emit_builtin_call_value(ctx, "is_array", vec![value.value], PhpType::Bool, expr.span, None);
     let ready = ctx.builder.create_named_block("usort.array.valid", Vec::new());
     let invalid = ctx.builder.create_named_block("usort.array.invalid", Vec::new());
@@ -176,7 +208,7 @@ fn require_array(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, expr: &
     let exception = lower_expr(ctx, &Expr::new(ExprKind::NewObject {
         class_name: Name::unqualified("TypeError"),
         args: vec![Expr::new(ExprKind::StringLiteral(
-            "usort(): Argument #1 ($array) must be of type array".to_string(),
+            format!("{name}(): Argument #1 ($array) must be of type array"),
         ), expr.span)],
     }, expr.span));
     ctx.builder.terminate(Terminator::Throw { value: exception.value });
@@ -186,6 +218,7 @@ fn require_array(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, expr: &
 /// Sorts a private array, then publishes it through one shared normal/exception finalizer.
 fn sort_and_publish(
     ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
     place: &SortPlace,
     work: &str,
     descriptor: &str,
@@ -209,7 +242,7 @@ fn sort_and_publish(
     let callback = ctx.load_local(descriptor, Some(expr.span));
     // The existing raw sorter COW-separates this rooted working slot. No
     // callback can observe its payload through the original receiver.
-    emit_builtin_call_value(ctx, "usort", vec![array.value, callback.value], PhpType::Bool, expr.span, None);
+    emit_builtin_call_value(ctx, name, vec![array.value, callback.value], PhpType::Bool, expr.span, None);
     handler_op(ctx, Op::TryPopHandler, guard.handler, expr.span);
     branch(ctx, finalize);
 
@@ -251,7 +284,7 @@ fn sort_and_publish(
     ctx.clear_static_callable_locals();
 }
 
-/// Boxes the sorted dense payload and replaces the captured receiver without changing its layout.
+/// Boxes the sorted payload and replaces the captured receiver without changing its layout.
 fn publish(ctx: &mut LoweringContext<'_, '_>, place: &SortPlace, work: &str, expr: &Expr) {
     let array = ctx.load_local(work, Some(expr.span));
     let boxed = ctx.emit_owned_value(

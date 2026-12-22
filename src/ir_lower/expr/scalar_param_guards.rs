@@ -174,7 +174,7 @@ pub(super) fn register_closure_param_lines(display_name: &str, span: Span) {
 }
 
 /// Returns where parameter `index` of `callee` is declared, if known.
-fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
+pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
     PARAM_DECL_LINES.with(|slot| {
         slot.borrow().get(&crate::names::php_symbol_key(callee)).and_then(|sites| sites.get(index).copied())
     })

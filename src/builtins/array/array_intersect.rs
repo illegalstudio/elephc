@@ -32,6 +32,7 @@ builtin! {
 /// argument once for side effects. The result preserves the first-operand array shape.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    let ty1 = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty1, false);
     match ty1.codegen_repr() {
         // `array_intersect` preserves the first array's keys, and an indexed source can
         // select a non-prefix subset. The result is therefore an integer-keyed hash, not a

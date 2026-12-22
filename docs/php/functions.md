@@ -963,6 +963,14 @@ collects integers into `$nums`, and every argument passed to the variadic is che
 against the declared element type, so passing an argument of the wrong type is
 rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
 
+A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
+variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`
+called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
+check follows the `strict_types` mode of the file that declares the closure, not the caller's.
+
+Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
+collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
+
 ## Argument introspection
 
 `func_num_args()`, `func_get_args()` and `func_get_arg($position)` read the arguments the

@@ -1678,7 +1678,7 @@ pub(super) fn unbox_array_param_storage(
 /// unboxed as a list VIEW and handed to `Op::ArrayToHash`, which reads the runtime heap kind:
 /// a hash is passed through as it is, a list is rebuilt. Either way the result owns one
 /// reference, taken over from the unbox.
-fn unbox_hash_param_storage(
+pub(super) fn unbox_hash_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     param_ty: PhpType,
