@@ -7251,6 +7251,64 @@ var_dump($r->unlink(4));
     );
 }
 
+/// Verifies a default of another type survives on a method that shares a wrapper method name.
+#[test]
+fn test_wrapper_named_untyped_method_keeps_null_default() {
+    let out = compile_and_run(
+        r#"<?php
+class Repo {
+    function unlink($p = null) { echo gettype($p), "\n"; }
+    function rename($from, $to = 7) { var_dump($from, $to); }
+}
+$r = new Repo();
+$r->unlink();
+$r->unlink("x");
+$r->rename("a");
+"#,
+    );
+    assert_eq!(out, "NULL\nstring\nstring(1) \"a\"\nint(7)\n");
+}
+
+/// Verifies the runtime still passes readable arguments to wrapper methods whose parameters
+/// hold boxed values, because a direct call passes another type or the parameter is `mixed`.
+#[test]
+fn test_user_wrapper_boxed_params_receive_runtime_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class BoxedW {
+    public $context;
+    function stream_open($path, $mode, $options, &$opened) { echo "open:$path:$mode:", gettype($options), "\n"; return true; }
+    function stream_write(mixed $d) { echo "write:", gettype($d), ":$d\n"; return strlen($d); }
+    function unlink($path) { echo "unlink:", gettype($path), ":$path\n"; return true; }
+    function rename($from, $to = null) { echo "rename:$from:", gettype($to), ":$to\n"; return true; }
+    function mkdir($path, mixed $mode, $options) { echo "mkdir:$path:", gettype($mode), ":$mode\n"; return true; }
+}
+$w = new BoxedW();
+$opened = null;
+$w->stream_open(1, 2.5, 7, $opened);
+$w->unlink(4);
+$w->rename("only");
+stream_wrapper_register("bw", "BoxedW");
+$f = fopen("bw://x", "w");
+echo fwrite($f, "hello"), "\n";
+fclose($f);
+unlink("bw://u");
+rename("bw://a", "bw://b");
+mkdir("bw://d", 0755);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "open:1:2.5:integer\nunlink:integer:4\nrename:only:NULL:\n\
+         open:bw://x:w:integer\nwrite:string:hello\n5\nunlink:string:bw://u\n\
+         rename:bw://a:string:bw://b\nmkdir:bw://d:integer:493\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies unlink()/mkdir()/rmdir() on a registered userspace-wrapper scheme
 /// dispatch into the wrapper's matching path method, and that a wrapper without
 /// the method (or a non-wrapper path) does not take the wrapper branch.

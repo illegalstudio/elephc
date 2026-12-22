@@ -25,7 +25,7 @@ pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;
 pub(crate) use user::{
     is_user_filter_contract_method, is_user_wrapper_contract_method,
-    user_wrapper_contract_param_type,
+    user_wrapper_adapter_name, user_wrapper_adapter_signature, user_wrapper_contract_param_type,
 };
 pub(crate) use user::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;

@@ -1,5 +1,6 @@
 //! Purpose:
-//! Builds EIR interface adapters for optional parameters and added reference returns.
+//! Builds EIR interface adapters for optional parameters and added reference returns, and the
+//! stream-wrapper vtable entries of methods with boxed parameters.
 //!
 //! Called from:
 //! - `crate::ir_lower::program` after class-like methods and constructor thunks.
@@ -29,6 +30,25 @@ pub(crate) fn lower_optional_interface_adapters(module: &mut Module) {
                 );
                 adapters.push((name, owner.clone(), method.clone(), caller.clone()));
             }
+        }
+    }
+    // A stream-wrapper method with a boxed parameter is entered through an adapter too: the
+    // runtime calls it with raw ints and strings.
+    for class in module.class_infos.values() {
+        for (method, owner) in &class.method_impl_classes {
+            if !crate::codegen_support::runtime::is_user_wrapper_contract_method(method)
+                || class.method_visibilities.get(method) != Some(&crate::parser::ast::Visibility::Public)
+            {
+                continue;
+            }
+            let Some(actual) = module.class_infos.get(owner).and_then(|info| info.methods.get(method)) else { continue; };
+            let Some(caller) = crate::codegen_support::runtime::user_wrapper_adapter_signature(
+                method, actual,
+            ) else { continue; };
+            let name = crate::codegen_support::runtime::user_wrapper_adapter_name(
+                class.class_id, method,
+            );
+            adapters.push((name, owner.clone(), method.clone(), caller));
         }
     }
     adapters.sort_by(|left, right| left.0.cmp(&right.0));

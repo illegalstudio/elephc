@@ -53,17 +53,20 @@ pub(crate) fn build_method_sig(
                 None if method_key == "__construct" => PhpType::Mixed,
                 // Stream-wrapper methods are called only by the runtime, which passes the
                 // URL, mode and data as strings (and `stream_metadata`'s value boxed), so no
-                // call site replaces the `Int` placeholder (issue #2669).
-                None => crate::codegen_support::runtime::user_wrapper_contract_param_type(
-                    &method_key,
-                    i,
-                )
-                .or_else(|| {
-                    default
-                        .as_ref()
-                        .map(super::super::infer_expr_type_syntactic)
-                })
-                .unwrap_or(PhpType::Int),
+                // call site replaces the `Int` placeholder (issue #2669). A default of another
+                // type is reachable from a direct call, so the parameter holds both.
+                None => {
+                    let contract = crate::codegen_support::runtime::user_wrapper_contract_param_type(
+                        &method_key,
+                        i,
+                    );
+                    let default = default.as_ref().map(super::super::infer_expr_type_syntactic);
+                    match (contract, default) {
+                        (Some(contract), Some(default)) if contract != default => PhpType::Mixed,
+                        (Some(ty), _) | (None, Some(ty)) => ty,
+                        (None, None) => PhpType::Int,
+                    }
+                }
             };
             Ok((n.clone(), ty))
         })

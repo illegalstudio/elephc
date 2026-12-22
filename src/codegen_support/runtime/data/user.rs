@@ -3527,6 +3527,55 @@ pub(crate) fn user_wrapper_contract_param_type(method_key: &str, index: usize) -
     }
 }
 
+/// Number of arguments the runtime passes to a wrapper contract method, by reference ones
+/// included. The dispatchers place exactly these in argument registers.
+fn user_wrapper_contract_arity(method_key: &str) -> usize {
+    match method_key {
+        "stream_open" => 4,
+        "stream_metadata" | "stream_set_option" | "mkdir" => 3,
+        "stream_seek" | "url_stat" | "rename" | "rmdir" | "dir_opendir" => 2,
+        "stream_read" | "stream_write" | "stream_lock" | "stream_truncate" | "stream_cast"
+        | "unlink" => 1,
+        _ => 0,
+    }
+}
+
+/// Returns the signature the runtime calls a wrapper method with, when it differs from the
+/// compiled one: a parameter with boxed `mixed` storage still receives a raw int or string.
+///
+/// The vtable then holds an adapter with this signature
+/// (`crate::ir_lower::function::interface_adapters`) that boxes the arguments and calls the
+/// method. Returns `None` when the method already takes what the runtime passes.
+pub(crate) fn user_wrapper_adapter_signature(
+    method_key: &str,
+    actual: &FunctionSig,
+) -> Option<FunctionSig> {
+    let mut caller = actual.clone();
+    let mut adapted = false;
+    for index in 0..user_wrapper_contract_arity(method_key).min(actual.params.len()) {
+        let raw = user_wrapper_contract_param_type(method_key, index).unwrap_or(PhpType::Int);
+        let name = &actual.params[index].0;
+        if actual.ref_params.get(index).copied().unwrap_or(false)
+            || actual.variadic.as_deref() == Some(name.as_str())
+            || raw == PhpType::Mixed
+            || actual.params[index].1.codegen_repr() != PhpType::Mixed
+        {
+            continue;
+        }
+        caller.params[index].1 = raw;
+        if let Some(type_expr) = caller.param_type_exprs.get_mut(index) {
+            *type_expr = None;
+        }
+        adapted = true;
+    }
+    adapted.then_some(caller)
+}
+
+/// Returns the EIR function name of one class's adapter for a wrapper contract method.
+pub(crate) fn user_wrapper_adapter_name(class_id: u64, method_key: &str) -> String {
+    format!("__elephc_stream_wrapper_entry_{class_id}_{method_key}")
+}
+
 /// Returns true when a method key belongs to the fixed-ABI user-filter
 /// vtable surface dispatched by the runtime with raw arguments.
 pub(crate) fn is_user_filter_contract_method(method_key: &str) -> bool {
@@ -3751,10 +3800,20 @@ fn emit_user_wrapper_vtable(
             .get(*method_name)
             .is_some_and(|visibility| matches!(visibility, Visibility::Public));
         if is_public && class_info.method_impl_classes.contains_key(*method_name) {
-            out.push_str(&format!(
-                "    .quad {}\n",
+            let adapted = class_info
+                .method_impl_classes
+                .get(*method_name)
+                .and_then(|owner| classes.get(owner)?.methods.get(*method_name))
+                .is_some_and(|sig| user_wrapper_adapter_signature(method_name, sig).is_some());
+            let entry = if adapted {
+                crate::names::function_symbol(&user_wrapper_adapter_name(
+                    class_info.class_id,
+                    method_name,
+                ))
+            } else {
                 source_instance_method_entry(class_info, method_name, classes)?
-            ));
+            };
+            out.push_str(&format!("    .quad {entry}\n"));
         } else {
             out.push_str("    .quad 0\n");
         }
