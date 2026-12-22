@@ -8,7 +8,6 @@
 //! Key details:
 //! - PHP checks the operands at run time, so the call compiles and merges the boxed array.
 //! - A non-array payload raises PHP's `TypeError` naming the argument and the given type.
-//!   Expected output was produced by PHP 8.5 from the same source.
 
 use crate::support::{compile_and_run, compile_and_run_with_heap_debug};
 
