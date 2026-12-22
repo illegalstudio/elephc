@@ -53,6 +53,20 @@ pub(super) fn element_write_operands_may_write_receiver(
     })
 }
 
+/// Returns true when evaluating `expr` may write the plain (not aliased) local `name`: by name,
+/// through one of its offsets, by a scope writer such as `eval()` or `extract()`, or from an
+/// included file, which runs in the caller's scope.
+pub(crate) fn expr_may_write_local(expr: &Expr, name: &str) -> bool {
+    crate::ir_lower::expr::expr_writes_local(expr, name)
+        || expr_assigns_through_local(expr, name)
+        || crate::ir_lower::expr::expr_contains_eval_call(expr)
+        || calls_a_local_scope_writer(expr)
+        || expr_any(expr, &|node| {
+            matches!(node.kind, ExprKind::IncludeValue { .. })
+                || assignment_prelude_is_opaque(node)
+        })
+}
+
 /// Returns true when the local can be written other than through its own name: a reference
 /// binding, program-global storage (reached by `global` and `$GLOBALS` from any function), or a
 /// function-static slot (reached by a recursive call).

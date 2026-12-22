@@ -53,6 +53,7 @@ mod conditionals;
 mod loops;
 mod array_write_core;
 mod element_write_order;
+pub(crate) use element_write_order::expr_may_write_local;
 mod element_write_late_fetch;
 mod dimension_incdec_results;
 pub(crate) use dimension_incdec_results::{ValueIncDecLocals, value_incdec_locals, publish_value_incdec};

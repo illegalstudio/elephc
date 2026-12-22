@@ -1105,7 +1105,7 @@ fn substr_of_an_evaluation_pin_is_persisted_before_source_retirement_on_all_targ
 
     let source = r#"<?php
 function sliceLength(): int { return 3; }
-function sliceEvaluationOwner(string $source): string {
+function sliceEvaluationOwner(string &$source): string {
     return substr($source, 1, sliceLength());
 }
 "#;

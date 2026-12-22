@@ -197,7 +197,7 @@ fn call_effect_batch_operand_owners_are_private() {
     let module = super::lower_source(r#"<?php
 $saved = 0;
 function size(string $text): int { return strlen($text); }
-function wrap(string $text): int { return size($text); }
+function wrap(string $text): int { return strlen(substr_replace($text, "z", 0)); }
 function update(string $text): int { global $saved; $saved = size($text); return $saved; }
 echo wrap("abc"), update("def");
 "#);

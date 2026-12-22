@@ -348,6 +348,7 @@ pub(crate) struct LoweringSnapshot {
     call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
     deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     borrowed_string_call_operands: HashSet<ValueId>,
+    borrowed_argument_loads: HashMap<ValueId, bool>,
     live_native_mutation_locals: HashMap<String, PhpType>,
     /// Provisional offset receiver reads belonging to this speculative function state.
     string_offset_receivers: Vec<(Span, ValueId)>,
@@ -496,6 +497,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     /// String subjects borrowed through read-only builtin calls whose result must be detached.
     pub(crate) borrowed_string_call_operands: HashSet<ValueId>,
+    /// Local string loads lent to a call without a copy, each with whether a later argument
+    /// follows it (the borrow then stands where a lifetime pin used to).
+    pub(crate) borrowed_argument_loads: HashMap<ValueId, bool>,
+    /// Set while lowering the arguments of a builtin whose result may view them.
+    pub(crate) builtin_result_may_view_arguments: bool,
     /// Native reference places whose raw and canonical mutation arms have already been selected.
     pub(crate) live_native_mutation_locals: HashMap<String, PhpType>,
     pub(crate) borrowed_string_calls_enabled: bool,
@@ -951,6 +957,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reference_property_guards: Vec::new(),
             deferred_object_param_checks: Vec::new(),
             borrowed_string_call_operands: HashSet::new(),
+            borrowed_argument_loads: HashMap::new(),
+            builtin_result_may_view_arguments: false,
             live_native_mutation_locals: HashMap::new(),
             string_offset_receivers: Vec::new(),
             owned_string_offset_sites: HashSet::new(),
@@ -1043,6 +1051,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_argument_evaluation_scopes: self.call_argument_evaluation_scopes.clone(),
             deferred_object_param_checks: self.deferred_object_param_checks.clone(),
             borrowed_string_call_operands: self.borrowed_string_call_operands.clone(),
+            borrowed_argument_loads: self.borrowed_argument_loads.clone(),
             live_native_mutation_locals: self.live_native_mutation_locals.clone(),
             string_offset_receivers: self.string_offset_receivers.clone(),
             borrowed_string_calls_enabled: self.borrowed_string_calls_enabled,
@@ -1166,6 +1175,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
         self.deferred_object_param_checks = snapshot.deferred_object_param_checks;
         self.borrowed_string_call_operands = snapshot.borrowed_string_call_operands;
+        self.borrowed_argument_loads = snapshot.borrowed_argument_loads;
         self.live_native_mutation_locals = snapshot.live_native_mutation_locals;
         self.string_offset_receivers = snapshot.string_offset_receivers;
         self.borrowed_string_calls_enabled = snapshot.borrowed_string_calls_enabled;

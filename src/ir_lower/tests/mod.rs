@@ -42,6 +42,7 @@ mod deterministic_output;
 mod boxed_operators;
 mod loose_comparison_batch;
 mod argument_evaluation_owners;
+mod borrowed_string_arguments;
 mod computed_property_update_owners;
 mod property_dimension_fetch_modes;
 mod alias_call_string_owners;

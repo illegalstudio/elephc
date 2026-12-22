@@ -718,26 +718,15 @@ fn emit_builtin_call_value_with_target(
             // that pin flow through the result would either leak its base allocation forever
             // or free an interior pointer. Persist the view before retiring the base owner so
             // the result has an ordinary independent string lifetime.
-            let stabilizes_evaluation_pin = matches!(
-                def.spec.semantics.lowering,
-                crate::builtins::semantics::BuiltinLowering::Runtime(
-                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
-                        | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
-                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
-                        | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                            target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
-                                | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
-                                | crate::ir::RuntimeFnId::Chop,
-                            ..
-                        },
-                ),
-            ) && matches!(
+            let stabilizes_evaluation_pin = super::borrowed_local_args::builtin_result_is_detached_from_borrowed_subject(def)
+                && matches!(
                 def.spec.semantics.result_ownership,
                 crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments,
             ) && ctx.builder.value_php_type(raw_call.value).codegen_repr() == PhpType::Str
                 && operands.first().is_some_and(|operand| {
                     value_is_call_argument_evaluation_pin(ctx, *operand)
                         || ctx.borrowed_string_call_operands.contains(operand)
+                        || ctx.borrowed_argument_loads.get(operand) == Some(&true)
                         || ctx.value_is_owning_mixed_string_cast(*operand)
                 });
             let call = if stabilizes_evaluation_pin {
