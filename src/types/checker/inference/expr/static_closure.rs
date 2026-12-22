@@ -121,7 +121,10 @@ fn stmt_uses_this(stmt: &Stmt) -> bool {
                 || catches.iter().any(|catch| body_uses_this(&catch.body))
                 || finally_body.as_deref().is_some_and(body_uses_this)
         }
-        StmtKind::NamespaceBlock { body, .. } => body_uses_this(body),
+        // A multi-operand `echo` parses to `Synthetic`, and included files are inlined as one.
+        StmtKind::Synthetic(body)
+        | StmtKind::NamespaceBlock { body, .. }
+        | StmtKind::IncludeOnceGuard { body, .. } => body_uses_this(body),
         StmtKind::FunctionDecl { .. }
         | StmtKind::ClassDecl { .. }
         | StmtKind::TraitDecl { .. }
@@ -338,7 +341,10 @@ fn stmt_must_not_use_this(stmt: &Stmt, span: Span) -> Result<(), CompileError> {
             }
             Ok(())
         }
-        StmtKind::NamespaceBlock { body, .. } => body_must_not_use_this(body, span),
+        // A multi-operand `echo` parses to `Synthetic`, and included files are inlined as one.
+        StmtKind::Synthetic(body)
+        | StmtKind::NamespaceBlock { body, .. }
+        | StmtKind::IncludeOnceGuard { body, .. } => body_must_not_use_this(body, span),
         StmtKind::FunctionDecl { .. }
         | StmtKind::ClassDecl { .. }
         | StmtKind::TraitDecl { .. }

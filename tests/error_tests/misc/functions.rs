@@ -716,6 +716,16 @@ fn test_error_static_closure_uses_this() {
     );
 }
 
+/// Verifies that `$this` in a multi-operand `echo` is rejected in a static closure, like the
+/// single-operand form.
+#[test]
+fn test_error_static_closure_uses_this_in_multi_operand_echo() {
+    expect_error(
+        "<?php class C { public int $count = 5; public function bad() { $f = static function() { echo $this->count, \"x\"; }; return $f; } }",
+        "Cannot use $this inside a static closure",
+    );
+}
+
 /// Verifies that a static arrow function (`static fn()`) cannot capture `$this`
 /// from the enclosing scope.
 #[test]

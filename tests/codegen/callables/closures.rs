@@ -1278,6 +1278,51 @@ echo $fn(7);
 
 // --- Closures auto-bind $this when defined in an instance method ---
 
+/// Verifies a closure captures `$this` when its only use is a property read among the
+/// operands of a multi-operand `echo`, which parses to a `Synthetic` statement list.
+#[test]
+fn test_closure_captures_this_property_in_multi_operand_echo() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh"; function own() {
+    $f = function ($r) { echo $this->n, $r; };
+    $f(1);
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "hh1");
+}
+
+/// Verifies a closure captures `$this` when it is only passed whole to a call inside a
+/// multi-operand `echo`.
+#[test]
+fn test_closure_captures_this_for_get_class_in_multi_operand_echo() {
+    let out = compile_and_run(
+        r#"<?php class H { function own() {
+    $f = function () { echo get_class($this), "\n"; };
+    $f();
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "H\n");
+}
+
+/// Verifies `$this` is captured through every level when only a nested closure's
+/// multi-operand `echo` uses it.
+#[test]
+fn test_nested_closure_captures_this_in_multi_operand_echo() {
+    let out = compile_and_run(
+        r#"<?php class H { public $n = "hh"; function own() {
+    $f = function ($r) {
+        $g = function ($s) use ($r) { echo $r, ":", $this->n, ":", $s; };
+        $g(2);
+    };
+    $f(1);
+} }
+$h = new H; $h->own();"#,
+    );
+    assert_eq!(out, "1:hh:2");
+}
+
 /// Verifies a non-static closure defined in a method auto-captures `$this`, so
 /// reading a property through `$this->prop` works without an explicit `use`.
 #[test]
