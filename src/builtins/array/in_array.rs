@@ -43,6 +43,11 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         ));
     }
     // php binds `$strict` as `bool`: a statically known array there is a `TypeError`.
-    crate::types::checker::builtins::reject_hooked_array_args_at_scalar_params(cx)?;
+    // Only a supplied `$strict` is inferred here; the other arguments already were, and nested
+    // builtin calls are not cached.
+    crate::types::checker::builtins::reject_hooked_arg_type(cx, 2, "bool", |_, ty| {
+        !ty.is_php_array()
+            && !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+    })?;
     Ok(PhpType::Bool)
 }

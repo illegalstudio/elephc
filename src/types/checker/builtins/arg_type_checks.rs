@@ -19,9 +19,8 @@ use crate::types::PhpType;
 /// builtin with a checker hook.
 ///
 /// Hooked builtins skip the registry's own pass of [`super::reject_array_at_scalar_param`], so
-/// a hook that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])` or
-/// `in_array(1, [1], [])` php's `TypeError` wording instead of reaching EIR lowering with an
-/// array operand.
+/// a hook that otherwise ignores its argument types calls this to give `str_getcsv([1, 2])`
+/// php's `TypeError` wording instead of reaching EIR lowering with an array operand.
 pub(crate) fn reject_hooked_array_args_at_scalar_params(
     cx: &mut BuiltinCheckCtx,
 ) -> Result<(), CompileError> {
