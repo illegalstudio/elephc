@@ -46,7 +46,7 @@ use super::schema::{
     collect_global_constants, declaration_positions, declaration_statement_positions,
     drop_unresolvable_attribute_arg_refs, position_of, validate_deferred_class_constants,
     validate_deferred_declaration_defaults, validate_trait_requirements,
-    expand_enum_interfaces, validate_enum_interface_contracts,
+    expand_enum_interfaces, reject_forbidden_magic_methods, validate_enum_interface_contracts,
     validate_trait_property_defaults, EnumBuildError, LinkOrder,
 };
 use super::yield_validation::validate_yield_contexts;
@@ -557,7 +557,9 @@ fn check_types_pass(
         }
     }
     for enum_unit in &expanded {
-        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit) {
+        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit)
+            .and_then(|()| reject_forbidden_magic_methods(&enum_unit.name, &enum_unit.methods))
+        {
             let link_order = enum_link_order(&enum_unit.name);
             linked.extend(error.flatten().into_iter().map(|error| (link_order, error)));
         }
@@ -578,6 +580,9 @@ fn check_types_pass(
     errors.extend(case_value_errors);
     checker.box_untyped_interface_method_params();
     report_class_id_inventory(&checker);
+    // A method default (`Stringable $s = new Text()`) is validated here, before the builtin
+    // signatures below are patched.
+    apply_implicit_stringable_interfaces(&mut checker.classes);
     errors.extend(validate_deferred_declaration_defaults(
         &mut checker,
         &flattened_classes,
@@ -603,6 +608,10 @@ fn check_types_pass(
     patch_builtin_generator_signatures(&mut checker);
     patch_builtin_spl_storage_signatures(&mut checker);
     patch_magic_method_signatures(&mut checker);
+    // Again before any body is checked, now with the patched builtin and magic signatures: an
+    // object passed or returned as `Stringable` must already satisfy it, or the first pass
+    // reports an error the final pass cannot withdraw.
+    apply_implicit_stringable_interfaces(&mut checker.classes);
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
     // bound is reported now, alone, instead of as whatever the instantiated body trips over.

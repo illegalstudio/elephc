@@ -21,6 +21,9 @@ pub(super) const PHAR_OPENSSL_SHA256_SIGNATURE_TYPE: u32 = 0x0000_0011;
 pub(super) const PHAR_OPENSSL_SHA512_SIGNATURE_TYPE: u32 = 0x0000_0012;
 pub(super) const ZIP_METHOD_STORE: u16 = 0;
 pub(super) const ZIP_METHOD_DEFLATE: u16 = 8;
+/// ZIP method 12, bzip2: php loads an archive holding it (with ext/bz2), though this bridge
+/// does not decode such an entry.
+pub(super) const ZIP_METHOD_BZIP2: u16 = 12;
 /// ZIP general-purpose flag bit 0: the entry is encrypted (traditional ZipCrypto).
 pub(super) const ZIP_FLAG_ENCRYPTED: u16 = 0x0001;
 /// ZIP general-purpose flag bit 3: sizes/CRC are in a trailing data descriptor.
@@ -88,6 +91,31 @@ pub(super) fn set_require_hash(require: bool) {
     REQUIRE_HASH.with(|cell| cell.set(require));
 }
 
+/// Whether a whole-archive parse needs every entry's payload, or reads what php answers from
+/// the manifest alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PayloadReads {
+    /// Every payload must read and decode: the archive is about to be rewritten, and an entry
+    /// whose bytes do not read cannot be carried over.
+    Required,
+    /// An entry whose payload does not read or decode keeps an empty payload: listing, the
+    /// stub, metadata and the signature, which php answers from the manifest while only that
+    /// entry's read fails.
+    Optional,
+}
+
+impl PayloadReads {
+    /// Returns the decoded `payload`, or under [`PayloadReads::Optional`] an empty one in place
+    /// of a payload that did not read; `None` refuses the archive.
+    pub(super) fn settle(self, payload: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        match (payload, self) {
+            (Some(payload), _) => Some(payload),
+            (None, PayloadReads::Optional) => Some(Vec::new()),
+            (None, PayloadReads::Required) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PharCompression {
     None,
@@ -105,6 +133,23 @@ pub(super) struct ArchiveEntry {
     /// `.phar/.metadata/<path>/.metadata.bin` side entry, or a zip central-directory
     /// file comment, depending on the archive family.
     pub(super) metadata: Vec<u8>,
+    /// Whether php keys this record as a directory: a ZIP name ending in `/`, or a native one
+    /// from API 1.1.1. Its name keeps the trailing `/`; [`ArchiveEntry::key`] drops it. A tar
+    /// directory record is not in the parsed entry list.
+    pub(super) directory: bool,
+}
+
+impl ArchiveEntry {
+    /// Returns the name php 8.5.10 keys this entry under in an archive of `format`: a directory
+    /// loses its trailing `/`, except that the zip loader keeps a directory named `/` as it is,
+    /// where the native loader keys it as the empty name (as [`NativeRecord::key`] does).
+    pub(super) fn key(&self, format: ArchiveFormat) -> &[u8] {
+        match (self.directory, format) {
+            (false, _) => &self.name,
+            (true, ArchiveFormat::Zip) => zip_loader_name(&self.name),
+            (true, _) => self.name.strip_suffix(b"/").unwrap_or(&self.name),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

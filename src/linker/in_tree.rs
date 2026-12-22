@@ -284,7 +284,7 @@ pub fn assemble_text(
 
 /// Pipes `text` to the target's system assembler, writing `obj_path`.
 fn system_assemble_stdin(target: Target, text: &str, obj_path: &Path) -> Result<(), String> {
-    let mut command = super::assembler_command(target);
+    let mut command = super::assembler_command(target)?;
     if target.platform == Platform::MacOS && target.apple_variant != AppleVariant::MacOS {
         command.args(["-x", "assembler"]);
     }

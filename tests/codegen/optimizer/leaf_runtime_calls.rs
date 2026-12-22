@@ -54,7 +54,10 @@ echo leaf_search($argc + 9), "\n";
     let body = function
         .split("@block name=for.body")
         .nth(1)
-        .expect("search loop body");
+        .expect("search loop body")
+        .split("@block name=")
+        .next()
+        .unwrap();
     assert!(body.contains("__rt_strpos"), "{body}");
     assert!(
         !body.contains("_php_diagnostic_line"),

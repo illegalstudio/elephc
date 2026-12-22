@@ -55,6 +55,7 @@ catalog_groups! {
     openssl,
     pcre,
     pdo,
+    posix,
     random,
     session,
     spl,

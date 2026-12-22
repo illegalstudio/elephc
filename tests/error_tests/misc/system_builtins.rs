@@ -88,6 +88,12 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_getpid_wrong_args,
+    "<?php posix_getpid(1);",
+    "posix_getpid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_get_last_error_wrong_args,
     "<?php posix_get_last_error(1);",
     "posix_get_last_error() takes no arguments"
@@ -374,6 +380,15 @@ fn test_error_phpinfo_wrong_args() {
     expect_error(
         "<?php phpinfo(1, 2);",
         "phpinfo() expects at most 1 argument, 2 given",
+    );
+}
+
+/// Verifies `phpcredits()` uses PHP's `expects at most` wording with the received count.
+#[test]
+fn test_error_phpcredits_wrong_args() {
+    expect_error(
+        "<?php phpcredits(1, 2);",
+        "phpcredits() expects at most 1 argument, 2 given",
     );
 }
 

@@ -17,7 +17,7 @@
 //! - The runtime helpers live in `crate::codegen_support::runtime::system::assertions`.
 
 use crate::codegen::context::FunctionContext;
-use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_int_argument, BuiltinIntParam};
+use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_int_argument, BuiltinScalarParam};
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, CodegenIrError, Result};
 use crate::ir::{Immediate, Instruction, RuntimeCallTarget, ValueId};
@@ -135,7 +135,7 @@ pub(crate) fn lower_assert_options(ctx: &mut FunctionContext<'_>, inst: &Instruc
             inst.operands.len()
         )));
     }
-    let param = BuiltinIntParam { function: "assert_options", position: 1, name: "option", strict: strict_caller(inst) };
+    let param = BuiltinScalarParam { function: "assert_options", position: 1, name: "option", strict: strict_caller(inst) };
     emit_builtin_int_argument(ctx, expect_operand(inst, 0)?, &param)?;
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);

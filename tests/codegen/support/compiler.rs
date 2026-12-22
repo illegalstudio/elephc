@@ -664,26 +664,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         check_result.required_libraries.push("elephc_ffi".to_string());
     }
     set_fixture_linked_extensions(&check_result.required_libraries);
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let mut forced_groups = HashSet::new();
     if intl_used {
         forced_groups.insert("intl".to_string());
@@ -770,6 +752,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     elephc::codegen::set_linked_extensions(test_linked_extensions(
         &check_result.required_libraries,
     ));
+    seed_fixture_stream_readers(&check_result.required_libraries, ir_module.required_runtime_features);
     let exported_functions = HashMap::new();
     // Honor ELEPHC_REGALLOC so the whole codegen suite can be run under both
     // the linear-scan allocator (default) and the stack fallback.
@@ -806,6 +789,30 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     );
     // user assembly is already platform-correct (emitters handle platform at emit time)
     (user_asm, runtime_asm, link_requirements)
+}
+
+/// Mirrors `pipeline::backend`'s seed of the stream readers a fixture links, before its code
+/// generation: a dynamic-name stream site (a callable wrapper of `parse_ini_file()` included)
+/// publishes only the phar, zlib and bzip2 entry points the link resolves.
+pub(crate) fn seed_fixture_stream_readers(
+    required_libraries: &[String],
+    runtime_features: elephc::codegen::RuntimeFeatures,
+) {
+    let runtime_link_requirements =
+        elephc::codegen::link_requirements_for_runtime_features(runtime_features);
+    let links = |name: &str| {
+        required_libraries.iter().any(|library| library == name)
+            || runtime_link_requirements.iter().any(|requirement| match requirement {
+                elephc::codegen::LinkRequirement::Bridge(library) => *library == name,
+                elephc::codegen::LinkRequirement::SystemLibrary(library) => library == name,
+                elephc::codegen::LinkRequirement::NativePackage(_) => false,
+            })
+    };
+    elephc::codegen::set_linked_stream_readers(elephc::codegen::LinkedStreamReaders {
+        phar: links("elephc_phar"),
+        zlib: links("z"),
+        bz2: links("bz2"),
+    });
 }
 
 /// Mirrors the production bridge-to-extension projection before fixture code generation.

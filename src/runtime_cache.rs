@@ -275,18 +275,34 @@ fn runtime_integrity_path(cache_path: &std::path::Path) -> PathBuf {
     ))
 }
 
-/// Returns the directory holding prepared runtime objects: `ELEPHC_RUNTIME_CACHE_DIR` when it
-/// is set and non-empty, else [`runtime_cache_dir`].
+/// Returns the directory holding prepared runtime objects: the library compilation's own
+/// directory when it chose one, else `ELEPHC_RUNTIME_CACHE_DIR` when it is set and non-empty,
+/// else [`runtime_cache_dir`].
 ///
 /// The override moves only the runtime objects, which are keyed by everything that shapes them
 /// and safe to share between concurrent compilers; REPL hosts and `elephc test` outputs stay
 /// under the cache root. Test suites that isolate `XDG_CACHE_HOME` per test use it to share
 /// one runtime object per shape instead of regenerating it on every compile.
 fn runtime_object_cache_dir() -> PathBuf {
+    if let Some(dir) = OBJECT_DIR_OVERRIDE.with(|dir| dir.borrow().clone()) {
+        return dir;
+    }
     match env::var_os("ELEPHC_RUNTIME_CACHE_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => runtime_cache_dir(),
     }
+}
+
+thread_local! {
+    /// The runtime-object directory a library compilation chose on this thread, ahead of
+    /// `ELEPHC_RUNTIME_CACHE_DIR` and the user cache.
+    static OBJECT_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs (or clears, with `None`) the runtime-object directory of the compilation on this
+/// thread. The command line never sets one.
+pub(crate) fn set_object_dir_override(dir: Option<PathBuf>) {
+    OBJECT_DIR_OVERRIDE.with(|slot| *slot.borrow_mut() = dir);
 }
 
 /// Returns a runtime-object cache directory this process may write, or a temporary one.

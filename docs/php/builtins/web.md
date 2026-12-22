@@ -17,6 +17,7 @@ sidebar:
 | [`ini_get_all()`](./web/ini_get_all.md) | `(?string $extension = null, bool $details = true): array|false` | `array|false` | ✓ | - |
 | [`ini_parse_quantity()`](./web/ini_parse_quantity.md) | `(string $shorthand): int` | `int` | ✓ | ✓ |
 | [`ini_set()`](./web/ini_set.md) | `(string $option, string|int|float|bool|null $value): string|false` | `string|false` | ✓ | - |
+| [`parse_ini_string()`](./web/parse_ini_string.md) | `(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false` | `array|false` | ✓ | ✓ |
 | [`php_ini_loaded_file()`](./web/php_ini_loaded_file.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`php_ini_scanned_files()`](./web/php_ini_scanned_files.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`session_abort()`](./web/session_abort.md) | `(): bool` | `bool` | ✓ | - |

@@ -371,6 +371,8 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "ini_parse_quantity",
     "levenshtein",
     "metaphone",
+    "parse_ini_file",
+    "parse_ini_string",
     "php_ini_loaded_file",
     "php_ini_scanned_files",
     "quoted_printable_decode",
@@ -429,6 +431,7 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "getopt",
     "hexdec",
     "octdec",
+    "phpcredits",
     // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
     "proc_close",
     "proc_get_status",
@@ -462,7 +465,7 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 598;
+    const EVAL_PENDING_CEILING: usize = 599;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

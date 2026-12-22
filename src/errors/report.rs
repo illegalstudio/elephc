@@ -342,6 +342,46 @@ fn format_diagnostic(
     }
 }
 
+/// A diagnostic reduced to its location and the one-line text that plain output prints.
+pub(crate) struct PlainDiagnostic {
+    /// The file the diagnostic points at, when known.
+    pub(crate) file: Option<String>,
+    /// The 1-based line, when the diagnostic has a position.
+    pub(crate) line: Option<u32>,
+    /// The 1-based column, when the diagnostic has a position.
+    pub(crate) column: Option<u32>,
+    /// The `kind[location]: message` text, without color or snippet.
+    pub(crate) text: String,
+}
+
+/// Builds the location and plain text of one diagnostic, as `print_error` and `print_warning`
+/// would print them on a non-interactive stderr.
+fn plain(kind: &str, file: &Option<String>, span: crate::span::Span, message: &str) -> PlainDiagnostic {
+    let file = diagnostic_file(file, span);
+    let text = format_diagnostic(kind, &file, span, message);
+    let positioned = span.line > 0;
+    PlainDiagnostic {
+        file,
+        line: positioned.then_some(span.line),
+        column: positioned.then_some(span.col),
+        text,
+    }
+}
+
+/// Reduces a compiler error (without its related errors) to its plain form.
+pub(crate) fn plain_error(error: &CompileError) -> PlainDiagnostic {
+    plain("error", &error.file, error.span, &error.message)
+}
+
+/// Reduces a compiler warning or deprecation to its plain form.
+pub(crate) fn plain_warning(warning: &CompileWarning) -> PlainDiagnostic {
+    let kind = match warning.kind {
+        crate::errors::WarningKind::Warning => "warning",
+        crate::errors::WarningKind::Deprecation => "deprecated",
+    };
+    plain(kind, &None, warning.span, &warning.message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

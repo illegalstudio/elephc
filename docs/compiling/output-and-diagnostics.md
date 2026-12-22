@@ -196,7 +196,9 @@ Compiled programs follow PHP's CLI default: `display_errors=1` writes the displa
 copy of warnings, notices, deprecations, and uncaught reports to **stdout**, while
 fatal termination still exits non-zero. Compile-time `--ini display_errors=stderr`
 or a runtime `ini_set('display_errors', 'stderr')` routes the display copy to
-stderr; `display_errors=0` suppresses it. Under `--web`, the display copy is
+stderr, without the blank line that precedes each diagnostic on stdout (php's
+stderr form is `Warning: message in file on line N`); `display_errors=0`
+suppresses it. Under `--web`, the display copy is
 written through the response output layer, just as PHP's web SAPI does, so set
 `display_errors=0` for production responses. The `--gc-stats` and `--heap-debug`
 reports below always use stderr.

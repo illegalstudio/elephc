@@ -24,6 +24,7 @@ sidebar:
 | `constant()` | `constant($name): mixed` | Value of a global constant named by a string literal. AOT has no runtime constant table, so a dynamic name, a `Foo::BAR` class constant, and an unknown name are compile errors |
 | `php_uname()` | `php_uname($mode = "a"): string` | Get system information from the target runtime |
 | `getmypid()` | `getmypid(): int` | The current process ID, read from `getpid()` on every call, so a `pcntl_fork()` child reports its own id |
+| `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
@@ -31,6 +32,8 @@ sidebar:
 | `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value: a no-op except for `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and the `assert.*` directives, see below |
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
+| `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
+| `parse_ini_file()` | `parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse an ini file with the same scanner and grammar as `parse_ini_string()`, after opening it as PHP's `include` opens a file: through `include_path`, then beside the running script, and through the `php://`, `compress.zlib://`, `compress.bzip2://`, `php://filter/` and `phar://` wrappers, while URL wrappers are refused as under `allow_url_include=0`; see [`parse_ini_file()`](#parse_ini_file) |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -62,6 +65,15 @@ joins it with the first bytes the next call classifies; glibc starts every call 
 throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
 `ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 
+`phpcredits()` prints the text `php -r 'phpcredits();'` prints. Combine the `CREDITS_*`
+flags to print only some sections:
+
+```php
+<?php
+// "PHP Credits", then the PHP Group and the Quality Assurance team.
+phpcredits(CREDITS_GROUP | CREDITS_QA);
+```
+
 ## The environment and the CLI superglobals
 
 `getenv()` reads the process environment live, so a `putenv()` made earlier in the
@@ -74,9 +86,10 @@ putenv("APP_MODE");             // a bare name REMOVES the variable
 var_dump(getenv("APP_MODE"));   // bool(false)
 ```
 
-Called with no argument it answers the whole environment as a string-keyed array,
-and the optional `$local_only` argument is accepted and has no effect — in the CLI
-SAPI there is no environment separate from the process's, so both forms agree:
+With no name, `getenv()` returns a snapshot of the environment. Elephc infers
+`array<string, string>`, so a function can return it as `array` or `?array`.
+The optional `$local_only` flag has no effect in the CLI SAPI, which reads
+only the process environment.
 
 ```php
 $env = getenv();
@@ -218,6 +231,96 @@ arguments.
 
 `$rest_index` must be a plain variable, as for `similar_text()`'s `$percent`: an array
 element or a property is a compile error. `getopt()` is not yet available inside `eval()`.
+
+### `parse_ini_string()`
+
+`parse_ini_string()` runs php-src's ini scanner and grammar, so a text parses, and fails, as it
+does in PHP:
+
+```php
+const APP = "inventory";
+$ini = <<<'INI'
+[app]
+name = APP
+level = E_ALL & ~E_DEPRECATED
+home = ${HOME}
+INI;
+$config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
+// ["app" => ["name" => "inventory", "level" => 22527, "home" => "/home/me"]]
+```
+
+- `INI_SCANNER_NORMAL` turns `true`, `on` and `yes` into `"1"` and `false`, `off`, `no`,
+  `none` and `null` into `""`. `INI_SCANNER_TYPED` turns the same words into `true`, `false`
+  and (for `null`) `null`, and an unquoted plain number (`42`, `-3`, `012`, `1.5`) into an int
+  or a float; `1e3`, `0x1A` and an integer past `PHP_INT_MAX` stay strings, as in PHP.
+  `INI_SCANNER_RAW` keeps every value as written. Any other mode warns `Invalid scanner mode`
+  and answers `false`.
+- A constant reads as its value: the program's own constants and PHP's predefined ones, a
+  float at `precision` 14, an array as `Array` after the `Array to string conversion`
+  warning. A name the compilation does not know stays as text.
+- `${NAME}` reads the `get_cfg_var()` configuration first, then the environment, then the
+  `:-` fallback, as in PHP.
+- A syntax error warns `syntax error, unexpected …, expecting … in Unknown on line N` and
+  answers `false`, as does nesting deeper than bison's stack (`memory exhausted`).
+- The text ends at its first NUL byte, as in PHP.
+
+**Known incompatibility:** the constants are the ones the compilation knows, so a constant
+`define()` gives a value only at run time reads as its name, and a constant defined after the
+call is already known before it.
+
+### `parse_ini_file()`
+
+`parse_ini_file()` parses a file with `parse_ini_string()`'s scanner and grammar, so the
+sections flag, the scanner modes, constants and `${NAME}` references behave the same. It opens
+the file the way PHP's `include` opens one, so a relative name does not depend on the working
+directory alone:
+
+```php
+// config/app.ini sits beside this script; profiles/ is on the include_path.
+$settings = parse_ini_file("config/app.ini", true, INI_SCANNER_TYPED);
+set_include_path(__DIR__ . "/profiles" . PATH_SEPARATOR . get_include_path());
+$profile = parse_ini_file("staging.ini", true);
+```
+
+- A plain name is looked up under each `include_path` entry, then beside the running script
+  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
+  names inside that archive, as in PHP; a name that is a directory there (or an entry that
+  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
+  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
+  name while `include_path` is empty, resolve against the working directory only. A name that
+  resolves nowhere is tried against the working directory and warns `Failed to open stream:
+  No such file or directory`, naming the path as PHP does.
+- `php://memory` and `php://temp` read as an empty file, `php://stdout` and `php://stderr`
+  read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
+  `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
+- `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
+  same way, through `include_path` and with the same refusals (an inner resource found in a
+  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
+  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
+- `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
+  server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
+  a `file://` URL with a host warns `Remote host file access not supported`, and an unknown
+  scheme warns `Unable to find the wrapper` twice before the name is tried as a path.
+- A directory or another file that is not a regular file warns `Failed to open stream` and
+  answers `false`. A read that fails raises PHP's `E_NOTICE` (`Read of N bytes failed with
+  errno=...`) and answers `false`.
+- An empty name or one holding a NUL byte throws `ValueError`, and so does a negative
+  `php://temp/maxmemory:` size.
+
+**Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
+`Failed to open stream: operation failed` without calling the wrapper
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
+does not open warns `operation failed` instead of PHP's `phar error: ...` text
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
+(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
+stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
+known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
+`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
+when the program links their readers, as it does once it calls `parse_ini_file()` with a
+name that can reach them; in any other program such a name fails to open. Like
+`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
+compile-time `open_basedir`, where PHP refuses a file outside it
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
 
 ## PHP version surface
 
@@ -591,7 +694,7 @@ flag raises `JsonException` with code 11.
 
 Encoding rules for objects:
 
-- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively.
+- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively. If the serializer returns its own receiver (`$this`), the receiver's **public** properties are walked once instead of re-entering the serializer; enum self-returns expose `name` and `value` as described above.
 - Classes that **do not** implement `JsonSerializable` are encoded as a JSON object whose keys are the **public** properties (private and protected properties are skipped), in declaration order, including inherited public properties.
 
 ### Current limitations
@@ -875,3 +978,31 @@ bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000
 disabled bit.
+
+## Broken pipes
+
+A compiled executable ignores `SIGPIPE` at startup, as the PHP CLI does, so a
+write to a pipe or socket whose reader has gone away fails with `EPIPE` instead
+of killing the program:
+
+- `echo`, `print`, and every other write to the program's standard output that
+  fails aborts the script with exit status 255, like php-cli's aborted
+  connection. Partial writes are completed, `EINTR` is retried, and a full
+  non-blocking stdout is waited on first. `print_r()` output behaves the same.
+- `fwrite()` and `fputcsv()` return `false`, `fprintf()`/`vfprintf()` return the
+  formatted length, and `stream_copy_to_stream()` stops and returns `false`,
+  each after PHP's notice, for example
+  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`
+  (`Send of` for sockets); the script keeps running. Code run through `eval()`
+  reports the same notices for streams it opened itself.
+- A write to a full non-blocking stream returns `0` without a notice, as in PHP.
+- Commands started with `popen()`, `proc_open()`, `exec()`, and friends
+  inherit the ignored disposition, so a `yes | head -1` style pipeline ends
+  with `EPIPE` in the writer, exactly as under PHP.
+
+`pcntl_signal(SIGPIPE, SIG_DFL)` restores the default disposition. Libraries
+built with `--emit cdylib`, `--emit staticlib`, or `--emit phpext` leave the
+host's disposition unchanged, and `--web` servers ignore `SIGPIPE` in the
+server bridge. Known divergence: on the aborted-output exit, PHP still runs
+`__destruct()` methods of live objects; elephc exits without running them, like
+its `exit()` path.

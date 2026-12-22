@@ -291,6 +291,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     };
     if !is_extern && !is_user_function {
         box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
+        box_object_builtin_operands(ctx, canonical, sig.as_ref(), &mut operands, expr.span);
         retype_array_push_values_for_pointer_storage(ctx, canonical, &mut operands, expr.span);
         boxed_iterable_source::unbox_boxed_iterator_source(
             ctx, canonical, &mut operands, expr.span,
@@ -535,6 +536,46 @@ pub(super) fn box_nullable_pointer_builtin_operands(
     }
 }
 
+/// Boxes each by-value object argument of a builtin that binds its arguments itself at run
+/// time (`RuntimeFnId::binds_arguments_at_runtime`).
+///
+/// That binding tests `Stringable`, calls `__toString()` and names a refused object's runtime
+/// class from a boxed value, the form a `mixed` argument already has, so an object whose class
+/// is known statically is boxed the same way. The box is an owned operand, released after the
+/// call like the boxes of [`box_nullable_pointer_builtin_operands`], which every route to a
+/// builtin also runs.
+pub(super) fn box_object_builtin_operands(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    sig: Option<&FunctionSig>,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) {
+    let Some(signature) = sig.filter(|_| builtin_binds_arguments_at_runtime(name)) else {
+        return;
+    };
+    for (index, operand) in operands.iter_mut().enumerate() {
+        if !signature.ref_params.get(index).copied().unwrap_or(false)
+            && matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Object(_))
+        {
+            let value = lowered_value_from_id(ctx, *operand);
+            *operand = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)).value;
+        }
+    }
+}
+
+/// Returns whether the registry builtin `name` binds its arguments itself, at run time
+/// (`RuntimeFnId::binds_arguments_at_runtime`).
+pub(super) fn builtin_binds_arguments_at_runtime(name: &str) -> bool {
+    crate::builtins::registry::lookup(name.trim_start_matches('\\')).is_some_and(|def| matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::Function(target)
+                | crate::ir::RuntimeCallTarget::ProfiledFunction { target, .. },
+        ) if target.binds_arguments_at_runtime()
+    ))
+}
+
 /// Raises PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin.
 ///
 /// The contract's versioned deprecation is the source: it is raised when the selected PHP
@@ -553,6 +594,45 @@ fn emit_registry_builtin_deprecation(
         return;
     };
     super::emit_constant_deprecation(ctx, &message, span);
+}
+
+/// Converts an int, float or bool operand of a `Str -> Str` runtime builtin to a string.
+///
+/// The `UnaryString` targets (`strtoupper()`, `strrev()`, `addslashes()`, ...) have a fixed
+/// `Str` parameter in EIR, while the argument coercion leaves scalar sources unconverted for
+/// the runtime helpers that accept any scalar. The conversion is the one `(string)` emits, so
+/// `strtoupper(1.5)` reads `"1.5"` as PHP's coercive mode does.
+fn convert_unary_string_scalar_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) {
+    if !matches!(
+        def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::UnaryString(_)
+        )
+    ) {
+        return;
+    }
+    let Some(operand) = operands.first_mut() else {
+        return;
+    };
+    let source = ctx.builder.value_php_type(*operand).codegen_repr();
+    if !matches!(source, PhpType::Int | PhpType::Float | PhpType::Bool) {
+        return;
+    }
+    *operand = ctx
+        .emit_value(
+            Op::Cast,
+            vec![*operand],
+            Some(Immediate::CastTarget(IrType::Str)),
+            PhpType::Str,
+            Op::Cast.default_effects(),
+            Some(span),
+        )
+        .value;
 }
 
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
@@ -581,6 +661,7 @@ fn emit_builtin_call_value_with_target(
         if let Some(def) = crate::builtins::registry::lookup(name) {
             emit_registry_builtin_deprecation(ctx, def, span);
             let mut operands = operands;
+            convert_unary_string_scalar_operand(ctx, def, &mut operands, span);
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
             let roots = root_non_aliasing_callback_operands(ctx, def, &mut operands, &php_type, span);
             // A builtin whose effects carry MAY_THROW can reach a codegen guard that jumps

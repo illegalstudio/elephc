@@ -1,5 +1,7 @@
 target/
 .idea/
+# Bridge bundle index the release writes before publishing the crate (see build.rs).
+/release/bridge-bundles.json
 # Python bytecode cache from repo tooling scripts (e.g. crates/elephc-image/tools/)
 __pycache__/
 *.pyc

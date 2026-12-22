@@ -13,50 +13,73 @@ use super::*;
 ///
 /// Dispatch is by container signature rather than try-each-and-fallback: tar/zip-based
 /// phars embed a `.phar/stub.php` containing `__HALT_COMPILER();`, so a native-first
-/// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04` (or
-/// `PK\x05\x06` when empty); TAR carries the ustar magic at offset 257; everything
-/// else (a `<?php` stub) is a native PHAR.
+/// scan would mistake them for native PHARs. ZIP starts with `PK\x03\x04`, as php's
+/// `phar_open_from_fp()` takes it (an empty zip, a bare `PK\x05\x06` end record, is searched
+/// as a native PHAR, which php refuses too); TAR is a first header whose checksum php's
+/// `phar_is_tar()` accepts; everything else (a `<?php` stub) is a native PHAR. With no archive name, a
+/// tar whose first checksum fails is searched as a native PHAR.
 #[cfg(test)]
 pub(super) fn parse_archive(data: &[u8]) -> Option<Archive> {
-    parse_archive_with_public_key(data, None, false, false)
+    parse_archive_with_public_key(data, b"", None, false, false)
 }
 
-/// Parses archive bytes while authenticating an OpenSSL signature with `public_key`.
+/// Parses archive bytes as [`parse_archive_with_payload_reads`] does with every payload
+/// required, for tests.
+#[cfg(test)]
+pub(super) fn parse_archive_with_public_key(
+    data: &[u8],
+    archive_name: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Archive> {
+    parse_archive_with_payload_reads(
+        data,
+        archive_name,
+        public_key,
+        openssl_expected,
+        require_hash,
+        PayloadReads::Required,
+    )
+}
+
+/// Parses archive bytes while authenticating an OpenSSL signature with `public_key`, with
+/// `reads` deciding whether a ZIP or native entry whose payload does not read refuses the
+/// archive (tar entries are stored raw and checked by the tar loader).
 ///
 /// The key is threaded through whole-archive compression so a `.tar.gz` or
 /// `.tar.bz2` archive authenticates the inner PHAR before exposing entries.
 /// `openssl_expected` reports an adjacent `<archive>.pubkey` sidecar: when set,
 /// a keyless hash signature is rejected instead of trusted (CVE-2026-128090).
-pub(super) fn parse_archive_with_public_key(
+///
+/// The whole-archive gzip/bzip2 layers and the container come from
+/// [`php_loader_container`], as for every read: as in php's `phar_open_from_fp()`, at most
+/// two layers (only `1f 8b 08` is gzip: a stub may start `1f 8b`), at least 18 bytes, a zip
+/// only on `PK\x03\x04`, and a tar when [`php_is_tar`] accepts the first header or the
+/// `.tar` in `archive_name`'s base name (a gzip or bzip2 layer keeps the original name).
+pub(super) fn parse_archive_with_payload_reads(
     data: &[u8],
+    archive_name: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
+    reads: PayloadReads,
 ) -> Option<Archive> {
-    // A whole-archive gzip/bzip2 wrapper (e.g. `.tar.gz` / `.tar.bz2`) is decoded
-    // transparently, then the inner archive is parsed normally.
-    if data.starts_with(b"\x1f\x8b") {
-        return parse_archive_with_public_key(
-            &decompress_gzip_stream(data)?,
+    let (bytes, container) = php_loader_container(data, archive_name)?;
+    match container {
+        PharContainer::Zip => {
+            parse_zip_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash, reads)
+        }
+        PharContainer::Tar => {
+            parse_tar_archive_with_public_key(&bytes, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Native => parse_native_phar_archive_with_public_key(
+            &bytes,
             public_key,
             openssl_expected,
             require_hash,
-        );
-    }
-    if data.starts_with(b"BZh") {
-        return parse_archive_with_public_key(
-            &decompress_bzip2_stream(data)?,
-            public_key,
-            openssl_expected,
-            require_hash,
-        );
-    }
-    if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
-        parse_zip_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else if data.get(257..262) == Some(b"ustar") {
-        parse_tar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
-    } else {
-        parse_native_phar_archive_with_public_key(data, public_key, openssl_expected, require_hash)
+            reads,
+        ),
     }
 }
 
@@ -81,27 +104,50 @@ pub(super) fn read_verified_archive_with_policy(
     path: &std::path::Path,
     require_hash: bool,
 ) -> Option<(Vec<u8>, Archive)> {
+    read_archive_snapshot(path, require_hash, PayloadReads::Required)
+}
+
+/// Reads an archive for what php answers from its manifest alone (entry names, the stub,
+/// global and per-entry metadata, the signature) under the thread's `phar.require_hash`
+/// policy: it loads as [`parse_archive_path`] loads it, but an entry whose payload does not
+/// read or decode keeps an empty payload ([`PayloadReads::Optional`]), as php lists such an
+/// entry and fails only its read. Never rewrite the archive from the result.
+pub(super) fn parse_archive_listing_path(path: &std::path::Path) -> Option<(Vec<u8>, Archive)> {
+    read_archive_snapshot(path, require_hash(), PayloadReads::Optional)
+}
+
+/// Reads and authenticates one archive snapshot with an explicit require-hash policy and
+/// payload policy, returning the bytes with the parsed archive.
+fn read_archive_snapshot(
+    path: &std::path::Path,
+    require_hash: bool,
+    reads: PayloadReads,
+) -> Option<(Vec<u8>, Archive)> {
     let data = std::fs::read(path).ok()?;
     // PHP checks for the sidecar's existence, not whether it parses: a stray or
     // malformed `<archive>.pubkey` still means OpenSSL verification is expected.
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    let archive = parse_archive_with_public_key(
+    let archive = parse_archive_with_payload_reads(
         &data,
+        path.as_os_str().as_encoded_bytes(),
         public_key.as_ref(),
         openssl_expected,
         require_hash,
+        reads,
     )?;
     Some((data, archive))
 }
 
-/// Checks whether an existing archive satisfies the signature policy without
-/// decoding its entries.
+/// Checks whether an existing archive loads as php's `phar_open_from_fp()` loads it, under
+/// the signature policy, without decoding its entries.
 ///
-/// The OOP constructor must fail an unauthenticated archive like php-src, but it
-/// must still open archives whose payloads are not decodable yet (ZipCrypto
-/// entries, which `setZipPassword()` decrypts later). This walk verifies only the
-/// signature trailer. `is_data` mirrors `PharData`, which PHP keeps unsigned.
+/// The OOP constructor must fail an archive php refuses (an unauthenticated one, or one
+/// whose container or manifest php's loader rejects, such as a `.tar` whose first checksum
+/// fails or a native PHAR with a truncated manifest), but it must still open archives whose
+/// payloads are not decodable yet (ZipCrypto entries, which `setZipPassword()` decrypts
+/// later). The loader walk ([`archive_manifest_names`]) authenticates and validates every
+/// record without decoding a payload. `is_data` mirrors `PharData`, which PHP keeps unsigned.
 pub(super) fn archive_signature_is_valid(path: &std::path::Path, is_data: bool) -> bool {
     let Ok(data) = std::fs::read(path) else {
         return false;
@@ -109,43 +155,14 @@ pub(super) fn archive_signature_is_valid(path: &std::path::Path, is_data: bool) 
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
     let require_hash = require_hash() && !is_data;
-    let decompressed;
-    let data: &[u8] = if data.starts_with(b"\x1f\x8b") || data.starts_with(b"BZh") {
-        decompressed = match uncompressed_archive_bytes(&data) {
-            Some(bytes) => bytes,
-            None => return false,
-        };
-        &decompressed
-    } else {
-        &data
-    };
-    match signing_format(data) {
-        Some(ArchiveFormat::Zip) => {
-            verify_zip_phar_signature(data, public_key.as_ref(), openssl_expected, require_hash)
-                .is_some()
-        }
-        Some(ArchiveFormat::Tar) => {
-            verify_tar_phar_signature(data, public_key.as_ref(), openssl_expected, require_hash)
-                .is_some()
-        }
-        Some(ArchiveFormat::NativePhar) => {
-            let Some(manifest_start) = native_manifest_start(data) else {
-                return false;
-            };
-            let Some(global_flags) = le32(data, manifest_start + 10) else {
-                return false;
-            };
-            verify_native_phar_signature(
-                data,
-                global_flags & PHAR_HDR_SIGNATURE != 0,
-                public_key.as_ref(),
-                openssl_expected,
-                require_hash,
-            )
-            .is_some()
-        }
-        None => false,
-    }
+    archive_manifest_names(
+        &data,
+        path.as_os_str().as_encoded_bytes(),
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash,
+    )
+    .is_some()
 }
 
 /// Decompresses a whole gzip (`.gz`) stream into its plain bytes.
@@ -176,7 +193,7 @@ fn read_bounded_archive_stream(reader: &mut impl Read, compressed_len: usize) ->
 /// Returns the plain (uncompressed) archive bytes, stripping a whole-archive gzip or
 /// bzip2 wrapper when present so a recompress operates on the canonical archive.
 pub(super) fn uncompressed_archive_bytes(raw: &[u8]) -> Option<Vec<u8>> {
-    if raw.starts_with(b"\x1f\x8b") {
+    if raw.starts_with(b"\x1f\x8b\x08") {
         decompress_gzip_stream(raw)
     } else if raw.starts_with(b"BZh") {
         decompress_bzip2_stream(raw)

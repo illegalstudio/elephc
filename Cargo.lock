@@ -794,6 +794,7 @@ dependencies = [
  "lzma-rs",
  "memchr",
  "object",
+ "proc-macro2",
  "regex",
  "rustc-hash",
  "rustls",
@@ -802,7 +803,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "stacker",
- "syn 2.0.117",
  "tar",
  "toml",
  "toml_edit 0.25.12+spec-1.1.0",
@@ -816,14 +816,14 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-builtin-contract"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "elephc-chopper"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "elephc-builtin-contract",
  "serde_json",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-generics"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "serde",
 ]
@@ -980,7 +980,7 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-monitoring-contract"
-version = "0.1.0"
+version = "0.27.12"
 
 [[package]]
 name = "elephc-openssl"
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-pcntl"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "elephc-process-context",
  "libc",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-phar"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "bzip2",
  "bzip2-rs",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-probe"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "libc",
 ]
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-process-context"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "libc",
 ]
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-reference"
-version = "0.1.0"
+version = "0.27.12"
 
 [[package]]
 name = "elephc-sodium"

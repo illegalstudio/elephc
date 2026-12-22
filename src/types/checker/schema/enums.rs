@@ -26,6 +26,7 @@ use super::classes::{
 };
 use super::const_expr_forms::validate_constant_expression;
 use super::enum_backing::{fold_backing_value, FoldedBacking};
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::build_method_sig;
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
@@ -121,7 +122,7 @@ impl From<CompileError> for EnumBuildError {
 ///
 /// Checks for duplicate class/enum/interface names, validates backing type (int or string only),
 /// ensures pure enums have no case values and backed enums require values, rejects duplicate
-/// case names, duplicate backing values, and invalid `UnitEnum`/`BackedEnum` implementations, and
+/// case names, duplicate backing values, forbidden magic methods, and invalid `UnitEnum`/`BackedEnum` implementations, and
 /// constructs the `EnumInfo` plus a parallel `ClassInfo` with synthesized `cases()`, `from()`, and
 /// `tryFrom()` static methods.
 ///
@@ -319,6 +320,8 @@ pub(crate) fn build_enum_info(
     // PHP compiles the enum body before linking its interfaces.
     validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
     if let Some(error) = case_value_error {
+        // This enum never reaches the driver's own call, and PHP reports the method first.
+        reject_forbidden_magic_methods(name, user_methods)?;
         return Err(EnumBuildError::CaseValue(error));
     }
 
@@ -361,7 +364,7 @@ pub(crate) fn build_enum_info(
     Ok(())
 }
 
-/// Rejects `implements` names that conflict with the enum's implicit interfaces.
+/// Rejects repeated `implements` names and names that conflict with the enum's implicit interfaces.
 ///
 /// PHP appends `UnitEnum`, then `BackedEnum` for a backed enum, to the `implements` list and
 /// rejects duplicates across the whole list before any interface handler runs. `BackedEnum`'s
@@ -373,6 +376,15 @@ fn validate_enum_interface_names(
     span: crate::span::Span,
     checker: &Checker,
 ) -> Result<(), CompileError> {
+    // The implicit interfaces come last in PHP's list, so a repeated user name is found first.
+    reject_repeated_interface(
+        "Enum",
+        name,
+        &implements.iter().map(|interface| interface.as_str()).collect::<Vec<_>>(),
+        &[],
+        |interface| checker.interfaces.contains_key(interface),
+        span,
+    )?;
     let names_interface = |interface_key: &str| {
         implements
             .iter()
@@ -403,6 +415,44 @@ fn validate_enum_interface_names(
             span,
             &format!("Non-backed enum {} cannot implement interface BackedEnum", name),
         ));
+    }
+    Ok(())
+}
+
+/// Magic methods PHP forbids in an enum, in the order it looks for them. `__call`, `__callStatic`
+/// and `__invoke` are allowed. Magician keeps the same set for enums declared in `eval()`.
+const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
+    "__construct",
+    "__destruct",
+    "__clone",
+    "__get",
+    "__set",
+    "__unset",
+    "__isset",
+    "__toString",
+    "__debugInfo",
+    "__serialize",
+    "__unserialize",
+    "__sleep",
+    "__wakeup",
+    "__set_state",
+];
+
+/// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
+/// trait. With several, the one PHP looks for first is named, not the first one declared.
+///
+/// PHP runs this once the enum's interfaces are linked, so the driver calls it after the
+/// interface contracts hold: a missing interface method is reported first.
+pub(crate) fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
+    for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
+        if let Some(method) =
+            methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(CompileError::new(
+                method.span,
+                &format!("Enum {} cannot include magic method {}", name, forbidden),
+            ));
+        }
     }
     Ok(())
 }

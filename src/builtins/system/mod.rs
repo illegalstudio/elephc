@@ -14,7 +14,7 @@
 //!   putenv, http_response_code, header, phpversion, exec, shell_exec, system, passthru,
 //!   json_last_error, json_last_error_msg, serialize, preg_match_all, preg_replace.
 //! - Check-hook builtins: microtime (literal-dependent return type), strtotime
-//!   (returns Union(Int, Bool)), getenv (returns Union(Str, False) or Mixed), php_uname (validates
+//!   (returns Union(Int, Bool)), getenv (string hash, string|false or Mixed), php_uname (validates
 //!   arg type), define (side-effect: registers constant type), defined (validates literal),
 //!   extension_loaded (validates literal; const-folds extension membership),
 //!   get_loaded_extensions (validates optional literal flag; const-folds the extension list),
@@ -140,6 +140,8 @@ pub mod memory_reset_peak_usage;
 mod memory_support;
 pub mod microtime;
 pub mod mktime;
+pub mod parse_ini_file;
+pub mod parse_ini_string;
 pub mod passthru;
 pub mod pcntl_alarm;
 pub mod pcntl_async_signals;
@@ -180,6 +182,7 @@ pub mod pcntl_wtermsig;
 pub mod php_ini_loaded_file;
 pub mod php_ini_scanned_files;
 pub mod php_uname;
+pub mod phpcredits;
 pub mod phpinfo;
 
 /// The prelude helpers a compiled builtin's EIR lowering calls directly.
@@ -199,6 +202,7 @@ pub mod posix_errno;
 pub mod posix_get_last_error;
 pub mod posix_geteuid;
 pub mod posix_getpgrp;
+pub mod posix_getpid;
 pub mod posix_isatty;
 pub mod posix_kill;
 pub mod posix_setpgid;

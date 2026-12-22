@@ -102,6 +102,18 @@ impl CompileTimings {
         }
     }
 
+    /// Returns the recorded phases and their durations, in the order they ran.
+    ///
+    /// Empty unless timing collection was enabled.
+    pub(crate) fn phases(&self) -> &[(&'static str, Duration)] {
+        &self.phases
+    }
+
+    /// Returns the informational notes recorded alongside the phases.
+    pub(crate) fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
     /// Returns elapsed time since this collector was constructed, regardless of
     /// whether timing collection is enabled. Used for the final success line's
     /// elapsed-seconds suffix even when `--timings` was not passed.
@@ -116,7 +128,7 @@ impl CompileTimings {
     /// Interactive runs use Unicode box drawing and bold header/total rows;
     /// plain runs use an unstyled ASCII table suitable for logs and pipes.
     pub(crate) fn report(&self) {
-        if !self.enabled {
+        if !self.enabled || crate::errors::sink::is_collecting() {
             return;
         }
 

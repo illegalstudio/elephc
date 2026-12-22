@@ -314,6 +314,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_min_max_hash(emitter);
     arrays::emit_mixed_min_max(emitter);
     objects::emit_obj_enum_kind(emitter);
+    objects::emit_obj_is_enum(emitter, features.eval_bridge);
     objects::emit_obj_enum_name_offset(emitter);
     objects::emit_obj_enum_case_name(emitter);
     objects::emit_var_dump_emit_enum_line(emitter);

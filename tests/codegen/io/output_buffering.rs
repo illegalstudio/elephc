@@ -589,6 +589,33 @@ echo $anon;
     assert_eq!(out, "[fcc]|wrap|Closure::__invoke");
 }
 
+/// Verifies a method-backed first-class or `Closure::fromCallable()` handler reports the
+/// wrapped `Class::method`, as PHP names a fake closure with a scope (issue #2431).
+#[test]
+fn test_ob_status_names_method_backed_closure_handlers() {
+    let out = compile_and_run(
+        r#"<?php
+class Inv { function __invoke($s) { return strtoupper($s); } }
+class C { function m($s) { return $s; } static function s($s) { return $s; } }
+ob_start(Closure::fromCallable(new Inv));
+echo "a\n";
+$st = ob_get_status();
+ob_end_flush();
+echo $st['name'], "\n";
+foreach ([(new Inv)(...), Closure::fromCallable([new C, 'm']), (new C)->m(...), C::s(...)] as $h) {
+    ob_start($h);
+    $names = ob_list_handlers();
+    ob_end_clean();
+    echo $names[0], "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "A\nInv::__invoke\nInv::__invoke\nC::m\nC::m\nC::s\n"
+    );
+}
+
 /// Verifies a handler returning false passes the raw contents through, and a
 /// handler returning a non-string is cast to a string like PHP.
 #[test]

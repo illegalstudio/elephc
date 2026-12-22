@@ -10,28 +10,22 @@
 //! - Homebrew paths are supplied only when the typed plan contains named libraries.
 
 use std::path::Path;
-use std::process::{self, Command};
+use std::process::Command;
 
-/// Returns the path of the named Apple SDK, or exits with an actionable
+/// Returns the path of the named Apple SDK, or an actionable
 /// diagnostic. `sdk` is an `xcrun --sdk` name: `macosx`, `iphoneos`,
 /// `iphonesimulator`.
 ///
 /// The name is always passed explicitly. Letting `xcrun` pick its default would
 /// resolve whatever the selected developer directory offers, which silently
 /// yields the macOS SDK when an iOS one was asked for and is missing.
-pub(super) fn macos_sdk_path(sdk: &str) -> String {
+pub(super) fn macos_sdk_path(sdk: &str) -> Result<String, String> {
     let resolved = Command::new("xcrun")
         .args(["--sdk", sdk, "--show-sdk-path"])
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .unwrap_or_default();
-    match validate_macos_sdk_path(sdk, &resolved) {
-        Ok(path) => path,
-        Err(message) => {
-            eprintln!("{message}");
-            process::exit(1);
-        }
-    }
+    validate_macos_sdk_path(sdk, &resolved)
 }
 
 /// Validates a resolved Apple SDK path without performing I/O or exiting.

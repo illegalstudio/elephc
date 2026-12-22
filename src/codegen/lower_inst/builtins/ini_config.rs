@@ -24,7 +24,7 @@ use super::{ensure_arg_count, expect_operand, store_if_result};
 
 /// Loads the startup `include_path` literal into the argument registers `first` and
 /// `first + 1`.
-fn load_startup_include_path(ctx: &mut FunctionContext<'_>, first: usize) {
+pub(super) fn load_startup_include_path(ctx: &mut FunctionContext<'_>, first: usize) {
     let startup = crate::codegen_support::startup_include_path();
     let (label, len) = ctx.data.add_string(startup.as_bytes());
     let pointer = abi::int_arg_reg_name(ctx.emitter.target, first);
@@ -95,14 +95,15 @@ const CLI_CONFIGURATION: [(&str, &str); 6] = [
     ("max_input_time", "-1"),
 ];
 
-/// Lowers `get_cfg_var($option)` onto a lookup in the program's configuration table.
+/// Emits the program's configuration table and returns its label (`None` when empty) and
+/// row count.
 ///
 /// The table holds one `[name, name_len, value, value_len]` row per directive name the
 /// compilation configured, with the last value winning as in php-src's configuration hash. A
 /// program that is not a `--web` server starts from the CLI's own entries, which `--ini`
-/// overrides. An array entry (`name[]=value`) has no row, so it reads as `false`.
-pub(crate) fn lower_get_cfg_var(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count(inst, "get_cfg_var", 1)?;
+/// overrides. An array entry (`name[]=value`) has no row. `get_cfg_var()` and the `${name}`
+/// of `parse_ini_string()` read it.
+pub(super) fn configuration_table(ctx: &mut FunctionContext<'_>) -> (Option<String>, usize) {
     let mut rows: Vec<(String, String)> = Vec::new();
     if !ctx.module.web {
         rows.extend(CLI_CONFIGURATION.iter().map(|(name, value)| (name.to_string(), value.to_string())));
@@ -127,18 +128,27 @@ pub(crate) fn lower_get_cfg_var(ctx: &mut FunctionContext<'_>, inst: &Instructio
             DataWord::U64(value_len as u64),
         ]);
     }
+    if words.is_empty() {
+        return (None, 0);
+    }
+    (Some(ctx.data.add_words(words)), rows.len())
+}
+
+/// Lowers `get_cfg_var($option)` onto a lookup in the program's configuration table
+/// (`configuration_table`): an unknown name, or an array entry, reads as `false`.
+pub(crate) fn lower_get_cfg_var(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    ensure_arg_count(inst, "get_cfg_var", 1)?;
+    let (label, count) = configuration_table(ctx);
     let pointer = abi::int_arg_reg_name(ctx.emitter.target, 0);
     let length = abi::int_arg_reg_name(ctx.emitter.target, 1);
     load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, "get_cfg_var", pointer, length)?;
     let table = abi::int_arg_reg_name(ctx.emitter.target, 2);
-    let count = abi::int_arg_reg_name(ctx.emitter.target, 3);
-    if words.is_empty() {
-        abi::emit_load_int_immediate(ctx.emitter, table, 0);
-    } else {
-        let label = ctx.data.add_words(words);
-        abi::emit_symbol_address(ctx.emitter, table, &label);
+    match label {
+        Some(label) => abi::emit_symbol_address(ctx.emitter, table, &label),
+        None => abi::emit_load_int_immediate(ctx.emitter, table, 0),
     }
-    abi::emit_load_int_immediate(ctx.emitter, count, rows.len() as i64);
+    let rows = abi::int_arg_reg_name(ctx.emitter.target, 3);
+    abi::emit_load_int_immediate(ctx.emitter, rows, count as i64);
     abi::emit_call_label(ctx.emitter, "__rt_get_cfg_var");
     store_if_result(ctx, inst)
 }

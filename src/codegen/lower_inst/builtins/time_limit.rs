@@ -13,7 +13,7 @@
 //!   prologue configuration that arms the startup value is `crate::codegen::frame`'s.
 
 use crate::codegen::context::FunctionContext;
-use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_int_argument, BuiltinIntParam};
+use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_int_argument, BuiltinScalarParam};
 use crate::codegen::{abi, Result};
 use crate::ir::{Immediate, Instruction, RuntimeCallTarget};
 
@@ -45,7 +45,7 @@ pub(crate) fn lower_set_time_limit(ctx: &mut FunctionContext<'_>, inst: &Instruc
         inst.immediate,
         Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
     );
-    let param = BuiltinIntParam { function: "set_time_limit", position: 1, name: "seconds", strict };
+    let param = BuiltinScalarParam { function: "set_time_limit", position: 1, name: "seconds", strict };
     emit_builtin_int_argument(ctx, expect_operand(inst, 0)?, &param)?;
     let result = abi::int_result_reg(ctx.emitter);
     let seconds = abi::int_arg_reg_name(ctx.emitter.target, 0);

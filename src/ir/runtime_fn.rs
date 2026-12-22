@@ -224,12 +224,14 @@ pub enum RuntimeFnId {
     TraitExists,
     ElephcPharBzip2Archive,
     ElephcPharDecompressArchive,
+    ElephcPharEntryOp,
     ElephcPharGetFileMetadata,
     ElephcPharGetMetadata,
     ElephcPharGetSignatureHash,
     ElephcPharGetSignatureType,
     ElephcPharGetStub,
     ElephcPharGzipArchive,
+    ElephcPharHasEntry,
     ElephcPharListEntries,
     ElephcPharSetCompression,
     ElephcPharSetFileMetadata,
@@ -1005,6 +1007,12 @@ pub enum RuntimeFnId {
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
+    /// `parse_ini_file()`: opens a file as php's include does and parses it like
+    /// `parse_ini_string()`, boxing the array or `false`.
+    ParseIniFile,
+    /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
+    /// array it builds, or `false`.
+    ParseIniString,
     PhpIniLoadedFile,
     PhpIniScannedFiles,
     SetIncludePath,
@@ -1559,6 +1567,18 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
+            // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
+            // wrappers bind the three arguments themselves, left to right and by the caller's
+            // `strict_types`, as `set_time_limit()`'s does below.
+            RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1, 2] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
                 sig.return_type = PhpType::Mixed;
@@ -1598,7 +1618,23 @@ impl RuntimeFnId {
     /// like PHP, while a callback an internal function such as `array_map()` invokes stays
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
-        matches!(self, RuntimeFnId::SetTimeLimit)
+        matches!(
+            self,
+            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile
+        )
+    }
+
+    /// Returns whether this target's lowering binds every argument itself, left to right by
+    /// PHP's parameter rules at run time, from the caller's values
+    /// (`BuiltinArgumentLowering::PreserveValues`).
+    ///
+    /// A static callable's compile-time type guard leaves such a call to that binding, so the
+    /// first argument PHP refuses is the one named, after the conversions before it ran. That
+    /// binding reads an object (its `Stringable` test, `__toString()`, its runtime class name)
+    /// from a boxed value, so an object argument reaches it boxed even when its class is known
+    /// statically.
+    pub const fn binds_arguments_at_runtime(self) -> bool {
+        matches!(self, RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile)
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -2267,7 +2303,14 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
-            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::WRITES_PROCESS,
+            // C `sleep()`/`usleep()` take unsigned parameters, so the lowering screens a
+            // negative duration and raises reference PHP's catchable `ValueError` before the
+            // C call. Like the other ValueError-raising builtins, the call must keep its
+            // throwing effects: dead-code elimination would otherwise drop the diagnostic,
+            // and try/catch pruning would remove the `try` that must catch it.
+            RuntimeFnId::Sleep | RuntimeFnId::Usleep => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::WRITES_PROCESS.bits() | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             // `intval($value, $base)` only inspects the subject's bytes: the string parser
             // allocates nothing, and the boxed-`Mixed` entry point reads the cell before
             // handing a non-string payload to the ordinary integer cast.
@@ -2352,8 +2395,15 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             // The fallback notice can run a user error handler that writes globals, and so can
-            // the "Invalid quantity" warning of `ini_parse_quantity()`.
-            RuntimeFnId::Tempnam | RuntimeFnId::IniParseQuantity => crate::ir::Effects::from_bits_retain(
+            // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
+            // "Array to string conversion" warnings of `parse_ini_string()`.
+            // `parse_ini_file()` also reads a file, which the process-state bits cover as they
+            // do `file_get_contents()`'s: an include-style open never reaches the network, and
+            // `BLOCKING_IO` is the monitored wait of the network and database operations.
+            RuntimeFnId::Tempnam
+            | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2580,12 +2630,14 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharArchiveError
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
+            | RuntimeFnId::ElephcPharEntryOp
             | RuntimeFnId::ElephcPharGetFileMetadata
             | RuntimeFnId::ElephcPharGetMetadata
             | RuntimeFnId::ElephcPharGetSignatureHash
             | RuntimeFnId::ElephcPharGetSignatureType
             | RuntimeFnId::ElephcPharGetStub
             | RuntimeFnId::ElephcPharGzipArchive
+            | RuntimeFnId::ElephcPharHasEntry
             | RuntimeFnId::ElephcPharListEntries
             | RuntimeFnId::ElephcPharSetCompression
             | RuntimeFnId::ElephcPharSetFileMetadata
@@ -2758,12 +2810,14 @@ impl RuntimeFnId {
             | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharEntryOp => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureType => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGzipArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharHasEntry => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharListEntries => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetCompression => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3018,6 +3072,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCfgVar
                 | RuntimeFnId::GetIncludePath
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::ParseIniString
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3099,9 +3155,11 @@ impl RuntimeFnId {
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
-            // The wrapper takes `$seconds` as `mixed` and binds it like php's `int` parameter,
-            // so a dynamically selected source of any type fits.
-            RuntimeFnId::SetTimeLimit => true,
+            // These wrappers take their arguments as `mixed` and bind them by php's parameter
+            // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
+            // `parse_ini_string()` and `parse_ini_file()`), so a dynamically selected source of
+            // any type fits.
+            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
@@ -3196,6 +3254,8 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::ElephcPharArchiveError
                 | RuntimeFnId::ElephcPharListEntries
+                | RuntimeFnId::ElephcPharHasEntry
+                | RuntimeFnId::ElephcPharEntryOp
                 | RuntimeFnId::ElephcPharGetMetadata
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
@@ -3692,6 +3752,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::StreamGetContents
                 // Writes box a fresh count or false and only borrow the input bytes.
                 | RuntimeFnId::Fwrite
+                | RuntimeFnId::Fputcsv
                 // Filter attachment boxes a fresh resource or false; names are only compared.
                 | RuntimeFnId::StreamFilterAppend
                 | RuntimeFnId::StreamFilterPrepend
@@ -3705,6 +3766,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorGetLast
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
+                // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
+                // values, or `false`.
+                | RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -3732,7 +3797,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HttpBuildQuery
                 | RuntimeFnId::GraphemeStrrev
                 // `getenv($name)` boxes `false` or an owned copy made by `__rt_str_persist`
-                // in a fresh Mixed cell. `getenv()` boxes a newly built environment hash.
+                // in a fresh Mixed cell. `getenv()` owns a newly built environment hash.
                 // Neither result can alias an argument, so the default `MayAliasArguments`
                 // bucket would keep an owned name temporary — and skip releasing the hash.
                 | RuntimeFnId::Getenv
@@ -4044,6 +4109,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetSignatureType => "__elephc_phar_get_signature_type",
             RuntimeFnId::ElephcPharGetStub => "__elephc_phar_get_stub",
             RuntimeFnId::ElephcPharGzipArchive => "__elephc_phar_gzip_archive",
+            RuntimeFnId::ElephcPharEntryOp => "__elephc_phar_entry_op",
+            RuntimeFnId::ElephcPharHasEntry => "__elephc_phar_has_entry",
             RuntimeFnId::ElephcPharListEntries => "__elephc_phar_list_entries",
             RuntimeFnId::ElephcPharSetCompression => "__elephc_phar_set_compression",
             RuntimeFnId::ElephcPharSetFileMetadata => "__elephc_phar_set_file_metadata",
@@ -4670,6 +4737,8 @@ impl RuntimeFnId {
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::ParseIniFile => "parse_ini_file",
+            RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
             RuntimeFnId::SetIncludePath => "set_include_path",
@@ -4798,6 +4867,7 @@ mod tests {
             RuntimeFnId::GraphemeStrrev,
             RuntimeFnId::StripTags,
             RuntimeFnId::Fwrite,
+            RuntimeFnId::Fputcsv,
             RuntimeFnId::StreamFilterAppend,
             RuntimeFnId::StreamFilterPrepend,
         ] {

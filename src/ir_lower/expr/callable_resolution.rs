@@ -382,9 +382,12 @@ pub(super) fn lower_static_callable_call(
             let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
             let previous_description = ctx.call_description.replace(function_name.clone());
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             let roots = root_user_call_operands(
@@ -489,7 +492,11 @@ pub(super) fn lower_static_callable_call(
                     }
                 }
             }
-            let builtin_mismatch = if enforce_signature && statically_positional {
+            // A builtin that binds its arguments at run time refuses them there, left to right
+            // and after the conversions before them ran, as PHP does.
+            let runtime_binding =
+                super::function_calls::builtin_binds_arguments_at_runtime(&function_name);
+            let builtin_mismatch = if enforce_signature && statically_positional && !runtime_binding {
                 sig.as_ref().and_then(|sig| {
                     let regular = crate::types::call_args::regular_param_count(sig);
                     callback_args.iter().enumerate().find_map(|(index, arg)| {
@@ -551,6 +558,9 @@ pub(super) fn lower_static_callable_call(
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
             ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
+            super::function_calls::box_object_builtin_operands(
+                ctx, &function_name, sig.as_ref(), &mut operands, expr.span,
+            );
             let php_type = static_callable_builtin_result_type(
                 ctx,
                 &function_name,
@@ -597,9 +607,12 @@ pub(super) fn lower_static_callable_call(
                     .then(|| ctx.builder.function().display_name.clone()).flatten())
                 .unwrap_or_else(|| "{closure}".to_string());
             let previous_description = ctx.call_description.replace(label);
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
             let roots = root_user_call_operands(

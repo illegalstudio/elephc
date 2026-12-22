@@ -34,6 +34,7 @@ use std::path::Path;
 pub use catalog::{packages, version, ArchiveFormat, PackageSpec, PackageVersion, SourceArchive};
 pub use cli::{native_help, parse_native_args, NativeCommand, NativeOptions, NativeParseOutcome};
 pub use error::{NativeError, NativeErrorKind};
+pub(crate) use error::recovery_from_project;
 pub use orchestration::NativeRunOutput;
 pub use project::{discover_for_source, ProjectPaths};
 pub use requirements::NativeRequirement;

@@ -91,6 +91,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_concat_off", 8, target));
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
     out.push_str(&comm_directive(super::PROC_RELEASE_SLOT, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::io::READ_AHEAD_RAW_COUNT_SYMBOL, 8, target));
     // User boundary code reads this value from its linked runtime, including cached objects.
     out.push_str(&format!(".globl _concat_capacity\n_concat_capacity:\n    .quad {}\n",
         super::super::concat_scratch_capacity(heap_size)));
@@ -349,6 +350,13 @@ pub(crate) fn emit_runtime_data_fixed(
     // byte count; _print_r_ptr owns raw growable storage finalized by
     // __rt_pr_finish into an owned heap string. Only non-zero during an active
     // print_r rendering, so ordinary output is unaffected.
+    // Last failed raw descriptor write (errno, attempted byte count, fd), recorded by
+    // __rt_fwrite and read by __rt_stream_write_notice for PHP's write-failure notice.
+    out.push_str(&comm_directive("_rt_stream_write_errno", 8, target));
+    out.push_str(&comm_directive("_rt_stream_write_len", 8, target));
+    out.push_str(&comm_directive("_rt_stream_write_fd", 8, target));
+    // __rt_fd_write's own failure record (latest real errno, requested byte total),
+    // consumed by fputcsv(), which writes one record as several segments.
     out.push_str(&comm_directive("_print_r_mode", 8, target));
     out.push_str(&comm_directive("_print_r_off", 8, target));
     out.push_str(&comm_directive("_print_r_ptr", 8, target));
@@ -535,8 +543,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
+    // -- the ini parser's scanner classes, bison tables and diagnostic texts --
+    out.push_str(&crate::codegen_support::runtime::system::emit_ini_parse_data());
     // -- the live max_execution_time, the timer selection and the timeout fatal error texts --
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
+    // -- the run-time stream wrapper texts, quiet-open flag and filter-name table --
+    crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
@@ -734,8 +746,13 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _rt_display_errors\n_rt_display_errors:\n    .quad 1\n");
     // _rt_fatal_route: how __rt_stdout_write treats a runtime fatal report's bytes, derived
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
-    // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr).
+    // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr), 3 raw
+    // stderr whose next write drops the report's leading newline (then 2).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
+    // _rt_stdout_aborted: set once a stdout write fails for good (php-cli's aborted
+    // connection). The checked write then drops every later byte, as php-src disables output,
+    // so the shutdown functions the abort runs cannot fail a second time.
+    out.push_str(".globl _rt_stdout_aborted\n_rt_stdout_aborted:\n    .quad 0\n");
     // elephc_web_capture: per-request output-capture mode flag read by
     // __rt_stdout_write. Zero (the default) routes echo output to the plain
     // write(1, …) syscall; non-zero (set only by the --web bridge) routes it to
@@ -1444,16 +1461,21 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_stream_grow_scratch", 65536, target));
     out.push_str(&comm_directive("_zlib_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_zlib_close_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_init2_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_fn", 8, target));
-    out.push_str(&comm_directive("_phar_zlib_inflate_end_fn", 8, target));
+    // libz inflate entry points for `compress.zlib://`, `zlib.inflate` and phar reads,
+    // published by user code that can open those URLs.
+    out.push_str(&comm_directive("_zlib_inflate_init2_fn", 8, target));
+    out.push_str(&comm_directive("_zlib_inflate_fn", 8, target));
+    out.push_str(&comm_directive("_zlib_inflate_end_fn", 8, target));
     out.push_str(".globl _zlib_version\n_zlib_version:\n    .asciz \"1\"\n");
     // bzip2.compress write-filter state: the indirect fn-pointer slots the shared
     // runtime calls through so non-bzip2 programs never link -lbz2 (the per-fd
     // bz_stream table is the growable `_bzstream_handles`).
     out.push_str(&comm_directive("_bz2_fwrite_fn", 8, target));
     out.push_str(&comm_directive("_bz2_close_fn", 8, target));
-    out.push_str(&comm_directive("_phar_bz2_decompress_fn", 8, target));
+    // libbz2 stream decoder entry points for `compress.bzip2://` and `bzip2.decompress`.
+    out.push_str(&comm_directive("_bz2_decompress_init_fn", 8, target));
+    out.push_str(&comm_directive("_bz2_decompress_fn", 8, target));
+    out.push_str(&comm_directive("_bz2_decompress_end_fn", 8, target));
     // convert.iconv.* WRITE-filter state: the indirect fn-pointer slots the shared
     // runtime calls through so it never names libc iconv (which needs -liconv on
     // macOS); the per-fd iconv_t table is the growable `_iconv_handles`.
@@ -1615,6 +1637,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // reader. Dynamic phar:// paths publish it before calling the runtime
     // reader; literal phar:// paths are still decoded at compile time.
     out.push_str(".p2align 3\n.globl _elephc_phar_extract_url_fn\n_elephc_phar_extract_url_fn:\n    .quad 0\n");
+    // _elephc_phar_url_stat_fn: indirect pointer to the elephc-phar bridge's url_stat,
+    // published with the reader: an include-style open asks it whether a `phar://`
+    // include_path candidate whose entry did not read still stands, as php's url_stat decides.
+    out.push_str(".p2align 3\n.globl _elephc_phar_url_stat_fn\n_elephc_phar_url_stat_fn:\n    .quad 0\n");
     // _elephc_phar_put_entry_fn: indirect pointer to the elephc-phar native
     // writer bridge. phar:// write paths publish it so finalize can preserve
     // existing native PHAR entries instead of regenerating a single-entry file.
@@ -1637,6 +1663,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _elephc_phar_get_metadata_fn\n_elephc_phar_get_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_metadata_fn\n_elephc_phar_set_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_archive_error_fn\n_elephc_phar_archive_error_fn:\n    .quad 0\n");
+    // _elephc_phar_has_entry_fn: the elephc-phar lookup behind Phar::offsetExists().
+    out.push_str(".p2align 3\n.globl _elephc_phar_has_entry_fn\n_elephc_phar_has_entry_fn:\n    .quad 0\n");
+    // _elephc_phar_entry_op_fn: the elephc-phar bridge behind the other ArrayAccess methods
+    // and Phar::delete().
+    out.push_str(".p2align 3\n.globl _elephc_phar_entry_op_fn\n_elephc_phar_entry_op_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_stub_fn\n_elephc_phar_get_stub_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_stub_fn\n_elephc_phar_set_stub_fn:\n    .quad 0\n");
     // Per-file (PharFileInfo) metadata read/write bridges.
@@ -2023,9 +2054,6 @@ pub(crate) fn emit_runtime_data_fixed(
     // _debuginfo_call_line: source line of the dump call (var_dump/print_r/...) that fetched the
     // `__debugInfo()` result in flight; PHP names it in the `__debuginfo() must return an array` fatal.
     out.push_str(&comm_directive("_debuginfo_call_line", 8, target));
-    // _debuginfo_pad: 1 while a var_dump render is fetching `__debugInfo()` (PHP has already
-    // printed the nested value's indent when the fatal fires), 0 for print_r.
-    out.push_str(&comm_directive("_debuginfo_pad", 8, target));
     // print_r body literals (rodata): PHP's `Array\n(\n` header, `)\n` footer,
     // `[`/`] => ` key delimiters (unquoted keys, unlike var_dump), a lone
     // newline, the `1` rendered for boolean true, and a 64-space pad used by

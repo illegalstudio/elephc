@@ -99,6 +99,8 @@ The ext/posix helpers below are served by the same bridge, on the same targets:
   PHP's `TypeError`.
 - `posix_geteuid(): int` and `posix_getpgrp(): int` return the effective user
   id and the process group id of the calling process.
+- `posix_getpid(): int` returns the process id of the calling process. The id
+  is read on every call, so a `pcntl_fork()` child reports its own pid.
 - `posix_get_last_error(): int` (alias `posix_errno()`) returns the errno of the
   most recent failing `posix_*` call, and `posix_strerror(int $error_code):
   string` returns its system message.
@@ -113,6 +115,7 @@ echo posix_isatty(STDOUT) ? "terminal\n" : "redirected\n";
 if (!posix_kill(2147483647, 0)) {
     echo posix_strerror(posix_get_last_error()), "\n"; // No such process
 }
+echo posix_getpid(), "\n";
 ```
 
 Elephc also provides `pcntl_daemon(bool $no_chdir = false, bool $no_close =
@@ -122,6 +125,10 @@ it. The surviving daemon process receives private pending-signal queues just as
 a child created by `pcntl_fork()` does.
 
 ## Signal handlers and dispatch
+
+A compiled executable starts with `SIGPIPE` ignored, like the PHP CLI (see
+[Broken pipes](system-and-io.md#broken-pipes)); `pcntl_signal(SIGPIPE, SIG_DFL)`
+restores the default.
 
 Register `SIG_DFL`, `SIG_IGN`, or any supported PHP callable with
 `pcntl_signal()`. The default `$restart_syscalls` value follows PHP: it is
@@ -316,6 +323,7 @@ Classes: `Pcntl\QosClass`.
 | [`posix_get_last_error()`](./builtins/misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_geteuid()`](./builtins/misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_getpgrp()`](./builtins/misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_getpid()`](./builtins/misc/posix_getpid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_isatty()`](./builtins/misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
 | [`posix_kill()`](./builtins/misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./builtins/misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |

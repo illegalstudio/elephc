@@ -32,6 +32,57 @@ pub unsafe extern "C" fn elephc_phar_extract_url(
     }
 }
 
+/// C ABI wrapper around [`url_stat_kind`].
+///
+/// Returns `0` when php's phar `url_stat` finds nothing at the URL, `1` for an entry and `2`
+/// for a directory. A panic answers `0`, as a missing entry does.
+///
+/// # Safety
+/// `url_ptr` must be valid for `url_len` bytes unless `url_len` is zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_url_stat(url_ptr: *const u8, url_len: usize) -> usize {
+    std::panic::catch_unwind(|| url_stat_kind(slice(url_ptr, url_len))).unwrap_or(URL_STAT_MISSING)
+}
+
+/// C ABI wrapper around [`has_entry`], the bridge behind `Phar::offsetExists()`.
+///
+/// Returns `1` when php's `offsetExists()` finds `name` in the archive at `path`, and `0`
+/// otherwise, a panic included.
+///
+/// # Safety
+/// Each pointer must be valid for its paired byte length unless that length is zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_has_entry(
+    path_ptr: *const u8,
+    path_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+) -> usize {
+    let result = std::panic::catch_unwind(|| {
+        has_entry(slice(path_ptr, path_len), slice(name_ptr, name_len))
+    });
+    usize::from(result.unwrap_or(false))
+}
+
+/// C ABI wrapper around [`entry_op`], the bridge behind the `Phar`/`PharData` ArrayAccess
+/// methods and `delete()`.
+///
+/// Returns a pointer to the answer in the thread's result buffer and writes its length into
+/// `out_len`; a panic answers an empty buffer, as a write failure does.
+///
+/// # Safety
+/// `request_ptr` must be valid for `request_len` bytes unless `request_len` is zero.
+/// `out_len` may be null; when non-null it must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_entry_op(
+    request_ptr: *const u8,
+    request_len: usize,
+    out_len: *mut usize,
+) -> *const u8 {
+    let answer = std::panic::catch_unwind(|| entry_op(slice(request_ptr, request_len)));
+    publish_result(answer.unwrap_or_default(), out_len)
+}
+
 /// C ABI wrapper around [`entry_names_bytes`].
 ///
 /// Returns a pointer to the serialized entry-name buffer and writes its byte

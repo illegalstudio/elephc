@@ -656,7 +656,8 @@ pub(crate) fn emit_runtime_data_user(
     // __destruct before its storage is freed. Each entry resolves through the
     // implementing class so an inherited destructor dispatches to the ancestor's
     // emitted method symbol; `0` means the class and its ancestors declare no
-    // __destruct, so no destructor call is made.
+    // __destruct, so no destructor call is made. A destructor returning an owned
+    // value is reached through its discard adapter, which releases that result.
     out.push_str(".globl _class_destruct_count\n_class_destruct_count:\n");
     out.push_str(&format!(
         "    .quad {}\n",
@@ -670,11 +671,10 @@ pub(crate) fn emit_runtime_data_user(
                 Some(_) if all_class_id_by_name.get("Fiber") == Some(&class_id)
                     || all_class_id_by_name.get("Generator") == Some(&class_id) =>
                     "__rt_coroutine_force_close".to_string(),
-                Some(class_info) => source_instance_method_entry(
-                    class_info,
-                    &destruct_key,
-                    classes,
-                )?,
+                Some(class_info) => match class_info.destructor_discard_adapter(classes) {
+                    Some(adapter) => crate::names::function_symbol(&adapter),
+                    None => source_instance_method_entry(class_info, &destruct_key, classes)?,
+                },
                 None => "0".to_string(),
             };
             out.push_str(&format!("    .quad {}\n", entry));

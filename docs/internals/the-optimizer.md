@@ -28,6 +28,14 @@ Today the AST optimizer is split into six passes:
 5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
+Passes 2 to 5 run together through `optimize_checked_program(program, &check_result, observe)`.
+It builds one `PostTypecheckOptimizer` with the checker's functions, classes, interfaces and
+scalar-guard argument sites from the program entering pass 2, then runs the four phases with the
+checker facts listed below. The compiler pipeline and the test drivers past the checker (the
+codegen harnesses and the EIR lowering tests) all call it, so a checker fact a phase needs is
+wired in one place. The free functions of the same names remain for tests that drive a single
+phase by hand.
+
 The extra arguments from the third pass on are the checker's local-binding decisions
 (`CheckResult::local_binding_decision_spans()`). Those decisions are keyed BY SPAN and a cloned AST
 node keeps the original's span, so **no pass may duplicate a node carrying one**: it would hand a
@@ -39,6 +47,19 @@ a branch that contains a store from `CheckResult::branch_boxed_store_sites` (the
 of `eliminate_dead_code`) receives no tail. Such a store boxes a local on its
 own path only, the tail was checked against the joined `mixed` type, and a copy sunk into the path
 that skips the store would be lowered against the concrete value that path still holds.
+Tail-sinking has a further veto on the tail itself, from `CheckResult::nullable_property_read_sites`
+(the fourth argument of `eliminate_dead_code`): a tail containing a property read whose receiver
+the checker recorded as a nullable object union (`C|null`) is not sunk into the branch arms. The
+read was checked against the joined nullable type, but the arm that set the local to `null` holds a
+`Void` receiver, which property lowering cannot read (`prop_get for receiver PHP type Void`,
+#2699); left after the branch, the read observes the joined `C|null` and follows PHP's
+warn-and-yield-null behavior. The checker records these spans in `Checker::nullable_property_read_sites`
+(`src/types/checker/inference/objects/access.rs`) whenever a property read's receiver type is `Void`
+or a union containing `Void`, and `merge_local_assignment_type` widens a null store into an
+object-typed local to `C|null` so the post-branch join still sees the null (the mirror shape
+`$c = new C(); if ($b) { $c = null; }`, where `merged_assignment_type` would otherwise absorb the
+`Void`). Drivers must pass `check.nullable_property_read_sites.clone()` as the fourth argument,
+exactly like `branch_boxed_store_sites`: omitting it re-admits the sink and aborts the backend.
 `propagate_constants` takes the mixed-storage local NAMES for a related reason:
 it must not substitute a literal for a read of a local the checker boxed as `mixed`.
 It also consumes `CheckResult::buffer_read_sites`: indexed reads proven to use

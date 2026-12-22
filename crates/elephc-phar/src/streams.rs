@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Stream slots are bounded and released before final archive mutation.
+//! - Both URL splits fold the entry path as php's `phar_fix_filepath()` does
+//!   ([`php_internal_file`]), so every `phar://` path names the entry php names.
 
 use super::*;
 
@@ -101,31 +103,40 @@ pub(super) fn write_len(out_len: *mut usize, len: usize) {
     }
 }
 
-/// Splits `phar://` URL body bytes into an existing archive path and inner entry name.
-pub(super) fn split_archive_entry(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+/// Splits `phar://` URL body bytes into an existing archive path and the entry name php's
+/// wrapper takes from the rest, folded by [`php_internal_file`]: the archive is the first
+/// prefix ending before a `/` that names a file, or the whole body, whose entry is then the
+/// root (an empty name), as is the entry of a path that folds to `/`.
+pub(super) fn split_archive_entry(rest: &[u8]) -> Option<(&[u8], Vec<u8>)> {
+    let is_file = |candidate: &[u8]| {
+        std::str::from_utf8(candidate).is_ok_and(|candidate| std::path::Path::new(candidate).is_file())
+    };
     for (i, &byte) in rest.iter().enumerate() {
-        if byte != b'/' || i == 0 || i + 1 >= rest.len() {
-            continue;
-        }
-        let candidate = std::str::from_utf8(&rest[..i]).ok()?;
-        if std::path::Path::new(candidate).is_file() {
-            return Some((&rest[..i], &rest[i + 1..]));
+        if byte == b'/' && i > 0 && is_file(&rest[..i]) {
+            return Some((&rest[..i], php_internal_file(&rest[i..])));
         }
     }
-    None
+    (!rest.is_empty() && is_file(rest)).then(|| (rest, Vec::new()))
 }
 
-/// Splits `phar://` URL body bytes for writes, including missing archives.
-pub(super) fn split_write_url_entry(rest: &[u8]) -> Option<(&[u8], &[u8])> {
-    for suffix in [b".phar/".as_slice(), b".tar/".as_slice(), b".zip/".as_slice()] {
-        if let Some(idx) = find_subslice(rest, suffix) {
-            let split = idx.checked_add(suffix.len().checked_sub(1)?)?;
-            return Some((rest.get(..split)?, rest.get(split + 1..)?));
-        }
-    }
-    let idx = rest.iter().rposition(|&byte| byte == b'/')?;
-    if idx == 0 || idx + 1 >= rest.len() {
+/// Splits `phar://` URL body bytes for writes, including missing archives, into the archive
+/// path and the entry name php creates or removes: the path after the archive folded by
+/// [`php_internal_file`], then checked by [`php_open_entry_name`] (`None` when php refuses it).
+pub(super) fn split_write_url_entry(rest: &[u8]) -> Option<(&[u8], Vec<u8>)> {
+    let split = [b".phar/".as_slice(), b".tar/".as_slice(), b".zip/".as_slice()]
+        .iter()
+        .find_map(|suffix| find_subslice(rest, suffix).map(|idx| idx + suffix.len() - 1))
+        .or_else(|| rest.iter().rposition(|&byte| byte == b'/'))?;
+    if split == 0 {
         return None;
     }
-    Some((rest.get(..idx)?, rest.get(idx + 1..)?))
+    Some((rest.get(..split)?, php_write_entry_name(rest.get(split..)?)?))
+}
+
+/// The entry name php's phar wrapper creates or removes for the path after the archive in a
+/// `phar://` URL (`path_with_slash`, its leading `/` included): the path folded by
+/// [`php_internal_file`], then checked by [`php_open_entry_name`]; `None` when php refuses it.
+/// The compiler applies it to a literal write URL, as the runtime does to every other.
+pub fn php_write_entry_name(path_with_slash: &[u8]) -> Option<Vec<u8>> {
+    php_open_entry_name(&php_internal_file(path_with_slash)).map(<[u8]>::to_vec)
 }

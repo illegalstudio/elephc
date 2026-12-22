@@ -10,7 +10,7 @@
 
 use super::super::cursor::Cursor;
 use super::super::token::{spanned, SpannedToken, Token};
-use super::identifiers::is_ident_continue;
+use super::identifiers::{is_ident_continue, is_ident_start};
 use crate::syntax::errors::CompileError;
 use crate::syntax::parser::validation_only;
 use crate::syntax::span::Span;
@@ -190,6 +190,12 @@ fn interpolate(
                     continue;
                 }
                 input.advance_escape(); // consume '$'
+                // Without an identifier start after it the `$` is literal text, so the
+                // `preg_replace()` references in `"$1-$2"` reach the function unchanged.
+                if !input.peek_escape().is_some_and(is_ident_start) {
+                    current.push('$');
+                    continue;
+                }
                 let mut name = String::new();
                 while let Some(ch) = input.peek_escape() {
                     if is_ident_continue(ch) {
@@ -199,14 +205,10 @@ fn interpolate(
                         break;
                     }
                 }
-                if name.is_empty() {
-                    current.push('$');
-                } else {
-                    has_interpolation = true;
-                    let mut part = vec![spanned(Token::Variable(name), span)];
-                    append_simple_access(input, &mut part, span)?;
-                    push_interp_part(&mut tokens, &mut current, part, span);
-                }
+                has_interpolation = true;
+                let mut part = vec![spanned(Token::Variable(name), span)];
+                append_simple_access(input, &mut part, span)?;
+                push_interp_part(&mut tokens, &mut current, part, span);
             }
             Some(c) => {
                 push_literal_char(c, &mut current);
@@ -252,7 +254,7 @@ fn append_simple_access(
         }
     } else if input.peek_escape() == Some('-')
         && input.peek_nth(1) == Some('>')
-        && input.peek_nth(2).is_some_and(is_ident_continue)
+        && input.peek_nth(2).is_some_and(is_ident_start)
     {
         input.advance_escape(); // consume '-'
         input.advance_escape(); // consume '>'

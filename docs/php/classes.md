@@ -1024,6 +1024,8 @@ Rules:
 - Instance methods may use `$this` (the case), `match ($this)`, the case `$this->name`, the backing `$this->value`, and `self::CONST`.
 - Static methods dispatch like class static methods and can act as factories.
 - An enum can `implements` one or more interfaces and be used through them.
+- Magic methods other than `__call()`, `__callStatic()` and `__invoke()` are rejected in an
+  enum, also when a trait provides them, as in PHP.
 - Calls through an enum interface bind runtime array unpacks against the selected
   implementation's parameter names and defaults. Supplied values are type-checked
   before later missing arguments, including static unpacks with numeric or named
@@ -1373,6 +1375,8 @@ Rules and notes:
   allowed (PHP calls it regardless), so it may be `public`, `protected`, or
   `private`.
 - A subclass without its own `__destruct` inherits its parent's.
+- Calling `$obj->__destruct()` explicitly runs it like any other method and
+  returns what it returns. When the runtime calls it, that result is discarded.
 - Taking a temporary copy of `$this` inside the destructor is safe; the object
   is not freed twice.
 - Objects that form a reference cycle (e.g. `$a->next = $b; $b->next = $a;`) are

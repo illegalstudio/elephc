@@ -942,6 +942,11 @@ pub enum CoreBuiltinOp {
     /// Rethrows what an error handler threw for an `assert.callback` deprecation, once the
     /// code that stored the callback has bound it.
     AssertCallbackSettle = 35,
+    /// Writes a string to the output when an integer flag word has any bit of a mask set.
+    ///
+    /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
+    /// with it when the flags are known only at run time.
+    EchoIfFlagSet = 36,
 }
 
 impl CoreBuiltinOp {
@@ -981,7 +986,8 @@ impl CoreBuiltinOp {
             | Self::UnregisterTickFunction
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
-            | Self::AssertCallbackSettle => BuiltinResultOwnership::NonHeap,
+            | Self::AssertCallbackSettle
+            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1029,6 +1035,7 @@ impl CoreBuiltinOp {
             33 => Some(Self::AssertCallbackBind),
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
+            36 => Some(Self::EchoIfFlagSet),
             _ => None,
         }
     }
@@ -1070,6 +1077,7 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
+            Self::EchoIfFlagSet => 3,
         }
     }
 
@@ -1084,6 +1092,8 @@ impl CoreBuiltinOp {
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
             Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            // Like `echo`: a hosted output handler can throw.
+            Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
@@ -1635,6 +1645,9 @@ pub enum Op {
     /// coercive `string`/`int`/`float`/`bool` rule (any scalar, plus a `Stringable` object for
     /// `string`) and the upper-case letter for `strict_types=1` (the exact scalar, plus `int`
     /// for `float`). The message is `<prefix>` + PHP's value-type name + `<suffix>`.
+    /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
+    /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
+    /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
@@ -1760,6 +1773,18 @@ pub enum Op {
     Borrow,
     EnsureOwned,
     Nop,
+}
+
+/// Whether an `Op::ScalarParamGuard` immediate (`"<mode>\u{1f}<prefix>\u{1f}<suffix>"`) carries
+/// a receiver-selected override table (`\u{1e}o` after the suffix). Its receiver is then the
+/// guard's last operand: the cold path loads its class id and never releases it, unlike the
+/// owned operands a refusal releases. Shared by codegen and the receiver-lease pass.
+pub fn scalar_param_guard_reads_receiver(encoded: &str) -> bool {
+    encoded
+        .splitn(3, '\u{1f}')
+        .nth(2)
+        .and_then(|suffix| suffix.split_once('\u{1e}'))
+        .is_some_and(|(_, table)| table.split('\u{1d}').next() == Some("o"))
 }
 
 impl Op {
@@ -2073,8 +2098,11 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
-            | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
+            // A float-form string raises the precision deprecation, whose handler is PHP code.
+            EnumBackingStringToInt | EnumBackingMixedToInt | ReturnBoundaryMixedToInt => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW | E::MAY_WARN
+            }
+            PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
             | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }

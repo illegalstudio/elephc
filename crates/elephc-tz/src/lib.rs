@@ -1,7 +1,7 @@
 //! Purpose:
 //! Pure-Rust IANA timezone-introspection bridge staticlib for elephc's
 //! `DateTimeZone::getLocation`/`getTransitions`/`listAbbreviations` family. The
-//! three tables are baked from the PHP interpreter (see `data/generate.php`) and
+//! three tables are baked from the PHP interpreter (see `shared/tz/generate.php`) and
 //! embedded with `include_str!`, so results are byte-for-byte identical to PHP
 //! with no runtime dependency but `std`. The only computed value is a
 //! transition's `time` string, regenerated from its timestamp by a
@@ -29,19 +29,19 @@ mod abi;
 
 /// Embedded transition table: one line per zone, `<zone>\t<field>` where field is
 /// `F` (false), `=<canonical>` (alias), or `ts,off,dst,abbr;...`.
-const TRANSITIONS: &str = include_str!("../data/transitions.data");
+const TRANSITIONS: &str = include_str!("../../../shared/tz/transitions.data");
 /// Embedded location table: `<zone>\tF` or `<zone>\t<cc>\t<lat>\t<lon>\t<comments>`.
-const LOCATIONS: &str = include_str!("../data/location.data");
+const LOCATIONS: &str = include_str!("../../../shared/tz/location.data");
 /// Embedded abbreviation table: `<abbr>\t<dst>:<off>:<id>;...` in PHP order.
-const ABBREVIATIONS: &str = include_str!("../data/abbreviations.data");
+const ABBREVIATIONS: &str = include_str!("../../../shared/tz/abbreviations.data");
 /// Embedded timelib/IANA release string the tables above were baked from, captured
-/// by `data/generate.php` as `timezone_version_get()`. Trimmed of the trailing newline
+/// by `shared/tz/generate.php` as `timezone_version_get()`. Trimmed of the trailing newline
 /// so callers see exactly e.g. `2026.1`.
-const VERSION: &str = include_str!("../data/version.data");
+const VERSION: &str = include_str!("../../../shared/tz/version.data");
 
 /// Reports the timelib/IANA release the embedded introspection tables were baked
 /// from, matching what PHP's `timezone_version_get()` returned during generation.
-/// Re-running `data/generate.php` re-pins this in lockstep with the data files.
+/// Re-running `shared/tz/generate.php` re-pins this in lockstep with the data files.
 pub fn tz_version() -> &'static str {
     VERSION.trim()
 }

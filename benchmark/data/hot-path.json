@@ -3,7 +3,7 @@
   "suite": "hot-path",
   "branch": "main",
   "sampling": "latest-per-UTC-day-and-platform",
-  "points": 64,
+  "points": 69,
   "series": [
     {
       "date": "2026-10-13",
@@ -3972,6 +3972,316 @@
       "run_attempt": 1,
       "run_id": 49806733277,
       "timestamp": "2026-12-16T13:47:33Z"
+    },
+    {
+      "artifact_id": 17166487411,
+      "cases": [
+        {
+          "case": "buffer-vs-arrays",
+          "fixture_sha256": "6408d8d3b03fa555fe859c2f17e7c687b196104ca8843f9308eca6eff4946dc8",
+          "metadata": {
+            "description": "Equivalent position updates with three storage representations"
+          },
+          "variants": {
+            "assoc": {
+              "detail": "3 runs",
+              "median_ms": 30.759999999986576,
+              "samples_ms": [
+                30.759999999986576,
+                30.096000000014556,
+                30.9842089999961
+              ],
+              "skipped": false
+            },
+            "buffer": {
+              "detail": "3 runs",
+              "median_ms": 4.029082999977618,
+              "samples_ms": [
+                4.368709000004856,
+                4.029082999977618,
+                3.6325829999839243
+              ],
+              "skipped": false
+            },
+            "indexed": {
+              "detail": "3 runs",
+              "median_ms": 39.12233299999457,
+              "samples_ms": [
+                38.98541599997429,
+                39.12233299999457,
+                39.255416999992576
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "b9d07a32d7d6d58b5a68c1bdcb7f01bf3a135b3b",
+      "date": "2026-12-17",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-17T21:27:08Z",
+      "run_attempt": 1,
+      "run_id": 50158392657,
+      "timestamp": "2026-12-17T21:28:10Z"
+    },
+    {
+      "artifact_id": 17259981331,
+      "cases": [
+        {
+          "case": "buffer-vs-arrays",
+          "fixture_sha256": "6408d8d3b03fa555fe859c2f17e7c687b196104ca8843f9308eca6eff4946dc8",
+          "metadata": {
+            "description": "Equivalent position updates with three storage representations"
+          },
+          "variants": {
+            "assoc": {
+              "detail": "3 runs",
+              "median_ms": 30.137666999991097,
+              "samples_ms": [
+                29.273625000001857,
+                30.137666999991097,
+                31.301958999989665
+              ],
+              "skipped": false
+            },
+            "buffer": {
+              "detail": "3 runs",
+              "median_ms": 4.824833000014905,
+              "samples_ms": [
+                4.45466700000452,
+                4.824833000014905,
+                5.9798750000084056
+              ],
+              "skipped": false
+            },
+            "indexed": {
+              "detail": "3 runs",
+              "median_ms": 43.56633300000112,
+              "samples_ms": [
+                43.56633300000112,
+                40.28354100000797,
+                49.181167000000414
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "23541ea0a60a9b2bf43aafcc8174604b5c71cbf0",
+      "date": "2026-12-18",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-18T19:17:59Z",
+      "run_attempt": 1,
+      "run_id": 50367001976,
+      "timestamp": "2026-12-18T19:19:13Z"
+    },
+    {
+      "artifact_id": 17324554857,
+      "cases": [
+        {
+          "case": "buffer-vs-arrays",
+          "fixture_sha256": "6408d8d3b03fa555fe859c2f17e7c687b196104ca8843f9308eca6eff4946dc8",
+          "metadata": {
+            "description": "Equivalent position updates with three storage representations"
+          },
+          "variants": {
+            "assoc": {
+              "detail": "3 runs",
+              "median_ms": 35.150209000022414,
+              "samples_ms": [
+                36.307333000024755,
+                35.04366600000708,
+                35.150209000022414
+              ],
+              "skipped": false
+            },
+            "buffer": {
+              "detail": "3 runs",
+              "median_ms": 4.082707999998547,
+              "samples_ms": [
+                4.235542000003534,
+                4.082707999998547,
+                3.9901670000119793
+              ],
+              "skipped": false
+            },
+            "indexed": {
+              "detail": "3 runs",
+              "median_ms": 36.3367500000038,
+              "samples_ms": [
+                37.95270800000594,
+                34.85054199998672,
+                36.3367500000038
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "2e5348777ce1da929e70e5aed97a910cc6004c18",
+      "date": "2026-12-19",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-19T18:51:03Z",
+      "run_attempt": 1,
+      "run_id": 50524509504,
+      "timestamp": "2026-12-19T18:52:12Z"
+    },
+    {
+      "artifact_id": 17385604748,
+      "cases": [
+        {
+          "case": "buffer-vs-arrays",
+          "fixture_sha256": "6408d8d3b03fa555fe859c2f17e7c687b196104ca8843f9308eca6eff4946dc8",
+          "metadata": {
+            "description": "Equivalent position updates with three storage representations"
+          },
+          "variants": {
+            "assoc": {
+              "detail": "3 runs",
+              "median_ms": 41.28825000000802,
+              "samples_ms": [
+                39.68958300001191,
+                43.10529200000701,
+                41.28825000000802
+              ],
+              "skipped": false
+            },
+            "buffer": {
+              "detail": "3 runs",
+              "median_ms": 4.49479200000269,
+              "samples_ms": [
+                4.09725000000094,
+                4.49479200000269,
+                6.232750000009446
+              ],
+              "skipped": false
+            },
+            "indexed": {
+              "detail": "3 runs",
+              "median_ms": 43.39820799998506,
+              "samples_ms": [
+                41.10883300000978,
+                46.979082999996535,
+                43.39820799998506
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "be8d9c51d0e42cf04d54eb32811c0c4286f7ef64",
+      "date": "2026-12-20",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-20T20:41:44Z",
+      "run_attempt": 1,
+      "run_id": 50675697680,
+      "timestamp": "2026-12-20T20:42:50Z"
+    },
+    {
+      "artifact_id": 17490544702,
+      "cases": [
+        {
+          "case": "buffer-vs-arrays",
+          "fixture_sha256": "6408d8d3b03fa555fe859c2f17e7c687b196104ca8843f9308eca6eff4946dc8",
+          "metadata": {
+            "description": "Equivalent position updates with three storage representations"
+          },
+          "variants": {
+            "assoc": {
+              "detail": "3 runs",
+              "median_ms": 34.75520800000709,
+              "samples_ms": [
+                34.75520800000709,
+                36.58899999999221,
+                32.95137500001033
+              ],
+              "skipped": false
+            },
+            "buffer": {
+              "detail": "3 runs",
+              "median_ms": 3.8002080000012484,
+              "samples_ms": [
+                3.8002080000012484,
+                3.881416999973908,
+                3.7180409999848507
+              ],
+              "skipped": false
+            },
+            "indexed": {
+              "detail": "3 runs",
+              "median_ms": 34.428582999993296,
+              "samples_ms": [
+                34.397291999994195,
+                38.26029100000028,
+                34.428582999993296
+              ],
+              "skipped": false
+            }
+          }
+        }
+      ],
+      "commit": "cf545fa5a8c0a3d1295056eac15ad6b09e462592",
+      "date": "2026-12-21",
+      "environment": {
+        "architecture": "arm64",
+        "cc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "iterations": 3,
+        "measurement": "process-wall",
+        "os": "Darwin",
+        "php": "PHP 8.5.14 (cli) (built: Dec 15 2026 22:01:04) (NTS)",
+        "php_mode": "CLI; OPcache and tracing JIT enabled",
+        "runner": "macos-15",
+        "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "warmup": 1
+      },
+      "measurement_timestamp": "2026-12-21T23:32:53Z",
+      "run_attempt": 1,
+      "run_id": 50923150767,
+      "timestamp": "2026-12-21T23:34:00Z"
     }
   ]
 }

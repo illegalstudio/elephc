@@ -1,5 +1,5 @@
 //! Purpose:
-//! Emits textual EIR for the compiler's `--emit-ir` terminal path.
+//! Produces textual EIR for the compiler's `--emit-ir` terminal path.
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` after AST optimization and type checking.
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use super::*;
 
-/// Lowers, optionally optimizes, and prints one checked program as textual EIR.
+/// Lowers and optionally optimizes one checked program, and returns it as textual EIR.
 pub(super) fn emit(
     ast: &parser::ast::Program,
     check_result: &types::CheckResult,
@@ -25,7 +25,7 @@ pub(super) fn emit(
     exported_classes: &[crate::phpext::classes::ExportedClass],
     included_files: &[opcache_prelude::ScriptEntry],
     timings: &mut CompileTimings,
-) {
+) -> PipelineResult<String> {
     crate::progress::phase("ir-lower");
     let phase_started = Instant::now();
     let mut module = match ir_lower::lower_program_with_source_path_and_web(
@@ -39,14 +39,13 @@ pub(super) fn emit(
         Err(ir_lower::LoweringError::Unsupported(error)) => {
             // `--emit-ir` refuses the same shapes final emission refuses, with the same
             // source-level diagnostic, so the textual dump never shows placeholder EIR.
-            crate::progress::clear();
-            errors::report(&error.with_file(filename.to_string()));
-            process::exit(1);
+            return Err(PipelineFailure::compile(error.with_file(filename.to_string())));
         }
         Err(err) => {
-            crate::progress::clear();
-            eprintln!("EIR lowering error: {}", err);
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Backend,
+                format!("EIR lowering error: {}", err),
+            ));
         }
     };
     module.included_files = included_files
@@ -63,9 +62,7 @@ pub(super) fn emit(
             exports::validate_cdylib_call_graph
         };
         if let Err(error) = validate(&module, exported_functions) {
-            crate::progress::clear();
-            errors::report(&error.with_file(filename.to_string()));
-            process::exit(1);
+            return Err(PipelineFailure::compile(error.with_file(filename.to_string())));
         }
     }
 
@@ -84,5 +81,5 @@ pub(super) fn emit(
     timings.record_since("ir-print", phase_started);
     crate::progress::clear();
     timings.report();
-    print!("{}", text);
+    Ok(text)
 }

@@ -1,7 +1,8 @@
 //! Purpose:
 //! Emits the runtime `phar://` read helpers: `__rt_phar_read_entry`, which reads
 //! and parses a PHAR archive at run time and materializes a named entry as a
-//! readable stream, and `__rt_fopen_maybe_phar`, the `fopen` gate that
+//! readable stream, `__rt_phar_url_stat`, php's phar `url_stat` through the
+//! bridge, and `__rt_fopen_maybe_phar`, the `fopen` gate that
 //! routes a non-literal `phar://...` read URL to it, and write-mode URLs to
 //! the PHAR writer's dynamic URL open helper.
 //!
@@ -12,6 +13,8 @@
 //!   (non-literal-URL) path instead of `__rt_fopen`. It first routes any
 //!   `php://` URL (scheme matched ASCII case-insensitively) to
 //!   `__rt_fopen_php_url`, then `phar://` URLs to the PHAR helpers.
+//! - `__rt_phar_url_stat` is called by `__rt_stream_include_open` for a `phar://`
+//!   `include_path` candidate whose entry did not read.
 //!
 //! Key details:
 //! - This is the runtime counterpart to the compile-time `extract_phar_entry`
@@ -28,7 +31,8 @@
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use super::file_get_contents::FILE_GET_CONTENTS_FAILED_WARNING;
 
-/// Emits `__rt_phar_read_entry` and `__rt_fopen_maybe_phar` for the active target.
+/// Emits `__rt_phar_read_entry`, `__rt_phar_url_stat` and `__rt_fopen_maybe_phar` for the
+/// active target.
 pub fn emit_phar_read(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_phar_read_linux_x86_64(emitter);
@@ -71,11 +75,14 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the entry stream descriptor
 
+    emit_phar_url_stat_aarch64(emitter);
 
     // ===== __rt_fopen_maybe_phar(x1=fname ptr, x2=fname len, x3=mode ptr, x4=mode len) =====
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
+    super::stream_url_contents::emit_fopen_url_hook(emitter);
     // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
     emitter.instruction("cmp x2, #6");                                          // filename at least "php://" long?
     emitter.instruction("b.lt __rt_fopen_maybe_phar_scheme");                   // too short for php:// — try phar://
@@ -244,6 +251,37 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("b __rt_file_get_contents");                            // tail-call the generic reader (args intact)
 }
 
+/// Emits `__rt_phar_url_stat(x0 = url ptr, x1 = url len) -> x0`: what php's phar `url_stat`
+/// finds at the URL (`0` nothing, `1` an entry, `2` a directory), through the bridge entry a
+/// `phar://` read publishes; without it the answer is `0`, as the reader fails closed.
+fn emit_phar_url_stat_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: phar_url_stat ---");
+    emitter.label_global("__rt_phar_url_stat");
+    abi::emit_symbol_address(emitter, "x9", "_elephc_phar_url_stat_fn");
+    emitter.instruction("ldr x9, [x9]");                                        // load the optional elephc-phar url_stat entry pointer
+    emitter.instruction("cbz x9, __rt_phar_url_stat_none");                     // no bridge: nothing is found, as the reader fails closed
+    emitter.instruction("br x9");                                               // tail-call elephc_phar_url_stat(url_ptr, url_len)
+    emitter.label("__rt_phar_url_stat_none");
+    emitter.instruction("mov x0, #0");                                          // answer that nothing is there
+    emitter.instruction("ret");                                                 // return to the include-style open
+}
+
+/// Emits `__rt_phar_url_stat(rdi = url ptr, rsi = url len) -> rax`, the x86_64 form of
+/// [`emit_phar_url_stat_aarch64`].
+fn emit_phar_url_stat_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: phar_url_stat ---");
+    emitter.label_global("__rt_phar_url_stat");
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_phar_url_stat_fn", 0); // load the optional elephc-phar url_stat entry pointer
+    emitter.instruction("test r9, r9");                                         // was the bridge entry published?
+    emitter.instruction("jz __rt_phar_url_stat_none_x86");                      // no bridge: nothing is found, as the reader fails closed
+    emitter.instruction("jmp r9");                                              // tail-call elephc_phar_url_stat(url_ptr, url_len)
+    emitter.label("__rt_phar_url_stat_none_x86");
+    emitter.instruction("xor eax, eax");                                        // answer that nothing is there
+    emitter.instruction("ret");                                                 // return to the include-style open
+}
+
 /// x86_64 Linux variant of the runtime `phar://` read helpers.
 fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     // ===== __rt_phar_read_entry(rdi = url ptr, rsi = url len) -> rax = fd =====
@@ -286,11 +324,14 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the entry stream descriptor
 
+    emit_phar_url_stat_x86_64(emitter);
 
     // ===== __rt_fopen_maybe_phar(rax=fname ptr, rdx=fname len, rdi=mode ptr, rsi=mode len) =====
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
+    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
+    super::stream_url_contents::emit_fopen_url_hook(emitter);
     // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
     emitter.instruction("cmp rdx, 6");                                          // filename at least "php://" long?
     emitter.instruction("jl __rt_fopen_maybe_phar_scheme_x86");                 // too short for php:// — try phar://

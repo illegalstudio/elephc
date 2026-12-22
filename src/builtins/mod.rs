@@ -40,6 +40,7 @@ pub(crate) use system::preg_match::{
     preg_match_uses_boxed_capture,
     uses_extended_capture as preg_match_uses_extended_capture,
 };
+pub(crate) mod stream_urls;
 mod types;
 pub(crate) mod xml;
 #[cfg(test)]

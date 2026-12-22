@@ -347,6 +347,9 @@ elephc run hello.php -- --verbose
 elephc doctor
 elephc init
 
+# Download and cache the bridge libraries of another target for this release
+elephc bridges fetch --target ios-arm64
+
 # Write the final artifact somewhere else, or inspect an intermediate stage
 elephc build -o build/hello hello.php
 elephc build --emit ir hello.php

@@ -18,6 +18,7 @@ mod getopt;
 mod last_error;
 mod assertions;
 mod ini_config;
+mod ini_parse;
 mod time_limit;
 mod shutdown_functions;
 mod tick_functions;
@@ -68,6 +69,7 @@ mod regex_locale;
 mod serialize;
 mod serialization_hooks;
 mod shell_exec;
+mod sigpipe;
 mod stack_guard;
 mod startup_locale;
 mod unserialize;
@@ -90,6 +92,11 @@ pub(crate) use assertions::{
     emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_STARTUP, DESCRIPTION_STRICT,
 };
 pub(crate) use ini_config::{emit_ini_config, emit_ini_config_data};
+pub(crate) use ini_parse::{emit_ini_parse_data, emit_parse_ini, CORE as PARSE_INI_CORE, FILE as PARSE_INI_FILE};
+/// The kinds of the rows of the ini parser's constant table, for the lowering that builds it.
+pub(crate) mod ini_parse_env {
+    pub(crate) use super::ini_parse::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
+}
 pub(crate) use time_limit::{
     emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_WORDS,
 };
@@ -122,6 +129,7 @@ pub(crate) use json_encode_mixed::emit_json_encode_mixed;
 pub(crate) use json_pretty::emit_json_pretty_helpers;
 pub(crate) use json_throw_error::emit_json_throw_error;
 pub(crate) use match_unhandled::emit_match_unhandled;
+pub(crate) use sigpipe::emit_ignore_sigpipe;
 pub(crate) use stack_guard::{
     emit_stack_limit_init, emit_stack_overflow, STACK_GUARD_RESERVE_BYTES,
     STACK_LIMIT_MAIN_SYMBOL, STACK_LIMIT_SYMBOL,
