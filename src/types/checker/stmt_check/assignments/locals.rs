@@ -663,6 +663,42 @@ fn promote_ref_call_property_argument(
     Ok(())
 }
 
+/// Returns the type a local widens to when a store neither merges nor re-binds, or `None`.
+///
+/// Two shapes keep every value the binding could already hold, so PHP accepts them and the frame
+/// slot simply widens: adding `null`, and storing a union that lists every current member
+/// (`int` to `int|false`). The second shape needs a slot the lowering can box, so a declared
+/// local keeps its declaration, a by-reference parameter or a `?int` reference-call cell keeps the
+/// storage it shares with another frame, and a tagged `?int` binding keeps its inline cell.
+fn widened_local_type(
+    checker: &Checker,
+    name: &str,
+    existing: &PhpType,
+    ty: &PhpType,
+) -> Option<PhpType> {
+    if is_nullable_widening_of(existing, ty) {
+        return Some(ty.clone());
+    }
+    if checker.typed_local_names.contains_key(name)
+        || checker.active_ref_params.contains(name)
+        || checker.tagged_reference_locals.contains(name)
+        || existing.codegen_repr() == PhpType::TaggedScalar
+    {
+        return None;
+    }
+    let PhpType::Union(added) = ty else {
+        return None;
+    };
+    let held = match existing {
+        PhpType::Union(members) => members.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    held.iter()
+        .all(|member| added.contains(member)
+            || (*member == PhpType::False && added.contains(&PhpType::Bool)))
+        .then(|| ty.clone())
+}
+
 /// Returns whether `candidate` is exactly `existing` with one `null` alternative added.
 ///
 /// The nullable-wrapper pattern (`T` cursor/parameter -> `T|null`) is safe because every
@@ -1482,10 +1518,11 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
-            // Adding `null` is the common cursor/optional-wrapper pattern and keeps every value
-            // the variable could already hold. Broader widenings remain reassignment errors.
-            if is_nullable_widening_of(existing, ty) {
-                env.insert(name.to_string(), ty.clone());
+            // A store that only ADDS alternatives to the binding (`int` to `int|false`, the
+            // `strpos` scan loop) keeps every value the variable could already hold, so the
+            // local widens to the union. See `widened_local_type`.
+            if let Some(widened) = widened_local_type(checker, name, existing, ty) {
+                env.insert(name.to_string(), widened);
                 return Ok(());
             }
             return Err(CompileError::new(

@@ -1331,6 +1331,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_location_line", " on line "),
         ("_diag_newline", "\n"),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
+        ("_diag_bool_increment", crate::codegen_support::runtime::strings::BOOL_INCREMENT_WARNING),
+        ("_diag_bool_decrement", crate::codegen_support::runtime::strings::BOOL_DECREMENT_WARNING),
+        ("_diag_null_decrement", crate::codegen_support::runtime::strings::NULL_DECREMENT_WARNING),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }

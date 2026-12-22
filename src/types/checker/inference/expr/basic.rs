@@ -133,6 +133,9 @@ impl Checker {
                 // overflow boundary. Incrementing it again stays `int|float`, and refusing it
                 // would make the second `$i++` in a row a compile error.
                 Some(ty) if ty.is_int_float_union() => Ok(ty.clone()),
+                // A union of scalars is boxed storage, so the step is decided by the runtime tag
+                // (`false++` stays `false`, `null++` is `int(1)`).
+                Some(ty) if is_scalar_union(ty) => Ok(PhpType::Mixed),
                 Some(other) => Err(CompileError::new(
                     expr.span,
                     &increment_type_error(name, other),
@@ -174,6 +177,7 @@ impl Checker {
                 Some(PhpType::Float) => Ok(PhpType::Float),
                 // See the pre-form arm: this is the type a previous `++` produced.
                 Some(ty) if ty.is_int_float_union() => Ok(ty.clone()),
+                Some(ty) if is_scalar_union(ty) => Ok(ty.clone()),
                 Some(other) => Err(CompileError::new(
                     expr.span,
                     &increment_type_error(name, other),
@@ -466,6 +470,14 @@ impl Checker {
 /// reference cell, so callers widen the container to hash-of-`mixed` storage when this is true.
 fn literal_value_is_reference(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Reference(_))
+}
+
+/// Returns whether `ty` is a boxed union of scalar PHP values only, which `++`/`--` can update
+/// through its runtime tag. A tagged `?int` keeps its refusal: its inline cell has no boxed step.
+fn is_scalar_union(ty: &PhpType) -> bool {
+    ty.codegen_repr() == PhpType::Mixed && matches!(ty, PhpType::Union(members) if members.iter().all(|member| matches!(member,
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+            | PhpType::Void)))
 }
 
 /// Formats the diagnostic for `++`/`--` applied to a local elephc cannot update in place.

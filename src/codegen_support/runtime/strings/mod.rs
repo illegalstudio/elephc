@@ -193,6 +193,8 @@ pub(crate) use strbuf::{STRBUF_SIZE, STRBUF_WRITE};
 pub use str_persist::{emit_str_persist, emit_str_zero};
 /// Emit string persistence helper.
 pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec};
+/// `++`/`--` diagnostics shared with the fixed data section.
+pub(crate) use str_inc_dec::{BOOL_DECREMENT_WARNING, BOOL_INCREMENT_WARNING, NULL_DECREMENT_WARNING};
 /// Emit PHP's `++`/`--` on a string value and its boxed dispatch entry point.
 pub use strtolower::emit_strtolower;
 /// Emit lowercase string conversion.

@@ -971,7 +971,8 @@ fn test_nullable_fallback_flow_ci_boolean_option_union() {
         check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     expect_error("<?php function fixedOption(bool &$flag, string|int|bool $value): void { $flag = $value; }", "cannot reassign");
-    expect_error("<?php function declaredOption(bool $flag, string|int|bool $value): void { if ($flag) { $flag = $value; } }", "cannot reassign");
+    // A by-value parameter only widens its own frame slot, which PHP accepts.
+    expect_no_error("<?php function declaredOption(bool $flag, string|int|bool $value): void { if ($flag) { $flag = $value; } }");
 }
 
 /// An interface probe adds a scoped capability without rebinding the original receiver.
@@ -1878,7 +1879,8 @@ fn test_nullable_fallback_flow_review_loop_reference_storage() {
     }
     // Integer-only stores keep the compact nullable reference contract.
     check_source("<?php function showValue(?int &$value): void { var_dump($value); } function run(?int $value): void { foreach ([1, 2] as $i) { showValue($value); $value = $i; } }").unwrap();
-    expect_error("<?php function run(?int $value): void { foreach ([1] as $i) { $value++; } }", "Cannot increment");
+    // The loop boxes the slot, so `null++` follows the runtime tag as in PHP.
+    expect_no_error("<?php function run(?int $value): void { foreach ([1] as $i) { $value++; } }");
 }
 
 /// Fixed tagged updates remain compatible with later nullable reference calls and captures.

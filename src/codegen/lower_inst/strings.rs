@@ -583,6 +583,10 @@ pub(super) fn lower_str_inc_dec(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     let delta = super::expect_i64(inst)?;
     let operand_ty = ctx.value_php_type(value)?.codegen_repr();
+    if !matches!(operand_ty, PhpType::Str) {
+        // A boxed bool or `null` step warns from the runtime helper, so name this line.
+        super::core_builtins::publish_diagnostic_site(ctx, inst);
+    }
     ctx.load_value_to_result(value)?;
     let delta_reg = match (ctx.emitter.target.arch, &operand_ty) {
         (Arch::AArch64, PhpType::Str) => "x3",
