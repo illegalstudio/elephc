@@ -50,14 +50,15 @@ mod wrappers;
 pub(crate) use arrays::emit_array_value_type_stamp;
 pub(crate) use compilation_context::{
     compile_is_web_sapi, compile_php_version, compile_target, html_errors_enabled,
-    linked_extensions, loaded_extension_names, memory_limit_bytes, open_basedir_roots,
-    opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
+    linked_extensions, linked_stream_readers, loaded_extension_names, memory_limit_bytes,
+    open_basedir_roots, opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
 };
 pub use compilation_context::{
     display_errors_mode,
     autoload_rule_count, ini_bool, ini_overrides, parse_startup_memory_limit_bytes,
     set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
-    set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
+    set_linked_extensions, set_linked_stream_readers, set_opcache_api_restricted,
+    set_opcache_manifest_len, LinkedStreamReaders,
 };
 pub(crate) use compilation_context::{
     assertion_startup_diagnostics, startup_assertion_texts, startup_assertion_values,

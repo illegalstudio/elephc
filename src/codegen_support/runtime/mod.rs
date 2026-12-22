@@ -74,7 +74,7 @@ pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
 pub(crate) use system::GETOPT_REST_INDEX;
-pub(crate) use system::{ini_parse_env, PARSE_INI_CORE};
+pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
 #[cfg(test)]
 mod hosted_fatals;
 /// zval pack/unpack bridge helpers (elephc values ↔ PHP zval structs).

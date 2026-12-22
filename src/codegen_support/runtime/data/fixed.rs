@@ -1637,6 +1637,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // reader. Dynamic phar:// paths publish it before calling the runtime
     // reader; literal phar:// paths are still decoded at compile time.
     out.push_str(".p2align 3\n.globl _elephc_phar_extract_url_fn\n_elephc_phar_extract_url_fn:\n    .quad 0\n");
+    // _elephc_phar_url_stat_fn: indirect pointer to the elephc-phar bridge's url_stat,
+    // published with the reader: an include-style open asks it whether a `phar://`
+    // include_path candidate whose entry did not read still stands, as php's url_stat decides.
+    out.push_str(".p2align 3\n.globl _elephc_phar_url_stat_fn\n_elephc_phar_url_stat_fn:\n    .quad 0\n");
     // _elephc_phar_put_entry_fn: indirect pointer to the elephc-phar native
     // writer bridge. phar:// write paths publish it so finalize can preserve
     // existing native PHAR entries instead of regenerating a single-entry file.
@@ -1659,6 +1663,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _elephc_phar_get_metadata_fn\n_elephc_phar_get_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_metadata_fn\n_elephc_phar_set_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_archive_error_fn\n_elephc_phar_archive_error_fn:\n    .quad 0\n");
+    // _elephc_phar_has_entry_fn: the elephc-phar lookup behind Phar::offsetExists().
+    out.push_str(".p2align 3\n.globl _elephc_phar_has_entry_fn\n_elephc_phar_has_entry_fn:\n    .quad 0\n");
+    // _elephc_phar_entry_op_fn: the elephc-phar bridge behind the other ArrayAccess methods
+    // and Phar::delete().
+    out.push_str(".p2align 3\n.globl _elephc_phar_entry_op_fn\n_elephc_phar_entry_op_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_stub_fn\n_elephc_phar_get_stub_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_stub_fn\n_elephc_phar_set_stub_fn:\n    .quad 0\n");
     // Per-file (PharFileInfo) metadata read/write bridges.

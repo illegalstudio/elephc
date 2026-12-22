@@ -24,7 +24,7 @@ use super::{ensure_arg_count, expect_operand, store_if_result};
 
 /// Loads the startup `include_path` literal into the argument registers `first` and
 /// `first + 1`.
-fn load_startup_include_path(ctx: &mut FunctionContext<'_>, first: usize) {
+pub(super) fn load_startup_include_path(ctx: &mut FunctionContext<'_>, first: usize) {
     let startup = crate::codegen_support::startup_include_path();
     let (label, len) = ctx.data.add_string(startup.as_bytes());
     let pointer = abi::int_arg_reg_name(ctx.emitter.target, first);

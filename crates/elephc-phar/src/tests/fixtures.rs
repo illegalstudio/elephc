@@ -9,7 +9,9 @@
 
 use super::*;
 
-/// Builds a minimal native PHAR fixture with entries carrying explicit flags.
+/// Builds a minimal native PHAR fixture with entries carrying explicit flags. Each entry's
+/// CRC-32 is that of its decoded payload, which php checks on the first read of an entry of an
+/// unsigned phar; a payload that does not decode (a deliberate bomb) records zero.
 pub(super) fn build_native_phar_with_flags(entries: &[(&str, &[u8], u32, u32)]) -> Vec<u8> {
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -23,7 +25,8 @@ pub(super) fn build_native_phar_with_flags(entries: &[(&str, &[u8], u32, u32)]) 
         manifest.extend_from_slice(&uncompressed_len.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes());
         manifest.extend_from_slice(&(stored.len() as u32).to_le_bytes());
-        manifest.extend_from_slice(&0u32.to_le_bytes());
+        let decoded = decode_phar_payload(stored, *flags, *uncompressed_len as usize);
+        manifest.extend_from_slice(&decoded.map_or(0, |payload| crc32(&payload)).to_le_bytes());
         manifest.extend_from_slice(&flags.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes());
     }
@@ -81,13 +84,20 @@ pub(super) fn serialized_names(names: &[&str]) -> Vec<u8> {
 
 /// Builds a small tar archive with regular-file entries.
 pub(super) fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let typed: Vec<(&str, &[u8], u8)> = entries.iter().map(|&(name, content)| (name, content, b'0')).collect();
+    build_tar_typed(&typed)
+}
+
+/// Builds a small tar archive whose records carry the given type flags (`b'0'` for a regular
+/// file, `b'5'` for a directory).
+pub(super) fn build_tar_typed(entries: &[(&str, &[u8], u8)]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (name, content) in entries {
+    for &(name, content, typeflag) in entries {
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());
         let size = format!("{:011o}\0", content.len());
         header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-        header[156] = b'0';
+        header[156] = typeflag;
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         for byte in &mut header[148..156] {
@@ -106,9 +116,17 @@ pub(super) fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Builds a ZIP archive with central-directory records.
 pub(super) fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let entries: Vec<(&str, &[u8], bool, &[u8])> =
+        entries.iter().map(|(name, content, deflate)| (*name, *content, *deflate, &b""[..])).collect();
+    build_zip_with_extras(&entries)
+}
+
+/// Builds a ZIP archive whose central-directory records carry the given extra fields (the
+/// local headers carry none), for the loader's extra-field checks.
+pub(super) fn build_zip_with_extras(entries: &[(&str, &[u8], bool, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
-    for (name, content, deflate) in entries {
+    for (name, content, deflate, extra) in entries {
         let local_offset = out.len() as u32;
         let stored = if *deflate {
             let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
@@ -124,7 +142,7 @@ pub(super) fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         out.extend_from_slice(&method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&crc32(content).to_le_bytes());
         out.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         out.extend_from_slice(&(content.len() as u32).to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -139,17 +157,18 @@ pub(super) fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         central.extend_from_slice(&method.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&crc32(content).to_le_bytes());
         central.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         central.extend_from_slice(&(content.len() as u32).to_le_bytes());
         central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(extra.len() as u16).to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&local_offset.to_le_bytes());
         central.extend_from_slice(name.as_bytes());
+        central.extend_from_slice(extra);
     }
     let central_offset = out.len() as u32;
     out.extend_from_slice(&central);

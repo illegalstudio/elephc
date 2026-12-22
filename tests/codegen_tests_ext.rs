@@ -61,6 +61,7 @@ mod codegen {
     mod calendar;
     mod getopt;
     mod parse_ini;
+    mod parse_ini_file;
     mod system;
     mod date_range;
     mod spl_unserialize_internal;

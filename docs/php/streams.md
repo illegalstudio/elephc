@@ -103,6 +103,69 @@ writable; ZIP writes preserve stored/deflated entries and compression controls
 can rewrite ZIP entries between stored and deflated forms. ZIP entries written
 with a streaming data descriptor are read transparently, and ZIP64 archives
 (over 65535 entries, or sizes/offsets over 4 GiB) are both read and written.
+As PHP's zip loader does, a read refuses the whole archive when any entry uses a
+compression method other than stored, deflate or bzip2 (bzip2 entries load and are
+listed, but elephc does not decode them yet:
+[#2969](https://github.com/illegalstudio/elephc/issues/2969)), has an empty name,
+an extra field that does not fit its declared length, or (for a file entry) a
+local header past the end of the archive or naming another name length, and when
+the end-of-central-directory record does not end the archive, names another disk
+or gives two different entry counts. Encrypted entries are the exception: PHP
+refuses them, elephc reads them (below). As PHP's zip and tar loaders key a
+directory entry without its trailing `/`, a `.phar/stub.php/` directory makes the
+archive an executable phar, which `phar.require_hash` refuses when it is unsigned,
+and a `.phar/signature.bin/` or `.phar/stub.php/` directory in a zip is the
+signature or the stub. Their bytes are read where PHP's zip loader places a
+directory's contents, an offset computed from the central record, which starts
+before the bytes written for the record unless its central extra field is longer
+than the local one: such a signature usually fails to verify (the archive is
+refused), and `getStub()` returns the shifted bytes. A zip's signature covers what
+PHP hashes (the bytes before the signature's local header, the central records
+before its record, and the archive comment), and the archive is refused when the
+signature is not the last central record or holds more than 64 KiB. As in PHP's
+tar and zip loaders, the digest is read after the signature's eight-byte head,
+whatever its length word says, and a zip signature's bytes are read as they are,
+whatever compression method its record names.
+Elephc does not model `phar.readonly`: archives are written and read as PHP does with
+`phar.readonly=0`. With PHP's default `phar.readonly=1`, PHP refuses those writes, and it
+refuses every open of a tar or zip without `.phar/stub.php` whose path holds `.phar` after
+the first one in a process ([#2975](https://github.com/illegalstudio/elephc/issues/2975)).
+Tar archives load as PHP 8.5.10's tar loader loads them. Every header's checksum is
+checked, and a mismatch refuses the archive. An archive whose first header lacks the
+`ustar` magic loads as an old (v7) tar. A name loses one trailing `/`, and a record is a
+directory by its type. The last record of a name is the one read. GNU `L` long names and
+pax headers are honored. Hard and symbolic links read their target; a `phar://` read of a
+link that names its target relative to its own directory fails, as in PHP. PHP's
+`PharFileInfo::getContent()` resolves such a link once and reads it, where elephc's answers
+as the `phar://` read does ([#2991](https://github.com/illegalstudio/elephc/issues/2991)).
+Only regular-file
+records skip their payload. A truncated record, a hard link to a name not yet seen, a
+second metadata record, an invalid `.phar/alias.txt`, or anything but a zero block after
+the signature refuses the archive. A file whose first header passes the checksum is a
+tar, and so is any file whose name holds `.tar` before its end or a `.`, as PHP guesses.
+As in PHP, the reserved `.phar/` files of a tar or zip archive read through `phar://` and
+answer `stat()` (`.phar/signature.bin` excepted); only the `Phar` API hides them.
+The path after the archive in a `phar://` URL is folded as PHP's `phar_fix_filepath()` folds
+it: `.` segments and repeated or trailing slashes drop, and a `..` segment (or any segment of
+two or more dots) climbs one level, never above the archive root, which `stat()` reports as a
+directory and which does not read (an include-style open, such as `parse_ini_file()`, reads
+it in PHP as the archive's stub:
+[#2978](https://github.com/illegalstudio/elephc/issues/2978)). A path with no `/` after its first segment is kept as
+written, so `phar://a.tar//a.ini` reads `a.ini` while its `stat()` finds nothing. Reads,
+writes (a literal `phar://` write URL, resolved at compile time, included) and unlinks then
+check the name as PHP's `phar_path_check()` does: a name holding `*`,
+`\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. A write whose
+name that check leaves empty (`?x`, `?`) is refused, where PHP stores an entry with an empty
+name, after which its own loader refuses a native or zip archive
+([#3007](https://github.com/illegalstudio/elephc/issues/3007)). `stat()` looks
+the folded path up as written, without those checks, and an `include_path` search asks
+`stat()` first, as PHP does.
+Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
+zip entry's local header must agree with its central record (the CRC-32 and both sizes,
+taken from the data descriptor when the header defers them), and the entry's bytes must
+match their CRC-32, in a zip and in an unsigned native phar (a signed one is covered by its
+signature; tar entries carry no CRC). A failed check fails that read, while `stat()` still
+finds the entry, so an `include_path` search ends there as in PHP.
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted
@@ -116,7 +179,29 @@ mixed metadata/string stub accessors, path helpers, and ArrayAccess read/write/i
 over the same `phar://` paths. ArrayAccess reads return `PharFileInfo` objects
 with `getContent()` for payload reads and
 `setMetadata()`/`getMetadata()`/`hasMetadata()`/`delMetadata()` for per-file
-metadata. `foreach` over a `Phar` / `PharData`
+metadata. `isset($phar["name"])` (`offsetExists()`) looks the name up as PHP does,
+without the `phar://` folding: a name the archive keys an entry or a directory
+record under (a tar link included) exists unless it is `.phar` or lies under
+`.phar/` (`.pharx` is an ordinary entry), and a path some entry lies under (`sub`
+for `sub/d.ini`, `.phar` too) exists as a directory, while `a.ini/`, `./a.ini` and
+`/a.ini` do not. The other ArrayAccess methods, `addFromString()` and `delete()`
+take the name as PHP does too. `$phar["a.ini/"]` finds `a.ini`, `$phar["./a.ini"]`
+throws `BadMethodCallException` ("Entry ./a.ini does not exist"), a name PHP's
+path check refuses (`sub/../a.ini`, `s*t`) throws with PHP's reason, and the
+stub, the alias and names under `.phar/` throw PHP's refusals. A write stores the
+name as PHP stores it (`./w.ini` as written, `/b.ini` as `b.ini`, `q.ini/` as
+`q.ini`), `unset($phar["name"])` and `delete()` remove only the entry keyed
+exactly by the name (`delete()` throws for any other), and a NUL byte in a name
+throws PHP's `ValueError`. A write that fails where PHP throws `PharException`
+leaves the archive unchanged without an exception, as elephc has no
+`PharException`. A rewrite keeps the regular entries only, dropping a tar's
+directory and link records
+([#2982](https://github.com/illegalstudio/elephc/issues/2982)); for the same reason a tar
+directory's `PharFileInfo` metadata does not persist, where a zip or native directory's
+does, kept under its name without the `/` as in PHP. As in PHP, `PharFileInfo::getContent()`
+of a directory, and `setMetadata()` or `delMetadata()` of a temporary directory (one with no
+record, only entries below it), throw `BadMethodCallException`.
+`foreach` over a `Phar` / `PharData`
 object visits entries scanned from the archive at construction time plus entries
 written through that object, yielding `entryName => PharFileInfo`.
 `unlink("phar://archive/entry")` and `unset($phar["entry"])` remove entries
@@ -148,7 +233,8 @@ Whole-archive compression is supported on tar-based `PharData`: `compress(Phar::
 and `compress(Phar::BZ2)` write a sibling `.tar.gz` / `.tar.bz2` and return a fresh
 `PharData` for it, while `decompress()` writes the plain `.tar` back; the compressed
 archives are read transparently (and are interchangeable with the PHP interpreter).
-When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
+As PHP's loader does, reads and writes alike take off at most two whole-archive gzip or
+bzip2 layers and refuse an archive with a third. When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
 to the smaller of 1024x the compressed size and 64 MiB. The same 1024x ratio and
 64 MiB absolute ceiling apply independently to every compressed native PHAR or ZIP
 entry. Native PHAR, tar, and ZIP lookup scan and authenticate the container but materialize
@@ -196,6 +282,43 @@ equivalent: the environment variable is the only switch. New archives are still
 written SHA-256-signed by default, and an
 archive with an adjacent `<archive>.pubkey` requires an OpenSSL signature even
 under the relaxed policy.
+
+`new Phar(...)` and `new PharData(...)` also throw `UnexpectedValueException` for an
+existing archive that PHP's loader refuses whatever its signature: a tar with a corrupted
+header (a file whose base name holds `.tar` followed by its end or a `.` is loaded as a
+tar even when its first header's checksum fails, as in PHP, also under a whole-archive
+gzip or bzip2 layer), a native PHAR with a truncated manifest, an empty ZIP. The message
+is then the generic `phar "<path>" is not a valid phar archive`, where PHP names the
+loader's error ([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
+As in PHP's loader, only a `PK\x03\x04` start makes an archive a zip (a native PHAR whose
+stub begins with an empty zip's `PK\x05\x06` end record is a native PHAR), and a zip
+directory record needs no local header. A native PHAR is loaded by the rules of PHP's
+`phar_parse_pharfile()`: the stub ends after the first `__HALT_COMPILER();` in any case and
+an optional ` ?>` line end, and the archive is refused when its manifest is longer than
+100 MiB or shorter than it declares, its API version is below 1.0.0, its stored alias holds
+`/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
+name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
+directory, and writes store 1.1.1 when the archive holds one, as PHP does. A zip or native
+directory record is keyed without its `/`, as in PHP (a native directory named `/` is keyed
+as the empty name, a zip one stays `/`): `delete()` and `offsetUnset()` remove it. A `phar://` write onto a zip, native or tar directory record, named with or without the
+`/`, is refused as in PHP: `file_put_contents()` and `offsetSet()` fail, a write-mode
+`fopen()` returns `false`, and the directory stays. The record that counts is the one PHP's
+loader keeps (the first zip or native record of the name, the last tar one), so a zip file
+followed by a directory of its name stays writable. Only the first
+record of a repeated name is kept, as in PHP's manifest. An entry whose bytes run past the
+end of the file is read up to that end when it is uncompressed in a signed archive, as PHP
+reads it, and fails otherwise. Listing, `getStub()`, the metadata and `getSignature()` answer
+from the manifest as PHP does, so an entry whose payload does not read (a native one past the
+end of the file or flagged as compressed over bytes that are not, a zip one written short)
+is still listed and only its read fails; a write to such an archive is refused, where PHP
+copies that entry's stored bytes ([#3009](https://github.com/illegalstudio/elephc/issues/3009)).
+A manifest without entries
+reads as an empty archive, where PHP refuses one it did not just write: Elephc rereads the
+archive for every operation and writes such a manifest itself. Listing a zip or native PHAR still names a
+directory with its trailing `/` and skips tar directory records, and a zip that repeats a
+name lists every record and takes the last stub, where PHP keys a directory without the
+`/` and keeps the first record of a name
+([#3002](https://github.com/illegalstudio/elephc/issues/3002)).
 
 Because the byte-level reader cannot know whether the caller used `Phar` or
 `PharData`, elephc uses the presence of `.phar/stub.php` as the executable/data

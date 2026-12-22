@@ -237,6 +237,19 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     let requires_elephc_tls = planned_link_libraries
         .iter()
         .any(|library| library == "elephc_tls");
+    // A dynamic callable wrapper of a stream builtin publishes only the readers this link
+    // resolves, so a program that never names `parse_ini_file()` still links.
+    let links = |name: &str| {
+        planned_link_libraries.iter().any(|library| library == name)
+            || runtime_link_requirements.iter().any(|requirement| {
+                matches!(requirement, LinkRequirement::SystemLibrary(library) if library == name)
+            })
+    };
+    codegen::set_linked_stream_readers(codegen::LinkedStreamReaders {
+        phar: links("elephc_phar"),
+        zlib: links("z"),
+        bz2: links("bz2"),
+    });
 
     // Report the bridges actually linked into THIS compilation to
     // `extension_loaded()` / `get_loaded_extensions()`. Each planned bridge is

@@ -43,6 +43,13 @@ Directories return `directory`.
 Wrapper names may be built at runtime. File queries support `data://`, local
 `file://` URLs, Phar URLs, read-only `zip://archive#entry` URLs, standard-input
 and temporary `php://` streams, and `php://filter` read chains.
+A `zip://archive#dir/` URL answers `directory` only when the zip's central directory records
+`dir/`, as PHP's zip wrapper (libzip) finds it, and not when libzip finds that directory
+inconsistent (a record or the directory running past where the end record says it ends). A
+`zip://` file entry is read through the
+Phar reader, which, unlike PHP's zip wrapper, also opens tar and native Phar archives, applies
+`phar.require_hash`, and refuses a zip holding an entry in a method other than stored,
+deflate or bzip2 ([#2988](https://github.com/illegalstudio/elephc/issues/2988)).
 Read filters inspect the transformed bytes, including nested wrapper resources.
 Like PHP 8.5, file queries identify a wrapper only after stream stat succeeds.
 Direct network URLs still perform their request with the stream context, then

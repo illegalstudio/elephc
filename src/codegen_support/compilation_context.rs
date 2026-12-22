@@ -1,5 +1,6 @@
 //! Purpose:
-//! Stores per-thread compile profile, autoload metadata, and linked extension state.
+//! Stores per-thread compile profile, autoload metadata, and linked extension and stream
+//! reader state.
 //!
 //! Called from:
 //! - "crate::pipeline" before lowering and code generation.
@@ -14,6 +15,9 @@ thread_local! {
     static AUTOLOAD_RULE_COUNT: Cell<usize> = const { Cell::new(0) };
     /// Canonical PHP extension names supplied by linked bridge static libraries.
     static LINKED_EXTENSIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Which stream readers the current compilation links: the phar bridge, zlib and bz2.
+    static LINKED_STREAM_READERS: Cell<LinkedStreamReaders> =
+        const { Cell::new(LinkedStreamReaders { phar: false, zlib: false, bz2: false }) };
     /// Selected PHP language profile and whether the current compilation uses web SAPI.
     static COMPILE_PROFILE: Cell<(crate::web_prelude::PhpVersion, bool)> =
         const { Cell::new((crate::web_prelude::PhpVersion::Php85, false)) };
@@ -166,6 +170,31 @@ pub fn set_linked_extensions(extensions: Vec<String>) {
 /// current compilation (empty unless [`set_linked_extensions`] ran for it).
 pub(crate) fn linked_extensions() -> Vec<String> {
     LINKED_EXTENSIONS.with(|names| names.borrow().clone())
+}
+
+/// The stream readers a compilation links, whose entry points a site that reads a name known
+/// only at run time publishes into their runtime slots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkedStreamReaders {
+    /// The `elephc_phar` bridge, behind `phar://` reads and their `url_stat`.
+    pub phar: bool,
+    /// libz, behind `compress.zlib://` and `zlib.inflate`.
+    pub zlib: bool,
+    /// libbz2, behind `compress.bzip2://` and `bzip2.decompress`.
+    pub bz2: bool,
+}
+
+/// Records the stream readers the current compilation links. The pipeline seeds it before
+/// codegen; a dynamic callable wrapper lowers a stream builtin whether or not the program
+/// links its readers, so its publication must name only the linked ones.
+pub fn set_linked_stream_readers(readers: LinkedStreamReaders) {
+    LINKED_STREAM_READERS.with(|slot| slot.set(readers));
+}
+
+/// Returns the stream readers the current compilation links (none unless
+/// [`set_linked_stream_readers`] ran for it).
+pub(crate) fn linked_stream_readers() -> LinkedStreamReaders {
+    LINKED_STREAM_READERS.with(Cell::get)
 }
 
 /// Parses a PHP `memory_limit` quantity into bytes.

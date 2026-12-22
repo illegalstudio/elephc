@@ -33,6 +33,7 @@ sidebar:
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
 | `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
+| `parse_ini_file()` | `parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse an ini file with the same scanner and grammar as `parse_ini_string()`, after opening it as PHP's `include` opens a file: through `include_path`, then beside the running script, and through the `php://`, `compress.zlib://`, `compress.bzip2://`, `php://filter/` and `phar://` wrappers, while URL wrappers are refused as under `allow_url_include=0`; see [`parse_ini_file()`](#parse_ini_file) |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -266,6 +267,60 @@ $config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
 **Known incompatibility:** the constants are the ones the compilation knows, so a constant
 `define()` gives a value only at run time reads as its name, and a constant defined after the
 call is already known before it.
+
+### `parse_ini_file()`
+
+`parse_ini_file()` parses a file with `parse_ini_string()`'s scanner and grammar, so the
+sections flag, the scanner modes, constants and `${NAME}` references behave the same. It opens
+the file the way PHP's `include` opens one, so a relative name does not depend on the working
+directory alone:
+
+```php
+// config/app.ini sits beside this script; profiles/ is on the include_path.
+$settings = parse_ini_file("config/app.ini", true, INI_SCANNER_TYPED);
+set_include_path(__DIR__ . "/profiles" . PATH_SEPARATOR . get_include_path());
+$profile = parse_ini_file("staging.ini", true);
+```
+
+- A plain name is looked up under each `include_path` entry, then beside the running script
+  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
+  names inside that archive, as in PHP; a name that is a directory there (or an entry that
+  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
+  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
+  name while `include_path` is empty, resolve against the working directory only. A name that
+  resolves nowhere is tried against the working directory and warns `Failed to open stream:
+  No such file or directory`, naming the path as PHP does.
+- `php://memory` and `php://temp` read as an empty file, `php://stdout` and `php://stderr`
+  read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
+  `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
+- `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
+  same way, through `include_path` and with the same refusals (an inner resource found in a
+  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
+  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
+- `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
+  server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
+  a `file://` URL with a host warns `Remote host file access not supported`, and an unknown
+  scheme warns `Unable to find the wrapper` twice before the name is tried as a path.
+- A directory or another file that is not a regular file warns `Failed to open stream` and
+  answers `false`. A read that fails raises PHP's `E_NOTICE` (`Read of N bytes failed with
+  errno=...`) and answers `false`.
+- An empty name or one holding a NUL byte throws `ValueError`, and so does a negative
+  `php://temp/maxmemory:` size.
+
+**Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
+`Failed to open stream: operation failed` without calling the wrapper
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
+does not open warns `operation failed` instead of PHP's `phar error: ...` text
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
+(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
+stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
+known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
+`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
+when the program links their readers, as it does once it calls `parse_ini_file()` with a
+name that can reach them; in any other program such a name fails to open. Like
+`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
+compile-time `open_basedir`, where PHP refuses a file outside it
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
 
 ## PHP version surface
 

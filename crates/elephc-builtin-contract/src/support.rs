@@ -371,6 +371,7 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "ini_parse_quantity",
     "levenshtein",
     "metaphone",
+    "parse_ini_file",
     "parse_ini_string",
     "php_ini_loaded_file",
     "php_ini_scanned_files",

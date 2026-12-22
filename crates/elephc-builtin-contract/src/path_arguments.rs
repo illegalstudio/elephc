@@ -146,6 +146,7 @@ const PATH_ARGUMENTS: &[PathArguments] = &[
     entry("lstat", FALSE_ARG_0),
     entry("mkdir", THROW_ARG_0),
     entry("opendir", THROW_ARG_0),
+    entry("parse_ini_file", THROW_ARG_0),
     entry("passthru", THROW_ARG_0),
     entry("pfsockopen", FALSE_ARG_0),
     entry("popen", THROW_ARG_0),
