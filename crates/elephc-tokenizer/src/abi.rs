@@ -191,9 +191,17 @@ pub extern "C" fn elephc_tokenizer_name(id: i64) -> *const c_char {
     }).unwrap_or(c"UNKNOWN".as_ptr())
 }
 
+/// Charges `bytes` of the highlight scan against the program's `memory_limit`. Over the limit
+/// an ordinary program stops here with PHP's memory fatal; a host that returns refuses.
+pub fn charge_memory_limit(bytes: usize) -> Option<Box<dyn std::any::Any>> {
+    elephc_memory_contract::Charge::new(bytes).map(|charge| Box::new(charge) as Box<dyn std::any::Any>)
+}
+
 /// Scans `len` bytes at `source` as `zend_highlight()` and `zend_strip()` read them, into the
-/// flat snapshot the runtime's highlight routines walk. The caller releases it once through
-/// `elephc_tokenizer_highlight_release`; null answers a panic or a refused source.
+/// flat snapshot the runtime's highlight routines walk, charged against the program's
+/// `memory_limit` until it is released. The caller releases it once through
+/// `elephc_tokenizer_highlight_release`; null answers a panic, a refused source or a refused
+/// charge.
 ///
 /// # Safety
 /// A nonempty source must point to `len` readable bytes for the duration of the call.
@@ -202,7 +210,7 @@ pub unsafe extern "C" fn elephc_tokenizer_highlight_scan(
     source: *const u8,
     len: usize,
 ) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
-    elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len)
+    elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_memory_limit)
 }
 
 /// Releases one flat highlight snapshot; null is ignored.
@@ -214,4 +222,32 @@ pub unsafe extern "C" fn elephc_tokenizer_highlight_release(
     scan: *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan,
 ) {
     elephc_chopper::syntax::php_tokenizer::highlight::highlight_release(scan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elephc_memory_contract::fake;
+
+    /// Verifies the bridge's scan is charged against the host's limit while it lives, gives the
+    /// charge back when released, and is refused, with nothing left charged, under a limit too
+    /// small for a source of many one-byte tokens.
+    #[test]
+    fn highlight_scan_is_charged_against_memory_limit() {
+        let source = [b"<?php ".as_slice(), &[b';'; 100_000]].concat();
+        fake::reset();
+        fake::set_limit(u64::MAX);
+        let scan = unsafe { elephc_tokenizer_highlight_scan(source.as_ptr(), source.len()) };
+        assert!(!scan.is_null());
+        assert!(fake::live() >= 100_001 * 32);
+        unsafe { elephc_tokenizer_highlight_release(scan) };
+        assert_eq!(fake::live(), 0);
+
+        fake::set_limit(1 << 20);
+        let scan = unsafe { elephc_tokenizer_highlight_scan(source.as_ptr(), source.len()) };
+        assert!(scan.is_null());
+        assert!(fake::refused() > 0);
+        assert_eq!(fake::live(), 0);
+        fake::reset();
+    }
 }

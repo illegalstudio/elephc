@@ -12,7 +12,10 @@ pub mod highlight;
 mod parse;
 
 use crate::scanner::{attach_warning_lines, Scan};
-pub use crate::scanner::{token_name, tokenize_highlight, ParseError, Token, TokenizeOutput, Warning};
+pub use crate::scanner::{
+    token_name, tokenize_highlight, tokenize_highlight_within, ChargeFn, ParseError, ScanBudget, Token, TokenizeOutput,
+    Warning,
+};
 
 /// Enables parser validation and reserved-word feedback, as PHP's TOKEN_PARSE does.
 pub const TOKEN_PARSE: i64 = 1;

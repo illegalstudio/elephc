@@ -137,15 +137,35 @@ pub(crate) unsafe fn install_closure_bind_hook(callback: usize) {
     }
 }
 
-/// Installs the chopper's highlight scan and its release into the generated runtime, which
-/// reads them for `highlight_*()` and `php_strip_whitespace()`: an eval host links no
+/// Charges `bytes` of an eval highlight scan against the program's `memory_limit`; over the
+/// limit an ordinary program stops with PHP's memory fatal, and a host that returns refuses.
+#[cfg(not(test))]
+fn charge_highlight_scan(bytes: usize) -> Option<Box<dyn std::any::Any>> {
+    elephc_memory_contract::Charge::new(bytes).map(|charge| Box::new(charge) as Box<dyn std::any::Any>)
+}
+
+/// Scans `len` bytes at `source` into the chopper's highlight snapshot, charged against the
+/// program's `memory_limit` until the runtime releases it.
+///
+/// # Safety
+/// A nonempty source must point to `len` readable bytes for the duration of the call.
+#[cfg(not(test))]
+unsafe extern "C" fn eval_highlight_scan(
+    source: *const u8,
+    len: usize,
+) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
+    unsafe { elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_highlight_scan) }
+}
+
+/// Installs the chopper's charged highlight scan and its release into the generated runtime,
+/// which reads them for `highlight_*()` and `php_strip_whitespace()`: an eval host links no
 /// tokenizer bridge for the direct calls to publish.
 #[cfg(not(test))]
 pub(crate) fn install_highlight_scan_hook() {
-    use elephc_chopper::syntax::php_tokenizer::highlight::{highlight_release, highlight_scan};
+    use elephc_chopper::syntax::php_tokenizer::highlight::highlight_release;
     unsafe {
         __elephc_eval_install_highlight_scan_hook(
-            highlight_scan as *const () as usize,
+            eval_highlight_scan as *const () as usize,
             highlight_release as *const () as usize,
         );
     }

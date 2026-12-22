@@ -835,6 +835,46 @@ echo strlen(hash_pbkdf2("sha256", "p", "s", 1, 6 * 1024 * 1024)), "\n";
     assert_eq!(out.stdout, "6291456\n", "stderr: {}", out.stderr);
 }
 
+/// The highlight scan is charged against `memory_limit`: a source of many one-byte tokens stops
+/// with the memory fatal while the scanner's list grows, instead of allocating past the limit
+/// outside the heap, and each call gives its charge back, so repeated smaller calls never
+/// accumulate. PHP keeps no token list there and highlights the large source within this limit.
+#[test]
+fn test_bridge_charge_highlight_scan_over_memory_limit_is_the_memory_fatal() {
+    let source = r#"<?php
+for ($i = 0; $i < 30; $i++) {
+    $html = highlight_string('<?php ' . str_repeat(';', 20000), true);
+}
+echo strlen($html), "\n";
+echo "before\n";
+highlight_string('<?php ' . str_repeat(';', 1 << 21), true);
+echo "not reached\n";
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_highlight",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "20128\nbefore\n", "stderr: {}", out.stderr);
+}
+
+/// Magician's highlight scan, installed for `eval()` in a program with no direct call, is
+/// charged the same way.
+#[test]
+fn test_bridge_charge_eval_highlight_scan_over_memory_limit_is_the_memory_fatal() {
+    let source = r#"<?php
+eval($argc > 0 ? 'for ($i = 0; $i < 30; $i++) { $html = highlight_string("<?php " . str_repeat(";", 20000), true); } echo strlen($html), "\n", "before\n"; highlight_string("<?php " . str_repeat(";", 1 << 21), true); echo "not reached\n";' : '');
+"#;
+    let out = compile_and_run_with_flags(
+        "elephc_bridge_charge_eval_highlight",
+        source,
+        &["--ini", "memory_limit=16M"],
+    );
+    assert_memory_fatal(&out, 16 * 1024 * 1024);
+    assert_eq!(out.stdout, "20128\nbefore\n", "stderr: {}", out.stderr);
+}
+
 /// CData storage is charged against `memory_limit` like php-src's allocator: a script-chosen
 /// `char[N]` far above the limit is the memory fatal rather than an FFI\Exception, while a small
 /// one works.

@@ -393,7 +393,11 @@ buffers already open (elephc's `ob_start()` limit, which PHP does not have) they
 `Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
 an output handler lists the frames elephc's traces list: not the builtin's own frame nor the
 handler's `[internal function]` frame, and none at all in a program that neither throws nor
-reads a backtrace.
+reads a backtrace. The source is scanned into a list of four 64-bit words per token before it
+is written, charged against `memory_limit` together with the scanner's own list while it is
+built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
+of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
+within.
 
 ## PHP version surface
 

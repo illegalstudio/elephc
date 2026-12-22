@@ -16,9 +16,16 @@
 //!   branch on: a colour index (the `highlight.*` directives in name order), whitespace, or
 //!   the end of a heredoc, which `zend_strip()` follows with a newline.
 //! - These functions carry no symbol name of their own: both the bridge and Magician embed
-//!   this crate, so only the bridge exports named wrappers.
+//!   this crate, so they export C wrappers that pass their host's charge function.
+//! - The scan is charged against the host's `memory_limit` before it is made: the scanner's
+//!   lists while they grow (given back once the snapshot is built), then the snapshot itself
+//!   (given back by [`highlight_release`]). PHP's `zend_highlight()` keeps no token list, so a
+//!   token-dense source needs more of the limit here than in PHP.
 
+use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use super::{tokenize_highlight_within, ChargeFn, ScanBudget};
 
 use elephc_builtin_contract::token_const_id as id;
 
@@ -125,14 +132,30 @@ pub struct HighlightScan {
     storage: Vec<i64>,
     /// Owns the warning texts the warning words point into.
     messages: Vec<Box<[u8]>>,
+    /// Keeps the snapshot charged against the host's memory limit; dropped after the storage.
+    charge: ScanBudget,
 }
 
-/// Builds a flat scan of `source` as `zend_highlight()` and `zend_strip()` read it.
+/// Builds a flat scan of `source` as `zend_highlight()` and `zend_strip()` read it, charging
+/// the scanner's lists and then the snapshot through `charge` before they are made.
 ///
-/// Answers `None` when the source exceeds the tokenizer's size limit.
-fn build(source: &[u8]) -> Option<HighlightScan> {
-    let output = super::tokenize_highlight(source).ok()?;
-    let mut storage = Vec::with_capacity(output.tokens.len() * 4 + output.warnings.len() * 4);
+/// Answers `None` when the source exceeds the tokenizer's size limit or the host refused a
+/// charge; every charged byte is then given back.
+fn build(source: &[u8], charge: ChargeFn) -> Option<HighlightScan> {
+    // Declared first, so the scanner's lists are freed before their charge is given back.
+    let scanned = ScanBudget::new(charge);
+    let output = tokenize_highlight_within(source, &scanned).ok()?;
+    let words = output.tokens.len() * 4 + output.warnings.len() * 4;
+    let texts: usize = output.warnings.iter().map(|warning| warning.message.len()).sum();
+    let kept = ScanBudget::new(charge);
+    let footprint = size_of::<HighlightScan>()
+        + words * size_of::<i64>()
+        + output.warnings.len() * size_of::<Box<[u8]>>()
+        + texts;
+    if !kept.take(footprint) {
+        return None;
+    }
+    let mut storage = Vec::with_capacity(words);
     for token in &output.tokens {
         storage.extend([token.id, token.pos as i64, token.len as i64, highlight_kind(token.id)]);
     }
@@ -148,23 +171,25 @@ fn build(source: &[u8]) -> Option<HighlightScan> {
         warning_count: messages.len() as i64,
         storage,
         messages,
+        charge: kept,
     })
 }
 
-/// Scans `len` bytes at `source` into a flat snapshot the caller releases once.
+/// Scans `len` bytes at `source` into a flat snapshot the caller releases once, charging it
+/// through the host's `charge` function before it is made.
 ///
-/// Answers null after a panic, for a null source with a nonzero length, or for a source over
-/// the tokenizer's size limit.
+/// Answers null after a panic, for a null source with a nonzero length, for a source over the
+/// tokenizer's size limit, or when the host refused a charge.
 ///
 /// # Safety
 /// A nonempty source must point to `len` readable bytes for the duration of the call.
-pub unsafe extern "C" fn highlight_scan(source: *const u8, len: usize) -> *mut HighlightScan {
+pub unsafe fn highlight_scan(source: *const u8, len: usize, charge: ChargeFn) -> *mut HighlightScan {
     catch_unwind(AssertUnwindSafe(|| {
         if source.is_null() && len != 0 {
             return std::ptr::null_mut();
         }
         let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, len) } };
-        build(bytes).map_or(std::ptr::null_mut(), |scan| Box::into_raw(Box::new(scan)))
+        build(bytes, charge).map_or(std::ptr::null_mut(), |scan| Box::into_raw(Box::new(scan)))
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -183,6 +208,40 @@ pub unsafe extern "C" fn highlight_release(scan: *mut HighlightScan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::any::Any;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Bytes the counting host has charged and not yet been given back.
+        static LIVE: Cell<usize> = const { Cell::new(0) };
+        /// The counting host's limit.
+        static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Gives a counting charge back when dropped.
+    struct Owner(usize);
+
+    impl Drop for Owner {
+        /// Returns the owned bytes to the counting host.
+        fn drop(&mut self) {
+            LIVE.with(|live| live.set(live.get() - self.0));
+        }
+    }
+
+    /// Charges nothing: the host of the tests that do not look at the charge.
+    fn free(_: usize) -> Option<Box<dyn Any>> {
+        Some(Box::new(()))
+    }
+
+    /// Charges `bytes` against the counting host's limit.
+    fn counted(bytes: usize) -> Option<Box<dyn Any>> {
+        let live = LIVE.with(Cell::get);
+        if live + bytes > LIMIT.with(Cell::get) {
+            return None;
+        }
+        LIVE.with(|cell| cell.set(live + bytes));
+        Some(Box::new(Owner(bytes)))
+    }
 
     /// Reads the words of a live snapshot as the runtime does: the three header words, then
     /// the token and warning words after them.
@@ -206,7 +265,7 @@ mod tests {
     #[test]
     fn snapshot_words_follow_the_scanner_tokens() {
         let source = b"<?php echo 1;";
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len()) };
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free) };
         assert!(!scan.is_null());
         let (tokens, warnings) = words(scan);
         let expected: Vec<[i64; 4]> = super::super::tokenize_highlight(source)
@@ -300,7 +359,7 @@ mod tests {
     #[test]
     fn warnings_carry_message_severity_and_position() {
         let source = b"<?php $a = \"\\400\";";
-        let scan = unsafe { highlight_scan(source.as_ptr(), source.len()) };
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), free) };
         let (tokens, warnings) = words(scan);
         assert_eq!(warnings.len(), 1);
         let (pos, severity, message) = &warnings[0];
@@ -311,15 +370,37 @@ mod tests {
         unsafe { highlight_release(scan) };
     }
 
+    /// Verifies a live snapshot stays charged for at least its words, that releasing it gives
+    /// every byte back, and that a limit below the scanner's lists refuses the scan with nothing
+    /// left charged: a source of many one-byte tokens cannot allocate past the host's limit.
+    #[test]
+    fn the_scan_is_charged_against_the_host_limit() {
+        let source = [b"<?php ".as_slice(), &[b';'; 100_000]].concat();
+        LIMIT.with(|limit| limit.set(usize::MAX));
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted) };
+        assert!(!scan.is_null());
+        let (tokens, _) = words(scan);
+        assert_eq!(tokens.len(), 100_001);
+        assert!(LIVE.with(Cell::get) >= tokens.len() * 4 * size_of::<i64>());
+        unsafe { highlight_release(scan) };
+        assert_eq!(LIVE.with(Cell::get), 0);
+
+        LIMIT.with(|limit| limit.set(1 << 20));
+        let scan = unsafe { highlight_scan(source.as_ptr(), source.len(), counted) };
+        assert!(scan.is_null());
+        assert_eq!(LIVE.with(Cell::get), 0);
+        LIMIT.with(|limit| limit.set(usize::MAX));
+    }
+
     /// Verifies an empty source scans to no tokens and a null source with a length is refused.
     #[test]
     fn empty_and_null_sources() {
-        let scan = unsafe { highlight_scan(std::ptr::null(), 0) };
+        let scan = unsafe { highlight_scan(std::ptr::null(), 0, free) };
         assert!(!scan.is_null());
         let (tokens, warnings) = words(scan);
         assert!(tokens.is_empty() && warnings.is_empty());
         unsafe { highlight_release(scan) };
-        assert!(unsafe { highlight_scan(std::ptr::null(), 3) }.is_null());
+        assert!(unsafe { highlight_scan(std::ptr::null(), 3, free) }.is_null());
         unsafe { highlight_release(std::ptr::null_mut()) };
     }
 }

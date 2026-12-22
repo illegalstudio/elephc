@@ -1702,7 +1702,12 @@ the allocator hot paths, heap-debug output and GC statistics never see foreign b
   (an FFI `CData`) stays charged until it is freed.
 
 Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
-`pg_lo_read`, and the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`). Other
+`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), and the
+highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
+`php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
+links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
+scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and
+the snapshot before it is built, kept until the runtime releases it. Other
 bridges are not charged; the URI prelude compensates for its own bridge by charging the retained
 path footprint in hidden PHP arrays (see `docs/php/uri.md`).
 
