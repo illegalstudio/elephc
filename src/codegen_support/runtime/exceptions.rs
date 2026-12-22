@@ -45,7 +45,9 @@ pub(crate) use protected::emit as emit_protected;
 pub(crate) use protected::emit_status as emit_protected_status;
 pub use chain::emit_exception_chain;
 pub use cleanup_call::emit_cleanup_invoke;
-pub use cleanup_preserve::emit_cleanup_preserve_exception;
+pub use cleanup_preserve::{
+    emit_cleanup_preserve_exception, emit_cleanup_preserve_exception_unless_shared,
+};
 pub(crate) use cleanup_call::emit_guarded_cleanup_call;
 pub use dynamic_instanceof::emit_dynamic_instanceof;
 pub use destructor_throw::emit_destructor_throw;

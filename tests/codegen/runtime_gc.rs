@@ -48,6 +48,8 @@ mod eval_call_adapter_owners;
 mod eval_reflection_factory_owners;
 mod eval_reflection_parameter_target_owners;
 mod method_receiver_owners;
+#[path = "runtime_gc/shared_owner_release.rs"]
+mod shared_owner_release;
 mod file_write_owners;
 mod eval_string_split_owners;
 mod eval_persistent_owners;

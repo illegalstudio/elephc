@@ -107,19 +107,37 @@ pub fn emit_decref_if_refcounted(emitter: &mut Emitter, ty: &PhpType) {
 }
 
 /// Releases a typed owner without escaping cleanup, leaving the newly-caught flag in the result.
+///
+/// Objects, arrays, hashes and Mixed cells usually have another owner, so they go through the
+/// routine that only pays for the exception boundary when this release is the last one.
+/// Iterable and callable entries always take the boundary.
 pub fn emit_decref_preserving_exception(emitter: &mut Emitter, ty: &PhpType) {
-    if let Some(entry) = refcount_release_helper(ty) {
-        emit_unary_cleanup_preserving_exception(emitter, entry, int_result_reg(emitter));
-    }
+    let Some(entry) = refcount_release_helper(ty) else {
+        return;
+    };
+    let routine = match ty {
+        PhpType::Mixed
+        | PhpType::Union(_)
+        | PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Object(_) => "__rt_cleanup_preserve_exception_unless_shared",
+        _ => "__rt_cleanup_preserve_exception",
+    };
+    emit_unary_cleanup_call(emitter, routine, entry, int_result_reg(emitter));
 }
 
 /// Calls unary cleanup, accumulating its exception and returning whether this call caught one.
 pub fn emit_unary_cleanup_preserving_exception(emitter: &mut Emitter, entry: &str, payload: &str) {
+    emit_unary_cleanup_call(emitter, "__rt_cleanup_preserve_exception", entry, payload);
+}
+
+/// Materializes a release entry and its payload as C arguments and calls a cleanup routine.
+fn emit_unary_cleanup_call(emitter: &mut Emitter, routine: &str, entry: &str, payload: &str) {
     let arg0 = super::int_arg_reg_name(emitter.target, 0);
     let arg1 = super::int_arg_reg_name(emitter.target, 1);
     super::emit_reg_move(emitter, arg1, payload);
     super::emit_symbol_address(emitter, arg0, entry);
-    emit_call_label(emitter, "__rt_cleanup_preserve_exception");
+    emit_call_label(emitter, routine);
 }
 
 /// Selects the unary release helper for one concrete or boxed heap representation.

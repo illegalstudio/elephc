@@ -468,3 +468,38 @@ fn a_proven_scalar_callee_does_not_resurrect_a_handler_on_every_target() {
         );
     }
 }
+
+/// Verifies replacing an object owner reaches the exception boundary only as the last owner.
+///
+/// Rebinding a local to another element of a live array drops one of several owners, which runs no
+/// destructor, so the retirement must use the routine that decrements without `setjmp`.
+#[test]
+fn shared_object_retirement_skips_the_exception_boundary_on_every_target() {
+    let source = r#"<?php
+class SharedElement { public int $hits = 1; public function __destruct() { echo 'gone'; } }
+function rebindElements(int $rounds): int {
+    $all = [new SharedElement(), new SharedElement()];
+    $sum = 0;
+    for ($i = 0; $i < $rounds; $i++) {
+        $current = $all[$i % 2];
+        $sum += $current->hits;
+    }
+    return $sum;
+}
+echo rebindElements($argc);
+"#;
+    for target in TARGETS {
+        let (module, _) = lower_function(source, target, "rebindElements");
+        let body = function_assembly(&module, "rebindElements", target);
+        assert!(
+            body.contains("__rt_cleanup_preserve_exception_unless_shared"),
+            "{target}: object retirement must try the shared-owner path:\n{body}",
+        );
+        assert!(
+            !body
+                .lines()
+                .any(|line| line.split_whitespace().any(|word| word == "__rt_cleanup_preserve_exception")),
+            "{target}: no object owner here may take the boundary unconditionally:\n{body}",
+        );
+    }
+}
