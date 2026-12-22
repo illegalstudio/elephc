@@ -2387,6 +2387,7 @@ fn lower_array_get_aarch64(
     let fallback_label = ctx.next_label("array_get_fallback");
     let done_label = ctx.next_label("array_get_done");
     let promoted_label = ctx.next_label("array_get_promoted");
+    let promoted_miss_label = ctx.next_label("array_get_promoted_miss");
 
     // An `Array(_)`-typed local can be backed by HASH storage at runtime: a mixed-key write
     // promotes the storage kind while the checker only promotes the STATIC type to `AssocArray` at
@@ -2458,9 +2459,18 @@ fn lower_array_get_aarch64(
         super::hashes::materialize_hash_key_aarch64(ctx, index)?;
         ctx.load_value_to_reg(array, "x0")?;
         abi::emit_call_label(ctx.emitter, "__rt_hash_get");
-        ctx.emitter.instruction(&format!("cbz x0, {}", null_label));            // a missing key falls through to the shared null/warning path
+        ctx.emitter.instruction(&format!("cbz x0, {}", promoted_miss_label));   // a missing key falls through to the shared null/warning path
         super::hashes::emit_hash_get_success_aarch64(ctx, elem_ty, result_ty, false)?;
         ctx.emitter.instruction(&format!("b {}", done_label));                  // skip the null fallback after a promoted-hash read
+        ctx.emitter.label(&promoted_miss_label);
+        // The lookup answered where the warning helper reads the key; restore it.
+        if index_is_mixed_key {
+            super::hashes::materialize_hash_key_aarch64(ctx, index)?;
+            ctx.emitter.instruction(&format!("mov {}, x1", result_reg));        // adopt the normalized integer key for the warning
+        } else {
+            ctx.load_value_to_reg(index, result_reg)?;
+        }
+        abi::emit_jump(ctx.emitter, &null_label);
     }
 
     ctx.emitter.label(&null_label);
@@ -2551,6 +2561,7 @@ fn lower_array_get_x86_64(
     let fallback_label = ctx.next_label("array_get_fallback");
     let done_label = ctx.next_label("array_get_done");
     let promoted_label = ctx.next_label("array_get_promoted");
+    let promoted_miss_label = ctx.next_label("array_get_promoted_miss");
 
     // Storage-kind guarded exactly like the AArch64 twin: an `Array(_)`-typed local can be
     // hash-backed at runtime, and walking its packed payload then reads the hash header's own
@@ -2612,9 +2623,18 @@ fn lower_array_get_x86_64(
         ctx.load_value_to_reg(array, "rdi")?;
         abi::emit_call_label(ctx.emitter, "__rt_hash_get");
         ctx.emitter.instruction("test rax, rax");                               // did the promoted hash storage hold the key?
-        ctx.emitter.instruction(&format!("jz {}", null_label));                 // a missing key falls through to the shared null/warning path
+        ctx.emitter.instruction(&format!("jz {}", promoted_miss_label));        // a missing key falls through to the shared null/warning path
         super::hashes::emit_hash_get_success_x86_64(ctx, elem_ty, result_ty, false)?;
         ctx.emitter.instruction(&format!("jmp {}", done_label));                // skip the null fallback after a promoted-hash read
+        ctx.emitter.label(&promoted_miss_label);
+        // The lookup answered where the warning helper reads the key; restore it.
+        if index_is_mixed_key {
+            super::hashes::materialize_hash_key_x86_64(ctx, index)?;
+            ctx.emitter.instruction(&format!("mov {}, rsi", result_reg));       // adopt the normalized integer key for the warning
+        } else {
+            ctx.load_value_to_reg(index, result_reg)?;
+        }
+        abi::emit_jump(ctx.emitter, &null_label);
     }
 
     ctx.emitter.label(&null_label);

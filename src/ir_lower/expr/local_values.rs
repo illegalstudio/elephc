@@ -35,7 +35,7 @@ pub(super) fn lower_local_value(
     }
     if ctx.is_promotable_array_value_read(name, span)
         && matches!(ctx.builder.value_php_type(value.value).codegen_repr(),
-            PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+            PhpType::Array(element) if matches!(element.codegen_repr(), PhpType::Int | PhpType::Float))
     {
         return promotable_array_value_view(ctx, value, span);
     }
@@ -54,7 +54,7 @@ pub(super) fn lower_local_value(
     }
 }
 
-/// Views a promotable `array<int>` local as the boxed `array<mixed>` the checker typed this read.
+/// Views a promotable `array<int>` or `array<float>` local as the boxed `array<mixed>` the checker typed this read.
 ///
 /// The local's storage may already be a hash (a key skipped a slot at run time). `ArrayToMixed`
 /// boxes either storage kind and returns its own owner, so the read retains the local's array
