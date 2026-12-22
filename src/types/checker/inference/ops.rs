@@ -97,14 +97,16 @@ impl Checker {
                     ));
                 }
                 self.check_arithmetic_string_operands(left, &lt, right, &rt, expr)?;
-                if uses_mixed_numeric_dispatch(&lt)
+                // A float operand decides the result before the boxed dispatch, as for `-`,
+                // `*` and `/`: every other scalar adds to a float or throws.
+                if lt == PhpType::Float || rt == PhpType::Float {
+                    Ok(PhpType::Float)
+                } else if uses_mixed_numeric_dispatch(&lt)
                     || uses_mixed_numeric_dispatch(&rt)
                     || lt == PhpType::Str
                     || rt == PhpType::Str
                 {
                     Ok(PhpType::Mixed)
-                } else if lt == PhpType::Float || rt == PhpType::Float {
-                    Ok(PhpType::Float)
                 } else if let Some(literal_ty) =
                     checked_literal_int_arithmetic_type(op, left, right)
                 {

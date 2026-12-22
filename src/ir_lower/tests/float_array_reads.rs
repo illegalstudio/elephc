@@ -79,3 +79,26 @@ fn null_observing_float_reads_stay_boxed_on_all_targets() {
         assert!(reads.iter().all(|ty| *ty == PhpType::Mixed), "{body}: {reads:?}");
     }
 }
+
+/// A float divided, added, subtracted or multiplied by checked integer arithmetic is a float.
+#[test]
+fn float_beside_checked_integer_arithmetic_is_a_float_on_all_targets() {
+    let source = r#"<?php
+function probe(int $n): void {
+    var_dump(1.0 / ($n + 1), ($n * 2) + 0.5, 1.5 * ($n - 1), 10.0 - ($n + 3));
+}
+probe($argc);
+"#;
+    for target in TARGETS {
+        let module = super::lower_source_at_for_target(
+            source, Path::new("main.php"), Path::new("."), Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|function| function.name == "probe")
+            .expect("fixture must lower probe");
+        let ops = function.instructions.iter().map(|inst| inst.op).collect::<Vec<_>>();
+        for op in [Op::FDiv, Op::FAdd, Op::FMul, Op::FSub] {
+            assert!(ops.contains(&op), "{target}: missing {op:?}");
+        }
+        assert!(!ops.contains(&Op::MixedNumericBinop), "{target}");
+    }
+}

@@ -79,6 +79,73 @@ misses($argc + 3);
     );
 }
 
+/// NAN, INF, -0.0, reads after loop writes, copies, matrices and `array` parameters match PHP.
+#[test]
+fn test_float_element_values_and_writes_match_php() {
+    check(
+        r#"<?php
+function sum(array $row): float { $t = 0.0; for ($i = 0; $i < count($row); $i++) { $t += $row[$i]; } return $t; }
+function specials(int $n): void {
+    $v = [NAN, INF, -INF, -0.0, 0.0, 1.5];
+    for ($i = 0; $i < $n + 5; $i++) { var_dump($v[$i] * 1.0, $v[$i] + 0.0, $v[$i] * -1.0, $v[$i]); }
+}
+function writes(int $n): void {
+    $a = []; $b = [];
+    for ($i = 0; $i < $n; $i++) { $a[] = $i * 0.5; $b[] = 1.0 / ($i + 1); }
+    $c = $a; $s = 0.0;
+    for ($r = 0; $r < 3; $r++) {
+        for ($i = 0; $i < $n; $i++) { $a[$i] = $a[$i] * 0.999 + $b[$i]; $s += $a[$i]; }
+        for ($i = 0; $i < $n; $i++) { $s += $a[$i] * $b[$i]; }
+    }
+    var_dump($s, $a, $c);
+    echo sum($a), "\n";
+}
+function matrix(int $n): void {
+    $m = [];
+    for ($i = 0; $i < $n; $i++) { $row = []; for ($j = 0; $j < $n; $j++) { $row[] = ($i + $j) * 0.25; } $m[] = $row; }
+    $t = 0.0;
+    for ($i = 0; $i < $n; $i++) { for ($j = 0; $j <= $n; $j++) { $t += $m[$i][$j]; $t = $t + $m[$i][$j] * 2.0; } }
+    var_dump($t, $m[0][$n] * 1.0, $m[$n][0] * 1.0);
+}
+function quotients(int $n): void {
+    $q = []; for ($i = 0; $i < $n; $i++) { $q[] = 1.0 / ($i + 1); $q[] = ($i * 2) + 0.5; $q[] = ($i - 1) * 1.5; $q[] = 10.0 - ($i + 3); }
+    var_dump($q);
+}
+function nullable(?float $p, int $n): void {
+    $a = [1.5, 2.5]; $a[$n] = 1.0 + $p; $x = 2.0 + $p; var_dump($a, $x);
+}
+specials($argc);
+writes($argc + 3);
+matrix($argc + 2);
+quotients($argc + 1);
+nullable($argc > 1 ? 1.0 : null, $argc - 1);
+"#,
+        "float(NAN)\nfloat(NAN)\nfloat(NAN)\nfloat(NAN)\nfloat(INF)\nfloat(INF)\nfloat(-INF)\nfloat(INF)\nfloat(-INF)\nfloat(-INF)\nfloat(INF)\nfloat(-INF)\nfloat(-0)\nfloat(0)\nfloat(0)\nfloat(-0)\nfloat(0)\nfloat(0)\nfloat(-0)\nfloat(0)\nfloat(1.5)\nfloat(1.5)\nfloat(-1.5)\nfloat(1.5)\nfloat(32.878908225208335)\narray(4) {\n  [0]=>\n  float(2.997001)\n  [1]=>\n  float(1.9970019995)\n  [2]=>\n  float(1.9960033323333333)\n  [3]=>\n  float(2.2447547485)\n}\narray(4) {\n  [0]=>\n  float(0)\n  [1]=>\n  float(0.5)\n  [2]=>\n  float(1)\n  [3]=>\n  float(1.5)\n}\n9.2347610803333\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 22\n\nWarning: Undefined array key 3 in FILE on line 23\n\nWarning: Undefined array key 3 in FILE on line 23\n\nWarning: Trying to access array offset on null in FILE on line 23\nfloat(13.5)\nfloat(0)\nfloat(0)\narray(8) {\n  [0]=>\n  float(1)\n  [1]=>\n  float(0.5)\n  [2]=>\n  float(-1.5)\n  [3]=>\n  float(7)\n  [4]=>\n  float(0.5)\n  [5]=>\n  float(2.5)\n  [6]=>\n  float(0)\n  [7]=>\n  float(6)\n}\narray(2) {\n  [0]=>\n  float(1)\n  [1]=>\n  float(2.5)\n}\nfloat(2)\n",
+    );
+}
+
+/// Float reads in the accumulate and update loops of a numeric kernel allocate no box.
+#[test]
+fn test_float_element_reads_in_arithmetic_do_not_allocate() {
+    let source = r#"<?php
+function run(int $n, int $rounds): void {
+    $a = []; $b = [];
+    for ($i = 0; $i < $n; $i++) { $a[] = $i * 0.5; $b[] = 1.0 / ($i + 1); }
+    $s = 0.0;
+    for ($r = 0; $r < $rounds; $r++) {
+        for ($i = 0; $i < $n; $i++) { $a[$i] = $a[$i] * 0.999 + $b[$i]; }
+        for ($i = 0; $i < $n; $i++) { $s += $a[$i] * $b[$i]; }
+    }
+    echo (int) ($s * 1000), "\n";
+}
+run($argc * 500, $argc * 20);
+"#;
+    let (stdout, allocs) = run(source, true);
+    assert_eq!(stdout, "5223452\n");
+    // 20000 element reads: boxing any of them would exceed this by orders of magnitude.
+    assert!(allocs < 100, "element reads allocate again: {allocs}");
+}
+
 /// A float array that may skip a slot is hash storage at run time: its copies, whole-value
 /// reads and missing keys must still follow PHP.
 #[test]

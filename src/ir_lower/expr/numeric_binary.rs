@@ -297,6 +297,16 @@ fn lower_numeric_binary_values(
             rhs = narrow_tagged_scalar_numeric_operand(ctx, rhs, IrType::I64, Some(expr.span));
         }
     }
+    // A float beside checked integer arithmetic (PHP `int|float`) always yields a float.
+    let float_result = float_operands::is_float_arithmetic(op)
+        && (lhs.ir_type == IrType::F64 && is_checked_int_result(ctx, rhs)
+            || rhs.ir_type == IrType::F64 && is_checked_int_result(ctx, lhs));
+    if float_result {
+        let lhs = coerce_to_float(ctx, lhs, left);
+        let rhs = coerce_to_float(ctx, rhs, right);
+        let fop = float_op(op);
+        return ctx.emit_value(fop, vec![lhs.value, rhs.value], None, PhpType::Float, arithmetic_effects(fop, right), Some(expr.span));
+    }
     if let Some(mixed_op) = mixed_numeric_op(op) {
         if should_use_mixed_numeric_binop(lhs.ir_type, rhs.ir_type) {
             let (lhs_ir, rhs_ir) = (lhs.ir_type, rhs.ir_type);
@@ -313,13 +323,7 @@ fn lower_numeric_binary_values(
     if lhs.ir_type == IrType::F64 || rhs.ir_type == IrType::F64 {
         let lhs = coerce_to_float(ctx, lhs, expr);
         let rhs = coerce_to_float(ctx, rhs, expr);
-        let fop = match op {
-            BinOp::Add => Op::FAdd,
-            BinOp::Sub => Op::FSub,
-            BinOp::Mul => Op::FMul,
-            BinOp::Div => Op::FDiv,
-            _ => Op::RuntimeCall,
-        };
+        let fop = float_op(op);
         return ctx.emit_value(fop, vec![lhs.value, rhs.value], None, numeric_ty, arithmetic_effects(fop, right), Some(expr.span));
     }
     if matches!(op, BinOp::Div) && (lhs.ir_type != IrType::I64 || rhs.ir_type != IrType::I64) {
@@ -398,6 +402,25 @@ fn lower_numeric_binary_values(
         numeric_ty,
         effects_lookup::runtime_effects(),
         Some(expr.span),
+    )
+}
+
+/// Returns the float opcode for a float operand pair, or a runtime call for other operators.
+fn float_op(op: &BinOp) -> Op {
+    match op {
+        BinOp::Add => Op::FAdd,
+        BinOp::Sub => Op::FSub,
+        BinOp::Mul => Op::FMul,
+        BinOp::Div => Op::FDiv,
+        _ => Op::RuntimeCall,
+    }
+}
+
+/// Returns whether checked integer arithmetic produced `value`, so it holds an `int` or `float`.
+fn is_checked_int_result(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    matches!(
+        ctx.builder.value_defining_op(value.value),
+        Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedDiv | Op::ICheckedPow)
     )
 }
 
