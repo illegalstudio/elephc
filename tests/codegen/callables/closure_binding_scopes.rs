@@ -271,3 +271,34 @@ echo "\n";
     assert_eq!(out.stdout, "base:closure|base:closure|base:mixed|shadow:outside|\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Omitted defaults and extra arguments follow the scope's private method, not a subclass method
+/// of the same name with another signature, for `$this` in a closure and for a `mixed` receiver.
+#[test]
+fn test_closure_scope_private_method_supplies_omitted_defaults() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ScopeDefaultBase {
+    public function run(): void {
+        $f = function (): void { $this->helper(); $this->helper("given"); };
+        $f();
+        $g = fn() => $this->label();
+        echo $g(), "|";
+        $this->viaMixed($this);
+    }
+    private function viaMixed(mixed $other): void { $other->helper(); $other->helper("mixed"); }
+    private function helper(string $from = "base"): void { echo "base:", $from, "|"; }
+    private function label(string $a = "x", int $n = 2): string { return $a . $n; }
+}
+final class ScopeDefaultChild extends ScopeDefaultBase {
+    public function helper(): void { echo "child|"; }
+    public function label(): int { return 7; }
+}
+(new ScopeDefaultBase())->run();
+(new ScopeDefaultChild())->run();
+(new ScopeDefaultChild())->helper();
+echo (new ScopeDefaultChild())->label(), "\n";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "base:base|base:given|x2|base:base|base:mixed|".repeat(2) + "child|7\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
