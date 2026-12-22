@@ -49,6 +49,7 @@ impl Checker {
                         && error.message.starts_with("Undefined variable: $") => PhpType::Void,
                     Err(error) => return Err(error),
                 };
+                let ty = self.read_guard_alternatives(name, expr.span, ty);
                 let ty = self.promotable_array_value_view(name, expr.span, ty);
                 self.record_local_value_read(name, expr.span, &ty, env);
                 Ok(ty)

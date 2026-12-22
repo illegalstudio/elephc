@@ -1402,3 +1402,56 @@ for ($i = 0; $i < 2; $i++) {
 const ARRAY_LOCAL_STORES: &str = "\
 {\"a\":1}[1,2]{\"b\":2}|{\"a\":1,\"0\":5,\"z\":1}{\"b\":2,\"z\":1}{\"0\":1,\"1\":5,\"z\":1}|kv107101122|{\"s\":\"t\"}{\"k\":\"v\",\"0\":0}{\"k\":\"v\",\"0\":1}{\"k\":\"v\"}{\"s\":\"t\"}[4,0][4]{\"s\":\"t\"}[]|{\"k\":\"v\",\"0\":\"w\"}[[1],[2]]{\"k\":\"v\"}[\"w\"][[1],[2]][[3]][\"w\",[2]][[1],[2]][]e{\"k\":\"v\"}[\"x\"]\n\
 ";
+
+/// Verifies `A || B` over a `mixed` value reads as the union of both alternatives when each is an
+/// array or an object, so a declared return type can accept it (#2315). Every
+/// other use keeps the run-time behaviour of the `mixed` value: a call that binds it to `array`,
+/// a member only one alternative has, and a copy that later takes another type.
+#[test]
+fn test_guard_alternatives_of_arrays_and_objects_keep_their_union() {
+    let source = r#"<?php
+class A { public int $n = 3; public function name(): string { return "A"; } }
+class B { public function name(): string { return "B"; } }
+function node(mixed $v): array|A|null { return $v instanceof A || \is_array($v) ? $v : null; }
+function branch(mixed $v): array|A|null { if (is_array($v) || $v instanceof A) { return $v; } return null; }
+function param(array|A $v): string { return is_array($v) ? "a" . count($v) : "o" . $v->n; }
+function passes(mixed $v): string { if (is_array($v) || $v instanceof A) { $w = $v; return param($v) . param($w); } return "x"; }
+function rest(mixed $v): string { if (!is_array($v) && !$v instanceof A) { return "x"; } return param($v); }
+function label(mixed $v): string { return match (true) { is_array($v), $v instanceof A => param($v), default => "x" }; }
+function object(mixed $v): A|B|null { return $v instanceof A || $v instanceof B ? $v : null; }
+function named(mixed $v): string { if ($v instanceof A || $v instanceof B) { return $v->name(); } return "x"; }
+function walk(mixed $v): ?iterable { return is_array($v) || $v instanceof Traversable ? $v : null; }
+function each(mixed $v): int { $s = 0; foreach (walk($v) ?? [] as $x) { $s += $x; } return $s; }
+function late(mixed $v): array|A { if (!(is_array($v) || $v instanceof A)) { return []; } return $v; }
+function picked(mixed $v): array|A|null { return match (true) { is_array($v) || $v instanceof A => $v, default => null }; }
+function counts(array $v): int { return count($v); }
+function checked(mixed $v): string { if (is_array($v) || $v instanceof A) { try { return "c" . counts($v); } catch (TypeError $e) { return "TE"; } } return "x"; }
+function retypes(mixed $v): string { if ($v instanceof A || $v instanceof B) { $w = $v; $w = 3; return ($v->n ?? "q") . $w; } return "x"; }
+function sized(mixed $v): int { return is_array($v) || $v instanceof Countable ? count($v) : -1; }
+function at(mixed $v): string { if (is_array($v) || $v instanceof ArrayAccess) { $v["z"] = "w"; return ($v["k"] ?? "none") . $v["z"]; } return "x"; }
+function over(mixed $v): string { if (is_array($v) || $v instanceof A) { $v = "str"; return strtoupper($v); } return "x"; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[1, 2], new A, new B, new ArrayObject(["k" => 4]), ["k" => 5], "s", 7, null] as $v) {
+        echo json_encode(node($v)), json_encode(branch($v)), passes($v), rest($v), label($v), json_encode(object($v)), named($v);
+        echo each($v), "|", sized($v), over($v), at($v);
+        echo json_encode(late($v)), json_encode(picked($v)), checked($v), retypes($v), "\n";
+    }
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, ARRAY_OBJECT_ALTERNATIVES.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the guard-alternatives program above.
+const ARRAY_OBJECT_ALTERNATIVES: &str = "\
+[1,2][1,2]a2a2a2a2nullx3|2STRnonew[1,2][1,2]c2x\n\
+{\"n\":3}{\"n\":3}o3o3o3o3{\"n\":3}A0|-1STRx{\"n\":3}{\"n\":3}TE33\n\
+nullnullxxx{}B0|-1xx[]nullxq3\n\
+nullnullxxxnullx4|1x4w[]nullxx\n\
+{\"k\":5}{\"k\":5}a1a1a1a1nullx5|1STR5w{\"k\":5}{\"k\":5}c1x\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+";

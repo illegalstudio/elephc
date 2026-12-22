@@ -287,9 +287,9 @@ impl Checker {
             let right_true = right.map_or(evaluated_left, |guard| &guard.then_ty);
             let right_false = right.map_or(evaluated_left, |guard| &guard.else_ty);
             let (then_ty, else_ty) = if *op == BinOp::And {
-                (right_true.clone(), self.join_guard_alternatives(&original, left_false, right_false))
+                (right_true.clone(), self.join_guard_alternatives(&var, &original, left_false, right_false))
             } else {
-                (self.join_guard_alternatives(&original, left_true, right_true), right_false.clone())
+                (self.join_guard_alternatives(&var, &original, left_true, right_true), right_false.clone())
             };
             if then_ty != else_ty {
                 guards.push(GuardNarrowing { var, then_ty, else_ty });
@@ -299,17 +299,27 @@ impl Checker {
     }
 
     /// Preserves opaque value bindings and original object supertypes across alternatives.
-    fn join_guard_alternatives(&self, original: &PhpType, left: &PhpType, right: &PhpType) -> PhpType {
+    fn join_guard_alternatives(&mut self, key: &str, original: &PhpType, left: &PhpType, right: &PhpType) -> PhpType {
         if left == original || right == original {
             return original.clone();
         }
         let joined = self.normalize_union_type(vec![left.clone(), right.clone()]);
         // A new union would lose Mixed's existing weak bindings, including nullable and
-        // Stringable conversions. Keep that contract until one alternative is known.
+        // Stringable conversions. Keep that contract until one alternative is known, unless no
+        // alternative has such a conversion: arrays and objects bind by their type alone.
+        // Even then only a return reads the union: see `guard_alternative_views`.
         if *original == PhpType::Mixed
             && matches!(&joined, PhpType::Union(members) if members.len() > 1)
+            && !joined.is_php_array()
         {
-            return original.clone();
+            let PhpType::Union(members) = &joined else { unreachable!("matched above") };
+            if Self::narrowed_place_key_is_property(key)
+                || !self.local_binding_is_unaliased(key)
+                || !members.iter().all(|member| self.binds_without_weak_conversion(member))
+            {
+                return original.clone();
+            }
+            self.guard_alternative_views.insert(key.to_string(), joined.clone());
         }
         if matches!(original, PhpType::Object(_))
             && matches!(&joined, PhpType::Union(members) if members.iter().all(|member| matches!(member, PhpType::Object(_))))
@@ -318,6 +328,60 @@ impl Checker {
             original.clone()
         } else {
             joined
+        }
+    }
+
+    /// Hides the alternatives of a guarded `mixed` local from a read that was not asked for them.
+    pub(in crate::types::checker) fn read_guard_alternatives(
+        &self, name: &str, span: Span, ty: PhpType,
+    ) -> PhpType {
+        if self.guard_alternative_views.get(name) == Some(&ty)
+            && !self.guard_alternative_reads.contains(&span)
+        {
+            PhpType::Mixed
+        } else {
+            ty
+        }
+    }
+
+    /// Records what a `mixed` return is under the alternatives its guards proved.
+    ///
+    /// A `mixed` value is refused at a declared `array|Foo` return, so the variables the
+    /// expression forwards are read again as the union. Every other operand keeps its `mixed`
+    /// read, and the recorded type is consulted only where `mixed` itself is refused.
+    pub(in crate::types::checker) fn record_guard_alternative_return(
+        &mut self, stmt: &crate::parser::ast::Stmt, value: &Expr, returned: &PhpType, env: &TypeEnv,
+    ) {
+        let key = stmt as *const crate::parser::ast::Stmt as usize;
+        self.guard_alternative_returns.remove(&key);
+        if *returned != PhpType::Mixed || self.guard_alternative_views.is_empty() { return; }
+        let mut reads = HashSet::new();
+        collect_forwarded_reads(value, &mut reads);
+        if reads.is_empty() { return; }
+        let previous = std::mem::replace(&mut self.guard_alternative_reads, reads);
+        let ty = self.infer_type(value, env);
+        self.guard_alternative_reads = previous;
+        if let Ok(ty) = ty {
+            if ty != PhpType::Mixed {
+                self.guard_alternative_returns.insert(key, (stmt.span, ty));
+            }
+        }
+    }
+
+    /// Whether no weak scalar conversion applies to a guarded alternative of a `mixed` value.
+    ///
+    /// Every array qualifies, and every object of a named type that is not known to be
+    /// `Stringable`, which a `string` boundary would convert.
+    fn binds_without_weak_conversion(&self, member: &PhpType) -> bool {
+        match member {
+            PhpType::Array(_) | PhpType::AssocArray { .. } => true,
+            PhpType::Object(class) => {
+                !class.is_empty()
+                    && !self.type_accepts(&PhpType::Object("Stringable".to_string()), member)
+                    && self.classes.get(class).is_none_or(|info| !info.methods.contains_key("__tostring"))
+                    && self.interfaces.get(class).is_none_or(|info| !info.methods.contains_key("__tostring"))
+            }
+            _ => false,
         }
     }
 
@@ -369,5 +433,23 @@ impl Checker {
             }
             _ => false,
         }
+    }
+}
+
+/// Collects the variables whose value an expression returns unchanged, through its branches.
+fn collect_forwarded_reads(value: &Expr, reads: &mut HashSet<Span>) {
+    match &value.kind {
+        ExprKind::Variable(_) if value.span.identifies_a_node() => {
+            reads.insert(value.span);
+        }
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            collect_forwarded_reads(then_expr, reads);
+            collect_forwarded_reads(else_expr, reads);
+        }
+        ExprKind::Match { arms, default, .. } => {
+            for (_, arm) in arms { collect_forwarded_reads(arm, reads); }
+            if let Some(default) = default { collect_forwarded_reads(default, reads); }
+        }
+        _ => {}
     }
 }

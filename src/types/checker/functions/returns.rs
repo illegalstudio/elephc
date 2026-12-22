@@ -20,6 +20,8 @@ use super::super::Checker;
 #[derive(Clone)]
 pub(crate) struct ReturnInfo {
     pub ty: PhpType,
+    /// What a `mixed` value is under the guards at its return, when they prove more than `ty`.
+    pub guarded: Option<PhpType>,
     pub has_value: bool,
 }
 
@@ -88,8 +90,14 @@ impl Checker {
                     .filter(|(span, _)| *span == stmt.span)
                     .map(|(_, ty)| ty.clone());
                 if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    let guarded = self
+                        .guard_alternative_returns
+                        .get(&(stmt as *const Stmt as usize))
+                        .filter(|(span, _)| *span == stmt.span)
+                        .map(|(_, ty)| ty.clone());
                     returns.push(ReturnInfo {
                         ty,
+                        guarded,
                         has_value: true,
                     });
                 }
@@ -97,6 +105,7 @@ impl Checker {
             StmtKind::Return(None) => {
                 returns.push(ReturnInfo {
                     ty: PhpType::Void,
+                    guarded: None,
                     has_value: false,
                 });
             }
@@ -350,6 +359,20 @@ impl Checker {
         let null_only = matches!(hint, TypeExpr::Named(name) if name.as_str().eq_ignore_ascii_case("null"));
         let coverage_type = if null_only { &PhpType::Mixed } else { expected };
         self.require_declared_return_coverage(coverage_type, body, span, context)
+    }
+
+    /// Selects the type a return is checked as: its own, or what its guards prove when the
+    /// declared type refuses the `mixed` it reads as and accepts the guarded alternatives.
+    pub(crate) fn checked_return_type<'a>(
+        &self, expected: &PhpType, info: &'a ReturnInfo,
+    ) -> &'a PhpType {
+        let accepts = |ty: &PhpType| {
+            self.require_compatible_return_type(expected, ty, true, crate::span::Span::dummy(), "").is_ok()
+        };
+        match &info.guarded {
+            Some(guarded) if !accepts(&info.ty) && accepts(guarded) => guarded,
+            _ => &info.ty,
+        }
     }
 
     /// Keeps source null and void return rules separate while retaining their shared runtime value.

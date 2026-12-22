@@ -524,7 +524,7 @@ impl Checker {
                             if let Err(error) = self.require_compatible_return_hint(
                                 type_ann,
                                 &declared,
-                                &return_info.ty,
+                                self.checked_return_type(&declared, return_info),
                                 return_info.has_value,
                                 method.span,
                                 &format!("Method '{}::{}' return type", class.name, method.name),

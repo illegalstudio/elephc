@@ -312,7 +312,7 @@ impl Checker {
                     self.require_compatible_return_hint(
                         type_ann,
                         &declared_ret,
-                        &return_info.ty,
+                        self.checked_return_type(&declared_ret, return_info),
                         return_info.has_value,
                         decl.span,
                         &format!("Function '{}' return type", name),

@@ -843,6 +843,15 @@ pub(crate) struct Checker {
     /// it does for an unbound local. The permission ends with the first ordinary store and never
     /// covers a value stored since.
     pub operand_bound_locals: HashMap<String, OperandBinding>,
+    /// The union an `||` guard proved for a `mixed` local, by name. While the environment holds
+    /// that union, ordinary reads still answer `mixed`, which keeps the run-time checks a union
+    /// has no equivalent for. Only `guard_alternative_reads` see the union.
+    pub guard_alternative_views: HashMap<String, PhpType>,
+    /// Variable reads whose value a declared return type refuses as `mixed`, and which are being
+    /// inferred again under their guard's alternatives.
+    pub guard_alternative_reads: HashSet<Span>,
+    /// The type of a `mixed` return under its guards' alternatives, keyed as `flow_typed_returns`.
+    pub guard_alternative_returns: HashMap<usize, (Span, PhpType)>,
     /// The `unset()` ARGUMENTS whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed there. EIR lowering consults these to abandon the old frame slot instead of
     /// null-storing into it. The name is half the key: a `Span` has no file identity and include
@@ -1075,6 +1084,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     operand_bound: HashMap<String, OperandBinding>,
+    guard_alternatives: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
@@ -1318,6 +1328,13 @@ impl Checker {
             boxed_parameters: std::mem::take(&mut self.boxed_parameter_locals),
             typed: std::mem::take(&mut self.typed_local_names),
             operand_bound: std::mem::take(&mut self.operand_bound_locals),
+            // A closure captures the enclosing locals with their narrowed types, so it inherits
+            // what marks those types as alternatives.
+            guard_alternatives: if self.closure_depth > 0 {
+                self.guard_alternative_views.clone()
+            } else {
+                std::mem::take(&mut self.guard_alternative_views)
+            },
             // The mixed-storage marking describes ONE frame: a name boxed in the caller says
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
@@ -1332,6 +1349,7 @@ impl Checker {
         };
         self.local_conditional_depth = 0;
         self.local_parameter_names = param_names.iter().cloned().collect();
+        self.guard_alternative_views.retain(|name, _| !self.local_parameter_names.contains(name));
         self.definitely_bound_locals = param_names.iter().cloned().collect();
         self.local_binding_depth = param_names.into_iter().map(|name| (name, 0)).collect();
         self.typed_local_names = HashMap::new();
@@ -1370,6 +1388,7 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.operand_bound_locals = saved.operand_bound;
+        self.guard_alternative_views = saved.guard_alternatives;
         self.mixed_storage_locals = saved.mixed_storage;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
@@ -1522,6 +1541,7 @@ impl Checker {
         self.record_loop_binding_end(name);
         self.guarded_union_types.remove(name);
         self.operand_bound_locals.remove(name);
+        self.guard_alternative_views.remove(name);
         self.pending_ref_capture_invalidations.remove(name);
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);

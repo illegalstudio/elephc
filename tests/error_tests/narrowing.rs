@@ -691,3 +691,20 @@ fn test_operand_bound_local_keeps_the_type_of_a_later_store() {
         "cannot reassign $t from string to array<int>",
     );
 }
+
+/// Joining the alternatives of an `||` guard states no more than their union: `array` alone does
+/// not accept it, a scalar member keeps the value `mixed`, and so does an alias that can rewrite it.
+#[test]
+fn test_guard_alternatives_are_not_narrowed_to_one_member() {
+    for (body, message) in [
+        ("function f(mixed $v): array { if (is_array($v) || $v instanceof A) { return $v; } return []; }", "return type expects array"),
+        ("function f(mixed $v): array|A|null { return is_array($v) || is_string($v) ? $v : null; }", "got mixed"),
+        ("function f(mixed $v): array|A|null { return is_array($v) || $v instanceof A || $v === 1 ? $v : null; }", "got mixed"),
+        ("function f(mixed $v): array|A|null { $r = &$v; if (is_array($v) || $v instanceof A) { $r = 5; return $v; } return null; }", "got mixed"),
+        ("function f(mixed &$v): array|A|null { return is_array($v) || $v instanceof A ? $v : null; }", "got mixed"),
+    ] {
+        let source = format!("<?php class A {{}} {body}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(message), "{body}: {error}");
+    }
+}
