@@ -32,6 +32,10 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(elephc_pcntl::elephc_posix_geteuid())?
         }
+        "posix_getgid" => {
+            eval_posix_no_args(args)?;
+            values.int(elephc_pcntl::elephc_posix_getgid())?
+        }
         "posix_getpgrp" => {
             eval_posix_no_args(args)?;
             values.int(elephc_pcntl::elephc_posix_getpgrp())?

@@ -82,6 +82,12 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_getgid_wrong_args,
+    "<?php posix_getgid(1);",
+    "posix_getgid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_getpgrp_wrong_args,
     "<?php posix_getpgrp(1);",
     "posix_getpgrp() takes no arguments"
