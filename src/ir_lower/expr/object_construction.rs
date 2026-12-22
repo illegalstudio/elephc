@@ -578,7 +578,8 @@ pub(super) fn lower_new_dynamic(
         (borrowed, Some(slot))
     } else { (name_value, None) };
     crate::ir_lower::property_default_errors::for_dynamic_class(ctx, name_value, expr.span);
-    let result = lower_new_dynamic_planned_dispatch(ctx, name_value, &args, expr)
+    let result = super::dynamic_new_scalar_binding::lower(ctx, name_value, &args, expr, None)
+        .or_else(|| lower_new_dynamic_planned_dispatch(ctx, name_value, &args, expr))
         .unwrap_or_else(|| lower_new_dynamic_generic(ctx, name_value, &args, expr));
     if let Some(slot) = name_owner {
         let guard_result = ctx.value_is_owning_temporary(result)
@@ -712,12 +713,8 @@ pub(super) fn lower_planned_collector_new(
     }
     let candidates = dynamic_new_planned_candidate_classes(ctx, args, true);
     if candidates.is_empty() { return None; }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, None);
-    let ty = PhpType::Object(fallback.to_string());
-    let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
-        Op::mixed_unbox_effects(&ty), Some(expr.span));
-    release_coerced_source_if_owned(ctx, mixed, Some(expr.span));
-    Some(object)
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false, None);
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
 }
 
 /// Constructs `new static(...)` through fixed-class branches when a runtime-typed argument
@@ -756,12 +753,35 @@ pub(super) fn lower_planned_guarded_static_new(
     if !guarded {
         return None;
     }
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false, Some(fallback));
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
+}
+
+/// Binds `new static(...)` arguments per selected class when a constructor in the family must
+/// convert one to a declared scalar (`dynamic_new_scalar_binding`).
+pub(super) fn lower_scalar_bound_static_new(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    fallback: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let mixed = super::dynamic_new_scalar_binding::lower(ctx, class_name, args, expr, Some(fallback))?;
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
+}
+
+/// Unboxes the `mixed` result of a planned late-static construction to the declared object.
+fn unbox_late_static_object(
+    ctx: &mut LoweringContext<'_, '_>,
+    mixed: LoweredValue,
+    fallback: &str,
+    span: Span,
+) -> LoweredValue {
     let ty = PhpType::Object(fallback.to_string());
     let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
-        Op::mixed_unbox_effects(&ty), Some(expr.span));
-    release_coerced_source_if_owned(ctx, mixed, Some(expr.span));
-    Some(object)
+        Op::mixed_unbox_effects(&ty), Some(span));
+    release_coerced_source_if_owned(ctx, mixed, Some(span));
+    object
 }
 
 /// Constructs `new static(...$args)` through fixed-class branches when `$args` is only known at
@@ -792,12 +812,8 @@ fn lower_unpacked_static_new(
         return None;
     }
     candidates.sort();
-    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
-    let ty = PhpType::Object(fallback.to_string());
-    let object = ctx.emit_owned_value(Op::MixedUnbox, vec![mixed.value], None, ty.clone(),
-        Op::mixed_unbox_effects(&ty), Some(expr.span));
-    release_coerced_source_if_owned(ctx, mixed, Some(expr.span));
-    Some(object)
+    let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, false, Some(fallback));
+    Some(unbox_late_static_object(ctx, mixed, fallback, expr.span))
 }
 
 /// Returns constructor signature metadata when available for a fixed class.
