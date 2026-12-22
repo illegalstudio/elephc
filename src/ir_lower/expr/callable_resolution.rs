@@ -380,7 +380,7 @@ pub(super) fn lower_static_callable_call(
                 ctx, sig.as_ref(), &return_alias, &php_type, expr.span,
             );
             let reference_property_guard_mark = ctx.reference_property_guards.len();
-            begin_call_argument_evaluation(ctx);
+            begin_call_argument_evaluation_for_args(ctx, callback_args);
             let previous_description = ctx.call_description.replace(function_name.clone());
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
@@ -421,7 +421,7 @@ pub(super) fn lower_static_callable_call(
                 .extern_functions
                 .get(&function_name)
                 .map(function_sig_from_extern_for_descriptor);
-            begin_call_argument_evaluation(ctx);
+            begin_call_argument_evaluation_for_args(ctx, callback_args);
             let mut operands = lower_args_with_signature(ctx, sig.as_ref(), callback_args);
             let php_type = call_return_type(ctx, &function_name, &operands);
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
@@ -545,7 +545,7 @@ pub(super) fn lower_static_callable_call(
             // ledger must be balanced on this path too: `emit_builtin_call_value` releases the
             // final operands after a successful call, and only the intermediates it did not
             // consume are retired here.
-            begin_call_argument_evaluation(ctx);
+            begin_call_argument_evaluation_for_args(ctx, callback_args);
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands =
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
@@ -591,7 +591,7 @@ pub(super) fn lower_static_callable_call(
                 expr.span,
             );
             let reference_property_guard_mark = ctx.reference_property_guards.len();
-            begin_call_argument_evaluation(ctx);
+            begin_call_argument_evaluation_for_args(ctx, callback_args);
             let label = ctx.closure_function(&name).and_then(|function| function.display_name.clone())
                 .or_else(|| (ctx.builder.function().name == name)
                     .then(|| ctx.builder.function().display_name.clone()).flatten())

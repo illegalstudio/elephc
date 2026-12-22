@@ -33,8 +33,10 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
 
 /// Starts an argument ledger that also records which bare local arguments a later argument
 /// of the same call can write, so only those `mixed` local loads are pinned (`f($x, $x = 7)`).
+/// Static spreads are flattened first, as argument lowering does (`f(...[$x, $x = 7])`).
 pub(super) fn begin_call_argument_evaluation_for_args(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
     begin_call_argument_evaluation(ctx);
+    let args = expand_static_call_spread_args(args);
     let mut written = std::collections::HashSet::new();
     for (index, arg) in args.iter().enumerate() {
         let source = match &arg.kind {

@@ -73,3 +73,59 @@ for ($i = 0; $i < 3; $i++) {
         &"[1,[2]]\nobject7\n92 object0\n[1,[2]]\nobject7\n92 object1\n[1,[2]]\nobject7\n92 object2\n",
     );
 }
+
+/// A static spread is flattened into separate arguments, so its elements need the same pin.
+#[test]
+fn test_mixed_local_argument_pins_cover_static_spreads() {
+    assert_clean(
+        compile_and_run_with_heap_debug(
+            r#"<?php
+final class Timer { public function __construct(public string $id) {} }
+function f(mixed $a, int $n): void { echo $a instanceof Timer ? $a->id : gettype($a), $n, "\n"; }
+function run(mixed $x): void { f(...[$x, ($x = 7)]); }
+function named(mixed $x): void { f(...['a' => $x, 'n' => ($x = 8)]); }
+function mixedForms(mixed $x): void { f($x, ...[($x = 9)]); }
+run(new Timer('i'));
+named(new Timer('n'));
+mixedForms(new Timer('m'));
+"#,
+        ),
+        "i7\nn8\nm9\n",
+    );
+}
+
+/// Calls through a variable (function name, builtin name, closure, static method, class name)
+/// pin the earlier argument exactly like the named call. `LongBox` takes six
+/// arguments so that no builtin constructor matches: a shorter `new $class` call that writes
+/// `$x` in its arguments still passes the wrong value, which is a separate bug.
+#[test]
+fn test_mixed_local_argument_pins_cover_callable_variables() {
+    assert_clean(
+        compile_and_run_with_heap_debug(
+            r#"<?php
+final class Timer { public function __construct(public string $id) {} }
+final class Box {
+    public static function show(mixed $a, int $n): void { echo $a->id, $n, "\n"; }
+}
+final class LongBox {
+    public string $id;
+    public function __construct(mixed $a, int $n, int $c, int $d, int $e, int $f) { $this->id = $a->id . $n; }
+}
+function f(mixed $a, int $n): void { echo $a instanceof Timer ? $a->id : gettype($a), $n, "\n"; }
+function named(mixed $x): void { $cb = 'f'; $cb($x, ($x = 1)); }
+function spread(mixed $x): void { $cb = 'f'; $cb(...[$x, ($x = 2)]); }
+function closure(mixed $x): void { $cb = function (mixed $a, int $n): void { echo $a->id, $n, "\n"; }; $cb($x, ($x = 3)); }
+function method(mixed $x): void { $cb = 'Box::show'; $cb($x, ($x = 4)); }
+function builtin(mixed $x): void { $cb = 'json_encode'; echo $cb($x, ($x = 0)), "\n"; }
+function construct(string $class, mixed $x): void { echo (new $class($x, ($x = 5), 1, 2, 3, 4))->id, "\n"; }
+named(new Timer('f'));
+spread(new Timer('s'));
+closure(new Timer('c'));
+method(new Timer('m'));
+builtin([1, [2]]);
+construct('LongBox', new Timer('n'));
+"#,
+        ),
+        "f1\ns2\nc3\nm4\n[1,[2]]\nn5\n",
+    );
+}
