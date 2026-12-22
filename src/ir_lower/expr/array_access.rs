@@ -946,10 +946,12 @@ pub(super) fn array_access_result_type(
                 let fill_proven = ctx
                     .promotable_arrays
                     .nonnull_read_sites
-                    .contains(&(ctx.loop_storage_scope.clone(), expr.span));
+                    .contains(&(ctx.loop_storage_scope.clone(), expr.span))
+                    || ctx.float_consumed == Some(expr.span);
                 // A raw packed float slot has no spare bit for PHP's null. Only a read the fill
-                // proof proves in range keeps the raw F64 result; every other read stays boxed
-                // so a missing key materializes `null` instead of `0.0`.
+                // proof proves in range, or that float arithmetic consumes (see
+                // `float_operands`), keeps the raw F64 result; every other read stays boxed so a
+                // missing key materializes `null` instead of `0.0`.
                 if elem_ty.codegen_repr() == PhpType::Float && !fill_proven {
                     PhpType::Mixed
                 } else {

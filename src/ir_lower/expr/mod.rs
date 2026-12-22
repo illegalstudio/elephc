@@ -46,6 +46,7 @@ pub(crate) use element_values::{container_element_type, project_element_value};
 mod local_values;
 use local_values::lower_local_value;
 mod numeric_binary;
+mod float_operands;
 mod prepared_binary;
 mod declared_scalar_locals;
 pub(crate) use declared_scalar_locals::{

@@ -109,13 +109,16 @@ for ($i = 0; $i < $count; $i++) {
 }
 $x = [];
 for ($i = 0; $i < $count; $i++) {
+    $seen = @$x[$i];
+    echo $seen === null ? "n" : "v";
     $x[$i] = $x[$i] + 1.0;
 }
 echo (int) $x[0], "\n";
 "#;
-    assert_eq!(compile_and_run(source), "1\n");
+    assert_eq!(compile_and_run(source), "nnnn1\n");
     let main = main_ir(source);
-    assert!(main.contains("array_set_mixed_key"), "{main}");
+    // The second loop's read is no longer proven filled, so it keeps PHP's null in a box.
+    assert!(main.contains("Heap(Mixed) php=mixed own=owned = array_get"), "{main}");
 }
 
 /// The same fill-then-update proof applies inside a function body.

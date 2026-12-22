@@ -777,6 +777,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// A write keyed by one keeps the runtime writer the boxed key used, so a skipped or
     /// negative key still promotes the array instead of zero-filling it.
     pub(crate) unboxed_counter_bindings: HashMap<String, HashSet<usize>>,
+    /// Span of the expression being lowered whose result float arithmetic consumes, so a
+    /// `float` element read there stays raw (`ir_lower::expr::float_operands`).
+    pub(crate) float_consumed: Option<Span>,
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
@@ -989,6 +992,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
             unboxed_counter_bindings: HashMap::new(),
+            float_consumed: None,
             pointer_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
