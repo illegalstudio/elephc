@@ -229,6 +229,16 @@ fn test_tagged_unary_minus_and_abs_narrow_null() {
 }
 
 
+/// Whether an assembly listing materializes the in-band null sentinel `0x7ffffffffffffffe` in any
+/// spelling a target emits: the AArch64 bitmask `mov`, a `movz`/`movk` chain (low halfword
+/// `0xfffe`) or the x86_64 decimal immediate.
+fn materializes_null_sentinel(asm: &str) -> bool {
+    let lower = asm.to_lowercase();
+    ["0x7ffffffffffffffe", "0xfffe", "9223372036854775806"]
+        .iter()
+        .any(|spelling| lower.contains(spelling))
+}
+
 /// Phase 3 narrowing proof: a plain non-nullable int emits no in-band sentinel material
 /// under the tagged representation — neither the 0x7fff_ffff_ffff_fffe immediate nor its
 /// decimal form appears anywhere in the user assembly for echo + var_dump of an int local.
@@ -251,9 +261,8 @@ fn test_tagged_plain_int_emits_no_sentinel_check() {
     let main_body = &user_asm[main_start..];
     let main_end = main_body.find("ret").map(|i| i + main_start).unwrap_or(user_asm.len());
     let main_section = &user_asm[main_start..main_end];
-    let lower = main_section.to_lowercase();
     assert!(
-        !lower.contains("0xfffe") && !main_section.contains("9223372036854775806"),
+        !materializes_null_sentinel(main_section),
         "plain-int echo/var_dump must not materialize the null sentinel under Tagged:\n{}",
         main_section
     );
@@ -280,9 +289,8 @@ fn test_sentinel_plain_int_still_emits_sentinel_check() {
     let main_body = &user_asm[main_start..];
     let main_end = main_body.find("ret").map(|i| i + main_start).unwrap_or(user_asm.len());
     let main_section = &user_asm[main_start..main_end];
-    let lower = main_section.to_lowercase();
     assert!(
-        lower.contains("0xfffe") || main_section.contains("9223372036854775806"),
+        materializes_null_sentinel(main_section),
         "sentinel-mode echo/var_dump should still materialize the null sentinel:\n{}",
         main_section
     );
