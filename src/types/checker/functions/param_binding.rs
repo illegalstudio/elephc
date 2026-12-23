@@ -371,7 +371,8 @@ impl Checker {
     ///
     /// # Errors
     /// Refuses a callable-name string and a resolvable callable array: PHP converts neither to
-    /// a `Closure`, so the call always throws `TypeError`.
+    /// a `Closure`, so the call always throws `TypeError`. An array still binds where the
+    /// parameter also names `array` (`Closure|array`).
     pub(crate) fn bind_closure_param_arg(
         &mut self,
         hint: Option<&crate::parser::ast::TypeExpr>,
@@ -382,9 +383,10 @@ impl Checker {
         context: &str,
         owner: Option<(&str, &str)>,
     ) -> Result<bool, CompileError> {
-        if crate::types::object_boundary::closure_param_boundary(expected, hint).is_none() {
+        let Some(boundary) = crate::types::object_boundary::closure_param_boundary(expected, hint)
+        else {
             return Ok(false);
-        }
+        };
         if crate::types::object_boundary::runtime_checked_closure_source(actual) {
             self.record_scalar_guard_arg_site(arg.span);
             if let Some((function, param)) = owner {
@@ -394,7 +396,8 @@ impl Checker {
             }
             return Ok(true);
         }
-        let callable_array = matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. })
+        let callable_array = !boundary.array
+            && matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. })
             && self.callable_array_param_target(arg, env)?.is_some();
         if *actual == PhpType::Str || callable_array {
             return Err(Self::binding_mismatch_error(

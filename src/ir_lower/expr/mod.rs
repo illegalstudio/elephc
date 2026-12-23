@@ -64,6 +64,7 @@ mod string_concat;
 mod comparisons;
 mod unary_logic;
 mod branch_conditions;
+mod late_bound_param_checks;
 mod lazy_branches;
 mod pipe;
 mod assignments;

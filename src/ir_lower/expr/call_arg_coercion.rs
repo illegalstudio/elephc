@@ -1205,12 +1205,15 @@ fn emit_object_param_guard(
     span: Span,
 ) -> LoweredValue {
     let param_ty = &sig.params[index].1;
-    let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
     let release = ctx.value_needs_release_after_use(value);
-    let value = crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
-        ctx, value, boundary, prefix, &suffix, release, span,
+    let (value, widened) = super::late_bound_param_checks::guard_late_bound_param(
+        ctx, sig, index, value, boundary, release, span,
     );
     if *param_ty == PhpType::Callable {
+        if widened {
+            // The selected override takes any callable, which the slot holds as a descriptor.
+            return super::declared_callables::callable_descriptor(ctx, value, span);
+        }
         return unbox_callable_param_storage(ctx, value, Some(span));
     }
     if *param_ty == PhpType::Iterable {
@@ -1234,18 +1237,30 @@ fn object_param_error_parts(
     (Expr::string_lit(prefix), suffix)
 }
 
-/// The text of `object_param_error_parts`.
-fn param_error_text(
-    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, declared: &PhpType, span: Span,
-) -> (String, String) {
-    let param_name = &sig.params[index].0;
-    let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-    let source = ctx.source_path().unwrap_or("unknown").to_string();
-    let prefix = format!(
+/// `f(): Argument #N ($p) must be of type T, ` for the method `callee` and its signature.
+pub(super) fn param_error_prefix(
+    ctx: &LoweringContext<'_, '_>, callee: &str, sig: &FunctionSig, index: usize,
+) -> String {
+    let callee = super::scalar_param_guards::guard_callee_label(ctx, callee);
+    argument_error_prefix(&callee, &sig.params[index].0, index, &sig.params[index].1)
+}
+
+/// Spells the part of an argument `TypeError` before the given value's type.
+fn argument_error_prefix(callable: &str, param_name: &str, index: usize, declared: &PhpType) -> String {
+    format!(
         "{callable}(): Argument #{} (${param_name}) must be of type {}, ",
         index + 1,
         crate::types::diagnostic_names::php_type_name(declared),
-    );
+    )
+}
+
+/// The text of `object_param_error_parts`.
+pub(super) fn param_error_text(
+    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, declared: &PhpType, span: Span,
+) -> (String, String) {
+    let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
+    let source = ctx.source_path().unwrap_or("unknown").to_string();
+    let prefix = argument_error_prefix(&callable, &sig.params[index].0, index, declared);
     // PHP names the calling file and line only for a callee declared in PHP source; the
     // TypeError of an internal method (`Exception::__construct()`) ends at "given".
     if super::scalar_param_guards::is_internal_class_callee(ctx, &callable) {
@@ -1811,13 +1826,11 @@ pub(super) fn check_boxed_slot_object_param(
     if !boxed_slot_object_param(sig, index) {
         return;
     }
-    let param_ty = &sig.params[index].1;
     let Some(boundary) = crate::types::object_boundary::signature_param_boundary(sig, index) else {
         return;
     };
-    let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
-    crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
-        ctx, value, &boundary, prefix, &suffix, false, span,
+    super::late_bound_param_checks::guard_late_bound_param(
+        ctx, sig, index, value, &boundary, false, span,
     );
 }
 

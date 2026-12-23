@@ -40,7 +40,9 @@ enum CalleeParamBinding {
     /// `Coercive`, except that a runtime-typed argument is refused at an `array` parameter:
     /// the caller-side array check reads the static signature, while the override PHP runs may
     /// declare a wider parameter and accept the value.
-    CoerciveLateBound,
+    /// `widens_closure` tells that an implementation below declares a parameter wider than the
+    /// `Closure` this signature names, so a callable name or array bound there can be valid.
+    CoerciveLateBound { widens_closure: bool },
 }
 
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
@@ -1156,10 +1158,32 @@ impl Checker {
             self.classes.get(descendant).and_then(implementation) != selected
         });
         if overridden {
-            CalleeParamBinding::CoerciveLateBound
+            CalleeParamBinding::CoerciveLateBound {
+                widens_closure: self.descendant_widens_closure_param(class_name, method_key),
+            }
         } else {
             binding
         }
+    }
+
+    /// Returns whether a class below `class_name` declares, for a parameter of `method_key` whose
+    /// hint names `Closure`, an accept set other than the one `class_name` declares.
+    fn descendant_widens_closure_param(&mut self, class_name: &str, method_key: &str) -> bool {
+        let signature = |info: &crate::types::ClassInfo| {
+            info.methods.get(method_key).or_else(|| info.static_methods.get(method_key)).cloned()
+        };
+        let Some(named) = self.classes.get(class_name).and_then(signature) else {
+            return false;
+        };
+        let boundary = crate::types::object_boundary::signature_param_boundary;
+        let closures = (0..named.params.len()).filter(|index| {
+            named.param_type_exprs.get(*index).and_then(Option::as_ref)
+                .is_some_and(crate::types::object_boundary::hint_names_closure)
+        }).collect::<Vec<_>>();
+        !closures.is_empty() && self.class_and_descendants(class_name).iter()
+            .filter_map(|descendant| self.classes.get(descendant).and_then(signature))
+            .any(|selected| closures.iter()
+                .any(|index| boundary(&selected, *index) != boundary(&named, *index)))
     }
 
     /// `check_user_declared_call` for a method call PHP dispatches on the receiver's runtime
@@ -1574,13 +1598,15 @@ impl Checker {
                         )?;
                     }
                     // A `mixed` source needs the user callee whose lowering checks it, selected
-                    // at compile time: an override may declare a wider parameter.
+                    // at compile time: an override may declare a wider parameter, which can
+                    // also accept a callable name or array this signature refuses.
                     let closure_bound = !supplied_reference
                         && !runtime_descriptor_projection
                         && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                         && (param_binding == CalleeParamBinding::Coercive
-                            || param_binding == CalleeParamBinding::CoerciveLateBound
-                                && !crate::types::object_boundary::runtime_checked_object_source(&actual_ty))
+                            || matches!(param_binding, CalleeParamBinding::CoerciveLateBound { widens_closure }
+                                if !crate::types::object_boundary::runtime_checked_object_source(&actual_ty)
+                                    && (!widens_closure || actual_ty.declares_callable())))
                         && self.bind_closure_param_arg(
                             sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),
                             expected_ty,
@@ -1593,7 +1619,7 @@ impl Checker {
                     if !proven_callable_array && !runtime_descriptor_projection
                         && !literal_str_replace_search && !closure_bound
                     {
-                        if param_binding == CalleeParamBinding::CoerciveLateBound
+                        if matches!(param_binding, CalleeParamBinding::CoerciveLateBound { .. })
                             && !supplied_reference
                             && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                             && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
@@ -1609,7 +1635,7 @@ impl Checker {
                         }
                         if (matches!(
                             param_binding,
-                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound
+                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound { .. }
                         ) && sig.declared_params.get(param_idx).copied().unwrap_or(false))
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
                             || (supplied_reference
