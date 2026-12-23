@@ -184,6 +184,12 @@ fn load_accepted_property_store_value_to_result(
                 emit_mixed_iterable_for_property_store(ctx);
                 release_adopted_mixed_source(ctx, value, &PhpType::Iterable)?;
             }
+            // A `Closure` slot stores the descriptor the guard found in the cell, retained on
+            // its own; the cell keeps no owner here.
+            PhpType::Callable => {
+                emit_mixed_closure_for_property_store(ctx);
+                release_adopted_mixed_source(ctx, value, &PhpType::Callable)?;
+            }
             _ => {}
         }
         return Ok(());
@@ -231,6 +237,18 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_iterable_for_property_store(
     abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // promote the unboxed iterable pointer into the result register
     ctx.emitter.label(&done);
     abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Iterable); // retain the payload independently for property storage
+}
+
+/// Promotes the descriptor of a boxed `Closure` into raw callable property storage.
+///
+/// Every caller already refused the other runtime tags, so the payload is a descriptor.
+pub(in crate::codegen::lower_inst) fn emit_mixed_closure_for_property_store(
+    ctx: &mut FunctionContext<'_>,
+) {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload_reg); // promote the unboxed descriptor into the result register
+    callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
 }
 
 /// Releases a boxed source the slot was expected to adopt but did not keep a pointer to.

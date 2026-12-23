@@ -1573,8 +1573,25 @@ impl Checker {
                             &format!("{} parameter ${}", callee_desc, param_name),
                         )?;
                     }
+                    // A `mixed` source needs the user callee whose lowering checks it, selected
+                    // at compile time: an override may declare a wider parameter.
+                    let closure_bound = !supplied_reference
+                        && !runtime_descriptor_projection
+                        && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                        && (param_binding == CalleeParamBinding::Coercive
+                            || param_binding == CalleeParamBinding::CoerciveLateBound
+                                && !crate::types::object_boundary::runtime_checked_object_source(&actual_ty))
+                        && self.bind_closure_param_arg(
+                            sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("{} parameter ${}", callee_desc, param_name),
+                            None,
+                        )?;
                     if !proven_callable_array && !runtime_descriptor_projection
-                        && !literal_str_replace_search
+                        && !literal_str_replace_search && !closure_bound
                     {
                         if param_binding == CalleeParamBinding::CoerciveLateBound
                             && !supplied_reference

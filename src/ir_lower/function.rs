@@ -257,6 +257,7 @@ pub(crate) fn lower_user_function(
     function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     function.flags.is_null_return = is_null_only_return_type(return_type);
+    function.flags.returns_closure = returns_declared_closure(return_type);
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
     function.source_name = crate::generics::promotable_clones::promotable_clone_source_name(name)
@@ -387,6 +388,7 @@ pub(crate) fn lower_class_method(
         is_synthetic: ftp_implementation,
         by_ref_return: signature.by_ref_return,
         is_null_return: is_null_only_return_type(return_type),
+        returns_closure: returns_declared_closure(return_type),
         ..FunctionFlags::default()
     };
     function.source_signature = Some(source_signature(&name, &signature));
@@ -1755,6 +1757,7 @@ pub(crate) fn lower_closure_function(
         loop_storage_scope,
         None,
         collector,
+        returns_declared_closure(return_type),
     )
 }
 
@@ -1824,6 +1827,7 @@ pub(crate) fn lower_closure_function_with_context(
         loop_storage_scope,
         None,
         collector,
+        returns_declared_closure(return_type),
     )
 }
 
@@ -1840,6 +1844,7 @@ fn lower_closure_function_with_signature(
     loop_storage_scope: String,
     callable_default: Option<Expr>,
     collector: ClosureCollector,
+    returns_closure: bool,
 ) -> FunctionSig {
     closure_defaults::lower_helpers(parent, name, &signature);
     // Closure descriptors adapt boxed eval reference markers to the declared payload slot.
@@ -1858,6 +1863,7 @@ fn lower_closure_function_with_signature(
     function.display_name = parent.take_closure_display_name(name);
     function.flags = FunctionFlags {
         is_closure: true,
+        returns_closure,
         is_synthetic: function.callable_default.is_some(),
         by_ref_return: signature.by_ref_return,
         boxes_variadic_collector: collector.boxed,
@@ -2420,6 +2426,11 @@ fn mark_generator_if_needed(
         return;
     }
     function.flags.is_generator = true;
+}
+
+/// Returns whether the source return hint names the `Closure` class.
+fn returns_declared_closure(return_type: Option<&TypeExpr>) -> bool {
+    return_type.is_some_and(crate::types::object_boundary::hint_names_closure)
 }
 
 /// Returns whether the source hint is PHP's standalone `null` return type.

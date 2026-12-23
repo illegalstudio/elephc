@@ -361,6 +361,16 @@ impl Checker {
             if has_value && *actual == PhpType::Void { return Ok(()); }
             return Err(CompileError::new(span, &format!("{context} must return a null value")));
         }
+        // A `Closure` return checks a `mixed` value at run time like any class-typed return; the
+        // hint tells it from a `callable(T): U` return of the same representation. A value
+        // declared `callable` is accepted below and checked the same way.
+        if has_value
+            && crate::types::object_boundary::hint_names_closure(hint)
+            && crate::types::object_boundary::closure_return_boundary(expected).is_some()
+            && *actual == PhpType::Mixed
+        {
+            return Ok(());
+        }
         self.require_compatible_return_type(expected, actual, has_value, span, context)
     }
 

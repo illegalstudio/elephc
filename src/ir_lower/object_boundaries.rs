@@ -348,7 +348,8 @@ pub(super) fn guard_return(
     reject_null(ctx, value, message, span.unwrap_or_else(Span::dummy), false);
 }
 
-/// Checks a `mixed` or `object|null` value against a declared class-like return type.
+/// Checks a `mixed` or `object|null` value, or one declared `callable` for a `Closure` return,
+/// against a declared class-like return type.
 ///
 /// The checker admits that return because PHP checks it at run time; the rejected branch throws
 /// `Return value must be of type T, <type> returned`. The value stays boxed for the caller's
@@ -359,8 +360,15 @@ pub(super) fn guard_runtime_object_return(
     let source = ctx.builder.value_php_type(value.value);
     if !ctx.return_type_is_declared || source == ctx.return_php_type { return value; }
     let declared = late_static_return_type(ctx);
-    let Some(boundary) = crate::types::object_boundary::runtime_object_boundary(&declared, &source)
-    else { return value; };
+    let boundary = if ctx.builder.function().flags.returns_closure {
+        // Every boxed value not proven to be a `Closure` is checked: the box can hold the
+        // string, array or invokable object a value declared `callable` was given.
+        crate::types::object_boundary::closure_return_boundary(&declared)
+            .filter(|_| !crate::types::object_boundary::proven_closure_source(&source))
+    } else {
+        crate::types::object_boundary::runtime_object_boundary(&declared, &source)
+    };
+    let Some(boundary) = boundary else { return value; };
     let callable = callable_label(ctx);
     let expected = return_type_label(ctx).unwrap_or_else(||
         Expr::string_lit(crate::types::diagnostic_names::php_type_name(&declared)));

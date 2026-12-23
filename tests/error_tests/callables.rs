@@ -1250,16 +1250,26 @@ fn test_error_callable_parameter_spread_rejects_callable_array_elements() {
     );
 }
 
-/// A direct Mixed argument is not a descriptor projection and stays outside Callable unboxing.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
+/// A Mixed argument of a call made through a closure value is not a descriptor projection and
+/// stays outside Callable unboxing: that call names no function whose lowering checks it. A
+/// direct call checks it at run time (`codegen::types::closure_boundaries`).
 #[test]
-fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
-    for source in [
-        "<?php function consume(Closure $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
+fn test_error_mixed_argument_through_closure_value_does_not_gain_descriptor_unboxing() {
+    expect_error(
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(Closure $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
-    ] {
-        expect_error(source, "parameter $callback expects callable, got mixed");
+        "parameter $callback expects callable, got mixed",
+    );
+}
+
+/// PHP converts no callable name or callable array to a `Closure`, so a direct argument of
+/// either kind always throws and is refused at compile time.
+#[test]
+fn test_error_closure_parameter_rejects_callable_literals() {
+    for argument in ["'strtoupper'", "[Target::class, 'hit']"] {
+        expect_error(
+            &format!("<?php class Target {{ public static function hit(): int {{ return 1; }} }} function consume(Closure $callback): void {{}} consume({argument});"),
+            "PHP converts no callable name or array to a Closure",
+        );
     }
 }
 

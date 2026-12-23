@@ -13,6 +13,9 @@
 //!   whose ABI expects an object pointer.
 //! - Targets are classes, interfaces, `object`, and unions of those with `null`. A union with a
 //!   scalar member, and `callable`, keep their existing rules.
+//! - `Closure` shares `PhpType::Callable` with a `callable(T): U` signature hint, which accepts
+//!   any callable, so it is a target only where the declared hint names it
+//!   (`hint_names_closure`). A value declared `callable` is then one more checked source.
 //! - Sources are boxed: `mixed`, or a union that names the bare `object` type (`object|null`).
 //!   A union of named classes keeps the static rules, which already prove it or refuse it.
 //! - A by-value PARAMETER additionally accepts PHP's `array` contract as a member (`array`,
@@ -21,7 +24,11 @@
 //!   and the raw `Array(Mixed)` of a compiler-synthesized `array` hint, are storage contracts
 //!   and stay outside. Returns and typed properties keep the class-only boundary.
 
-use super::PhpType;
+use super::{FunctionSig, PhpType};
+use crate::parser::ast::TypeExpr;
+
+/// The class name a `Closure` declaration contributes to an accept set.
+const CLOSURE_CLASS: &str = "Closure";
 
 /// The members a declared class-like boundary accepts at run time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,18 +42,37 @@ pub(crate) struct ObjectBoundary {
     pub(crate) array: bool,
 }
 
+impl ObjectBoundary {
+    /// Returns whether the checker records each argument bound to this accept set, because the
+    /// optimizer reads no entry check from the parameter's type alone: a statically typed
+    /// `array` or closure always passes it.
+    pub(crate) fn recorded_per_argument(&self) -> bool {
+        self.array || self.classes.iter().any(|class| class == CLOSURE_CLASS)
+    }
+}
+
 /// Returns the runtime accept set of a class-like declaration, or `None` for any other type.
 pub(crate) fn declared_object_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
+    class_boundary(expected, false)
+}
+
+/// The accept set of a class-like declaration. `closure` tells that the declared hint names
+/// `Closure`, which makes a `PhpType::Callable` member that class.
+fn class_boundary(expected: &PhpType, closure: bool) -> Option<ObjectBoundary> {
     match expected {
         PhpType::Object(class) => {
             Some(ObjectBoundary { classes: vec![class.clone()], nullable: false, array: false })
         }
+        PhpType::Callable if closure => Some(ObjectBoundary {
+            classes: vec![CLOSURE_CLASS.to_string()], nullable: false, array: false,
+        }),
         PhpType::Union(members) => {
             let mut classes = Vec::new();
             let mut nullable = false;
             for member in members {
                 match member {
                     PhpType::Object(class) => classes.push(class.clone()),
+                    PhpType::Callable if closure => classes.push(CLOSURE_CLASS.to_string()),
                     PhpType::Void => nullable = true,
                     _ => return None,
                 }
@@ -64,7 +90,12 @@ pub(crate) fn declared_object_boundary(expected: &PhpType) -> Option<ObjectBound
 /// into a union with classes and `null`. A lone `Array(_)` or `AssocArray` member is a storage
 /// layout the callee reads raw, which a runtime tag test cannot establish.
 pub(crate) fn declared_param_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
-    if let Some(boundary) = declared_object_boundary(expected) {
+    param_boundary(expected, false)
+}
+
+/// [`declared_param_boundary`] with the `Closure` rule of [`class_boundary`].
+fn param_boundary(expected: &PhpType, closure: bool) -> Option<ObjectBoundary> {
+    if let Some(boundary) = class_boundary(expected, closure) {
         return Some(boundary);
     }
     let PhpType::Union(members) = expected else {
@@ -76,6 +107,7 @@ pub(crate) fn declared_param_boundary(expected: &PhpType) -> Option<ObjectBounda
     for member in members {
         match member {
             PhpType::Object(class) => classes.push(class.clone()),
+            PhpType::Callable if closure => classes.push(CLOSURE_CLASS.to_string()),
             PhpType::Void => nullable = true,
             PhpType::Array(value) if **value == PhpType::Mixed => packed = true,
             PhpType::AssocArray { key, value }
@@ -107,6 +139,77 @@ pub(crate) fn iterable_param_boundary(expected: &PhpType) -> Option<ObjectBounda
         _ => return None,
     };
     Some(ObjectBoundary { classes: vec!["Traversable".into()], nullable, array: true })
+}
+
+/// Returns whether a declared hint names the `Closure` class, alone or as a member of a
+/// nullable or union type. A `callable(T): U` member shares its representation, so a union
+/// with one names no `Closure` that could be told apart.
+pub(crate) fn hint_names_closure(hint: &TypeExpr) -> bool {
+    match hint {
+        TypeExpr::Named(name) => {
+            name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(CLOSURE_CLASS)
+        }
+        TypeExpr::Nullable(inner) => hint_names_closure(inner),
+        TypeExpr::Union(members) => {
+            members.iter().any(hint_names_closure)
+                && !members.iter().any(|member| matches!(member, TypeExpr::CallableSig { .. }))
+        }
+        _ => false,
+    }
+}
+
+/// Returns the accept set of a return declared by a hint that names `Closure`.
+pub(crate) fn closure_return_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
+    class_boundary(expected, true)
+}
+
+/// Returns the accept set of a static property whose declared type names `Closure`.
+///
+/// A property keeps no source hint, so a `callable(T): U` property answers as `Closure` too: its
+/// slot holds the same descriptor, which no other callable could fill.
+pub(crate) fn closure_property_boundary(declared: &PhpType) -> Option<ObjectBoundary> {
+    let names_closure = match declared {
+        PhpType::Callable => true,
+        PhpType::Union(members) => members.contains(&PhpType::Callable),
+        _ => false,
+    };
+    names_closure.then(|| class_boundary(declared, true)).flatten()
+}
+
+/// Returns the accept set of a parameter `expected` whose source hint is `hint`, when that
+/// hint names `Closure`.
+pub(crate) fn closure_param_boundary(
+    expected: &PhpType, hint: Option<&TypeExpr>,
+) -> Option<ObjectBoundary> {
+    hint.is_some_and(hint_names_closure).then(|| param_boundary(expected, true)).flatten()
+}
+
+/// Returns the runtime accept set of parameter `index` of `sig`, reading its source hint when
+/// it names `Closure`.
+pub(crate) fn signature_param_boundary(sig: &FunctionSig, index: usize) -> Option<ObjectBoundary> {
+    let (_, expected) = sig.params.get(index)?;
+    let hint = sig.param_type_exprs.get(index).and_then(Option::as_ref);
+    closure_param_boundary(expected, hint).or_else(|| declared_param_boundary(expected))
+}
+
+/// Returns whether a source may reach a `Closure` declaration behind a runtime check: a value
+/// declared `callable` (alone or in a union), or any source of a class-like boundary.
+pub(crate) fn runtime_checked_closure_source(actual: &PhpType) -> bool {
+    actual.declares_callable() || runtime_checked_object_source(actual)
+}
+
+/// Returns whether a boxed value of static type `actual` is known to be a `Closure`, or `null`
+/// where the checker already excluded it.
+pub(crate) fn proven_closure_source(actual: &PhpType) -> bool {
+    match actual {
+        PhpType::Callable => true,
+        PhpType::Union(members) => {
+            members.contains(&PhpType::Callable)
+                && members.iter().all(|member|
+                    matches!(member, PhpType::Callable | PhpType::Void | PhpType::Never))
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether a source type is one whose class only a runtime check can establish.
@@ -204,6 +307,42 @@ mod tests {
         }
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Mixed).is_some());
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Int).is_none());
+    }
+
+    /// Verifies a `Closure` hint adds the class to the accept set, that a `callable(T): U` hint
+    /// of the same representation does not, and which sources earn the check.
+    #[test]
+    fn closure_boundary_follows_the_declared_hint() {
+        let named = |name: &str| TypeExpr::Named(crate::names::Name::unqualified(name));
+        let signature = TypeExpr::CallableSig { params: vec![], ret: Box::new(TypeExpr::Int) };
+        let closure = Some(ObjectBoundary {
+            classes: vec!["Closure".into()], nullable: false, array: false,
+        });
+        assert_eq!(closure_param_boundary(&PhpType::Callable, Some(&named("closure"))), closure);
+        assert_eq!(closure_return_boundary(&PhpType::Callable), closure);
+        assert_eq!(closure_param_boundary(&PhpType::Callable, Some(&signature)), None);
+        assert_eq!(closure_param_boundary(&PhpType::Callable, None), None);
+        assert_eq!(
+            closure_param_boundary(
+                &PhpType::Union(vec![PhpType::Void, PhpType::Callable]),
+                Some(&TypeExpr::Nullable(Box::new(named("Closure")))),
+            ),
+            Some(ObjectBoundary { classes: vec!["Closure".into()], nullable: true, array: false })
+        );
+        assert_eq!(
+            closure_param_boundary(
+                &PhpType::Union(vec![PhpType::Callable, PhpType::Str]),
+                Some(&TypeExpr::Union(vec![named("Closure"), TypeExpr::Str])),
+            ),
+            None
+        );
+        let nullable_callable = PhpType::Union(vec![PhpType::DeclaredCallable, PhpType::Void]);
+        assert!(runtime_checked_closure_source(&PhpType::DeclaredCallable));
+        assert!(runtime_checked_closure_source(&nullable_callable));
+        assert!(runtime_checked_closure_source(&PhpType::Mixed));
+        assert!(!runtime_checked_closure_source(&PhpType::Str));
+        assert!(proven_closure_source(&PhpType::Union(vec![PhpType::Callable, PhpType::Void])));
+        assert!(!proven_closure_source(&nullable_callable));
     }
 
     /// Verifies only `mixed` and unions naming the bare `object` type earn the runtime check.

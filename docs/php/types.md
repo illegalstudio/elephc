@@ -491,7 +491,23 @@ A `static` return is checked against the called class, as in PHP. Named argument
 
 **Differences from PHP.** A `Closure` is rejected at a bare `object` return or parameter, and at an `object` or `?object` property, because elephc stores closures apart from class instances. A `?object` return or parameter keeps it.
 
-**Not covered yet.** A `callable` boundary still rejects a `mixed` value at compile time. A call through a dynamic method name (`$obj->$name($m)`) does not check its arguments. A union that mixes classes with scalar types (`Timer|int`) keeps the static rules.
+**Not covered yet.** A call through a dynamic method name (`$obj->$name($m)`) does not check its arguments. A union that mixes classes with scalar types (`Timer|int`) keeps the static rules.
+
+### Closure-typed boundaries
+
+`Closure`, `?Closure` and a union of `Closure` with classes accept only closures, first-class callables (`strlen(...)`) included. PHP converts no callable name, callable array or invokable object to a `Closure`, so a value that is only `callable` is checked at run time when it reaches a `Closure` parameter, return, or typed instance, static or promoted property. A `mixed` value is checked the same way:
+
+```php
+function twice(Closure $f): int { return $f() * 2; }
+function relay(callable $c): int { return twice($c); }
+
+echo relay(fn(): int => 21);   // 42
+relay("time");                 // TypeError: twice(): Argument #1 ($f) must be of type Closure, string given
+```
+
+A callable-name string literal or a callable array passed directly to a plain `Closure` parameter always throws in PHP, so it is a compile error.
+
+**Not covered yet.** A union of `Closure` with a scalar type (`Closure|string`) and a variadic `Closure ...$fs` parameter are not checked. A `mixed` value is still rejected at compile time at the `Closure` parameter of an interface method, and of a method that a subclass overrides when PHP selects the method at run time. Static properties of other types do not check a `mixed` value.
 
 ### Array-typed parameters
 

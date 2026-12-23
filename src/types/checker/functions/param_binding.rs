@@ -361,16 +361,59 @@ impl Checker {
         }
     }
 
-    /// Returns whether by-value parameter `index` declares PHP's `array` contract, alone or
-    /// in a union with classes and `null`: an unpacked element bound to it is checked at run
-    /// time from its value.
-    pub(crate) fn by_value_array_boundary_param(sig: &crate::types::FunctionSig, index: usize) -> bool {
+    /// Binds one by-value argument to a parameter whose source `hint` names `Closure`.
+    ///
+    /// Returns `true` when EIR lowering checks the value at run time
+    /// (`object_boundary::closure_param_boundary`): a value declared `callable` can be a string,
+    /// an array or an invokable object, and a `mixed` one anything. The argument is recorded for
+    /// the optimizer, and `owner`'s known callback signature is dropped, since the value has
+    /// none. Returns `false` when the ordinary binding rules decide.
+    ///
+    /// # Errors
+    /// Refuses a callable-name string and a resolvable callable array: PHP converts neither to
+    /// a `Closure`, so the call always throws `TypeError`.
+    pub(crate) fn bind_closure_param_arg(
+        &mut self,
+        hint: Option<&crate::parser::ast::TypeExpr>,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+        env: &TypeEnv,
+        context: &str,
+        owner: Option<(&str, &str)>,
+    ) -> Result<bool, CompileError> {
+        if crate::types::object_boundary::closure_param_boundary(expected, hint).is_none() {
+            return Ok(false);
+        }
+        if crate::types::object_boundary::runtime_checked_closure_source(actual) {
+            self.record_scalar_guard_arg_site(arg.span);
+            if let Some((function, param)) = owner {
+                if self.poison_callable_param_sig((function.to_string(), param.to_string())) {
+                    self.reresolve_after_callable_record_change(function)?;
+                }
+            }
+            return Ok(true);
+        }
+        let callable_array = matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. })
+            && self.callable_array_param_target(arg, env)?.is_some();
+        if *actual == PhpType::Str || callable_array {
+            return Err(Self::binding_mismatch_error(
+                expected, actual, arg.span, context,
+                "PHP converts no callable name or array to a Closure and throws a TypeError; \
+                 pass a first-class callable such as `strlen(...)`",
+            ));
+        }
+        Ok(false)
+    }
+
+    /// Returns whether by-value parameter `index` declares PHP's `array` contract or `Closure`,
+    /// alone or in a union with classes and `null`: an unpacked element bound to it is checked
+    /// at run time from its value.
+    pub(crate) fn by_value_recorded_boundary_param(sig: &crate::types::FunctionSig, index: usize) -> bool {
         sig.declared_params.get(index).copied().unwrap_or(false)
             && !sig.ref_params.get(index).copied().unwrap_or(false)
-            && sig.params.get(index).is_some_and(|(_, ty)| {
-                crate::types::object_boundary::declared_param_boundary(ty)
-                    .is_some_and(|boundary| boundary.array)
-            })
+            && crate::types::object_boundary::signature_param_boundary(sig, index)
+                .is_some_and(|boundary| boundary.recorded_per_argument())
     }
 
     /// Records a spread whose elements bind to a declared scalar parameter at or after
@@ -385,7 +428,7 @@ impl Checker {
     ) {
         if (param_idx..regular_param_count).any(|index| {
             crate::types::param_binding::runtime_scalar_guard_param(sig, index).is_some()
-                || Self::by_value_array_boundary_param(sig, index)
+                || Self::by_value_recorded_boundary_param(sig, index)
         }) {
             self.record_scalar_guard_arg_site(span);
         }

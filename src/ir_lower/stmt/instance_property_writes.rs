@@ -666,8 +666,8 @@ pub(super) fn lower_property_assign_without_native(
             .map(|field| field.php_type.clone())
     });
     let value = match property_ty {
-        // A runtime-shaped value assigned to a class-typed property stays BOXED here. Unboxing
-        // it now would promote whatever the cell holds to an object pointer sight unseen, and
+        // A runtime-shaped value assigned to a class-typed (or `Closure`) property stays BOXED
+        // here. Unboxing it now would promote whatever the cell holds to a pointer sight unseen, and
         // a null or an unrelated class would be stored instead of raising PHP's `TypeError`.
         // The backend's weak-mode property guard checks the runtime class and then unboxes.
         Some(ty)
@@ -1307,7 +1307,7 @@ fn boxed_value_for_class_typed_property(
     property_ty: &PhpType,
     value: LoweredValue,
 ) -> bool {
-    matches!(property_ty.codegen_repr(), PhpType::Object(_))
+    matches!(property_ty.codegen_repr(), PhpType::Object(_) | PhpType::Callable)
         && ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed
 }
 

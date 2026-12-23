@@ -65,6 +65,8 @@ const STRING_TAG: u8 = 1;
 const FLOAT_TAG: u8 = 2;
 /// The runtime tag carrying a PHP object payload.
 pub(in crate::codegen) const OBJECT_TAG: u8 = 6;
+/// The runtime tag carrying a closure descriptor.
+const CLOSURE_TAG: u8 = 10;
 /// The runtime tag carrying a PHP bool payload.
 pub(in crate::codegen) const BOOL_TAG: u8 = 3;
 
@@ -151,6 +153,8 @@ enum MemberKind {
     /// A named class, or `AnyObject` for the bare `object` type.
     Object(String),
     AnyObject,
+    /// The `Closure` class, whose values carry a descriptor tag of their own.
+    Closure,
 }
 
 /// Returns true when the guard can enforce this declared property type.
@@ -900,6 +904,7 @@ fn plan_tag_actions(
         PhpType::Object(class_name) => {
             Some(object_actions(ctx, std::slice::from_ref(class_name)))
         }
+        PhpType::Callable => Some(closure_actions()),
         PhpType::Union(members) => union_actions(ctx, members, &slot.php_type)?,
         _ => None,
     })
@@ -984,6 +989,15 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
             accepted: class_ids.clone(),
             ..ObjectPlan::default()
         }),
+        _ => TagAction::Reject,
+    })
+}
+
+/// `Closure` properties accept only a closure: PHP converts no string, array or invokable
+/// object, whether or not it is callable.
+fn closure_actions() -> Vec<TagAction> {
+    actions_for(|tag| match tag {
+        CLOSURE_TAG => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -1152,6 +1166,7 @@ fn union_actions(
         4 | 5 if has(&MemberKind::Array) => TagAction::Accept,
         6 if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
         8 if has(&MemberKind::Null) => TagAction::Accept,
+        CLOSURE_TAG if has(&MemberKind::Closure) => TagAction::Accept,
         _ => TagAction::Reject,
     })))
 }
@@ -1225,6 +1240,7 @@ fn classify_member(member: &PhpType) -> Option<MemberKind> {
         PhpType::Array(_) | PhpType::AssocArray { .. } => Some(MemberKind::Array),
         PhpType::Object(class_name) if class_name.is_empty() => Some(MemberKind::AnyObject),
         PhpType::Object(class_name) => Some(MemberKind::Object(class_name.clone())),
+        PhpType::Callable => Some(MemberKind::Closure),
         _ => None,
     }
 }
@@ -1238,7 +1254,7 @@ fn classify_member(member: &PhpType) -> Option<MemberKind> {
 fn types_the_guard_does_not_model() -> Vec<(PhpType, &'static str)> {
     vec![
         (
-            PhpType::Callable,
+            PhpType::DeclaredCallable,
             "`callable` is not a legal PHP property type and the checker already refuses it with \
              `Property C::$p cannot use type callable`, so there is no assignment to guard",
         ),

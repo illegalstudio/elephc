@@ -8,7 +8,8 @@
 //! Key details:
 //! - Unknown source representations stay conservative; parameter facts survive only without writes.
 //! - Lexical scopes isolate nested functions, methods, and closures.
-//! - A class-like return checks a `mixed` or `object|null` source (`types::object_boundary`);
+//! - A class-like return checks a `mixed` or `object|null` source, and a `Closure` return one
+//!   declared `callable` (`types::object_boundary`);
 //!   only an object-hinted parameter that the body never writes, and whose hint does not
 //!   combine the bare `object` type with `null`, is known to pass it.
 
@@ -78,7 +79,7 @@ impl ReturnBoundaryFacts {
     /// under the declaring file's `strict` mode.
     fn checks_source(&self, source: &PhpType, strict: bool) -> bool {
         self.declared_callable
-            || (self.declared_object && crate::types::object_boundary::runtime_checked_object_source(source))
+            || (self.declared_object && crate::types::object_boundary::runtime_checked_closure_source(source))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(true, &PhpType::Int, source),
                 Some(declared) => crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict),

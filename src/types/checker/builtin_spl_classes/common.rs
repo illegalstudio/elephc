@@ -271,6 +271,11 @@ pub(super) fn mixed_type() -> TypeExpr {
     named_type("mixed")
 }
 
+/// A PHP `callable` parameter whose value is stored as a descriptor: any callable is accepted.
+pub(super) fn callable_descriptor_type() -> TypeExpr {
+    TypeExpr::CallableSig { params: Vec::new(), ret: Box::new(mixed_type()) }
+}
+
 /// Pins synthetic SPL arrays to their internal Mixed-element container ABI in every lowering phase.
 pub(super) fn array_type() -> TypeExpr {
     TypeExpr::Array(Box::new(mixed_type()))

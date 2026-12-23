@@ -5,8 +5,9 @@
 //! - The AST-to-EIR unit test module.
 //!
 //! Key details:
-//! - Callable fixtures declare `Closure`, which keeps the descriptor ABI these tests pin; a
-//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
+//! - Callable fixtures declare a `callable(string): int` signature, which keeps the descriptor
+//!   ABI these tests pin and, unlike `Closure`, accepts a callable name; a declared `callable`
+//!   keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - Bool and iterable subjects must not take integer switch dispatch.
 
 /// All supported targets retain loose equality for bool, iterable and boxed object subjects.
@@ -33,7 +34,7 @@ function referenceSwitch(): int {
     restore_error_handler();
     return $result;
 }
-function callableNumber(Closure $callback): bool { return $callback == 1; }
+function callableNumber(callable(string): int $callback): bool { return $callback == 1; }
 echo boolSwitch(true), boolLabels(2), iterableSwitch([1]), mixedSwitch(new stdClass()), referenceSwitch(),
     callableNumber("strlen"), callableNumber(callback: "strlen"), callableNumber(strlen(...));
 "#;

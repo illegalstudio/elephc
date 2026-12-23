@@ -332,6 +332,9 @@ pub struct FunctionFlags {
     /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
     /// so a fallthrough can throw, but diagnostics still spell the type as `null`.
     pub is_null_return: bool,
+    /// The source return type names the `Closure` class, whose storage type it shares with a
+    /// `callable(T): U` return: only the former refuses other callables at run time.
+    pub returns_closure: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:
     /// property-default init thunks and builtin class methods (Reflection, SPL,
     /// DateTime) lowered into the module. Consumed by source-map emission.
