@@ -62,6 +62,8 @@ mod codegen {
     mod getopt;
     mod parse_ini;
     mod parse_ini_file;
+    mod highlight;
+    mod highlight_arguments;
     mod system;
     mod date_range;
     mod spl_unserialize_internal;

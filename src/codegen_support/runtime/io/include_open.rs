@@ -282,6 +282,24 @@ pub(crate) fn send_symbol(a: &mut Asm<'_>, symbol: &str, count: usize) {
     a.call("__rt_diag_warning_fragment");
 }
 
+/// Sends the stream URL of `count` bytes at `pointer` as a fragment, its password stripped as
+/// `php_strip_url_passwd()` strips it.
+pub(crate) fn send_url(a: &mut Asm<'_>, pointer: &str, count: &str) {
+    let [message, length] = a.message;
+    assert!(pointer != length && count != message, "send_url() operands overlap its registers");
+    a.mov(message, pointer);
+    a.mov(length, count);
+    a.call(super::url_password::URL_FRAGMENT);
+}
+
+/// Sends the stream URL held in two frame slots as a fragment, its password stripped.
+pub(crate) fn send_url_slots(a: &mut Asm<'_>, pointer_slot: usize, length_slot: usize) {
+    let [pointer, length] = a.message;
+    a.load(pointer, pointer_slot);
+    a.load(length, length_slot);
+    a.call(super::url_password::URL_FRAGMENT);
+}
+
 /// Sends one of the fixed texts, or the shared `Warning: `/`Notice: ` prefix, as a fragment.
 fn send_text(a: &mut Asm<'_>, symbol: &str) {
     send_symbol(a, symbol, text_len(symbol));
@@ -1140,12 +1158,13 @@ fn fail_open_with(a: &mut Asm<'_>, reason: &str) {
     a.jmp("failed");
 }
 
-/// Sends `Warning: fn(SHOWN): Failed to open stream: `.
+/// Sends `Warning: fn(SHOWN): Failed to open stream: `, the path without its URL password as
+/// `php_stream_display_wrapper_errors()` shows it.
 fn send_open_prefix(a: &mut Asm<'_>) {
     send_text(a, "_rt_warning_prefix");
     send_slots(a, FN, FN_LEN);
     send_text(a, "_include_open_paren");
-    send_slots(a, SHOWN, SHOWN_LEN);
+    send_url_slots(a, SHOWN, SHOWN_LEN);
     send_text(a, "_include_open_failed");
 }
 

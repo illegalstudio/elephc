@@ -360,7 +360,7 @@ fn classify(ctx: &FunctionContext<'_>, value: &ExprKind, depth: usize) -> Option
 /// Returns the name a `parse_ini_file()` call passes when it is a literal, looking through the
 /// path argument's NUL guard and the acquire `PreserveValues` lowering adds, or `None` for a
 /// name known only at run time.
-fn literal_file_name(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+pub(super) fn literal_file_name(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
     let mut value = crate::codegen::lower_inst::str_nul_guard::str_nul_guard_source(ctx, value);
     while let Some(ValueDef::Instruction { inst, .. }) = ctx.function.value(value).map(|value| &value.def) {
         match ctx.function.instruction(*inst) {

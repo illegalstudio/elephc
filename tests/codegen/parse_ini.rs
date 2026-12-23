@@ -1083,6 +1083,26 @@ fn test_parse_ini_string_inside_eval() {
     );
 }
 
+/// A `Stringable` object whose class `eval()` declared converts through its own `__toString()`:
+/// its class id is synthetic, which the compiled conversion table cannot index, so it used to
+/// bind as `""` and parse to an empty array, from compiled code, a string callable and `eval()`.
+#[test]
+fn test_parse_ini_string_binds_an_eval_declared_stringable() {
+    let output = compile_and_run_capture_merged(
+        r##"<?php
+$o = eval('class T { function __toString(): string { return "a=1"; } } return new T;');
+$m = $argc > 5 ? 1 : $o;
+var_dump(parse_ini_string($m));
+$f = $argc > 5 ? "strlen" : "parse_ini_string";
+var_dump($f($m));
+eval('var_dump(parse_ini_string(new T));');
+eval('$g = "parse_ini_string"; var_dump($g(new T));');
+"##,
+    );
+    assert!(output.success, "{}{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "array(1) {\n  [\"a\"]=>\n  string(1) \"1\"\n}\n".repeat(4));
+}
+
 /// A throwing error handler during the parse, and a large text, leave no heap block behind:
 /// the cleanup record releases the parse when the "Array to string conversion" warning
 /// throws, and the syntax error warns after the parse released everything. The handler is

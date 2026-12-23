@@ -10,6 +10,9 @@
 //!   descriptor invoker that synthesizes the compiler-internal `func_args` slots itself. The
 //!   registered `NativeCallableShape` is still what states the required arity, because a default
 //!   that the eval default ABI cannot represent registers no default at all.
+//! - A call passes the calling frame's `strict_types` mode in the invoker's encoded global
+//!   profile (`native_invocation_profile`), which the builtin wrappers that bind by the
+//!   caller's mode read.
 
 use super::*;
 
@@ -284,21 +287,32 @@ impl NativeFunction {
             .map_or(0, |index| index + 1)
     }
 
-    /// Invokes the descriptor-compatible callback with a boxed Mixed arg array.
+    /// Invokes the descriptor-compatible callback with a boxed Mixed arg array, from a frame
+    /// whose `declare(strict_types=...)` mode is `strict_types`.
     ///
     /// # Safety
     /// `arg_array` must be a boxed Mixed indexed array whose elements are boxed
     /// Mixed cells following the descriptor-invoker ABI.
-    pub unsafe fn call(&self, arg_array: RuntimeCellHandle) -> RuntimeCellHandle {
+    pub unsafe fn call(&self, arg_array: RuntimeCellHandle, strict_types: bool) -> RuntimeCellHandle {
         // Registered AOT user functions ignore the descriptor ABI's trailing lexical-scope
         // argument. Eval-owned callbacks have their own scope stack, so global is the only
-        // honest native invocation-site value at this bridge boundary.
-        //
-        // The invoker consumes an encoded invocation profile: the weak/strict scope sits above
-        // the private low bits (the `call_user_func*` by-reference warning marker). A raw `-1`
-        // would set bit 1 and make every direct native invocation take the by-value path, so
-        // pass the encoded weak-global scope. The invoker decodes it back to `-1` before calling
-        // the AOT function.
-        RuntimeCellHandle::from_raw((self.invoker)(self.descriptor, arg_array.as_ptr(), -4))
+        // honest native invocation-site value at this bridge boundary; its strictness is the
+        // calling frame's, which a builtin wrapper that binds by the caller's mode reads.
+        RuntimeCellHandle::from_raw((self.invoker)(
+            self.descriptor,
+            arg_array.as_ptr(),
+            native_invocation_profile(strict_types),
+        ))
     }
+}
+
+/// Returns the encoded global invocation profile a descriptor invoker expects from a frame in
+/// the given `strict_types` mode: `-4` for weak and `-8` for strict.
+///
+/// The invoker keeps private bits below the scope (bit 1 is the `call_user_func*` by-reference
+/// warning marker) and shifts them away arithmetically, so the scope travels shifted left by
+/// two: weak global `-1` becomes `-4` and strict global `-2` becomes `-8`. A raw `-1` would set
+/// bit 1 and make every direct native invocation take the by-value path.
+pub const fn native_invocation_profile(strict_types: bool) -> i64 {
+    if strict_types { -8 } else { -4 }
 }

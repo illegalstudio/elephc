@@ -915,6 +915,34 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_string_argument(
     Ok(())
 }
 
+/// Converts the `Stringable` object boxed in the int result register to its text when the
+/// program hosts eval, leaving the text in the string result registers and its owner at the
+/// temporary stack slot `owner_slot`.
+///
+/// An eval-declared class has a synthetic negative class id, which `__rt_mixed_cast_string`'s
+/// `__toString` table cannot index, so it would bind as `""`. The formatter's
+/// `__rt_sprintf_mixed_to_string` dispatches a compiled class through the same table and an
+/// eval-declared one through its eval context, and persists the text: its owner word (x0 on
+/// AArch64, rcx on x86_64) is the fresh copy the caller releases.
+fn emit_eval_aware_object_text(ctx: &mut FunctionContext<'_>, owner_slot: usize) {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #6");                              // select the formatter's raw object record (payload stays in x1)
+            ctx.emitter.instruction("mov x2, #0");                              // recover an escaped eval object's owning context when necessary
+            abi::emit_call_label(ctx.emitter, "__rt_sprintf_mixed_to_string");
+            abi::emit_store_to_sp(ctx.emitter, "x0", owner_slot);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rsi, rdi");                            // pass the unboxed object payload
+            ctx.emitter.instruction("mov edi, 6");                              // select the formatter's raw object record
+            ctx.emitter.instruction("xor edx, edx");                            // recover an escaped eval object's owning context when necessary
+            abi::emit_call_label(ctx.emitter, "__rt_sprintf_mixed_to_string");
+            abi::emit_store_to_sp(ctx.emitter, "rcx", owner_slot);
+        }
+    }
+}
+
 /// Leaves PHP's empty string in the string result registers: a real empty data string, never
 /// a null pointer, which some readers take for the missing-string sentinel.
 fn emit_empty_string(ctx: &mut FunctionContext<'_>) {
@@ -987,9 +1015,13 @@ fn emit_boxed_builtin_string_argument(
             }
         }
         ctx.load_value_to_result(value)?;
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-        let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
-        abi::emit_store_to_sp(ctx.emitter, ptr_reg, owner_slot);
+        if ctx.module.required_runtime_features.eval_bridge {
+            emit_eval_aware_object_text(ctx, owner_slot);
+        } else {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
+            let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
+            abi::emit_store_to_sp(ctx.emitter, ptr_reg, owner_slot);
+        }
         abi::emit_jump(ctx.emitter, &done);
     }
     // -- a string (or, coercively, an int, float or bool) binds as its text --

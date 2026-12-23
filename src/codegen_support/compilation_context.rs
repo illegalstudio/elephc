@@ -17,7 +17,7 @@ thread_local! {
     static LINKED_EXTENSIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Which stream readers the current compilation links: the phar bridge, zlib and bz2.
     static LINKED_STREAM_READERS: Cell<LinkedStreamReaders> =
-        const { Cell::new(LinkedStreamReaders { phar: false, zlib: false, bz2: false }) };
+        const { Cell::new(LinkedStreamReaders { phar: false, zlib: false, bz2: false, tokenizer: false }) };
     /// Selected PHP language profile and whether the current compilation uses web SAPI.
     static COMPILE_PROFILE: Cell<(crate::web_prelude::PhpVersion, bool)> =
         const { Cell::new((crate::web_prelude::PhpVersion::Php85, false)) };
@@ -182,6 +182,9 @@ pub struct LinkedStreamReaders {
     pub zlib: bool,
     /// libbz2, behind `compress.bzip2://` and `bzip2.decompress`.
     pub bz2: bool,
+    /// The `elephc_tokenizer` bridge, whose highlight scan `highlight_string()`,
+    /// `highlight_file()`, `show_source()` and `php_strip_whitespace()` read.
+    pub tokenizer: bool,
 }
 
 /// Records the stream readers the current compilation links. The pipeline seeds it before
@@ -683,6 +686,38 @@ pub(crate) fn assertion_startup_diagnostics(overrides: &[(String, String)]) -> V
     lines
 }
 
+/// The directives behind `highlight_string()` and `highlight_file()`, in the order of their
+/// runtime index, which is also `ini_get_all()`'s: `_highlight_texts`, `_highlight_startup_texts`
+/// and the internal `__elephc_ini_highlight_*` builtins address them by position.
+pub(crate) const HIGHLIGHT_DIRECTIVES: [&str; 5] = [
+    "highlight.comment",
+    "highlight.default",
+    "highlight.html",
+    "highlight.keyword",
+    "highlight.string",
+];
+
+/// php-src's built-in colour of each highlight directive (`HL_*_COLOR` in `zend_highlight.h`).
+const HIGHLIGHT_DEFAULTS: [&str; 5] = ["#FF8000", "#0000BB", "#000000", "#007700", "#DD0000"];
+
+/// Returns the startup text of each highlight directive: the last `--ini` / `elephc.toml` value
+/// as php's INI scanner reads it, or php-src's default colour.
+pub(crate) fn startup_highlight_texts() -> [String; 5] {
+    highlight_texts(&ini_overrides())
+}
+
+/// Returns the startup texts the given override list configures.
+fn highlight_texts(overrides: &[(String, String)]) -> [String; 5] {
+    std::array::from_fn(|index| {
+        overrides
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(HIGHLIGHT_DIRECTIVES[index]))
+            .map_or(HIGHLIGHT_DEFAULTS[index], |(_, value)| crate::opcache::directives::ini_scanner_value(value))
+            .to_string()
+    })
+}
+
 /// Parses PHP's INI boolean spellings used by the overrides this compiler honours.
 fn ini_truthy(value: &str) -> bool {
     !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no" | "none")
@@ -715,6 +750,20 @@ mod tests {
         assert_eq!(texts[2].as_deref(), Some("1"));
         assert_eq!(texts[4].as_deref(), Some("handler"));
         assert_eq!(assertion_values(&texts), [-1, 0, 1, 1, 0, 1]);
+    }
+
+    /// The highlight colours default to php-src's `HL_*_COLOR` values, and the last override
+    /// of a directive wins, read as php's INI scanner reads it.
+    #[test]
+    fn highlight_startup_texts_follow_the_ini_scanner_and_the_last_override() {
+        assert_eq!(highlight_texts(&[]), ["#FF8000", "#0000BB", "#000000", "#007700", "#DD0000"]);
+        let texts = highlight_texts(&overrides(&[
+            ("highlight.keyword", "red"),
+            ("highlight.keyword", "blue"),
+            ("highlight.html", "off"),
+            ("highlight.string", "On"),
+        ]));
+        assert_eq!(texts, ["#FF8000", "#0000BB", "", "blue", "1"]);
     }
 
     /// php prints a deprecation only for a directive set away from its default, and the

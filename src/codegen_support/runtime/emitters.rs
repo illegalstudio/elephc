@@ -248,6 +248,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_parse_ini(emitter);
     system::emit_time_limit(emitter);
     system::emit_assertions(emitter);
+    system::emit_highlight(emitter);
     system::emit_shutdown_functions(emitter);
     system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
@@ -307,6 +308,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_report_uncaught_exception(emitter);
     exceptions::emit_throwable_trace(emitter);
     exceptions::emit_memory_fatal_report(emitter);
+    exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);
     exceptions::emit_throw_current_for(emitter, features.web);
     exceptions::emit_rethrow_current(emitter);

@@ -812,6 +812,7 @@ pub(crate) fn seed_fixture_stream_readers(
         phar: links("elephc_phar"),
         zlib: links("z"),
         bz2: links("bz2"),
+        tokenizer: links("elephc_tokenizer"),
     });
 }
 
