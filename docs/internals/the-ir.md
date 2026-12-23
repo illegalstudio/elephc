@@ -874,7 +874,7 @@ preserves PHP exponentiation result rules.
 | `MixedCastBool`, `MixedCastInt`, `MixedCastFloat`, `MixedCastString` | `Heap(Mixed)` | scalar/string | `reads_heap`, maybe `alloc_concat`, `may_warn` |
 | `StrNulGuard` | `Str` filesystem/process argument; immediate: the `ValueError` message | the same `Str` (borrowed); throws `ValueError` when a NUL byte is found | `reads_heap`, `alloc_heap`, `may_throw` |
 | `StrNulToEmpty` | `Str` argument of a read-only filesystem query | the same `Str` (borrowed), or the empty string when a NUL byte is found | `reads_heap` |
-| `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` |
+| `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` (plus `may_warn` for a builtin argument, whose `null` raises a deprecation) |
 
 A boxed operand written as a container element is first projected to the type
 the checker proved for it. A hash `foreach` binding, a guard-narrowed `mixed`
@@ -1322,6 +1322,13 @@ pieces must stay in agreement:
    the `TypeError` leaks nothing while the accepting path keeps its ordinary
    ownership flow; a `c` flag means the prefix is the complete message, thrown
    without the given type and suffix (a typed local's `Typed local $t expects T`).
+   A builtin's argument appends another `\u{1f}` and the text of PHP's null
+   deprecation: coercive `null` raises it and binds as zero instead of throwing.
+   `types::builtin_param_binding` decides which builtin parameters are checked, for
+   the checker (`Checker::record_builtin_scalar_bindings`) and for
+   `ir_lower::expr::builtin_arg_binding`. The latter keeps each checked operand raw
+   while the arguments are lowered, then roots them all, boxes a statically
+   mismatched one, and checks and converts them in parameter order.
    For `int`/`float` the result is the converted scalar and an owned temporary
    box is released after it.
 5. **Order.** PHP evaluates every argument before it checks parameters in

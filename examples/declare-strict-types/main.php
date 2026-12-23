@@ -18,4 +18,16 @@ function label(string $value): string
 
 echo $before(), "\n";
 echo label("ready"), "\n";
+
+// Builtins bind their scalar parameters strictly here too.
+function fromConfig(string $key): mixed
+{
+    return ["code" => 65, "text" => "65"][$key];
+}
+echo chr(fromConfig("code")), "\n";
+try {
+    echo chr(fromConfig("text")), "\n";
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
 echo count($groups["numbers"]), ":", $groups["numbers"][0], "\n";
