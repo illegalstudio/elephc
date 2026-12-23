@@ -1097,6 +1097,7 @@ pub(crate) struct SavedLocalBindingScope {
     typed: HashMap<String, PhpType>,
     operand_bound: HashMap<String, OperandBinding>,
     guard_alternatives: HashMap<String, PhpType>,
+    guard_view_inputs: HashMap<String, Vec<(PhpType, PhpType)>>,
     mixed_storage: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
@@ -1347,6 +1348,12 @@ impl Checker {
             } else {
                 std::mem::take(&mut self.guard_alternative_views)
             },
+            // Same rule: another body, or another walk of this one, has its own locals and types.
+            guard_view_inputs: if self.closure_depth > 0 {
+                self.guard_view_inputs.clone()
+            } else {
+                std::mem::take(&mut self.guard_view_inputs)
+            },
             // The mixed-storage marking describes ONE frame: a name boxed in the caller says
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
@@ -1401,6 +1408,7 @@ impl Checker {
         self.typed_local_names = saved.typed;
         self.operand_bound_locals = saved.operand_bound;
         self.guard_alternative_views = saved.guard_alternatives;
+        self.guard_view_inputs = saved.guard_view_inputs;
         self.mixed_storage_locals = saved.mixed_storage;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
