@@ -4500,8 +4500,10 @@ echo ":", $errno === null && $errstr === null ? "unset" : "set";
 fn test_stream_socket_client_connects_to_server() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54731");
-$cli = stream_socket_client("tcp://127.0.0.1:54731");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 echo is_resource($cli) ? "connected" : "failed";
 "#,
     );
@@ -4517,8 +4519,10 @@ echo is_resource($cli) ? "connected" : "failed";
 fn test_stream_socket_client_host_stash_does_not_break_connect() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54838");
-$cli = stream_socket_client("tcp://127.0.0.1:54838");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 fwrite($cli, "ping");
 echo fread($conn, 4);
@@ -4543,8 +4547,10 @@ fn test_stream_socket_client_rejects_closed_port() {
 fn test_stream_socket_accept_exchanges_data() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54732");
-$cli = stream_socket_client("tcp://127.0.0.1:54732");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 echo is_resource($conn) ? "a" : "x";
 fwrite($cli, "ping");
@@ -4562,7 +4568,8 @@ fn test_stream_socket_accept_timeout_returns_false() {
     // (poll) is the strictest test of the select() gate.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54933");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
 $conn = stream_socket_accept($srv, 0);
 echo is_bool($conn) ? "timeout" : "got_conn";
 "#,
@@ -4578,8 +4585,10 @@ fn test_stream_socket_accept_peer_name_inet() {
     // host part is deterministic, so check the prefix.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54934");
-$cli = stream_socket_client("tcp://127.0.0.1:54934");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $peer = "";
 $conn = stream_socket_accept($srv, -1, $peer);
 echo is_resource($conn) ? "ok|" : "fail|";
@@ -4729,8 +4738,10 @@ echo stream_get_line($pair[0], 8, "\n");
 fn test_stream_socket_shutdown_on_connection() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54733");
-$cli = stream_socket_client("tcp://127.0.0.1:54733");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 echo stream_socket_shutdown($conn, 2) ? "down" : "fail";
 "#,
@@ -4925,8 +4936,10 @@ fn test_stream_set_timeout_on_socket() {
     // blocking forever — the test completing at all proves it took effect.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54734");
-$cli = stream_socket_client("tcp://127.0.0.1:54734");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 echo stream_set_timeout($conn, 0, 50000) ? "set" : "fail";
 echo "|";
@@ -4942,8 +4955,10 @@ echo "done";
 fn test_stream_socket_sendto_connected() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54736");
-$cli = stream_socket_client("tcp://127.0.0.1:54736");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 echo stream_socket_sendto($cli, "ping");
 echo "|";
@@ -4958,8 +4973,10 @@ echo fread($conn, 16);
 fn test_stream_socket_recvfrom_connected() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54738");
-$cli = stream_socket_client("tcp://127.0.0.1:54738");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 stream_socket_sendto($cli, "first");
 $a = stream_socket_recvfrom($conn, 32);
@@ -4977,8 +4994,10 @@ fn test_stream_socket_recvfrom_address_out_param() {
     // The optional 4th argument receives the sender address by reference.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("udp://127.0.0.1:54745");
-$cli = stream_socket_client("udp://127.0.0.1:54745");
+$srv = stream_socket_server("udp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$name = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("udp://" . $name);
 fwrite($cli, "hello");
 $addr = "";
 $data = stream_socket_recvfrom($srv, 32, 0, $addr);
@@ -5015,8 +5034,10 @@ echo $data . "|" . $addr . "|" . strlen($addr);
 fn test_udp_socket_round_trip() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("udp://127.0.0.1:54740");
-$cli = stream_socket_client("udp://127.0.0.1:54740");
+$srv = stream_socket_server("udp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("udp://" . $addr);
 fwrite($cli, "udp datagram");
 echo fread($srv, 32);
 "#,
@@ -5029,9 +5050,11 @@ echo fread($srv, 32);
 fn test_stream_socket_sendto_to_udp_address() {
     let out = compile_and_run(
         r#"<?php
-$a = stream_socket_server("udp://127.0.0.1:54741");
-$b = stream_socket_server("udp://127.0.0.1:54742");
-echo stream_socket_sendto($b, "abc", 0, "udp://127.0.0.1:54741");
+$a = stream_socket_server("udp://127.0.0.1:0");
+$b = stream_socket_server("udp://127.0.0.1:0");
+if ($a === false || $b === false) { die("bind failed"); }
+$addr = stream_socket_get_name($a, false);
+echo stream_socket_sendto($b, "abc", 0, "udp://" . $addr);
 echo "|";
 echo fread($a, 16);
 "#,
@@ -5124,13 +5147,15 @@ unlink($path);
 }
 
 /// Minimal one-shot passive-mode FTP server for the `ftp://` codegen test.
-/// Binds the control port immediately, then serves one client on a thread by
-/// dispatching on each command verb (so any login command order is accepted).
-fn spawn_ftp_server(port: u16, content: &'static [u8]) -> std::thread::JoinHandle<()> {
+/// Binds an ephemeral control port immediately (returned alongside the
+/// handle), then serves one client on a thread by dispatching on each command
+/// verb (so any login command order is accepted).
+fn spawn_ftp_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     let listener =
-        std::net::TcpListener::bind(("127.0.0.1", port)).expect("ftp test: bind control port");
-    std::thread::spawn(move || {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ftp test: bind control port");
+    let port = listener.local_addr().expect("ftp test: local addr").port();
+    let handle = std::thread::spawn(move || {
         let (mut ctrl, _) = listener.accept().expect("ftp test: accept control");
         let read_line = |s: &mut std::net::TcpStream| {
             let mut buf = Vec::new();
@@ -5188,17 +5213,20 @@ fn spawn_ftp_server(port: u16, content: &'static [u8]) -> std::thread::JoinHandl
                 _ => ctrl.write_all(b"200 ok\r\n").unwrap(),
             }
         }
-    })
+    });
+    (handle, port)
 }
 
 /// FTP server variant that captures every control-channel command and
 /// returns the captured-command log as the data-channel body so tests
-/// can assert that specific commands (REST, etc.) were sent.
-fn spawn_ftp_command_echo_server(port: u16) -> std::thread::JoinHandle<()> {
+/// can assert that specific commands (REST, etc.) were sent. Returns the
+/// ephemeral control port alongside the handle.
+fn spawn_ftp_command_echo_server() -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     let listener =
-        std::net::TcpListener::bind(("127.0.0.1", port)).expect("ftp test: bind control port");
-    std::thread::spawn(move || {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ftp test: bind control port");
+    let port = listener.local_addr().expect("ftp test: local addr").port();
+    let handle = std::thread::spawn(move || {
         let (mut ctrl, _) = listener.accept().expect("ftp test: accept control");
         let read_line = |s: &mut std::net::TcpStream| {
             let mut buf = Vec::new();
@@ -5259,7 +5287,8 @@ fn spawn_ftp_command_echo_server(port: u16) -> std::thread::JoinHandle<()> {
                 _ => ctrl.write_all(b"200 ok\r\n").unwrap(),
             }
         }
-    })
+    });
+    (handle, port)
 }
 
 /// Verifies compiled PHP output for fopen ftp resume pos sends rest command.
@@ -5269,15 +5298,16 @@ fn test_fopen_ftp_resume_pos_sends_rest_command() {
     // makes __rt_ftp_open send "REST 1024\r\n" between PASV and RETR.
     // The echo server captures every command and returns the log as
     // the data-channel body, so the test sees REST in the response.
-    let _server = spawn_ftp_command_echo_server(54994);
+    let (_server, port) = spawn_ftp_command_echo_server();
     let out = compile_and_run(
-        r#"<?php
+        &r#"<?php
 stream_context_set_option(stream_context_get_default(), "ftp", "resume_pos", "1024");
-$f = fopen("ftp://127.0.0.1:54994/pub/file.txt", "r");
+$f = fopen("ftp://127.0.0.1:PHP_TEST_PORT/pub/file.txt", "r");
 $log = stream_get_contents($f);
 fclose($f);
 echo strpos($log, "REST 1024\r\n") !== false ? "has-rest" : "no-rest";
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "has-rest");
 }
@@ -5288,14 +5318,15 @@ fn test_fopen_ftp_no_resume_pos_skips_rest() {
     // With no resume_pos in context, the runtime must NOT send REST.
     // (Sending REST 0 would still work but pollutes the protocol — the
     // builder skips the call entirely on a missed context lookup.)
-    let _server = spawn_ftp_command_echo_server(54993);
+    let (_server, port) = spawn_ftp_command_echo_server();
     let out = compile_and_run(
-        r#"<?php
-$f = fopen("ftp://127.0.0.1:54993/pub/file.txt", "r");
+        &r#"<?php
+$f = fopen("ftp://127.0.0.1:PHP_TEST_PORT/pub/file.txt", "r");
 $log = stream_get_contents($f);
 fclose($f);
 echo strpos($log, "REST") !== false ? "has-rest" : "no-rest";
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "no-rest");
 }
@@ -5305,13 +5336,14 @@ echo strpos($log, "REST") !== false ? "has-rest" : "no-rest";
 fn test_fopen_ftp_retrieves_file() {
     // fopen("ftp://...") performs the anonymous passive-mode handshake and
     // returns the data connection as a readable stream.
-    let _server = spawn_ftp_server(54965, b"contents fetched over ftp");
+    let (_server, port) = spawn_ftp_server(b"contents fetched over ftp");
     let out = compile_and_run(
-        r#"<?php
-$f = fopen("ftp://127.0.0.1:54965/pub/file.txt", "r");
+        &r#"<?php
+$f = fopen("ftp://127.0.0.1:PHP_TEST_PORT/pub/file.txt", "r");
 echo fread($f, 64);
 fclose($f);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "contents fetched over ftp");
 }
@@ -5320,12 +5352,13 @@ fclose($f);
 /// wrapper open path, then slurps the returned data connection.
 #[test]
 fn test_file_get_contents_dynamic_ftp_url() {
-    let _server = spawn_ftp_server(54966, b"dynamic contents fetched over ftp");
+    let (_server, port) = spawn_ftp_server(b"dynamic contents fetched over ftp");
     let out = compile_and_run(
-        r#"<?php
-$url = "ftp://127.0.0.1:54966/pub/file.txt";
+        &r#"<?php
+$url = "ftp://127.0.0.1:PHP_TEST_PORT/pub/file.txt";
 echo file_get_contents($url);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "dynamic contents fetched over ftp");
 }
@@ -6089,38 +6122,42 @@ echo ($enabled ? "1" : "0") . "|" . $status . "|" . ($disabled ? "1" : "0");
     assert_eq!(out, "1|HTTP/1.1 200|1");
 }
 
-/// Minimal one-shot TCP server for the `fsockopen` codegen test. Binds the
-/// port immediately, then serves one client on a thread by writing `content`
-/// and closing the connection.
-fn spawn_tcp_server(port: u16, content: &'static [u8]) -> std::thread::JoinHandle<()> {
+/// Minimal one-shot TCP server for the `fsockopen` codegen test. Binds an
+/// ephemeral port immediately (returned alongside the handle), then
+/// serves one client on a thread by writing `content` and closing the connection.
+fn spawn_tcp_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::Write;
     let listener =
-        std::net::TcpListener::bind(("127.0.0.1", port)).expect("tcp test: bind port");
-    std::thread::spawn(move || {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("tcp test: bind port");
+    let port = listener.local_addr().expect("tcp test: local addr").port();
+    let handle = std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().expect("tcp test: accept");
         sock.write_all(content).unwrap();
         // Dropping the socket closes the connection so the client sees EOF.
-    })
+    });
+    (handle, port)
 }
 
 /// Minimal TCP server that writes two payload fragments with a pause between
 /// them, forcing clients that request more bytes than the first fragment to
-/// observe a short read before the rest of the payload arrives.
+/// observe a short read before the rest of the payload arrives. Returns the
+/// ephemeral port alongside the handle.
 fn spawn_chunked_tcp_server(
-    port: u16,
     first: &'static [u8],
     second: &'static [u8],
-) -> std::thread::JoinHandle<()> {
+) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::Write;
     let listener =
-        std::net::TcpListener::bind(("127.0.0.1", port)).expect("tcp test: bind port");
-    std::thread::spawn(move || {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).expect("tcp test: bind port");
+    let port = listener.local_addr().expect("tcp test: local addr").port();
+    let handle = std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().expect("tcp test: accept");
         sock.write_all(first).unwrap();
         sock.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
         sock.write_all(second).unwrap();
-    })
+    });
+    (handle, port)
 }
 
 /// Verifies finite `stream_get_contents()` loops across short socket reads
@@ -6128,14 +6165,15 @@ fn spawn_chunked_tcp_server(
 /// available for the next read.
 #[test]
 fn test_stream_get_contents_bounded_socket_read_fills_length() {
-    let _server = spawn_chunked_tcp_server(54989, b"ab", b"cdefghi");
+    let (_server, port) = spawn_chunked_tcp_server(b"ab", b"cdefghi");
     let out = compile_and_run(
-        r#"<?php
-$s = stream_socket_client("tcp://127.0.0.1:54989");
+        &r#"<?php
+$s = stream_socket_client("tcp://127.0.0.1:PHP_TEST_PORT");
 echo stream_get_contents($s, 5);
 echo "|" . stream_get_contents($s);
 fclose($s);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "abcde|fghi");
 }
@@ -6145,18 +6183,19 @@ fclose($s);
 fn test_fsockopen_connects_and_reads() {
     // fsockopen() connects a TCP socket; on success the error outputs are
     // cleared and the connected stream is readable.
-    let _server = spawn_tcp_server(54990, b"data over fsockopen");
+    let (_server, port) = spawn_tcp_server(b"data over fsockopen");
     let out = compile_and_run(
-        r#"<?php
+        &r#"<?php
 $errno = -1;
 $errstr = "unset";
-$s = fsockopen("127.0.0.1", 54990, $errno, $errstr);
+$s = fsockopen("127.0.0.1", PHP_TEST_PORT, $errno, $errstr);
 echo ($s === false) ? "FAIL" : "ok";
 echo "|errno=" . $errno;
 echo "|errstr=[" . $errstr . "]";
 echo "|" . stream_get_contents($s);
 fclose($s);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "ok|errno=0|errstr=[]|data over fsockopen");
 }
@@ -6165,12 +6204,13 @@ fclose($s);
 #[test]
 fn test_fsockopen_refused_sets_error() {
     // A refused connection returns false and fills the by-reference error
-    // outputs; the error code is non-zero and the message is set.
+    // outputs; the error code is non-zero and the message is set. Port 1 is
+    // privileged and outside the ephemeral range, so nothing else takes it.
     let out = compile_and_run(
         r#"<?php
 $errno = 0;
 $errstr = "";
-$s = fsockopen("127.0.0.1", 54991, $errno, $errstr);
+$s = fsockopen("127.0.0.1", 1, $errno, $errstr);
 echo ($s === false) ? "false" : "resource";
 echo "|" . ($errno !== 0 ? "errno-set" : "errno-zero");
 echo "|" . $errstr;
@@ -6185,18 +6225,19 @@ fn test_pfsockopen_connects_and_reads() {
     // pfsockopen() is an alias of fsockopen() — persistence is meaningless in a
     // standalone compiled binary, so it connects, reads, and clears the
     // by-reference error outputs identically to fsockopen().
-    let _server = spawn_tcp_server(54992, b"data over pfsockopen");
+    let (_server, port) = spawn_tcp_server(b"data over pfsockopen");
     let out = compile_and_run(
-        r#"<?php
+        &r#"<?php
 $errno = -1;
 $errstr = "unset";
-$s = pfsockopen("127.0.0.1", 54992, $errno, $errstr);
+$s = pfsockopen("127.0.0.1", PHP_TEST_PORT, $errno, $errstr);
 echo ($s === false) ? "FAIL" : "ok";
 echo "|errno=" . $errno;
 echo "|errstr=[" . $errstr . "]";
 echo "|" . stream_get_contents($s);
 fclose($s);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     assert_eq!(out, "ok|errno=0|errstr=[]|data over pfsockopen");
 }
@@ -8166,14 +8207,21 @@ echo $f === false ? "false" : "open";
 fn test_stream_socket_get_name() {
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54743");
-echo stream_socket_get_name($srv, false);
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+echo $addr;
 echo "|";
-$cli = stream_socket_client("tcp://127.0.0.1:54743");
+$cli = stream_socket_client("tcp://" . $addr);
 echo stream_socket_get_name($cli, true);
 "#,
     );
-    assert_eq!(out, "127.0.0.1:54743|127.0.0.1:54743");
+    let (local, peer) = out
+        .split_once('|')
+        .unwrap_or_else(|| panic!("unexpected output: {out}"));
+    assert_eq!(local, peer);
+    let port = local.strip_prefix("127.0.0.1:").and_then(|port| port.parse::<u16>().ok());
+    assert!(port.is_some_and(|port| port != 0), "unexpected address: {out}");
 }
 
 /// Verifies compiled PHP output for stream socket client resolves hostname.
@@ -8182,8 +8230,10 @@ fn test_stream_socket_client_resolves_hostname() {
     // A non-numeric host in a socket address is resolved through gethostbyname.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://127.0.0.1:54920");
-$cli = stream_socket_client("tcp://localhost:54920");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . str_replace("127.0.0.1", "localhost", $addr));
 $conn = stream_socket_accept($srv);
 fwrite($cli, "resolved");
 echo fread($conn, 16);
@@ -8198,8 +8248,10 @@ fn test_stream_socket_server_resolves_hostname() {
     // Host-name resolution applies to the server bind address too.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://localhost:54921");
-$cli = stream_socket_client("tcp://127.0.0.1:54921");
+$srv = stream_socket_server("tcp://localhost:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+$cli = stream_socket_client("tcp://" . $addr);
 $conn = stream_socket_accept($srv);
 fwrite($cli, "bound by name");
 echo fread($conn, 32);
@@ -8218,9 +8270,11 @@ fn test_stream_socket_client_ipv6_hostname_via_dns() {
     // [localhost]:port end-to-end without any literal-IPv6 input.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://[::1]:55821");
+$srv = stream_socket_server("tcp://[::1]:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
 echo is_resource($srv) ? "srv|" : "srv_fail|";
-$cli = stream_socket_client("tcp://[localhost]:55821");
+$cli = stream_socket_client("tcp://" . str_replace("::1", "localhost", $addr));
 echo is_resource($cli) ? "cli|" : "cli_fail|";
 $conn = stream_socket_accept($srv);
 fwrite($cli, "v6-dns");
@@ -8240,9 +8294,11 @@ fn test_stream_socket_server_ipv6_literal_roundtrip() {
     // dispatch in the same binary.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://[::1]:54937");
+$srv = stream_socket_server("tcp://[::1]:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
 echo is_resource($srv) ? "srv|" : "srv_fail|";
-$cli = stream_socket_client("tcp://[::1]:54937");
+$cli = stream_socket_client("tcp://" . $addr);
 echo is_resource($cli) ? "cli|" : "cli_fail|";
 $conn = stream_socket_accept($srv);
 fwrite($cli, "v6-ping");
@@ -8261,9 +8317,11 @@ fn test_udp_ipv6_round_trip() {
     // udp:// scheme detection in both v6 dispatchers.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("udp://[::1]:54939");
+$srv = stream_socket_server("udp://[::1]:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
 echo is_resource($srv) ? "srv|" : "srv_fail|";
-$cli = stream_socket_client("udp://[::1]:54939");
+$cli = stream_socket_client("udp://" . $addr);
 echo is_resource($cli) ? "cli|" : "cli_fail|";
 fwrite($cli, "v6-udp");
 echo fread($srv, 16);
@@ -8276,19 +8334,27 @@ echo fread($srv, 16);
 #[test]
 fn test_stream_socket_get_name_ipv6() {
     // stream_socket_get_name on an AF_INET6 socket should surface the peer
-    // as `[ipv6]:port`. The local server's bound port is deterministic; the
-    // client's source port is ephemeral, so check that the result starts
+    // as `[ipv6]:port`. Both sides must report the server's bound port; the
+    // client's source port is not known, so check that the result starts
     // with the bracketed IPv6 prefix.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("tcp://[::1]:54938");
-echo stream_socket_get_name($srv, false) . "\n";
-$cli = stream_socket_client("tcp://[::1]:54938");
+$srv = stream_socket_server("tcp://[::1]:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+echo $addr . "\n";
+$cli = stream_socket_client("tcp://" . $addr);
 echo stream_socket_get_name($cli, true) . "\n";
 echo substr(stream_socket_get_name($cli, false), 0, 5);
 "#,
     );
-    assert_eq!(out, "[::1]:54938\n[::1]:54938\n[::1]");
+    let port = out
+        .strip_prefix("[::1]:")
+        .and_then(|rest| rest.split('\n').next())
+        .and_then(|port| port.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .unwrap_or_else(|| panic!("unexpected address: {out}"));
+    assert_eq!(out, format!("[::1]:{port}\n[::1]:{port}\n[::1]"));
 }
 
 /// Verifies compiled PHP output for stream socket client ipv6 literal roundtrip.
@@ -8299,8 +8365,9 @@ fn test_stream_socket_client_ipv6_literal_roundtrip() {
     // connects via AF_INET6. The Rust-side listener binds to ::1 so we
     // exercise the full IPv6 socket stack without any DNS dependency.
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("[::1]:54936")
-        .expect("ipv6 test: bind [::1]:54936");
+    let listener = std::net::TcpListener::bind("[::1]:0")
+        .expect("ipv6 test: bind [::1]:0");
+    let port = listener.local_addr().expect("ipv6 test: local addr").port();
     let handle = std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().expect("ipv6 test: accept");
         let mut buf = [0u8; 4];
@@ -8309,12 +8376,13 @@ fn test_stream_socket_client_ipv6_literal_roundtrip() {
         buf
     });
     let out = compile_and_run(
-        r#"<?php
-$cli = stream_socket_client("tcp://[::1]:54936");
+        &r#"<?php
+$cli = stream_socket_client("tcp://[::1]:PHP_TEST_PORT");
 echo is_resource($cli) ? "ok|" : "fail|";
 fwrite($cli, "PING");
 echo fread($cli, 4);
-"#,
+"#
+        .replace("PHP_TEST_PORT", &port.to_string()),
     );
     let read_buf = handle.join().expect("ipv6 test: join");
     assert_eq!(&read_buf, b"PING");
@@ -8376,14 +8444,21 @@ fn test_stream_socket_get_name_udp() {
     // (server) and peer (client) sides should report the bound port.
     let out = compile_and_run(
         r#"<?php
-$srv = stream_socket_server("udp://127.0.0.1:54928");
-echo stream_socket_get_name($srv, false);
+$srv = stream_socket_server("udp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
+echo $addr;
 echo "|";
-$cli = stream_socket_client("udp://127.0.0.1:54928");
+$cli = stream_socket_client("udp://" . $addr);
 echo stream_socket_get_name($cli, true);
 "#,
     );
-    assert_eq!(out, "127.0.0.1:54928|127.0.0.1:54928");
+    let (local, peer) = out
+        .split_once('|')
+        .unwrap_or_else(|| panic!("unexpected output: {out}"));
+    assert_eq!(local, peer);
+    let port = local.strip_prefix("127.0.0.1:").and_then(|port| port.parse::<u16>().ok());
+    assert!(port.is_some_and(|port| port != 0), "unexpected address: {out}");
 }
 
 /// Verifies compiled PHP output for stream socket get name unix.
@@ -9443,7 +9518,8 @@ class SockW {
     public $context;
     public $inner;
     public function stream_open($path, $mode, $options, &$opened): bool {
-        $this->inner = stream_socket_client("tcp://127.0.0.1:55050");
+        global $addr;
+        $this->inner = stream_socket_client("tcp://" . $addr);
         return $this->inner !== false;
     }
     public function stream_cast($cast_as) { return $this->inner; }
@@ -9451,7 +9527,9 @@ class SockW {
     public function stream_read(int $n): string { return ""; }
 }
 stream_wrapper_register("sockw", "SockW");
-$srv = stream_socket_server("tcp://127.0.0.1:55050");
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+if ($srv === false) { die("bind failed"); }
+$addr = stream_socket_get_name($srv, false);
 $w = fopen("sockw://x", "r");
 $conn = stream_socket_accept($srv);
 fwrite($conn, "ping");
