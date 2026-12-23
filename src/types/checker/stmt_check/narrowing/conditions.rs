@@ -222,8 +222,7 @@ impl Checker {
         env.extend(published.iter().cloned());
         self.publish_binding_read_views(env);
         for (name, _) in published {
-            let published = env[&name].clone();
-            let bound = if published == PhpType::Mixed { PhpType::Mixed } else { operand[&name].clone() };
+            let (published, bound) = (env[&name].clone(), operand[&name].clone());
             self.operand_bound_locals.insert(name, OperandBinding { published, bound, operand: span });
         }
     }
@@ -240,13 +239,28 @@ impl Checker {
     }
 
     /// Returns the locals `operand` itself bound at the type it left them, which excludes the
-    /// `null` of the paths that skipped it.
+    /// `null` of the paths that skipped it. A binding published as `mixed` stays `mixed` here too.
     fn operand_bindings(&self, operand: &Expr, env: &TypeEnv) -> HashMap<String, PhpType> {
         if !operand.span.identifies_a_node() { return HashMap::new(); }
         self.operand_bound_locals.iter()
             .filter(|(name, binding)| binding.operand == operand.span
                 && self.operand_binding_is_current(name, env))
-            .map(|(name, binding)| (name.clone(), binding.bound.clone())).collect()
+            .map(|(name, binding)| {
+                let ty = if binding.published == PhpType::Mixed { &binding.published } else { &binding.bound };
+                (name.clone(), ty.clone())
+            }).collect()
+    }
+
+    /// Returns the storage type of a shared operand binding published as `mixed` when `stored`
+    /// does not fit it: a reference still reads the storage at the type the operand bound.
+    pub(in crate::types::checker) fn operand_storage_refusing(
+        &self, name: &str, stored: &PhpType, env: &TypeEnv,
+    ) -> Option<PhpType> {
+        if !self.operand_binding_is_current(name, env) { return None; }
+        let binding = self.operand_bound_locals.get(name)?;
+        let storage = self.normalize_union_type(vec![binding.bound.clone(), PhpType::Void]);
+        (binding.published == PhpType::Mixed && self.merged_assignment_type(&storage, stored).is_none())
+            .then_some(storage)
     }
 
     /// Joins one new operand with an already-composed boolean prefix using indexed key lookups.

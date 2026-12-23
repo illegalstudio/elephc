@@ -662,8 +662,7 @@ fn test_is_object_guard_keeps_what_it_cannot_exclude() {
     }
 }
 
-/// A truthiness guard proves nothing on its false side, about a local an alias can rewrite, or
-/// about a local that only a skipped operand would have bound.
+/// A truthiness guard proves nothing on its false side or about a local an alias can rewrite.
 #[test]
 fn test_truthy_guard_keeps_what_it_cannot_exclude() {
     for body in [
@@ -671,25 +670,12 @@ fn test_truthy_guard_keeps_what_it_cannot_exclude() {
         "function f(?string $t): string { $r = &$t; if ($t) { $r = null; return need($t); } return 'x'; }",
         "function f(?string $t): string { $clear = function () use (&$t) { $t = null; }; if ($t) { $clear(); return need($t); } return 'x'; }",
         "function f(?string &$t): string { if ($t) { return need($t); } return 'x'; }",
-        "function f(int $a): string { if ($a || $t = text($a)) { return need($t); } return 'x'; }",
-        "function f(int $a): string { if ($a && $t = text($a)) { echo 'y'; } return need($t); }",
-        "function f(int $a): string { if ($a && $t = text($a)) { $t = text(0); return need($t); } return 'x'; }",
-        "function f(int $a): string { while ($a && $t = text($a)) { $a--; } return need($t); }",
         "function f(?string $t, int $a): string { if ($t || $a) { return need($t); } return 'x'; }",
     ] {
         let source = format!("<?php function text(int $a): ?string {{ return $a ? 'a' : null; }} function need(string $s): string {{ return $s; }} {body}");
         let error = check_source(&source).expect_err(body);
         assert!(error.contains("parameter $s expects string"), "{body}: {error}");
     }
-}
-
-/// The permission to retype a local bound by a boolean operand ends with its first ordinary store.
-#[test]
-fn test_operand_bound_local_keeps_the_type_of_a_later_store() {
-    expect_error(
-        "<?php function f(int $a, int $b): int { if ($a && $t = strrev('ab')) { echo $t; } if ($b) { $t = 'x'; $t = [1]; return count($t); } return 0; } echo f(1, 0);",
-        "cannot reassign $t from string to array<int>",
-    );
 }
 
 /// Joining the alternatives of an `||` guard states no more than their union: `array` alone does

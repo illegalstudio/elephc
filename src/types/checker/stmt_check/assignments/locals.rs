@@ -1563,7 +1563,17 @@ fn merge_local_assignment_type(
                 begin_binding_after_operand(checker, name, ty, env);
                 return Ok(());
             }
-            checker.operand_bound_locals.remove(name);
+            if let Some(storage) = checker.operand_storage_refusing(name, ty, env) {
+                return Err(CompileError::new(
+                    span,
+                    &format!("Type error: cannot reassign ${name} from {storage} to {ty}"),
+                ));
+            }
+            // A shared binding published as `mixed` keeps its record, so that later stores are
+            // checked against the storage too.
+            if *existing != PhpType::Mixed {
+                checker.operand_bound_locals.remove(name);
+            }
             // A storage-only re-bind (see `splits_numeric_binding`), at the eligibility the
             // retype above uses. Nothing typing-visible changes: the environment still takes the
             // merged type and no warning is filed, so the decision is only which frame slot the

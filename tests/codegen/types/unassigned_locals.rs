@@ -542,3 +542,37 @@ branch($argc); branch($argc - 1); guarded($argc); guarded($argc - 1);
     );
     assert_eq!(out, "Eqempty EpGpempty\nempty empty\nEqempty\nempty\n");
 }
+
+/// A local that a skipped operand would have bound is checked against a `string` parameter when
+/// the call runs: the assigned text passes, and `null` is the `TypeError` PHP throws.
+#[test]
+fn test_operand_binding_passed_to_a_string_parameter_is_checked_at_run_time() {
+    let mut source = String::from(
+        "<?php function text(int $a): ?string { return $a ? 'a' : null; } function need(string $s): string { return $s; }\n",
+    );
+    for (index, body) in [
+        "if ($a || $t = text($a)) { return need($t); } return 'x';",
+        "if ($a && $t = text($a)) { echo 'y'; } return need($t);",
+        "if ($a && $t = text($a)) { $t = text(0); return need($t); } return 'x';",
+        "while ($a && $t = text($a)) { $a--; } return need($t);",
+    ].iter().enumerate() {
+        source.push_str(&format!(
+            "function f{index}(int $a): string {{ {body} }}\n\
+             foreach ([$argc, $argc - 1] as $a) {{ try {{ echo f{index}($a); }} catch (TypeError $e) {{ echo 'TypeError'; }} echo '|'; }}\n",
+        ));
+    }
+    assert_eq!(compile_and_run(&source), "TypeError|x|ya|TypeError|TypeError|x|a|TypeError|");
+}
+
+/// Stores of other types after an operand bound the local follow PHP when nothing shares it.
+#[test]
+fn test_operand_bound_local_takes_later_stores_of_other_types() {
+    let out = compile_and_run(
+        r#"<?php
+function twice(int $a, int $b): int { if ($a && $t = strrev("ab")) { echo $t; } if ($b) { $t = "x"; $t = [1]; return count($t); } return 0; }
+function branch(int $a) { if ($a && $t = strrev("ab")) { echo $t; } $t = "x"; if ($a) { $t = [1]; } return $t; }
+echo twice($argc, $argc - 1), twice($argc - 1, $argc), json_encode(branch($argc)), json_encode(branch($argc - 1));
+"#,
+    );
+    assert_eq!(out, "ba01ba[1]\"x\"");
+}
