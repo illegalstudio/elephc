@@ -343,6 +343,8 @@ mod numeric_seed_cells;
 mod settype_foreach;
 #[path = "runtime_gc/static_object_exports.rs"]
 mod static_object_exports;
+#[path = "runtime_gc/var_export_owners.rs"]
+mod var_export_owners;
 #[path = "runtime_gc/gmp_exception_operands.rs"]
 mod gmp_exception_operands;
 
