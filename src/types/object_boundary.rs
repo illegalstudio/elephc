@@ -149,6 +149,24 @@ pub(crate) fn iterable_param_boundary(expected: &PhpType) -> Option<ObjectBounda
     Some(ObjectBoundary { classes: vec!["Traversable".into()], nullable, array: true })
 }
 
+/// Returns the values a parameter declared `declared` accepts among those a raw `iterable` slot
+/// can hold: arrays, `null` and objects other than closures. The slot keeps no tag, so a scalar
+/// the parameter accepts is left out. An undeclared or `mixed` parameter accepts all of them.
+pub(crate) fn iterable_slot_boundary(declared: Option<&PhpType>) -> ObjectBoundary {
+    let any = ObjectBoundary { classes: vec![String::new()], nullable: true, array: true };
+    let members = match declared {
+        None | Some(PhpType::Mixed) => return any,
+        Some(PhpType::Union(members)) => members.as_slice(),
+        Some(single) => std::slice::from_ref(single),
+    };
+    let held = members.iter().filter(|member| {
+        matches!(member, PhpType::Iterable | PhpType::Object(_) | PhpType::Void
+            | PhpType::Array(_) | PhpType::AssocArray { .. }) || member.is_php_array()
+    }).cloned().collect();
+    declared_param_boundary(&PhpType::Union(held))
+        .unwrap_or(ObjectBoundary { classes: vec![], nullable: false, array: true })
+}
+
 /// Returns whether a declared hint names the `Closure` class, alone or as a member of a
 /// nullable or union type. A `callable(T): U` member shares its representation, so a union
 /// with one names no `Closure` that could be told apart.
@@ -348,6 +366,27 @@ mod tests {
         );
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Mixed).is_some());
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Int).is_none());
+    }
+
+    /// Verifies an `iterable` slot admits what the parameter accepts minus the values the slot
+    /// cannot hold.
+    #[test]
+    fn iterable_slot_boundary_drops_untagged_members() {
+        let any = ObjectBoundary { classes: vec![String::new()], nullable: true, array: true };
+        assert_eq!(iterable_slot_boundary(None), any);
+        assert_eq!(iterable_slot_boundary(Some(&PhpType::Mixed)), any);
+        let iterable = |nullable| ObjectBoundary {
+            classes: vec!["Traversable".into()], nullable, array: true,
+        };
+        let union = |members: &[PhpType]| PhpType::Union(members.to_vec());
+        assert_eq!(
+            iterable_slot_boundary(Some(&union(&[PhpType::Iterable, PhpType::Int]))),
+            iterable(false)
+        );
+        assert_eq!(
+            iterable_slot_boundary(Some(&union(&[PhpType::Iterable, PhpType::Str, PhpType::Void]))),
+            iterable(true)
+        );
     }
 
     /// Verifies a `Closure` hint adds the class to the accept set, that a `callable(T): U` hint

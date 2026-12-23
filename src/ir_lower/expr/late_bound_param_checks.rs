@@ -15,12 +15,13 @@
 //!   value: `ReceiverCheck::Unmodelled` keeps it apart from `AcceptsAny`.
 //! - A raw object slot, and an `iterable` one called through a class, keep the named method's
 //!   check: a value it refuses has no representation there. The adapter of an interface method
-//!   boxes an `iterable` slot by its payload, so `null` and objects reach a wider parameter. A raw
-//!   `Closure` slot can hold the descriptor of any callable.
+//!   boxes an `iterable` slot by its payload, so `null` and objects reach a wider parameter; a
+//!   scalar, string or closure would arrive as `null` and is refused. A raw `Closure` slot can
+//!   hold the descriptor of any callable.
 
 use super::*;
 use super::scalar_param_guards::{late_bound_receivers, method_guard_description, GuardDispatch};
-use crate::types::object_boundary::{signature_param_boundary, ObjectBoundary};
+use crate::types::object_boundary::{iterable_slot_boundary, signature_param_boundary, ObjectBoundary};
 
 /// What this call can verify about the parameter of the method a receiver class runs.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +33,11 @@ pub(crate) enum ReceiverCheck {
     /// The parameter refuses some values, but its accept set has no runtime test here. The value
     /// passes unchecked, as it does for a call that names this method directly.
     Unmodelled,
+    /// The argument goes through a raw `iterable` slot, which would hand the method `null` for a
+    /// scalar, a string or a closure. Only the values of this accept set, which the slot can
+    /// hold, pass. A refused `null` or object is one the method refuses too, so it is reported
+    /// with the method's own prefix when there is one; any other refusal names the called method.
+    IterableSlot(ObjectBoundary, Option<String>),
 }
 
 /// How the method selected for `class` and its descendants checks the refused argument.
@@ -107,6 +113,13 @@ pub(super) fn late_bound_check(
                 check: match check {
                     ReceiverCheck::Checked(boundary, _) => ReceiverCheck::Checked(
                         boundary, param_error_prefix(ctx, &callee, selected, index)),
+                    ReceiverCheck::AcceptsAny if storage == PhpType::Iterable =>
+                        ReceiverCheck::IterableSlot(iterable_slot_boundary(None), None),
+                    ReceiverCheck::Unmodelled if storage == PhpType::Iterable =>
+                        ReceiverCheck::IterableSlot(
+                            iterable_slot_boundary(Some(&selected.params[index].1)),
+                            Some(param_error_prefix(ctx, &callee, selected, index)),
+                        ),
                     unchecked => unchecked,
                 },
             });
@@ -115,7 +128,9 @@ pub(super) fn late_bound_check(
     }
     rules.reverse();
     if ctx.call_guard_dispatch.is_none() {
-        // Without a receiver, only a check every candidate shares can run.
+        // Without a receiver, only a check every candidate shares can run. An `iterable` slot
+        // keeps the named one, since it cannot carry an unchecked value.
+        if storage == PhpType::Iterable { return unruled; }
         return if widens(&rules, named) { LateBoundCheck::Unchecked } else { unruled };
     }
     LateBoundCheck::Rules(rules)

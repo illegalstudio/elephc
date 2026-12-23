@@ -442,35 +442,64 @@ made7
     );
 }
 
-/// An `iterable` interface parameter checks the implementation that runs: `mixed` takes `null` and
-/// objects, `?iterable` takes `null`, and an `iterable` one refuses both under its own name.
+/// An `iterable` interface parameter checks the implementation that runs. Its raw slot holds only
+/// arrays, `null` and objects, so a wider implementation gets those, and a scalar, a string or a
+/// closure throws instead of arriving as `null` (PHP passes the ones the implementation accepts).
 #[test]
 fn test_interface_iterable_parameter_checks_the_selected_implementation() {
-    let out = compile_and_run(
+    let out = compile_and_run_with_heap_debug(
         r#"<?php
 class Foo {}
 interface I { function on(iterable $f); }
-class B implements I { function on(mixed $f) { echo gettype($f); } }
-class C implements I { function on(?iterable $f) { echo gettype($f); } }
-class D implements I { function on(iterable $f) { echo gettype($f); } }
+class M implements I { function on(mixed $f) { echo 'M ', gettype($f); } }
+class U implements I { function on(iterable|int $f) { echo 'U ', gettype($f); } }
+class N implements I { function on(?iterable $f) { echo 'N ', gettype($f); } }
+class S implements I { function on(iterable $f) { echo 'S ', gettype($f); } }
 function go(I $i, mixed $v) {
     try { $i->on($v); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; }
     echo "\n";
 }
-foreach ([null, new Foo(), [1]] as $v) { go(new B(), $v); go(new C(), $v); go(new D(), $v); }
+foreach ([null, new Foo(), [1], 42, 1.5, true, "heyyou", fn() => 1] as $v) {
+    go(new M(), $v); go(new U(), $v); go(new N(), $v); go(new S(), $v);
+}
 "#,
     );
+    assert!(out.success, "{}", out.stderr);
     assert_eq!(
-        out,
-        r#"NULL
-NULL
-D::on(): Argument #1 ($f) must be of type Traversable|array, null given
-object
-C::on(): Argument #1 ($f) must be of type Traversable|array|null, Foo given
-D::on(): Argument #1 ($f) must be of type Traversable|array, Foo given
-array
-array
-array
+        out.stdout,
+        r#"M NULL
+U::on(): Argument #1 ($f) must be of type Traversable|array|int, null given
+N NULL
+S::on(): Argument #1 ($f) must be of type Traversable|array, null given
+M object
+U::on(): Argument #1 ($f) must be of type Traversable|array|int, Foo given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, Foo given
+S::on(): Argument #1 ($f) must be of type Traversable|array, Foo given
+M array
+U array
+N array
+S array
+I::on(): Argument #1 ($f) must be of type Traversable|array, int given
+I::on(): Argument #1 ($f) must be of type Traversable|array, int given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, int given
+S::on(): Argument #1 ($f) must be of type Traversable|array, int given
+I::on(): Argument #1 ($f) must be of type Traversable|array, float given
+I::on(): Argument #1 ($f) must be of type Traversable|array, float given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, float given
+S::on(): Argument #1 ($f) must be of type Traversable|array, float given
+I::on(): Argument #1 ($f) must be of type Traversable|array, true given
+I::on(): Argument #1 ($f) must be of type Traversable|array, true given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, true given
+S::on(): Argument #1 ($f) must be of type Traversable|array, true given
+I::on(): Argument #1 ($f) must be of type Traversable|array, string given
+I::on(): Argument #1 ($f) must be of type Traversable|array, string given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, string given
+S::on(): Argument #1 ($f) must be of type Traversable|array, string given
+I::on(): Argument #1 ($f) must be of type Traversable|array, Closure given
+I::on(): Argument #1 ($f) must be of type Traversable|array, Closure given
+N::on(): Argument #1 ($f) must be of type Traversable|array|null, Closure given
+S::on(): Argument #1 ($f) must be of type Traversable|array, Closure given
 "#,
     );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }

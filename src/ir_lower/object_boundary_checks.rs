@@ -86,6 +86,29 @@ pub(crate) fn guard_runtime_value_by_receiver(
         ctx.builder.position_at_end(selected);
         match check {
             ReceiverCheck::AcceptsAny | ReceiverCheck::Unmodelled => ctx.builder.terminate(Terminator::Br { target: accepted, args: vec![] }),
+            ReceiverCheck::IterableSlot(boundary, own) => {
+                let outside = ctx.builder.create_named_block("object.boundary.slot.outside", vec![]);
+                reject_closure_payload(ctx, value, outside, span);
+                branch_on_boundary(ctx, value, boundary, accepted, span);
+                if let Some(own) = own {
+                    let refused = ctx.builder.create_named_block("object.boundary.slot.refused", vec![]);
+                    let null_or_object = ObjectBoundary {
+                        classes: vec![String::new()], nullable: true, array: false,
+                    };
+                    branch_on_boundary(ctx, value, &null_or_object, refused, span);
+                    ctx.builder.terminate(Terminator::Br { target: outside, args: vec![] });
+                    ctx.builder.position_at_end(refused);
+                    throw_object_boundary_error(
+                        ctx, value, Expr::string_lit(own), suffix, release_on_reject, span,
+                    );
+                } else {
+                    ctx.builder.terminate(Terminator::Br { target: outside, args: vec![] });
+                }
+                ctx.builder.position_at_end(outside);
+                throw_object_boundary_error(
+                    ctx, value, Expr::string_lit(prefix), suffix, release_on_reject, span,
+                );
+            }
             ReceiverCheck::Checked(boundary, prefix) => {
                 branch_on_boundary(ctx, value, boundary, accepted, span);
                 throw_object_boundary_error(
