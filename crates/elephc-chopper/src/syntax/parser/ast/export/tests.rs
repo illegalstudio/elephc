@@ -221,6 +221,17 @@ fn descriptions_match_php_src() {
     assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
 }
 
+/// Verifies a `for` condition list prints as it was written, although the parser moves it to
+/// the top of the loop body, and that a written `if (!…) break;` stays in the body.
+#[test]
+fn for_condition_list_prints_as_written() {
+    assert_eq!(
+        description("(function () { for (; f(1), $j = 2, $i < 2; $i++) { echo 1; } for (;;) { if (!$i) { break; } } })()"),
+        "assert((function () {\n    for (; f(1), $j = 2, $i < 2; $i++) {\n        echo 1;\n    }\n    \
+         for (;;) {\n        if (!$i) {\n            break;\n        }\n    }\n})())"
+    );
+}
+
 /// Verifies a named argument gets a named description, as mixing would be an error.
 #[test]
 fn named_argument_gets_a_named_description() {

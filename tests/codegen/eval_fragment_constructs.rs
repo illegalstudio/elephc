@@ -1,9 +1,9 @@
 //! Purpose:
 //! End-to-end checks for PHP constructs that runtime `eval()` fragments used to reject:
 //! the `@` operator, `throw` expressions, `const` statements, by-reference function
-//! declarations and trailing commas in parameter and closure `use` lists. It also checks that a
-//! `catch` matches an eval-declared interface on an `Exception` subclass, and that throwing a
-//! non-`Throwable` object raises a catchable `Error`.
+//! declarations, trailing commas in parameter and closure `use` lists, and `for` condition
+//! lists. It also checks that a `catch` matches an eval-declared interface on an `Exception`
+//! subclass, and that throwing a non-`Throwable` object raises a catchable `Error`.
 //!
 //! Called from:
 //! - `cargo test --test codegen_tests_eval eval_fragment_constructs`.
@@ -11,10 +11,23 @@
 //! Key details:
 //! - The fragment is selected at run time, so it executes in the Magician interpreter
 //!   against the generated runtime's real reporting mask and warning dispatcher.
-//! - One fixture covers every construct, because each opaque-eval compile lowers the whole
-//!   builtin catalog.
+//! - One fixture covers the diagnostic constructs, because each opaque-eval compile lowers the
+//!   whole builtin catalog.
 
 use crate::support::*;
+
+/// Issue #838: a `for` condition list runs in a literal fragment, compiled ahead of time, and
+/// in a runtime one, on the interpreter.
+#[test]
+fn test_eval_for_condition_list() {
+    let output = compile_and_run_capture(r#"<?php
+eval('for ($i = 0; print("."), $j = $i * 2, $i < 2; $i++) { if ($i === 0) { continue; } echo $j; } echo $i, "|";');
+$code = $argc > 0 ? 'for ($i = 0; print("."), $j = $i * 2, $i < 2; $i++) { if ($i === 0) { continue; } echo $j; } echo $i, "|";' : '';
+eval($code);
+"#);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "..2.2|..2.2|");
+}
 
 /// Runs the constructs through the interpreter bridge and checks output and diagnostics.
 #[test]

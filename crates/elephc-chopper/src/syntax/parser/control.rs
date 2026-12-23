@@ -450,41 +450,30 @@ pub fn parse_for(
     let init = parse_for_clause(tokens, pos, &Token::Semicolon, "Expected ';' after for clauses", span)?;
     expect_semicolon(tokens, pos)?;
 
+    let leading = parse_for_condition_leading(tokens, pos, span)?;
     #[allow(unused_mut)]
-    let mut condition = if *pos < tokens.len() && tokens[*pos].0 != Token::Semicolon {
+    let mut condition = if !leading.is_empty()
+        || (*pos < tokens.len() && tokens[*pos].0 != Token::Semicolon)
+    {
         Some(parse_expr(tokens, pos)?)
     } else {
         None
     };
-    // PHP allows a comma list in the CONDITION too, evaluating every expression and taking
-    // the last one's value as the loop test. elephc's AST has no sequence expression, and
-    // the condition re-runs every iteration so the leading expressions cannot be hoisted
-    // into the init clause — supporting it needs a new expression node rather than a
-    // re-spelling. Say that, instead of letting the comma fall through to a bare
-    // "Expected ';'" that names neither the construct nor the limitation.
     if validation_only() {
         while matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Comma)) {
             *pos += 1;
             condition = Some(parse_expr(tokens, pos)?);
         }
     }
-    if !validation_only() && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Comma)) {
-        if crate::syntax::parser::runtime_fragment() {
-            return Err(CompileError::expected_semicolon(tokens[*pos].1.span));
-        }
-        return Err(CompileError::new(
-            tokens[*pos].1.span,
-            "A comma-separated list is not supported in a for CONDITION (the init and \
-             update clauses do support one); rewrite the leading expressions into the loop \
-             body or the update clause",
-        ));
-    }
     expect_semicolon(tokens, pos)?;
 
     let update = parse_for_clause(tokens, pos, &Token::RParen, "Expected ')' after for clauses", span)?;
     expect_token(tokens, pos, &Token::RParen, "Expected ')' after for clauses")?;
 
-    let body = parse_control_body(tokens, pos, &Token::EndFor, "endfor")?;
+    let mut body = parse_control_body(tokens, pos, &Token::EndFor, "endfor")?;
+    if !leading.is_empty() {
+        body = prepend_for_condition_list(leading, condition.take(), body);
+    }
 
     Ok(Stmt::new(
         StmtKind::For {
@@ -495,6 +484,83 @@ pub fn parse_for(
         },
         span,
     ))
+}
+
+/// Parses the expressions of a `for` condition list that come before the last one, leaving
+/// `pos` at the last one. Returns nothing for a condition without a top-level comma.
+///
+/// Each expression goes through `parse_for_clause`, so it accepts and rejects what a member
+/// of the init and update lists does. Validation mode discards the tree and parses the list
+/// as plain expressions in `parse_for`.
+fn parse_for_condition_leading(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+) -> Result<Vec<Stmt>, CompileError> {
+    let mut leading = Vec::new();
+    if validation_only() {
+        return Ok(leading);
+    }
+    let Some(end) = for_clause_end(tokens, *pos, &Token::Semicolon) else {
+        return Ok(leading);
+    };
+    while let Some(comma) = for_clause_end(tokens, *pos, &Token::Comma).filter(|comma| *comma < end) {
+        let member = parse_for_clause(tokens, pos, &Token::Comma, "Expected ',' in the for condition", span)?;
+        let Some(member) = member else {
+            return Err(CompileError::new(
+                tokens[comma].1.span,
+                "Expected an expression between ',' in the for clause",
+            ));
+        };
+        leading.push(*member);
+        *pos = comma + 1;
+    }
+    Ok(leading)
+}
+
+/// Moves a `for` condition list to the top of the loop body, for a loop left without a
+/// condition: `for (…; a, b; …) { body }` runs as `for (…; ; …) { a; if (!b) break; body }`.
+///
+/// PHP evaluates the whole list before every pass over the body, which is where the body
+/// starts, and `continue` still goes to the update clause. The guard is an `if`, so it does
+/// not change what `break N` and `continue N` in the body count.
+///
+/// The guard's `!` has no source token and takes the position of its operand. A written `!`
+/// never shares it, which is how `split_for_condition_list` recognizes the guard.
+fn prepend_for_condition_list(
+    mut leading: Vec<Stmt>,
+    condition: Option<Expr>,
+    body: Vec<Stmt>,
+) -> Vec<Stmt> {
+    if let Some(condition) = condition {
+        let span = condition.span;
+        leading.push(Stmt::new(
+            StmtKind::If {
+                condition: Expr::new(ExprKind::Not(Box::new(condition)), span),
+                then_body: vec![Stmt::new(StmtKind::Break(1), span)],
+                elseif_clauses: Vec::new(),
+                else_body: None,
+            },
+            span,
+        ));
+    }
+    leading.extend(body);
+    leading
+}
+
+/// Splits the body of a `for` without a condition back into its written condition list and
+/// body: the leading expressions, the last one and the remaining statements. Returns `None`
+/// when the loop was written without a condition.
+pub(crate) fn split_for_condition_list(body: &[Stmt]) -> Option<(&[Stmt], &Expr, &[Stmt])> {
+    body.iter().enumerate().find_map(|(index, stmt)| {
+        let StmtKind::If { condition, .. } = &stmt.kind else {
+            return None;
+        };
+        let ExprKind::Not(last) = &condition.kind else {
+            return None;
+        };
+        (condition.span == last.span).then(|| (&body[..index], last.as_ref(), &body[index + 1..]))
+    })
 }
 
 /// Parse: try { stmts } (catch (TypeA|TypeB $e) { stmts })+ (finally { stmts })?
