@@ -161,6 +161,7 @@ jobs:
           cargo test --locked -p elephc-memoir --features codegen --lib
           cargo test --locked -p elephc-memoir --features codegen --doc
           cargo test --locked -p elephc-memoir --features runtime --lib
+          cargo test --locked -p elephc-memoir --features runtime --doc
 
       - name: Check (no warnings)
         shell: bash
@@ -657,6 +658,7 @@ jobs:
           cargo test --locked -p elephc-memoir --features codegen --lib
           cargo test --locked -p elephc-memoir --features codegen --doc
           cargo test --locked -p elephc-memoir --features runtime --lib
+          cargo test --locked -p elephc-memoir --features runtime --doc
 
       - name: Check (no warnings)
         shell: bash
@@ -1149,6 +1151,7 @@ jobs:
           cargo test --locked -p elephc-memoir --features codegen --lib
           cargo test --locked -p elephc-memoir --features codegen --doc
           cargo test --locked -p elephc-memoir --features runtime --lib
+          cargo test --locked -p elephc-memoir --features runtime --doc
 
       - name: Check (no warnings)
         shell: bash

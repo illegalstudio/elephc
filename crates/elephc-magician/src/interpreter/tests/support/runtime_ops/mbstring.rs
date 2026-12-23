@@ -114,6 +114,7 @@ impl FakeOps {
 }
 
 /// Copies a bridge-owned byte range before returning its storage to Rust.
+#[cfg(test)]
 unsafe fn copy(bytes: *const u8, len: u64) -> Vec<u8> {
     if len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(bytes, len as usize).to_vec() } }
 }
