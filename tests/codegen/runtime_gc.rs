@@ -364,3 +364,5 @@ mod deep_release;
 mod property_receiver_arguments;
 #[path = "runtime_gc/consuming_reference_cow.rs"]
 mod consuming_reference_cow;
+#[path = "runtime_gc/magic_call_argument_owners.rs"]
+mod magic_call_argument_owners;
