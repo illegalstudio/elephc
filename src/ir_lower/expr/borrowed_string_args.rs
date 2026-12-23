@@ -7,6 +7,8 @@
 //! Key details:
 //! - Uses the shared argument planner for parameter order and defaults.
 //! - Admits only string reads and exact scalar arguments that cannot run user code.
+//! - Binding the call's scalar parameters can run user code after the reads. Only a plain frame
+//!   slot is then out of its reach; a property or a shared variable is pinned instead.
 //! - Property receiver owners stay published until the builtin result is stabilized.
 
 use super::*;
@@ -51,6 +53,9 @@ pub(super) fn try_lower(
     for (_, param_idx, expr) in &reads {
         let string = parameter_accepts_string(sig, *param_idx);
         if !safe_read(ctx, expr, string, *param_idx == 0) { return None; }
+        if string && builtin_arg_binding::may_run_user_code(ctx) && !out_of_user_code_reach(ctx, expr) {
+            return None;
+        }
     }
     for arg in &plan.regular_args {
         if let PlannedRegularArg::Default(expr) = arg {
@@ -180,6 +185,15 @@ fn parameter_accepts_string(sig: &FunctionSig, index: usize) -> bool {
         PhpType::Str => true,
         PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Str)),
         _ => false,
+    }
+}
+
+/// Whether user code run between reading `expr` and the call cannot replace the string it read.
+fn out_of_user_code_reach(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(name) => ctx.local_is_plain_frame_slot(name),
+        ExprKind::PropertyAccess { .. } => false,
+        _ => true,
     }
 }
 

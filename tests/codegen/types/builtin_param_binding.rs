@@ -6,7 +6,8 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Every expected value is verbatim `php` 8.5 stdout; diagnostics go through an error handler.
+//! - Expected values are `php` 8.5 stdout, except where a test says PHP itself reads freed memory;
+//!   diagnostics go through an error handler.
 //! - Values are routed through a `mixed` helper so the checker cannot decide the binding.
 
 use super::*;
@@ -394,4 +395,114 @@ echo $out, "\n";
     assert_eq!(out.stdout, "\
 A19b19-ETN3X\n");
     assert!(out.stderr.contains("leak summary: clean"), "stderr={}", out.stderr);
+}
+
+/// A deprecation handler or a `__toString()` can replace the place an argument was read from
+/// while the parameters are still being bound; the call keeps the value it read, wherever that
+/// was. PHP 8.5 prints freed bytes for some by-reference captures here, so the expected text is
+/// the value each call was given.
+#[test]
+fn test_builtin_arguments_outlive_user_code_run_while_binding() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function v(mixed $v): mixed { return $v; }
+class P { public string $s = ""; public mixed $m = null; public array $a = []; }
+class S { public static string $s = ""; public static mixed $m = null; }
+class Clobber {
+    public function __construct(private P $p) {}
+    public function __toString(): string { reset_all($this->p, "z"); return "+"; }
+}
+function reset_all(P $p, string $v): void {
+    global $shared;
+    $p->s = $p->m = S::$s = S::$m = $shared = $v;
+    $p->a = [$v];
+    $junk = [];
+    for ($i = 0; $i < 8; $i++) { $junk[] = str_repeat("Q" . $i, 8); }
+}
+function fill(P $p): void {
+    global $shared;
+    $p->s = str_repeat("ab", 8);
+    $p->m = str_repeat("cd", 8);
+    S::$s = str_repeat("ef", 8);
+    S::$m = str_repeat("gh", 8);
+    $shared = str_repeat("ij", 8);
+    $p->a = [str_repeat("kl", 8)];
+}
+function t(): void {
+    global $shared;
+    $p = new P;
+    $ref = "";
+    set_error_handler(function (int $n, string $m) use ($p, &$ref) {
+        reset_all($p, "z");
+        $ref = "z";
+        return true;
+    });
+    fill($p); echo substr($p->s, null), "\n";
+    fill($p); echo substr($p->m, null), "\n";
+    fill($p); echo substr(S::$s, null), "\n";
+    fill($p); echo substr(S::$m, null), "\n";
+    fill($p); echo substr($shared, null), "\n";
+    fill($p); echo substr($p->a[0], null), "\n";
+    $ref = str_repeat("mn", 8); echo substr($ref, null), "\n";
+    fill($p); echo substr($p->s, 1.5), "\n";
+    fill($p); echo str_repeat(S::$m, v(2.5)), "\n";
+    fill($p); echo str_pad($p->s, v(18.5), v(new Clobber($p))), "\n";
+    fill($p); echo str_pad(S::$s, v(18), v(new Clobber($p))), "\n";
+    fill($p); echo implode(",", array_slice($p->a, v(0.5))), "\n";
+    $p->m = null; echo "[", strtoupper($p->m), "]\n";
+    restore_error_handler();
+}
+t();
+"#,
+    );
+    assert!(out.success, "stderr={}", out.stderr);
+    assert_eq!(out.stdout, "abababababababab\ncdcdcdcdcdcdcdcd\nefefefefefefefef\nghghghghghghghgh\n\
+ijijijijijijijij\nklklklklklklklkl\nmnmnmnmnmnmnmnmn\nbababababababab\n\
+ghghghghghghghghghghghghghghghgh\nabababababababab++\nefefefefefefefef++\nklklklklklklklkl\n[]\n");
+    assert!(out.stderr.contains("leak summary: clean"), "stderr={}", out.stderr);
+}
+
+/// Unpacked elements stay owned by their array: binding them again reads the same values.
+#[test]
+fn test_unpacked_builtin_arguments_can_be_bound_repeatedly() {
+    let out = compile_and_run(
+        r#"<?php
+function v(mixed $v): mixed { return $v; }
+function t(): void {
+    $code = ["65"];
+    echo chr(...$code), chr(...$code), (new ReflectionFunction("chr"))->invoke(...$code), "\n";
+    $pad = ["a" . v("b"), "4", "-" . v("+")];
+    echo str_pad(...$pad), str_pad(...$pad), implode($pad), "\n";
+}
+t();
+"#,
+    );
+    assert_eq!(out, "AAA\nab-+ab-+ab4-+\n");
+}
+show("invoke", function () { return (new ReflectionFunction("chr"))->invoke(v("65")); });
+show("literal", function () { return (new ReflectionFunction("chr"))->invoke("65"); });
+show("spread", function () { $a = ["65"]; return (new ReflectionFunction("chr"))->invoke(...$a); });
+show("invokeArgs", function () { return (new ReflectionFunction("chr"))->invokeArgs([v("65")]); });
+show("refused", function () { return (new ReflectionFunction("chr"))->invoke(v("x")); });
+show("nested", function () { return (new ReflectionFunction("chr"))->invoke(strlen(v(5))); });
+show("__invoke", function () { return chr(...)->__invoke(v("65")); });
+show("array_map", function () { return implode(array_map("chr", [v("65"), v("66")])); });
+show("call_user_func", function () { return call_user_func("chr", v("65")); });
+show("call_user_func_array", function () { return call_user_func_array("chr", [v("65")]); });
+"#,
+    );
+    let refused = "chr(): Argument #1 ($codepoint) must be of type int, string given";
+    assert_eq!(out, format!("invoke: A\nliteral: A\nspread: A\ninvokeArgs: A\nrefused: {refused}\n\
+nested: strlen(): Argument #1 ($string) must be of type string, int given\n__invoke: A\n\
+array_map: AB\ncall_user_func: {refused}\ncall_user_func_array: {refused}\n"));
+}
+show(function () { return call_user_func("chr", v("65")); });
+show(function () { return call_user_func("chr", strlen(v(5))); });
+show(function () { return \call_user_func("chr", v("65")); });
+show(function () { return call_user_func_array("chr", [v("65")]); });
+"#,
+    );
+    let refused = "chr(): Argument #1 ($codepoint) must be of type int, string given";
+    assert_eq!(out, format!("A\nstrlen(): Argument #1 ($string) must be of type string, int given\n\
+{refused}\n{refused}\n"));
 }

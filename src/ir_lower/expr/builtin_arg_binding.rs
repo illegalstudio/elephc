@@ -16,7 +16,8 @@
 //!   checker proved well typed costs nothing even when its storage is boxed. Unpacked elements
 //!   and calls through a callable value have no record and are decided from the value's type.
 //! - Every owned operand is rooted before the first check: a check can throw, and in coercive
-//!   mode it can run a user error handler or a `__toString()`.
+//!   mode it can run a user error handler or a `__toString()`. That code can also replace the
+//!   place a borrowed operand was read from, so borrowed operands are pinned as well.
 
 use super::*;
 use crate::types::builtin_param_binding::{bound_scalar_param, refused_type_name, scalar_binding_needed};
@@ -152,7 +153,7 @@ pub(super) fn keeps_raw(
 /// Returns an evaluated argument that must stay unconverted until [`finish`], or `None` when it
 /// converts now.
 ///
-/// The value is pinned, because a later argument can overwrite the variable it was read from. A
+/// The value is pinned, because a later argument can overwrite the place it was read from. A
 /// lone `int` or `float` argument has no later one, and its check yields the scalar in one step.
 pub(super) fn hold_raw(
     ctx: &mut LoweringContext<'_, '_>,
@@ -165,7 +166,14 @@ pub(super) fn hold_raw(
     if lone && matches!(declared, PhpType::Int | PhpType::Float) {
         return Some(value);
     }
-    Some(pin_evaluated_call_argument(ctx, value, span))
+    Some(pin_borrowed_call_argument(ctx, value, span))
+}
+
+/// Whether binding the current call's arguments can run user code: in coercive mode a deprecation
+/// enters the error handler and a `Stringable` converts through `__toString()`. That code can
+/// free a value the call borrows from a property, an element or a shared variable.
+pub(super) fn may_run_user_code(ctx: &LoweringContext<'_, '_>) -> bool {
+    ctx.builtin_arg_binding.is_some() && !crate::source::current_strict_types()
 }
 
 /// Binds the evaluated operands in parameter order and restores the enclosing call's binding.
@@ -180,6 +188,7 @@ pub(super) fn finish(
     let pending = operands.iter().enumerate()
         .map(|(index, value)| pending_param(ctx, index, *value))
         .collect::<Vec<_>>();
+    let runs_user_code = may_run_user_code(ctx);
     ctx.builtin_arg_binding = previous;
     let (Some(sig), Some(last)) = (sig, pending.iter().rposition(Option::is_some)) else {
         return operands;
@@ -190,6 +199,8 @@ pub(super) fn finish(
             // A checked box never reaches the callee, so its slot can own it outright.
             *operand = if pending[index].is_some() {
                 call_operand_owners::move_evaluated_call_argument_into_root(ctx, lowered, span).value
+            } else if runs_user_code {
+                pin_borrowed_call_argument(ctx, lowered, span).value
             } else {
                 root_evaluated_call_argument(ctx, lowered, span).value
             };
@@ -228,6 +239,9 @@ fn bind_operand(
         let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
         call_operand_owners::move_evaluated_call_argument_into_root(ctx, boxed, span)
     };
+    // The guard's cold path releases an owned operand only when it refuses it. A deprecation
+    // handler that throws relies on the call's argument scope having published every owner.
+    debug_assert!(!ctx.value_is_owning_temporary(value), "{function}() binds an unpublished owner");
     let position = index + 1;
     let ty = crate::types::diagnostic_names::php_type_name(declared);
     let refused = refused_type_name(function, index, declared);
