@@ -1,0 +1,1006 @@
+# Repeated Memoir calls in production order, scoped to each function.
+# Review changes against every backend and exit path. Keep duplicates.
+crates/elephc-magician/src/curl_ffi.rs
+    easy_str_op runtime_bytes::copy_borrowed
+    easy_take_body runtime_bytes::copy_borrowed
+crates/elephc-magician/src/ffi/context.rs
+    publish_eval_context runtime_opaque_owner::publish
+    finish_eval_context runtime_opaque_owner::publish
+crates/elephc-magician/src/ffi/dynamic_destructors.rs
+    dynamic_object_destruct_inner RuntimeOwnerOut::prepare
+    dynamic_object_clone_inner RuntimeOwnerOut::prepare RuntimeOwnerOut::prepare
+crates/elephc-magician/src/ffi/mbstring_array_references.rs
+    resolve RuntimeOwnerOut::prepare RuntimeOwnerOut::prepare
+crates/elephc-magician/src/ffi/ob_handlers.rs
+    __elephc_eval_ob_release_handler RuntimeOwnerOut::prepare
+    __elephc_eval_ob_handler_v1 RuntimeOwnerOut::prepare RuntimeOwnerOut::prepare
+crates/elephc-magician/src/ffi/object_construction.rs
+    eval_new_object_inner owner_layout::decode_borrowed_cells
+    eval_try_new_object_inner owner_layout::decode_borrowed_cells
+    __elephc_eval_pgsql_runtime_fetch_v1 owner_layout::decode_borrowed_cells
+crates/elephc-magician/src/ffi/opcache_status.rs
+    __elephc_eval_opcache_rt_script_path .replace
+    __elephc_eval_opcache_rt_blacklist_entry .replace
+crates/elephc-magician/src/ffi/scope.rs
+    __elephc_eval_scope_set RuntimeOwnerOut::prepare
+    __elephc_eval_scope_unset RuntimeOwnerOut::prepare
+crates/elephc-magician/src/interpreter/builtins/core/runtime_introspection.rs
+    dispatch_user_error_handler retire_eval_owner_batch retire_eval_owner_batch retire_eval_owner_batch retire_eval_owner_batch retire_eval_owner_batch retire_eval_owner_batch
+crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_controls.rs
+    eval_user_wrapper_fflush_result with_collection_cells
+    eval_user_wrapper_ftell_result with_collection_cells
+    eval_user_wrapper_ftruncate_result with_collection_cells
+    eval_user_wrapper_flock_result with_collection_cells
+crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_directories.rs
+    eval_retire_user_wrapper_directory with_consumed_runtime_cell
+    shutdown_default_directory with_consumed_runtime_cell
+    destruct_default_directory_receiver with_consumed_runtime_cell
+crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_streams.rs
+    eval_open_user_wrapper_stream eval_dynamic_method_with_staged_values
+    eval_user_wrapper_url_stat_result eval_dynamic_method_with_staged_values
+    eval_user_wrapper_read_bytes with_collection_cells
+    eval_user_wrapper_write_bytes with_collection_cells
+    eval_user_wrapper_eof_bool with_collection_cells
+    eval_user_wrapper_seek_bool eval_dynamic_method_with_staged_values with_collection_cells
+crates/elephc-magician/src/interpreter/builtins/json/json_decode.rs
+    eval_json_decode_result eval_json_decode_bytes
+    eval_json_decode_assoc_bytes eval_json_decode_bytes
+crates/elephc-magician/src/interpreter/builtins/raw_memory/buffer_free.rs
+    eval_builtin_buffer_free finish_eval_argument_values
+    eval_buffer_free_direct_variable finish_eval_argument_values
+crates/elephc-magician/src/interpreter/builtins/string/hash_support.rs
+    eval_hash_spec_digest EvalHashContext::from_spec
+    eval_hash_spec_digest_file EvalHashContext::from_spec
+crates/elephc-magician/src/interpreter/builtins/string/strstr.rs
+    eval_string_search_operands with_eval_operands with_eval_operands
+crates/elephc-magician/src/interpreter/builtins/symbols/get_class_methods.rs
+    eval_class_method_names_for_scope with_collection_cells
+    eval_add_native_parent_method_names with_collection_cells
+    eval_add_current_scope_private_method_names with_collection_cells
+crates/elephc-magician/src/interpreter/dynamic_functions.rs
+    eval_call_arg_value_with_selection eval_owned_dynamic_class_name eval_owned_dynamic_class_name
+crates/elephc-magician/src/interpreter/dynamic_functions/argument_owners.rs
+    eval_owned_call_arg_values retire_eval_owner_batch
+    finish_argument_reference_owners retire_eval_owner_batch
+crates/elephc-magician/src/interpreter/dynamic_functions/function_staging.rs
+    stage_native_function_ref_arg InvokerSlot::stage_owned InvokerSlot::stage_owned
+crates/elephc-magician/src/interpreter/expressions/owned.rs
+    eval_output_value with_runtime_owners .release_with_policy
+    copy_scope_value with_runtime_owners
+    eval_owned_read with_runtime_owners .release_with_policy
+crates/elephc-magician/src/interpreter/operands.rs
+    finish_eval_argument_values with_runtime_operand_owners
+    with_eval_operand_iter with_evaluated_runtime_operands
+    with_eval_void_operands with_evaluated_runtime_operands with_runtime_operand_owners
+crates/elephc-magician/src/interpreter/output_handlers.rs
+    eval_ob_handler_callback with_runtime_owners
+    release_ob_handler_callbacks with_runtime_owners
+crates/elephc-magician/src/interpreter/reflection/class_lookup.rs
+    eval_reflection_member_filter with_collection_cells
+    eval_reflection_aot_member_names with_collection_cells
+    eval_reflection_aot_class_interface_names with_collection_cells
+    eval_reflection_aot_class_trait_names with_collection_cells
+    eval_reflection_aot_class_trait_aliases with_collection_cells with_collection_cells
+crates/elephc-magician/src/interpreter/scope_cells.rs
+    finish_activation_scope finish_eval_owner_batch
+crates/elephc-magician/src/interpreter/statements/array_updates.rs
+    eval_array_unset_element_stmt eval_owned_dynamic_class_name eval_owned_dynamic_class_name
+crates/elephc-magician/src/interpreter/statements/class_resolution.rs
+    with_initialized_dynamic_object with_runtime_owners
+    eval_apply_clone_properties with_runtime_owners
+crates/elephc-magician/src/interpreter/statements/loop_statements.rs
+    execute_static_var_stmt retire_replaced_scope_cells retire_replaced_scope_cells
+    execute_switch_stmt finish_runtime_result
+    execute_foreach_stmt finish_runtime_result
+    execute_foreach_array_stmt bind_foreach_item
+    execute_foreach_object_stmt finish_runtime_result
+    execute_foreach_iterator_stmt bind_foreach_item
+    bind_foreach_item retire_replaced_scope_cells retire_replaced_scope_cells
+crates/elephc-magician/src/interpreter/statements/native_method_execution.rs
+    eval_native_method_with_evaluated_args_unchecked_bridge_scope_with_ref_mode finish_runtime_result
+    eval_native_static_method_with_evaluated_args_unchecked_bridge_scope_with_ref_mode finish_runtime_result
+crates/elephc-magician/src/interpreter/statements/property_dimension_unset.rs
+    eval_nested_dimension_unset with_runtime_owners release_receivers
+    eval_property_dimension_unset with_runtime_owners release_receivers
+crates/elephc-magician/src/interpreter/statements/property_dimension_writes.rs
+    eval_property_dimension_write with_runtime_owners
+    static_write with_runtime_owners
+crates/elephc-magician/src/interpreter/statements/property_dispatch.rs
+    execute_property_stmt eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name eval_owned_dynamic_class_name
+crates/elephc-magician/src/interpreter/statements/property_update_expressions.rs
+    eval_property_compound_assign_value eval_owned_property_update
+    eval_property_inc_dec_value eval_owned_property_update
+crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs
+    with_eval_named_property_write_result with_runtime_owners
+    with_write_operands with_runtime_owners
+crates/elephc-magician/src/stream_resources/curl.rs
+    open_curl_easy_handle ForeignHandleOwner::new
+    adopt_curl_easy_handle ForeignHandleOwner::new
+    open_curl_multi_handle ForeignHandleOwner::new
+    open_curl_share_handle ForeignHandleOwner::new
+crates/elephc-memoir/src/buffers/output_callback.rs
+    emit_invoke_descriptor argument_storage::emit_box_arguments
+    emit_invoke_descriptor_x86_64 argument_storage::emit_box_arguments
+crates/elephc-memoir/src/callables/descriptor_release.rs
+    emit_callable_descriptor_release emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag
+    emit_callable_descriptor_release_linux_x86_64 emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag emit_compare_binding_tag
+crates/elephc-memoir/src/handler_owners.rs
+    emit_publish_callback storage::emit_callback_adapter storage::emit_callback_adapter
+crates/elephc-memoir/src/hash_may_have_cyclic_values.rs
+    emit_hash_may_have_cyclic_values hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field
+crates/elephc-memoir/src/protected_callback.rs
+    emit_enter activation_records::emit_save_gc_release_suppression activation_records::emit_save_gc_release_suppression
+    emit_leave activation_records::emit_restore_gc_release_suppression activation_records::emit_restore_gc_release_suppression
+crates/elephc-memoir/src/values/array_get_mixed_key.rs
+    emit_array_get_mixed_key packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair
+    emit_array_get_mixed_key_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair
+crates/elephc-memoir/src/values/array_header.rs
+    emit_array_value_type_stamp emit_value_type_stamp_x86_64
+    emit_allocate_mixed_slots emit_value_type_stamp_x86_64
+    emit_result_value_type_stamp emit_value_type_stamp_x86_64
+crates/elephc-memoir/src/values/mixed_free_deep.rs
+    emit_mixed_free_deep resource_kind::emit_compare_pgsql_object_range
+    emit_mixed_free_deep_linux_x86_64 resource_kind::emit_compare_pgsql_object_range
+crates/elephc-memoir/src/values/reference_snapshot.rs
+    emit_prepare_prefix wire_reference_state::emit_load wire_reference_state::emit_load
+crates/elephc-memoir/src/values/resource_ids.rs
+    emit_resource_id_mint_aarch64 resource_weak::emit_id_table_addresses resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_id_cursor_address resource_weak::emit_store_id_table_slot resource_weak::emit_store_id_table_slot
+    emit_resource_id_of_aarch64 resource_weak::emit_id_table_addresses resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_id_cursor_address resource_weak::emit_store_id_table_slot resource_weak::emit_store_id_table_slot
+    emit_resource_id_mint_x86_64 resource_weak::emit_id_table_addresses resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_id_cursor_address resource_weak::emit_store_id_table_slot resource_weak::emit_store_id_table_slot
+    emit_resource_id_of_x86_64 resource_weak::emit_id_table_addresses resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot resource_weak::emit_id_cursor_address resource_weak::emit_store_id_table_slot resource_weak::emit_store_id_table_slot
+    emit_find_payload_by_id resource_weak::emit_id_table_addresses resource_weak::emit_load_id_table_slot resource_weak::emit_load_id_table_slot
+    emit_inventory_hash_capacity resource_weak::emit_id_cursor_address resource_weak::emit_id_cursor_address
+crates/elephc-memoir/src/values/resource_weak.rs
+    emit_reuse_registered_cell crate::resource_kind::emit_compare_pgsql_object_range crate::resource_kind::emit_compare_pgsql_object_range crate::resource_kind::emit_compare_pgsql_object_range crate::resource_kind::emit_compare_pgsql_object_range
+crates/elephc-memoir/src/values/throwable_trace.rs
+    emit_throwable_trace emit_trace_release
+src/codegen/eval_callable_helpers.rs
+    emit_aarch64_eval_dynamic_callable_invoker EvalResultWords::emit_initialize_stack EvalResultWords::emit_take_stack_throwable EvalResultWords::emit_take_stack_cell
+    emit_x86_64_eval_dynamic_callable_invoker EvalResultWords::emit_initialize_stack EvalResultWords::emit_take_stack_throwable EvalResultWords::emit_take_stack_cell
+src/codegen/eval_constructor_helpers.rs
+    emit_aarch64_builtin_throwable_constructor_body .emit_install_message throwable_storage::emit_store_code
+    emit_x86_64_builtin_throwable_constructor_body .emit_install_message throwable_storage::emit_store_code
+    emit_aarch64_builtin_throwable_previous_arg .emit_install_previous
+    emit_x86_64_builtin_throwable_previous_arg .emit_install_previous
+src/codegen/eval_method_helpers.rs
+    emit_aarch64_builtin_throwable_method_bodies throwable_storage::emit_load_message_pair throwable_storage::emit_load_code
+    emit_x86_64_builtin_throwable_method_bodies throwable_storage::emit_load_message_pair throwable_storage::emit_load_code
+src/codegen/eval_reflection_owner_helpers.rs
+    emit_publish_retained_owner_aarch64 emit_publish_retained_owner_property
+    emit_publish_retained_owner_x86_64 emit_publish_retained_owner_property
+src/codegen/frame.rs
+    emit_main_static_property_cleanup abi::emit_drain_static_owner
+    emit_main_static_local_cleanup abi::emit_drain_static_owner
+    emit_main_persistent_root_stabilization abi::emit_drain_static_owner
+src/codegen/lower_inst/arrays.rs
+    lower_array_len packed_slots::emit_load_length
+    lower_array_sum_int_cached packed_slots::emit_load_length packed_slots::emit_load_length
+    lower_array_sum_int_value packed_slots::emit_load_length packed_slots::emit_load_length
+    lower_hash_elem_ref_cell_aarch64 hash_layout::emit_value_address_from_entry
+    lower_hash_elem_ref_cell_x86_64 hash_layout::emit_value_address_from_entry
+    separate_shared_mixed_array_receiver layout::emit_load_mixed_tag layout::emit_load_mixed_tag
+    lower_load_mixed_array_elem_ref_cell_aarch64 hash_layout::emit_value_address_from_entry layout::emit_load_mixed_low hash_layout::emit_value_address_from_entry
+    lower_load_mixed_array_elem_ref_cell_x86_64 hash_layout::emit_value_address_from_entry layout::emit_load_mixed_low hash_layout::emit_value_address_from_entry
+    lower_load_array_elem_ref_cell_aarch64 hash_layout::emit_value_address_from_entry packed_slots::emit_load_length
+    lower_load_array_elem_ref_cell_x86_64 hash_layout::emit_value_address_from_entry packed_slots::emit_load_length
+    lower_promotable_scalar_array_set packed_slots::emit_load_length packed_slots::emit_load_length
+    lower_array_get_aarch64 packed_slots::emit_load_length
+    lower_array_get_x86_64 packed_slots::emit_load_length
+src/codegen/lower_inst/builtins/arrays/boxed_reduce.rs
+    validate_source elephc_memoir::emit_compare_value_tag_range elephc_memoir::emit_compare_value_tag_range
+src/codegen/lower_inst/builtins/arrays/map_dispatch.rs
+    reserve_descriptor_callback_env callback_environment::emit_store_entry
+    reserve_descriptor_callback_env_from_reg callback_environment::emit_store_entry
+src/codegen/lower_inst/builtins/arrays/sort_dispatch.rs
+    emit_sort_callback_mixed_return_int_adapter mixed_transfer::emit_owned_callback_box_cast_to_int mixed_transfer::emit_owned_callback_box_cast_to_int
+src/codegen/lower_inst/builtins/arrays/values.rs
+    emit_assoc_array_converted_append_aarch64 owned_handoff::emit_stage_array_string_result packed_slots::emit_append_string_value_aarch64 packed_slots::emit_append_word_value_aarch64
+    emit_assoc_array_native_append_aarch64 packed_slots::emit_append_string_value_aarch64 packed_slots::emit_append_word_value_aarch64 packed_slots::emit_append_word_value_aarch64 packed_slots::emit_append_word_value_aarch64
+    emit_assoc_array_converted_append_x86_64 owned_handoff::emit_stage_array_string_result packed_slots::emit_append_string_value_x86_64 packed_slots::emit_append_word_value_x86_64
+    emit_assoc_array_native_append_x86_64 packed_slots::emit_append_string_value_x86_64 packed_slots::emit_append_word_value_x86_64 packed_slots::emit_append_word_value_x86_64 packed_slots::emit_append_word_value_x86_64
+src/codegen/lower_inst/builtins/eval/constructorless.rs
+    lower_eval_constructorless_fallback EvalResultWords::emit_take_stack_cell
+    lower_pgsql_runtime_fetch EvalResultWords::emit_take_stack_cell
+src/codegen/lower_inst/builtins/eval/dynamic_calls.rs
+    lower_eval_function_call EvalResultWords::emit_take_stack_cell
+    lower_eval_function_call_array EvalResultWords::emit_take_stack_cell
+    lower_eval_object_new EvalResultWords::emit_take_stack_cell
+    lower_eval_object_new_dynamic_fallback EvalResultWords::emit_take_stack_cell
+    lower_eval_method_call EvalResultWords::emit_take_stack_cell
+    lower_eval_context_free_method_call EvalResultWords::emit_take_stack_cell
+    lower_eval_static_method_call EvalResultWords::emit_take_stack_cell
+    lower_eval_native_frame_static_method_call EvalResultWords::emit_take_stack_cell
+    lower_eval_native_frame_static_property_get EvalResultWords::emit_take_stack_cell
+src/codegen/lower_inst/builtins/eval/introspection.rs
+    lower_eval_callable_call_array EvalResultWords::emit_take_stack_cell
+    lower_eval_class_relation EvalResultWords::emit_take_stack_cell
+    emit_discarded_object_string_context EvalResultWords::emit_take_stack_cell
+    emit_context_free_object_class_name owned_handoff::emit_consume_eval_string_result
+    lower_eval_object_class_name EvalResultWords::emit_take_stack_cell owned_handoff::emit_consume_eval_string_result
+src/codegen/lower_inst/builtins/eval/scope_reload.rs
+    replace_owned_eval_local symbol_owners::emit_publish_staged_owner
+    replace_owned_eval_ref_cell symbol_owners::emit_publish_staged_owner
+src/codegen/lower_inst/builtins/eval/symbol_queries.rs
+    lower_eval_constant_fetch EvalResultWords::emit_take_stack_cell
+    lower_eval_constant_fetch_or_global EvalResultWords::emit_take_stack_cell
+    lower_eval_class_constant_fetch EvalResultWords::emit_take_stack_cell
+    lower_eval_static_property_get EvalResultWords::emit_take_stack_cell
+src/codegen/lower_inst/builtins/io/boxing_helpers.rs
+    box_resource_payload_or_false_result emit_load_resource_kind emit_load_resource_kind
+src/codegen/lower_inst/builtins/io/close_crypto_arch.rs
+    lower_stream_socket_enable_crypto_attach_aarch64 fd_tables::emit_reserve_fd_word
+    lower_stream_socket_enable_crypto_attach_x86_64 fd_tables::emit_reserve_fd_word
+src/codegen/lower_inst/builtins/io/filter_helpers.rs
+    emit_boxed_stream_resource emit_load_resource_kind emit_load_resource_kind
+src/codegen/lower_inst/builtins/io/pgsql_legacy.rs
+    lower layout::emit_load_mixed_low layout::emit_load_mixed_high emit_compare_pgsql_object_range layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_high emit_compare_pgsql_object_range layout::emit_load_mixed_low
+src/codegen/lower_inst/builtins/io/stream_bucket_arch.rs
+    lower_stream_bucket_new_aarch64 layout::emit_load_mixed_low
+    lower_stream_bucket_new_x86_64 layout::emit_load_mixed_low
+    lower_stream_bucket_insert_aarch64 layout::emit_load_mixed_low layout::emit_load_mixed_low packed_slots::emit_box_appended_array
+    lower_stream_bucket_insert_x86_64 layout::emit_load_mixed_low layout::emit_load_mixed_low packed_slots::emit_box_appended_array
+src/codegen/lower_inst/builtins/io/stream_buckets.rs
+    lower_stream_bucket_make_writeable layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_low
+src/codegen/lower_inst/builtins/io/stream_dispatch_helpers.rs
+    store_accept_peer_name publish_current_owned_output
+    store_recvfrom_address publish_current_owned_output
+src/codegen/lower_inst/builtins/isset.rs
+    emit_isset_array_offset_missing_aarch64 values::array_header::emit_load_storage_kind packed_slots::emit_load_length
+    emit_isset_array_offset_missing_x86_64 values::array_header::emit_load_storage_kind packed_slots::emit_load_length
+    emit_isset_array_in_bounds_missing_aarch64 values::array_header::emit_load_value_type_tag
+    emit_isset_array_in_bounds_missing_x86_64 values::array_header::emit_load_value_type_tag
+src/codegen/lower_inst/builtins/memory.rs
+    validate_dynamic_flag elephc_memoir::emit_compare_value_tag_range elephc_memoir::emit_compare_value_tag_range
+src/codegen/lower_inst/builtins/output_buffering.rs
+    emit_push_descriptor_handler_triple callable_layout::emit_load_kind callable_layout::emit_load_kind
+src/codegen/lower_inst/builtins/strings/mbstring.rs
+    lower_packed packed_slots::emit_load_packed_word packed_slots::emit_load_packed_word
+src/codegen/lower_inst/builtins/strings/mbstring/mbstring_fast.rs
+    lower_position_int result_projection::emit_unbox_boxed_int
+    lower_ord_int result_projection::emit_unbox_boxed_int result_projection::emit_unbox_boxed_int
+    lower_setting_int result_projection::emit_unbox_boxed_int
+    lower_detect_encoding_len result_projection::emit_boxed_string_length
+    lower_chr_len result_projection::emit_boxed_string_length
+    lower_strimwidth_len result_projection::emit_string_length_and_release
+    lower_convert_encoding_len result_projection::emit_boxed_string_length result_projection::emit_boxed_string_length
+    lower_numericentity_len result_projection::emit_string_length_and_release
+    lower_ereg_replace_len result_projection::emit_boxed_string_length
+    lower_preferred_mime_name_len result_projection::emit_boxed_string_length
+    lower_encoding_aliases_count result_projection::emit_array_length_and_release result_projection::emit_array_length_and_release
+    lower_regex_set_options_len result_projection::emit_string_length_and_release result_projection::emit_string_length_and_release
+    lower_http_input_len result_projection::emit_boxed_string_length result_projection::emit_boxed_string_length
+    lower_get_info_len result_projection::emit_boxed_string_length result_projection::emit_boxed_string_length
+    lower_strstr_len result_projection::emit_boxed_string_length result_projection::emit_boxed_string_length
+    lower_str_split_count result_projection::emit_array_length_and_release result_projection::emit_array_length_and_release
+src/codegen/lower_inst/builtins/strings/simple.rs
+    lower_ucfirst strcopy::emit_copy_result
+    lower_lcfirst strcopy::emit_copy_result
+src/codegen/lower_inst/builtins/strings/standard.rs
+    emit_out_of_decrement_range concat_owners::emit_append_static
+    emit_cmd_max_len_value_error concat_owners::emit_append_static
+src/codegen/lower_inst/callables/scope_probe.rs
+    emit_scope_is_callable_probe values::array_header::emit_load_value_type_tag values::array_header::emit_load_value_type_tag
+src/codegen/lower_inst/core_builtins/backtrace.rs
+    emit_frame_reader_prologue FrameReaderStorage::bytes FrameReaderStorage::bytes
+    emit_frame_reader_epilogue FrameReaderStorage::bytes FrameReaderStorage::bytes
+    emit_append_borrowed_argument_tail_box packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+    emit_load_argument_tail_value packed_slots::emit_indexed_pair_address packed_slots::emit_indexed_word_address packed_slots::emit_indexed_pair_address packed_slots::emit_indexed_word_address
+    load_borrowed_argument_tail_box packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+src/codegen/lower_inst/iterators.rs
+    snapshot_indexed_array_length packed_slots::emit_load_length
+    load_live_indexed_array_length packed_slots::emit_load_length
+src/codegen/lower_inst/literal_parameter_guards.rs
+    refuse_loaded_type concat_owners::emit_replace_temporary_result
+    emit_invoker_refuse_argument_helper concat_owners::emit_replace_temporary_result concat_owners::emit_replace_temporary_result
+src/codegen/lower_inst/mixed_array_runtime.rs
+    lower_mixed_array_runtime_set_aarch64 hashes::materialize_hash_key_for_stacked_array_value
+    lower_mixed_array_runtime_set_x86_64 hashes::materialize_hash_key_for_stacked_array_value
+src/codegen/lower_inst/mixed_property_runtime.rs
+    lower_mixed_property_array_runtime_set_aarch64 GuardedArrayWriteValue::emit_stage
+    lower_mixed_property_array_runtime_set_x86_64 GuardedArrayWriteValue::emit_stage
+src/codegen/lower_inst/objects/mixed_property_type_guard.rs
+    emit_object_plan owned_handoff::emit_box_persisted_string_result
+    emit_coerced_property_value owned_handoff::emit_box_persisted_string_result
+src/codegen/lower_inst/objects/property_hash_fetch_for_write.rs
+    emit_load_readable_property_hash object_storage::emit_load_trailing_word object_storage::emit_load_trailing_word
+src/codegen/lower_inst/objects/property_stores.rs
+    publish_reference_cell_result_then_release_previous symbol_owners::emit_publish_address_owner
+    publish_declared_property symbol_owners::emit_publish_address_owner
+src/codegen/lower_inst/objects/runtime_property_writes.rs
+    emit_refined_untyped_object_class_guard layout::emit_load_mixed_low layout::emit_load_mixed_low
+    emit_runtime_property_set_for_stacked_name_after_eval_probe WriteWords::emit_retire_value WriteWords::emit_retire_value
+src/codegen/lower_inst/offset_unset.rs
+    lower_offset_unset layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_low
+src/codegen/lower_inst/reference_arguments.rs
+    emit_ref_arg_cell_block .emit_publish_new .emit_publish_new
+src/codegen/lower_inst/runtime_calls.rs
+    lower_hash_entry_bind_reference hash_layout::emit_value_address_from_entry hash_layout::emit_value_address_from_entry
+src/codegen/lower_inst/scalar_param_guard.rs
+    emit_numeric_hot_check layout::emit_load_mixed_low layout::emit_load_mixed_low layout::emit_load_mixed_low
+    emit_throw_with_name owned_bytes::emit_release_safe owned_bytes::emit_release_safe
+src/codegen/runtime_callable_invoker.rs
+    emit_invoker_exception_boundary_push TryRecord::Frame emit_publish_and_address_buffer TryRecord::Frame emit_publish_and_address_buffer
+    emit_loaded_indexed_array_callback_call packed_slots::emit_packed_byte_offset_address
+    load_packed_array_element_to_result packed_slots::emit_load_packed_word packed_slots::emit_load_packed_word packed_slots::emit_load_packed_word packed_slots::emit_load_packed_word
+    emit_store_current_value_to_array_slot packed_slots::emit_packed_byte_offset_address
+src/codegen/runtime_callable_invoker/defaults.rs
+    emit_object_default values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_detach_owned_refcounted_payload values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_detach_owned_refcounted_payload values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_discard_owned_box
+src/codegen/web.rs
+    emit_static_local_reset abi::emit_drain_static_owner
+    emit_static_property_release abi::emit_drain_static_owner
+    emit_superglobal_reset abi::emit_drain_static_owner
+    emit_ordinary_global_reset abi::emit_drain_static_owner
+src/codegen/web/application/shutdown.rs
+    emit_root_stabilization abi::emit_drain_static_owner abi::emit_drain_static_owner abi::emit_drain_static_owner
+src/codegen_support/runtime/arrays/array_column_ref.rs
+    emit_array_column_ref packed_slots::emit_append_refcounted_lookup_value
+    emit_array_column_ref_linux_x86_64 packed_slots::emit_append_refcounted_lookup_value
+src/codegen_support/runtime/arrays/array_combine_refcounted.rs
+    emit_array_combine_refcounted incref::emit_stage_retained_pointer
+    emit_array_combine_refcounted_linux_x86_64 incref::emit_stage_retained_pointer
+src/codegen_support/runtime/arrays/array_diff_key.rs
+    emit_array_diff_key emit_insert_key_selection
+    emit_array_diff_key_linux_x86_64 emit_insert_key_selection
+src/codegen_support/runtime/arrays/array_fill_keys.rs
+    emit_array_fill_keys packed_slots::emit_load_length packed_slots::emit_load_length packed_slots::emit_load_indexed_pair
+    emit_array_fill_keys_linux_x86_64 packed_slots::emit_load_length packed_slots::emit_load_length packed_slots::emit_load_indexed_pair
+src/codegen_support/runtime/arrays/array_fill_keys_refcounted.rs
+    emit_array_fill_keys_refcounted packed_slots::emit_load_length packed_slots::emit_load_length packed_slots::emit_load_indexed_pair
+    emit_array_fill_keys_refcounted_linux_x86_64 packed_slots::emit_load_length packed_slots::emit_load_length packed_slots::emit_load_indexed_pair
+src/codegen_support/runtime/arrays/array_flip_boxed.rs
+    emit_array_flip_boxed frame_owners::emit_guarded_retire_spill frame_owners::emit_guarded_retire_spill
+src/codegen_support/runtime/arrays/array_hash_union.rs
+    emit_array_hash_union hash_payload::emit_classify_for_copy hash_payload::emit_classify_for_copy
+    emit_array_hash_union_linux_x86_64 hash_payload::emit_classify_for_copy hash_payload::emit_classify_for_copy
+src/codegen_support/runtime/arrays/array_internal_pointer.rs
+    emit_array_ptr_key hash_layout::emit_entry_key
+    emit_array_ptr_key_linux_x86_64 hash_layout::emit_entry_key
+    emit_array_ptr_value hash_layout::emit_entry_value
+    emit_array_ptr_value_linux_x86_64 hash_layout::emit_entry_value
+src/codegen_support/runtime/arrays/array_intersect_hash.rs
+    emit_array_intersect_hash hash_selection_owners::emit_begin hash_selection_owners::emit_new_result hash_selection_owners::emit_hold_box hash_selection_owners::emit_hold_first_string hash_selection_owners::emit_hold_box hash_selection_owners::emit_hold_second_owner hash_selection_owners::emit_retire_operand hash_selection_owners::emit_retire_operand hash_selection_owners::emit_insert_selected hash_selection_owners::emit_retire_operand hash_selection_owners::emit_finish
+    emit_array_intersect_hash_linux_x86_64 hash_selection_owners::emit_begin hash_selection_owners::emit_new_result hash_selection_owners::emit_hold_box hash_selection_owners::emit_hold_first_string hash_selection_owners::emit_hold_box hash_selection_owners::emit_hold_second_owner hash_selection_owners::emit_retire_operand hash_selection_owners::emit_retire_operand hash_selection_owners::emit_insert_selected hash_selection_owners::emit_retire_operand hash_selection_owners::emit_finish
+src/codegen_support/runtime/arrays/array_intersect_key.rs
+    emit_array_intersect_key emit_insert_key_selection
+    emit_array_intersect_key_linux_x86_64 emit_insert_key_selection
+src/codegen_support/runtime/arrays/array_map_boxed.rs
+    emit_array_map_boxed CleanupBoundary::new
+    install_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_map_str.rs
+    emit_array_map_str_owned packed_slots::emit_indexed_pair_address packed_slots::emit_store_slot_pair
+    emit_array_map_str_linux_x86_64 packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair
+    emit_array_map_str_owned_linux_x86_64 packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair packed_slots::emit_indexed_pair_address packed_slots::emit_store_slot_pair
+src/codegen_support/runtime/arrays/array_merge_boxed.rs
+    emit_aarch64 elephc_memoir::emit_compare_value_tag_range elephc_memoir::emit_compare_value_tag_range mixed_boxing::emit_acquire_prepared reference_cells::emit_clone_owner
+    emit_x86_64 elephc_memoir::emit_compare_value_tag_range elephc_memoir::emit_compare_value_tag_range mixed_boxing::emit_acquire_prepared reference_cells::emit_clone_owner
+src/codegen_support/runtime/arrays/array_merge_refcounted.rs
+    emit_array_merge_refcounted_linux_x86_64 packed_slots::emit_append_refcounted_frame_word_x86_64 packed_slots::emit_append_refcounted_frame_word_x86_64
+src/codegen_support/runtime/arrays/array_multisort.rs
+    emit_array_multisort packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta
+    emit_array_multisort_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta
+    emit_array_multisort_boxed_aarch64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta
+    emit_array_multisort_boxed_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word_delta packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word_delta
+src/codegen_support/runtime/arrays/array_numeric_aggregate.rs
+    install_boundary CleanupBoundary::new
+    restore_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_pad.rs
+    emit_array_pad packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_publish_length packed_slots::emit_store_indexed_word packed_slots::emit_publish_length
+    emit_array_pad_linux_x86_64 packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_store_indexed_word packed_slots::emit_publish_length
+    emit_hash_int_array_pad_x86_64 hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_entry_address_from_storage hash_layout::emit_load_entry_field packed_slots::emit_store_indexed_word hash_layout::emit_load_entry_field packed_slots::emit_publish_length array_pad_owners::emit_finish
+    emit_hash_int_array_pad_aarch64 hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_entry_address_from_storage hash_layout::emit_load_entry_field packed_slots::emit_store_indexed_word hash_layout::emit_load_entry_field packed_slots::emit_publish_length array_pad_owners::emit_finish
+src/codegen_support/runtime/arrays/array_predicate_boxed.rs
+    emit_array_predicate_boxed FramedArguments CleanupBoundary::new
+    prepare_arguments FramedArguments
+    install_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_reduce_boxed.rs
+    emit_array_reduce_boxed CleanupBoundary::new
+    install_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_reverse_boxed.rs
+    emit_aarch64 container_header::emit_load_count hash_layout::emit_order_edge container_header::emit_load_count mixed_boxing::emit_acquire_prepared reference_cells::emit_clone_owner
+    emit_x86_64 container_header::emit_load_count hash_layout::emit_order_edge container_header::emit_load_count mixed_boxing::emit_acquire_prepared reference_cells::emit_clone_owner
+src/codegen_support/runtime/arrays/array_strict_eq.rs
+    emit_array_strict_eq_aarch64 layout::emit_temporary_mixed_cell_address layout::emit_store_mixed_triple layout::emit_temporary_mixed_cell_address layout::emit_store_mixed_triple layout::emit_temporary_mixed_cell_address layout::emit_temporary_mixed_cell_address
+    emit_array_strict_eq_linux_x86_64 layout::emit_temporary_mixed_cell_address layout::emit_store_mixed_triple layout::emit_temporary_mixed_cell_address layout::emit_store_mixed_triple layout::emit_temporary_mixed_cell_address layout::emit_temporary_mixed_cell_address
+src/codegen_support/runtime/arrays/array_take_boxed.rs
+    emit_take hash_layout::emit_load_header_field hash_layout::emit_entry_value hash_layout::emit_load_header_field hash_layout::emit_entry_value boxed_array::emit_take_entry_to_frame
+    emit_hash_pop hash_layout::emit_load_header_field hash_layout::emit_entry_value hash_layout::emit_load_header_field hash_layout::emit_entry_value boxed_array::emit_take_entry_to_frame
+    emit_hash_shift hash_layout::emit_load_header_field hash_layout::emit_entry_value hash_layout::emit_load_header_field hash_layout::emit_entry_value hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_load_header_field
+src/codegen_support/runtime/arrays/array_to_hash_unique.rs
+    emit_array_to_hash_unique incref::emit_retain_staged_pointer hash_payload::emit_persist_indexed_string_from_saved_entry
+    emit_array_to_hash_unique_linux_x86_64 incref::emit_retain_staged_pointer hash_payload::emit_persist_indexed_string_from_saved_entry
+src/codegen_support/runtime/arrays/array_type_check.rs
+    emit_array_type_check_aarch64 packed_slots::emit_load_indexed_word result_projection::emit_project_box_in_runtime_frame
+    emit_array_type_check_x86_64 packed_slots::emit_load_indexed_word result_projection::emit_project_box_in_runtime_frame
+src/codegen_support/runtime/arrays/array_udiff_uintersect.rs
+    emit_cleanup frame_owners::emit_retire_local_if_nonzero frame_owners::emit_retire_local_if_nonzero CleanupBoundary::new
+    install_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_union.rs
+    emit_array_union hash_payload::emit_classify_for_copy
+    emit_array_union_linux_x86_64 hash_payload::emit_classify_for_copy
+src/codegen_support/runtime/arrays/array_walk.rs
+    emit_array_walk_aarch64 packed_slots::emit_load_length packed_slots::emit_load_indexed_word
+    emit_array_walk_linux_x86_64 packed_slots::emit_load_length packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/arrays/array_walk_boxed.rs
+    emit_entry frame_owners::emit_retire_local frame_owners::emit_retire_local frame_owners::emit_retire_local frame_owners::emit_retire_local CleanupBoundary::new
+    install_boundary CleanupBoundary::new
+src/codegen_support/runtime/arrays/array_walk_recursive.rs
+    emit_array_walk_recursive packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+    emit_array_walk_recursive_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/arrays/hash_array_union.rs
+    emit_hash_array_union hash_payload::emit_classify_for_copy
+    emit_hash_array_union_linux_x86_64 hash_payload::emit_classify_for_copy
+src/codegen_support/runtime/arrays/hash_flip.rs
+    emit_hash_flip emit_persist_string_for_insert
+    emit_hash_flip_linux_x86_64 emit_persist_string_for_insert
+src/codegen_support/runtime/arrays/hash_map.rs
+    emit_hash_map emit_persist_string_for_insert
+    emit_hash_map_linux_x86_64 emit_persist_string_for_insert
+src/codegen_support/runtime/arrays/hash_slice.rs
+    emit_hash_slice incref::emit_retain_staged_pointer .emit_acquire_for_insert
+    emit_hash_slice_linux_x86_64 incref::emit_retain_staged_pointer .emit_acquire_for_insert
+src/codegen_support/runtime/arrays/hash_sort.rs
+    emit_user_sort_entry hash_layout::emit_load_header_field hash_layout::emit_load_header_field native_words::emit_release_frame_vector native_words::emit_release_frame_vector
+src/codegen_support/runtime/arrays/hash_sort/aarch64.rs
+    emit_sort_links hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_header_field hash_layout::emit_store_header_field
+    emit_compare_entries hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field
+    emit_sort_triple hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field
+src/codegen_support/runtime/arrays/hash_sort/x86_64.rs
+    emit_sort_links hash_layout::emit_load_header_field hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_entry_field hash_layout::emit_store_header_field hash_layout::emit_store_header_field
+    emit_compare_entries hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field
+    emit_sort_triple hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field
+src/codegen_support/runtime/arrays/hash_spread.rs
+    emit_hash_spread hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field .emit_acquire_for_insert
+    emit_hash_spread_linux_x86_64 hash_layout::emit_load_header_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field hash_layout::emit_load_entry_field .emit_acquire_for_insert
+src/codegen_support/runtime/arrays/hash_to_hash_unique.rs
+    emit_hash_to_hash_unique_aarch64 frame_owners::emit_retire_runtime_slot
+    emit_hash_to_hash_unique_x86_64 frame_owners::emit_retire_runtime_slot
+src/codegen_support/runtime/arrays/in_array_mixed_int.rs
+    emit_in_array_mixed_int packed_slots::emit_load_indexed_word
+    emit_in_array_mixed_int_linux_x86_64 packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/arrays/mixed_cast_array.rs
+    emit_mixed_cast_array_aarch64 incref::emit_retain_staged_pointer mixed_boxing::emit_box_then_retire_frame_container mixed_boxing::emit_box_then_retire_frame_container
+    emit_mixed_cast_array_x86_64 incref::emit_retain_staged_pointer mixed_boxing::emit_box_then_retire_frame_container mixed_boxing::emit_box_then_retire_frame_container
+src/codegen_support/runtime/arrays/mixed_cast_string.rs
+    emit_mixed_cast_string owned_handoff::emit_persist_unboxed_string return_ownership::emit_php_return_status return_ownership::emit_php_return_status
+    emit_mixed_cast_string_linux_x86_64 owned_handoff::emit_persist_unboxed_string return_ownership::emit_php_return_status return_ownership::emit_php_return_status
+src/codegen_support/runtime/arrays/mixed_count.rs
+    emit_mixed_count_aarch64 container_header::emit_load_count
+    emit_mixed_count_x86_64 container_header::emit_load_count
+src/codegen_support/runtime/arrays/mixed_is_empty.rs
+    emit_mixed_is_empty container_header::emit_load_count
+    emit_mixed_is_empty_linux_x86_64 container_header::emit_load_count
+src/codegen_support/runtime/arrays/mixed_operator_binops.rs
+    emit_mixed_operator_binops mixed_array_union::emit_finish throwable_storage::emit_publish_string_throwable mixed_array_union::emit_widen
+    emit_mixed_operator_binops_linux_x86_64 mixed_array_union::emit_finish throwable_storage::emit_publish_string_throwable mixed_array_union::emit_widen
+src/codegen_support/runtime/arrays/php_compare_slots.rs
+    emit_mixed_sort_scalar_guard packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/arrays/usort_str.rs
+    emit_usort_str emit_packed_sort_range emit_packed_sort_range
+src/codegen_support/runtime/callables/closure_copy.rs
+    emit_callable_closure_copy capture_copy::emit_copy_shape emit_runtime_descriptor_size emit_allocate_initialized_descriptor_from_result_size emit_copy_runtime_header capture_copy::emit_copy_and_retain
+    emit_callable_closure_copy_x86_64 capture_copy::emit_copy_shape emit_runtime_descriptor_size emit_allocate_initialized_descriptor_from_result_size emit_copy_runtime_header capture_copy::emit_copy_and_retain
+src/codegen_support/runtime/callables/function_exists.rs
+    emit_aarch64 emit_function_name_row_address emit_load_function_name_field emit_load_function_name_field emit_load_function_name_field
+    emit_x86_64 emit_function_name_row_address emit_load_function_name_field emit_load_function_name_field emit_load_function_name_field
+src/codegen_support/runtime/callables/is_callable.rs
+    emit_method_name_aarch64 emit_load_method_name_field emit_load_method_name_field
+    emit_static_method_name_aarch64 emit_load_static_method_name_field emit_load_static_method_name_field emit_load_static_method_name_field emit_load_static_method_name_field
+    emit_method_name_x86_64 emit_load_method_name_field emit_load_method_name_field
+    emit_static_method_name_x86_64 emit_load_static_method_name_field emit_load_static_method_name_field emit_load_static_method_name_field emit_load_static_method_name_field
+src/codegen_support/runtime/callables/named_parameter_errors.rs
+    emit_named_parameter_error_aarch64 concat_owners::emit_append_static
+    emit_named_parameter_error_x86_64 concat_owners::emit_append_static
+src/codegen_support/runtime/data/user.rs
+    emit_runtime_data_user object_declared_slot_offset
+    emit_one_ffi_dump_name object_declared_slot_offset
+    var_dump_descriptor_rows object_declared_slot_offset object_declared_slot_offset
+    enum_case_property_offset object_declared_slot_offset
+src/codegen_support/runtime/eval_bridge/aarch64_arrays.rs
+    emit_aarch64_arrays values::object_storage::emit_load_trailing_word values::object_storage::emit_load_trailing_word
+src/codegen_support/runtime/eval_bridge/aarch64_output.rs
+    emit_aarch64_output output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+src/codegen_support/runtime/eval_bridge/aarch64_reflection_members.rs
+    emit_aarch64_eval_reflection_method_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_aarch64_eval_reflection_method_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_aarch64_eval_reflection_property_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_aarch64_eval_reflection_property_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+src/codegen_support/runtime/eval_bridge/aarch64_reflection_names.rs
+    emit_aarch64_eval_reflection_member_names emit_load_name_field emit_load_name_field emit_load_name_field emit_load_name_field
+src/codegen_support/runtime/eval_bridge/aarch64_values_classes.rs
+    emit_aarch64_values_classes emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field
+src/codegen_support/runtime/eval_bridge/callable_adapter.rs
+    invoke_body ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument
+src/codegen_support/runtime/eval_bridge/gc_boundary.rs
+    emit_aarch64 emit_publish_and_address_buffer values::owned_payload::emit_owned_pointer_from_slot
+    emit_x86_64 emit_publish_and_address_buffer values::owned_payload::emit_owned_pointer_from_slot
+src/codegen_support/runtime/eval_bridge/lifecycle.rs
+    release_body ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument
+src/codegen_support/runtime/eval_bridge/output.rs
+    request ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument
+src/codegen_support/runtime/eval_bridge/reflection_class_flags.rs
+    emit_aarch64_eval_reflection_class_flags emit_load_class_field emit_load_class_field emit_load_class_field emit_advance_class_row
+    emit_x86_64_eval_reflection_class_flags emit_load_class_field emit_load_class_field emit_load_class_field emit_advance_class_row
+src/codegen_support/runtime/eval_bridge/x86_64_arrays.rs
+    emit_x86_64_arrays values::object_storage::emit_load_trailing_word values::object_storage::emit_load_trailing_word
+src/codegen_support/runtime/eval_bridge/x86_64_output.rs
+    emit_x86_64_output output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+src/codegen_support/runtime/eval_bridge/x86_64_reflection_members.rs
+    emit_x86_64_eval_reflection_method_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_x86_64_eval_reflection_method_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_x86_64_eval_reflection_property_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_x86_64_eval_reflection_property_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+src/codegen_support/runtime/eval_bridge/x86_64_reflection_names.rs
+    emit_x86_64_eval_reflection_member_names emit_load_name_field emit_load_name_field emit_load_name_field emit_load_name_field
+src/codegen_support/runtime/eval_bridge/x86_64_values_classes.rs
+    emit_x86_64_values_classes emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field
+src/codegen_support/runtime/exceptions/chain.rs
+    emit_aarch64 emit_native_chain_adoption
+    emit_x86_64 emit_native_chain_adoption
+src/codegen_support/runtime/exceptions/deep_cleanup.rs
+    invoke_body ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument ProtectedCallbackFrame::emit_load_argument
+src/codegen_support/runtime/exceptions/destructor_throw.rs
+    emit_destructor_throw emit_publish_chaining_active emit_publish_chaining_active
+src/codegen_support/runtime/exceptions/dynamic_instanceof.rs
+    emit_dynamic_instanceof_aarch64 emit_load_instanceof_target_field emit_load_instanceof_target_field emit_load_instanceof_target_field emit_load_instanceof_target_field emit_advance_instanceof_target_row
+    emit_dynamic_instanceof_linux_x86_64 emit_load_instanceof_target_field emit_load_instanceof_target_field emit_load_instanceof_target_field emit_load_instanceof_target_field emit_advance_instanceof_target_row
+src/codegen_support/runtime/exceptions/protected.rs
+    aarch64 ProtectedCallbackFrame::emit_enter ProtectedCallbackFrame::emit_jump_buffer_argument ProtectedCallbackFrame::emit_leave
+    x86_64 ProtectedCallbackFrame::emit_enter ProtectedCallbackFrame::emit_jump_buffer_argument ProtectedCallbackFrame::emit_leave
+src/codegen_support/runtime/exceptions/throw_current.rs
+    emit_throw_current_for emit_load_surviving_activation
+    emit_throw_current_linux_x86_64 emit_load_surviving_activation
+    emit_web_exit_target emit_load_surviving_activation emit_load_previous_handler emit_load_surviving_activation emit_load_previous_handler
+    emit_uncaught_exception_handler_aarch64 TerminalExceptionOwners::new
+    emit_uncaught_exception_handler_x86_64 TerminalExceptionOwners::new
+src/codegen_support/runtime/exceptions/uncaught_report.rs
+    emit_report_uncaught_exception builtin_diagnostic_frame::emit_branch_if_unavailable
+    emit_report_uncaught_exception_x86_64 builtin_diagnostic_frame::emit_branch_if_unavailable
+src/codegen_support/runtime/fibers/entry.rs
+    emit_fiber_entry TryRecord::Stack
+    emit_x86_64 TryRecord::Stack
+src/codegen_support/runtime/fibers/switch.rs
+    emit_fiber_switch coroutine_storage::emit_switch_context
+    emit_x86_64 coroutine_storage::emit_switch_context
+src/codegen_support/runtime/generators/coro.rs
+    emit_gen_auto_key_bookkeeping_arm64 layout::emit_load_mixed_low
+    emit_gen_suspend GeneratorYieldKey::emit_stage GeneratorYieldKey::emit_take
+    emit_gen_auto_key_bookkeeping_x86_64 layout::emit_load_mixed_low
+    emit_gen_suspend_x86_64 GeneratorYieldKey::emit_stage GeneratorYieldKey::emit_take
+    arm64_ensure_started coroutine_storage::emit_ignore_switch_result
+    emit_gen_next_arm64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+    emit_gen_send_arm64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+    emit_gen_throw_arm64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+    x86_ensure_started coroutine_storage::emit_ignore_switch_result
+    emit_gen_accessors_x86_64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+    emit_gen_delegate_arm64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+    emit_gen_delegate_x86_64 coroutine_storage::emit_ignore_switch_result coroutine_storage::emit_ignore_switch_result
+src/codegen_support/runtime/io/csv_parse.rs
+    emit_csv_parse owned_bytes::emit_allocate owned_bytes::emit_release_safe owned_bytes::emit_grow_preserving_prefix owned_bytes::emit_release owned_bytes::emit_release_safe
+    emit_csv_parse_x86_64 owned_bytes::emit_allocate owned_bytes::emit_release_safe owned_bytes::emit_grow_preserving_prefix owned_bytes::emit_release owned_bytes::emit_release_safe
+src/codegen_support/runtime/io/fgetcsv.rs
+    emit_fgetcsv owned_bytes::emit_release_safe
+    emit_fgetcsv_linux_x86_64 owned_bytes::emit_release_safe
+src/codegen_support/runtime/io/file_get_contents.rs
+    emit_file_get_contents NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd NativeFdOwner::emit_close NativeFdOwner::emit_close
+    emit_file_get_contents_linux_x86_64 NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd NativeFdOwner::emit_close NativeFdOwner::emit_close
+src/codegen_support/runtime/io/file_get_contents_range.rs
+    emit_file_get_contents_range concat_owners::emit_prepend_static concat_owners::emit_append_static
+    emit_file_get_contents_range_x86_64 concat_owners::emit_prepend_static concat_owners::emit_append_static
+src/codegen_support/runtime/io/file_get_contents_url.rs
+    emit_file_get_contents_url NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd str_persist::emit_persist_result_after NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd str_persist::emit_persist_result_after NativeTlsFdOwner::emit_adopt NativeTlsFdOwner::emit_load_fd str_persist::emit_persist_result_after
+    emit_file_get_contents_url_linux_x86_64 NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd str_persist::emit_persist_result_after NativeFdOwner::emit_adopt NativeFdOwner::emit_load_fd str_persist::emit_persist_result_after NativeTlsFdOwner::emit_adopt NativeTlsFdOwner::emit_load_fd str_persist::emit_persist_result_after
+src/codegen_support/runtime/io/file_get_contents_wrapper.rs
+    emit_aarch64 WrapperReadOwners::new
+    emit_x86_64 WrapperReadOwners::new
+src/codegen_support/runtime/io/fileinfo_stat.rs
+    emit_aarch64_probe resource_ids::emit_find_payload_by_id emit_borrow_wrapper_owner_from_fd
+    emit_x86_probe resource_ids::emit_find_payload_by_id emit_borrow_wrapper_owner_from_fd
+src/codegen_support/runtime/io/fopen.rs
+    emit_fopen emit_load_native_xml_class_flag emit_load_user_wrapper_boxed_mask emit_load_user_wrapper_method
+    emit_fopen_linux_x86_64 emit_load_native_xml_class_flag emit_load_user_wrapper_boxed_mask emit_load_user_wrapper_method
+src/codegen_support/runtime/io/fopen_php_url.rs
+    emit_fopen_php_url NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at
+    emit_fopen_php_url_linux_x86_64 NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at
+src/codegen_support/runtime/io/format_sockaddr.rs
+    emit_format_sockaddr_unix emit_inline_owned_copy
+    emit_format_sockaddr_unix_linux_x86_64 emit_inline_owned_copy
+src/codegen_support/runtime/io/fputcsv.rs
+    emit_fputcsv owned_bytes::emit_allocate packed_slots::emit_load_indexed_pair owned_bytes::emit_release
+    emit_fputcsv_linux_x86_64 owned_bytes::emit_allocate packed_slots::emit_load_indexed_pair owned_bytes::emit_release
+src/codegen_support/runtime/io/fsockopen.rs
+    emit_fsockopen NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_transfer_at NativeTlsFdOwner::emit_close_at
+    emit_fsockopen_linux_x86_64 NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_transfer_at NativeTlsFdOwner::emit_close_at
+src/codegen_support/runtime/io/ftp.rs
+    emit_ftp NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_close_at NativeTlsFdOwner::emit_transfer_at NativeTlsFdOwner::emit_close_at NativeTlsFdOwner::emit_close_at
+    emit_ftp_linux_x86_64 NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_adopt_at fd_tables::emit_reserve_fd_word NativeTlsFdOwner::emit_close_at NativeTlsFdOwner::emit_transfer_at NativeTlsFdOwner::emit_close_at NativeTlsFdOwner::emit_close_at
+src/codegen_support/runtime/io/fwrite.rs
+    emit_fwrite owned_handoff::emit_retire_optional_string
+    emit_fwrite_linux_x86_64 owned_handoff::emit_retire_optional_string
+src/codegen_support/runtime/io/http.rs
+    emit_http NativeFdOwner::emit_adopt_at NativeFdOwner::emit_close_at NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at
+    emit_http_linux_x86_64 NativeFdOwner::emit_adopt_at NativeFdOwner::emit_close_at NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at
+src/codegen_support/runtime/io/include_open.rs
+    plain_open native_fd_owner::emit_close_transferred_fd
+    emit_unwind native_fd_owner::emit_close_transferred_fd
+src/codegen_support/runtime/io/ob_buffer.rs
+    emit_ob_start output::emit_acquire_start_name output::emit_retire_start_name output::emit_select_initial_capacity
+    emit_ob_start_x86_64 output::emit_acquire_start_name output::emit_retire_start_name output::emit_select_initial_capacity
+    emit_ob_append output::emit_load_slot_field
+    emit_ob_append_x86_64 output::emit_load_slot_field
+    emit_gated_op output::emit_load_slot_field
+    emit_gated_op_x86_64 output::emit_load_slot_field
+    emit_get_pop_op output::emit_load_slot_field output::emit_acquire_removal_snapshot output::emit_take_removal_snapshot
+    emit_get_pop_op_x86_64 output::emit_load_slot_field output::emit_acquire_removal_snapshot output::emit_take_removal_snapshot
+src/codegen_support/runtime/io/ob_handler.rs
+    emit_ob_apply_handler output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_apply_handler_x86_64 output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_notice_named output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_notice_named_x86_64 output::emit_load_slot_field output::emit_load_slot_field
+src/codegen_support/runtime/io/ob_process.rs
+    aarch64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
+    x86_64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
+    apply_request emit_load_process_field emit_load_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_store_process_field emit_store_process_field emit_store_process_field
+    write_request emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field
+src/codegen_support/runtime/io/ob_status.rs
+    emit_ob_status_entry output::emit_load_slot_field output::emit_load_slot_field hash_payload::emit_persist_string_for_insert output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_status_entry_x86_64 output::emit_load_slot_field output::emit_load_slot_field hash_payload::emit_persist_string_for_insert output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_list_handlers output::emit_load_slot_field output::emit_load_slot_field
+    emit_ob_list_handlers_x86_64 output::emit_load_slot_field output::emit_load_slot_field
+src/codegen_support/runtime/io/opendir.rs
+    emit_opendir NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+    emit_opendir_linux_x86_64 NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+src/codegen_support/runtime/io/opendir_glob.rs
+    emit_opendir_glob NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_close_at
+    emit_opendir_glob_linux_x86_64 NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_close_at
+src/codegen_support/runtime/io/pathinfo_array.rs
+    emit_pathinfo_array hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result
+    emit_pathinfo_array_linux_x86_64 hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result hash_payload::emit_insert_string_result
+src/codegen_support/runtime/io/pclose.rs
+    emit_pclose fd_tables::emit_clear_pclosed_fd_state
+    emit_pclose_linux_x86_64 fd_tables::emit_clear_pclosed_fd_state
+src/codegen_support/runtime/io/popen.rs
+    emit_popen NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+    emit_popen_linux_x86_64 NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+src/codegen_support/runtime/io/print_r_walk.rs
+    emit_print_r_indexed packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
+    emit_print_r_indexed_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
+src/codegen_support/runtime/io/stash_connect_host.rs
+    emit_stash_connect_host NativeFdOwner::emit_adopt_at str_persist::emit_persist_from_frame NativeFdOwner::emit_transfer_at
+    emit_stash_connect_host_linux_x86_64 NativeFdOwner::emit_adopt_at str_persist::emit_persist_from_frame NativeFdOwner::emit_transfer_at
+src/codegen_support/runtime/io/stream_get_contents.rs
+    emit_stream_get_contents emit_stream_read_callbacks StreamReadWindow::new emit_stream_read_callbacks
+    emit_stream_get_contents_bounded_aarch64 StreamReadWindow::new
+    emit_stream_get_contents_linux_x86_64 StreamReadWindow::new
+    emit_stream_get_contents_bounded_linux_x86_64 StreamReadWindow::new
+    ensure_requested_chunk_capacity StreamReadWindow::new
+    ensure_returned_chunk_capacity StreamReadWindow::new
+src/codegen_support/runtime/io/stream_get_meta_data.rs
+    emit_stream_get_meta_data emit_load_zip_kind
+    emit_set_wrapper_str_aarch64 emit_zip_string_slot_address emit_load_zip_string_length
+    emit_stream_get_meta_data_linux_x86_64 emit_load_zip_kind
+    emit_set_wrapper_str_x86 emit_zip_string_slot_address emit_load_zip_string_length
+src/codegen_support/runtime/io/stream_select.rs
+    emit_build_fdset_aarch64 stream_tables::emit_branch_if_not_wrapper_fd read_ahead::emit_skip_drained
+    emit_compact_aarch64 stream_tables::emit_branch_if_not_wrapper_fd packed_slots::emit_transfer_word_for_compaction packed_slots::emit_drop_mixed_word_for_compaction
+    emit_build_fdset_x86 stream_tables::emit_branch_if_not_wrapper_fd read_ahead::emit_skip_drained
+    emit_compact_x86 stream_tables::emit_branch_if_not_wrapper_fd packed_slots::emit_transfer_word_for_compaction packed_slots::emit_drop_mixed_word_for_compaction
+src/codegen_support/runtime/io/stream_socket_get_name.rs
+    emit_stream_socket_get_name emit_inline_owned_copy
+    emit_stream_socket_get_name_linux_x86_64 emit_inline_owned_copy
+src/codegen_support/runtime/io/stream_wrapper_class.rs
+    emit_aarch64 emit_registration_entry_address emit_load_registration_field emit_load_registration_field emit_load_registration_field emit_load_registration_field
+    emit_x86_64 emit_registration_entry_address emit_load_registration_field emit_load_registration_field emit_load_registration_field emit_load_registration_field
+src/codegen_support/runtime/io/streams_ext.rs
+    emit_native_readfile NativeFdOwner::emit_close NativeFdOwner::emit_close
+src/codegen_support/runtime/io/user_filter/attach.rs
+    emit_stream_filter_attach_user user_filter_owners::emit_guard_params user_filter_owners::emit_guard_receiver user_filter_owners::emit_publish_params_property user_filter_owners::emit_prepare_direction_owners fd_tables::emit_publish_user_filter_instance fd_tables::emit_publish_user_filter_instance
+    emit_stream_filter_attach_user_linux_x86_64 user_filter_owners::emit_guard_params user_filter_owners::emit_guard_receiver user_filter_owners::emit_publish_params_property user_filter_owners::emit_prepare_direction_owners fd_tables::emit_publish_user_filter_instance fd_tables::emit_publish_user_filter_instance
+src/codegen_support/runtime/io/user_filter_lifecycle.rs
+    emit_close_fd_guard fd_tables::emit_load_user_filter_instance_pair_presence fd_tables::emit_load_user_filter_instance_pair_presence
+src/codegen_support/runtime/io/user_wrapper.rs
+    emit_aarch64_method_lookup emit_load_user_wrapper_boxed_mask emit_load_user_wrapper_method
+    emit_x86_method_lookup emit_load_user_wrapper_boxed_mask emit_load_user_wrapper_method
+src/codegen_support/runtime/io/user_wrapper_dir.rs
+    emit_user_wrapper_dir_closedir stream_tables::emit_adapted_user_wrapper_call
+    emit_user_wrapper_dir_rewinddir stream_tables::emit_adapted_user_wrapper_call
+src/codegen_support/runtime/io/user_wrapper_path_op.rs
+    emit_user_wrapper_path_op_aarch64 emit_load_user_wrapper_method_slot
+    emit_user_wrapper_path_op_linux_x86_64 emit_load_user_wrapper_method_slot
+src/codegen_support/runtime/io/user_wrapper_url_stat.rs
+    emit_user_wrapper_url_stat_aarch64 stream_tables::emit_load_user_wrapper_result_adapter emit_load_user_wrapper_method stream_tables::emit_adapted_user_wrapper_call
+    emit_user_wrapper_url_stat_linux_x86_64 stream_tables::emit_load_user_wrapper_result_adapter emit_load_user_wrapper_method stream_tables::emit_adapted_user_wrapper_call
+    emit_user_wrapper_url_stat_field wrapper_stat_owners::emit_retire_stat_array wrapper_stat_owners::emit_retire_stat_array wrapper_stat_owners::emit_project_owned_field_words
+    emit_user_wrapper_url_stat_field_linux_x86_64 wrapper_stat_owners::emit_retire_stat_array wrapper_stat_owners::emit_retire_stat_array wrapper_stat_owners::emit_project_owned_field_words
+src/codegen_support/runtime/io/var_dump_object.rs
+    emit_vd_obj_count object_storage::emit_slot_address incomplete_object::emit_load_property_hash
+    emit_vd_obj_count_linux_x86_64 object_storage::emit_slot_address incomplete_object::emit_load_property_hash
+    emit_var_dump_open_object object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+    emit_var_dump_open_object_linux_x86_64 object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+    emit_var_dump_object object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+    emit_var_dump_object_linux_x86_64 object_storage::emit_slot_address object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+src/codegen_support/runtime/io/var_dump_walk.rs
+    emit_var_dump_array_int packed_slots::emit_load_indexed_word
+    emit_var_dump_array_int_linux_x86_64 packed_slots::emit_load_indexed_word
+    emit_var_dump_array_str packed_slots::emit_load_indexed_pair
+    emit_var_dump_array_str_linux_x86_64 packed_slots::emit_load_indexed_pair
+    emit_var_dump_array_bool packed_slots::emit_load_indexed_word
+    emit_var_dump_indexed packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
+    emit_var_dump_indexed_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
+    emit_var_dump_array_bool_linux_x86_64 packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/io/zip_stream_meta.rs
+    emit_aarch64 emit_store_zip_kind emit_zip_string_slot_address emit_store_zip_string_length emit_zip_string_slot_address emit_store_zip_string_length
+    emit_x86_64 emit_store_zip_kind emit_zip_string_slot_address emit_store_zip_string_length emit_zip_string_slot_address emit_store_zip_string_length
+src/codegen_support/runtime/objects/debug_info.rs
+    emit_obj_debuginfo_fetch activation_records::emit_restore_frame_try_prefix activation_records::emit_restore_frame_try_prefix
+src/codegen_support/runtime/objects/dump_dynamic_props.rs
+    emit_load_dump_dyn_hash values::object_storage::emit_load_trailing_word values::object_storage::emit_load_trailing_word
+src/codegen_support/runtime/objects/mixed_array_get.rs
+    emit_mixed_array_get_aarch64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_retain_loaded_slot packed_slots::emit_load_indexed_pair packed_slots::emit_retain_loaded_slot
+    emit_mixed_array_get_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word incref::emit_retain_result packed_slots::emit_load_indexed_pair incref::emit_retain_result
+src/codegen_support/runtime/objects/mixed_array_set.rs
+    emit_mixed_array_set_aarch64 .emit_unique_hash_for_set
+    emit_mixed_array_set_x86_64 .emit_unique_hash_for_set
+src/codegen_support/runtime/objects/mixed_object_offset_unset.rs
+    emit_mixed_object_offset_unset_aarch64 OffsetUnsetOperands::for_target
+    emit_mixed_object_offset_unset_x86_64 OffsetUnsetOperands::for_target
+src/codegen_support/runtime/objects/new_by_name.rs
+    emit_new_by_name emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field emit_load_class_lookup_field
+    emit_new_by_name_linux_x86_64 emit_load_class_lookup_field emit_load_class_lookup_field emit_advance_class_lookup_row emit_load_class_lookup_field emit_load_class_lookup_field
+src/codegen_support/runtime/objects/object_not_array.rs
+    emit_class_named_throw_aarch64 concat_scratch::emit_persist_concat_suffix sentinels::emit_builtin_throwable_default_fields builtin_diagnostic_frame::emit_associate
+    emit_class_named_throw_x86_64 concat_scratch::emit_persist_concat_suffix sentinels::emit_builtin_throwable_default_fields builtin_diagnostic_frame::emit_associate
+src/codegen_support/runtime/objects/object_vars.rs
+    emit_object_to_hash_aarch64 object_storage::emit_load_declared_slot_owner_tag incomplete_object::emit_load_property_hash incomplete_object::emit_load_name_ptr incomplete_object::emit_load_property_hash
+    emit_object_to_hash_x86_64 object_storage::emit_load_declared_slot_owner_tag incomplete_object::emit_load_property_hash incomplete_object::emit_load_name_ptr incomplete_object::emit_load_property_hash
+src/codegen_support/runtime/objects/stdclass.rs
+    emit_stdclass_new_aarch64 object_storage::emit_load_declared_object_bytes object_storage::emit_store_dynamic_hash
+    emit_stdclass_from_hash_aarch64 object_storage::emit_load_declared_object_bytes object_storage::emit_store_dynamic_hash
+    emit_stdclass_get_aarch64 object_storage::emit_dynamic_hash_address
+    emit_stdclass_set_aarch64 object_storage::emit_dynamic_hash_address
+    emit_stdclass_new_x86_64 object_storage::emit_load_declared_object_bytes object_storage::emit_store_dynamic_hash
+    emit_stdclass_from_hash_x86_64 object_storage::emit_load_declared_object_bytes object_storage::emit_store_dynamic_hash
+    emit_stdclass_get_x86_64 object_storage::emit_dynamic_hash_address
+    emit_stdclass_set_x86_64 object_storage::emit_dynamic_hash_address
+src/codegen_support/runtime/pdo/pdo_call_agg_final.rs
+    emit_pdo_call_agg_final ForeignCleanup::new
+    emit_pdo_call_agg_final_linux_x86_64 ForeignCleanup::new
+src/codegen_support/runtime/pdo/pdo_call_agg_step.rs
+    emit_pdo_call_agg_step ForeignCleanup::new
+    emit_pdo_call_agg_step_linux_x86_64 ForeignCleanup::new
+src/codegen_support/runtime/pdo/pdo_call_scalar.rs
+    emit_pdo_call_scalar ForeignCleanup::new
+    emit_pdo_call_scalar_linux_x86_64 ForeignCleanup::new
+src/codegen_support/runtime/property_ref_cells.rs
+    emit_property_store_guard_aarch64 emit_load_metadata emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_load_metadata emit_load_metadata
+    emit_property_store_guard_x86_64 emit_load_metadata emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_compare_property_reference_type emit_load_metadata emit_load_metadata
+src/codegen_support/runtime/resource_inventory.rs
+    emit_close_open_aarch64 emit_load_node_field emit_load_node_field emit_load_node_field emit_load_node_field
+    emit_get_resources_aarch64 resource_ids::emit_inventory_hash_capacity resource_weak::emit_load_inventory_head resource_weak::emit_load_inventory_head emit_compare_node_state emit_load_node_field emit_load_node_field emit_load_node_field emit_load_node_field
+    emit_close_open_x86_64 emit_load_node_field emit_load_node_field emit_load_node_field emit_load_node_field
+    emit_get_resources_x86_64 resource_ids::emit_inventory_hash_capacity resource_weak::emit_load_inventory_head resource_weak::emit_load_inventory_head emit_compare_node_state emit_compare_node_state emit_load_node_field emit_load_node_field emit_load_node_field emit_load_node_field
+src/codegen_support/runtime/spl/doubly_linked_list.rs
+    emit_insert_aarch64 spl_storage::emit_release_rejected_argument
+    emit_peek_index_aarch64 packed_slots::emit_load_retained_slot
+    emit_serialize_aarch64 packed_slots::emit_load_indexed_word
+    emit_unserialize_aarch64 spl_storage::emit_dll_reset_storage
+    emit_iterator_step_aarch64 spl_storage::emit_dll_destructive_step
+    emit_current_aarch64 packed_slots::emit_load_retained_slot
+    emit_offset_get_aarch64 packed_slots::emit_load_retained_slot
+    emit_offset_set_aarch64 spl_storage::emit_release_rejected_argument spl_storage::emit_release_rejected_argument
+    emit_insert_x86_64 spl_storage::emit_release_rejected_argument
+    emit_peek_index_x86_64 packed_slots::emit_load_retained_slot
+    emit_serialize_x86_64 packed_slots::emit_load_indexed_word
+    emit_unserialize_x86_64 spl_storage::emit_dll_reset_storage
+    emit_iterator_step_x86_64 spl_storage::emit_dll_destructive_step
+    emit_current_x86_64 packed_slots::emit_load_retained_slot
+    emit_offset_get_x86_64 packed_slots::emit_load_retained_slot
+    emit_offset_set_x86_64 spl_storage::emit_release_rejected_argument spl_storage::emit_release_rejected_argument
+src/codegen_support/runtime/spl/fixed_array.rs
+    emit_offset_exists_aarch64 packed_slots::emit_load_indexed_word
+    emit_offset_get_aarch64 packed_slots::emit_load_indexed_word emit_retain_loaded_slot
+    emit_copy_from_array_aarch64 emit_replace_with_borrowed_mixed packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_store_indexed_word emit_replace_with_materialized_mixed packed_slots::emit_load_indexed_word emit_retain_loaded_slot packed_slots::emit_store_indexed_word
+    emit_offset_exists_x86_64 packed_slots::emit_load_indexed_word
+    emit_offset_get_x86_64 packed_slots::emit_load_indexed_word emit_retain_loaded_slot
+    emit_copy_from_array_x86_64 emit_replace_with_borrowed_mixed packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_store_indexed_word emit_replace_with_materialized_mixed packed_slots::emit_load_indexed_word emit_retain_loaded_slot packed_slots::emit_store_indexed_word
+src/codegen_support/runtime/spl/offset_convert.rs
+    emit_throw_aarch64 concat_scratch::emit_persist_concat_suffix
+    emit_throw_x86_64 concat_scratch::emit_persist_concat_suffix
+src/codegen_support/runtime/strings/bin2hex_len.rs
+    emit_bin2hex_len_aarch64 memory::emit_branch_if_size_exceeds_heap
+    emit_bin2hex_len_x86_64 memory::emit_branch_if_size_exceeds_heap
+src/codegen_support/runtime/strings/chunk_split_len.rs
+    emit_chunk_split_len_aarch64 memory::emit_branch_if_size_exceeds_heap
+    emit_chunk_split_len_x86_64 memory::emit_branch_if_size_exceeds_heap
+src/codegen_support/runtime/strings/escapeshell.rs
+    emit_aarch64 concat_scratch::emit_reserve concat_scratch::emit_publish_reservation concat_scratch::emit_abandon_reservation
+    emit_x86_64 concat_scratch::emit_reserve concat_scratch::emit_publish_reservation concat_scratch::emit_abandon_reservation
+src/codegen_support/runtime/strings/http_build_query.rs
+    emit_entry query_owners::emit_detach
+    emit_walk query_owners::emit_detach
+src/codegen_support/runtime/strings/implode.rs
+    emit_implode implode_buffer::emit_retire_cast_string
+    emit_implode_linux_x86_64 implode_buffer::emit_retire_cast_string
+src/codegen_support/runtime/strings/locale_strtod.rs
+    emit_locale_strtod locale_handle::emit_get_or_create
+    emit_locale_strtod_x86_64 locale_handle::emit_get_or_create
+src/codegen_support/runtime/strings/mbstring/callbacks.rs
+    float_aarch64 owned_handoff::emit_publish_native_string_result
+    float_x86_64 owned_handoff::emit_publish_native_string_result
+src/codegen_support/runtime/strings/mbstring/capture_invoke.rs
+    emit_invocation frame_owners::emit_clear_addressed frame_owners::emit_clear_addressed
+    adopt_deferred frame_owners::emit_take_addressed frame_owners::emit_take_addressed
+src/codegen_support/runtime/strings/mbstring/capture_invoke/initialize.rs
+    emit capture_publish::emit_initialize_output capture_publish::emit_initialize_output capture_publish::emit_transfer_output capture_publish::emit_transfer_displaced capture_publish::emit_transfer_output capture_publish::emit_transfer_displaced
+src/codegen_support/runtime/strings/mbstring/capture_reference_begin.rs
+    emit capture_publish::emit_initialize_reference_output capture_publish::emit_initialize_reference_output capture_publish::emit_publish_writer capture_publish::emit_publish_writer
+src/codegen_support/runtime/strings/mbstring/input.rs
+    aarch64 EvalResultWords::emit_initialize_stack mbstring_catalog::emit_load frame_owners::emit_take_addressed EvalResultWords::emit_discard_stack_error_cell
+    x86_64 EvalResultWords::emit_initialize_stack mbstring_catalog::emit_load frame_owners::emit_take_addressed EvalResultWords::emit_discard_stack_error_cell
+src/codegen_support/runtime/strings/mbstring/input/objects.rs
+    aarch64 EvalResultWords::emit_take_stack_cell
+    x86_64 EvalResultWords::emit_take_stack_cell
+src/codegen_support/runtime/strings/mbstring/snapshot.rs
+    aarch64 array_header::emit_load_element_stride packed_slots::emit_indexed_stride_address
+    x86_64 array_header::emit_load_element_stride packed_slots::emit_indexed_stride_address
+src/codegen_support/runtime/strings/mbstring/stringable.rs
+    emit_aarch64 owned_handoff::emit_clear_native_string_result owned_handoff::emit_publish_native_string_result
+    emit_x86_64 owned_handoff::emit_clear_native_string_result owned_handoff::emit_publish_native_string_result
+src/codegen_support/runtime/strings/parse_url.rs
+    emit_parse_url_throw_component_aarch64 concat_owners::emit_prepend_static concat_owners::emit_append_static
+    emit_parse_url_throw_component_x86_64 concat_owners::emit_prepend_static concat_owners::emit_append_static
+src/codegen_support/runtime/strings/sprintf_mixed_cast.rs
+    emit_sprintf_mixed_to_int_aarch64 sprintf_record::emit_compare
+    emit_sprintf_mixed_to_string_aarch64 sprintf_record::emit_compare
+    emit_sprintf_mixed_to_int_linux_x86_64 sprintf_record::emit_compare
+    emit_sprintf_mixed_to_string_linux_x86_64 sprintf_record::emit_compare
+    emit_sprintf_string_error_aarch64 concat_owners::emit_append_static
+    emit_sprintf_string_error_linux_x86_64 concat_owners::emit_append_static
+src/codegen_support/runtime/strings/str_offset_set.rs
+    emit_str_offset_set guarded_snapshot::emit_publish_and_retire
+    emit_str_offset_set_x86_64 guarded_snapshot::emit_publish_and_retire
+src/codegen_support/runtime/strings/str_pad.rs
+    emit_str_pad strcopy::emit_copy_result
+    emit_str_pad_linux_x86_64 strcopy::emit_copy_result
+src/codegen_support/runtime/strings/strtok.rs
+    emit_strtok_aarch64 tokenizer_state::emit_replace tokenizer_state::emit_borrow tokenizer_state::emit_release_active tokenizer_state::emit_save_position
+    emit_strtok_linux_x86_64 tokenizer_state::emit_replace tokenizer_state::emit_borrow tokenizer_state::emit_release_active tokenizer_state::emit_save_position
+src/codegen_support/runtime/strings/ucwords.rs
+    emit_ucwords strcopy::emit_copy_result
+    emit_ucwords_linux_x86_64 strcopy::emit_copy_result
+src/codegen_support/runtime/strings/vsprintf.rs
+    emit_vsprintf packed_slots::emit_indexed_stride_address packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair packed_slots::emit_load_slot_word layout::emit_load_mixed_tag layout::emit_load_mixed_low layout::emit_load_mixed_pair layout::emit_load_mixed_low layout::emit_load_mixed_low
+    emit_vsprintf_linux_x86_64 packed_slots::emit_indexed_stride_address packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair packed_slots::emit_load_slot_word layout::emit_load_mixed_tag layout::emit_load_mixed_low layout::emit_load_mixed_pair layout::emit_load_mixed_low layout::emit_load_mixed_low
+src/codegen_support/runtime/system/assertions.rs
+    call_callback take_exception take_exception
+    emit_assert release_description release_description release_description release_description release_description release_description
+src/codegen_support/runtime/system/ini_parse/file.rs
+    read native_fd_owner::emit_close_transferred_fd
+    fail native_fd_owner::emit_close_transferred_fd
+    emit_unwind native_fd_owner::emit_close_transferred_fd
+src/codegen_support/runtime/system/json_encode_array_dynamic.rs
+    emit_json_encode_array_dynamic packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_f64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+    emit_json_encode_array_dynamic_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_f64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/system/json_encode_enum.rs
+    emit_dispatch object_storage::emit_load_slot_low object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+    emit_x86_64 object_storage::emit_load_slot_low object_storage::emit_load_slot_high object_storage::emit_load_slot_low
+src/codegen_support/runtime/system/json_encode_mixed.rs
+    emit_json_encode_mixed reference_cells::emit_load_low reference_cells::emit_load_high object_storage::emit_load_dynamic_hash
+    emit_json_encode_mixed_linux_x86_64 reference_cells::emit_load_low reference_cells::emit_load_high object_storage::emit_load_dynamic_hash
+src/codegen_support/runtime/system/json_encode_object.rs
+    emit_json_encode_object emit_load_json_header_field emit_load_json_header_field emit_load_json_header_field emit_json_property_row_address emit_load_json_property_field emit_load_json_property_field emit_load_json_property_field emit_load_json_property_field emit_json_property_row_address emit_load_json_property_field emit_load_json_property_field object_storage::emit_indexed_slot_address object_storage::emit_load_slot_low reference_cells::emit_load_low object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+    emit_json_encode_object_linux_x86_64 emit_load_json_header_field emit_load_json_header_field emit_load_json_header_field emit_json_property_row_address emit_load_json_property_field emit_load_json_property_field emit_load_json_property_field emit_load_json_property_field object_storage::emit_indexed_slot_address object_storage::emit_load_slot_low reference_cells::emit_load_low object_storage::emit_load_slot_low object_storage::emit_load_slot_high
+src/codegen_support/runtime/system/json_encode_object/property_presence.rs
+    emit_skip_uninitialized object_storage::emit_indexed_slot_address object_storage::emit_indexed_slot_address
+src/codegen_support/runtime/system/json_integer_tree/aarch64.rs
+    emit_probe packed_slots::emit_load_indexed_word
+    emit_writer packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/system/json_last_error_msg.rs
+    emit_message_formatter_aarch64 concat_owners::emit_append_temporary_fragment concat_owners::emit_append_static concat_owners::emit_append_temporary_fragment
+    emit_message_formatter_x86_64 concat_owners::emit_append_temporary_fragment concat_owners::emit_append_static concat_owners::emit_append_temporary_fragment
+src/codegen_support/runtime/system/pcntl.rs
+    emit_pcntl_dispatch_pending_aarch64 pcntl_handlers::emit_dispatch_mask_address pcntl_handlers::emit_load_field pcntl_handlers::emit_load_field pcntl_handlers::emit_dispatch_mask_address
+    emit_pcntl_dispatch_pending_x86_64 pcntl_handlers::emit_dispatch_mask_address pcntl_handlers::emit_load_field pcntl_handlers::emit_load_field pcntl_handlers::emit_dispatch_mask_address
+    emit_pcntl_abort_dispatch_aarch64 pcntl_handlers::emit_dispatch_mask_address
+    emit_pcntl_abort_dispatch_x86_64 pcntl_handlers::emit_dispatch_mask_address
+    emit_pcntl_release_handlers_aarch64 pcntl_handlers::emit_load_field pcntl_handlers::emit_take_record pcntl_handlers::emit_retire_displaced
+    emit_pcntl_release_handlers_x86_64 pcntl_handlers::emit_load_field pcntl_handlers::emit_take_record pcntl_handlers::emit_retire_displaced
+src/codegen_support/runtime/system/preg_match.rs
+    emit_preg_match_capture_arm64 offset_pairs::emit_scale_index offset_pairs::emit_scale_index
+    emit_preg_match_capture_linux_x86_64 offset_pairs::emit_scale_index offset_pairs::emit_scale_index
+src/codegen_support/runtime/system/preg_match_all_capture.rs
+    emit_preg_match_all_capture_arm64 native_words::emit_close_and_release_stack_vector native_words::emit_close_and_release_stack_vector emit_allocate_capture_array emit_allocate_capture_array
+    emit_preg_match_all_capture_init_matrix_arm64 emit_allocate_capture_array emit_publish_initial_capture_row emit_allocate_capture_array
+    emit_preg_match_all_capture_append_match_arm64 .emit_append_and_retire emit_allocate_capture_array .emit_append_and_retire emit_box_owned_capture_row .emit_append_and_retire
+    emit_preg_match_all_capture_box_cell_arm64 offset_pairs::emit_scale_index emit_release_capture_row
+    emit_preg_match_all_capture_finish_pattern_order_arm64 native_words::emit_pack_array_owners
+    emit_preg_match_all_capture_linux_x86_64 native_words::emit_close_and_release_stack_vector native_words::emit_close_and_release_stack_vector emit_allocate_capture_array
+    emit_preg_match_all_capture_init_matrix_linux_x86_64 emit_allocate_capture_array emit_publish_initial_capture_row emit_allocate_capture_array
+    emit_preg_match_all_capture_append_match_linux_x86_64 .emit_append_and_retire emit_allocate_capture_array .emit_append_and_retire emit_box_owned_capture_row .emit_append_and_retire
+    emit_preg_match_all_capture_box_cell_linux_x86_64 offset_pairs::emit_scale_index emit_release_capture_row
+    emit_preg_match_all_capture_finish_pattern_order_linux_x86_64 native_words::emit_pack_array_owners
+src/codegen_support/runtime/system/preg_match_all_capture_window.rs
+    emit_bad_offset_exit native_words::emit_release_stack_vector emit_allocate_capture_array native_words::emit_release_stack_vector emit_allocate_capture_array
+    emit_set_row_limit_arm64 offset_pairs::emit_scale_index offset_pairs::emit_branch_if_indexed_start_nonnegative
+    emit_set_row_limit_x86_64 offset_pairs::emit_scale_index offset_pairs::emit_branch_if_indexed_start_nonnegative
+    emit_first_only_row_result emit_release_capture_row emit_release_capture_row
+src/codegen_support/runtime/system/preg_replace.rs
+    emit_preg_replace offset_pairs::emit_load_stack_indexed
+    emit_preg_replace_linux_x86_64 offset_pairs::emit_load_stack_indexed
+src/codegen_support/runtime/system/preg_replace_callback.rs
+    emit_preg_replace_callback OwnedOutputWindow::new CallbackOwners::new offset_pairs::emit_scale_index offset_pairs::emit_scale_index
+    emit_preg_replace_callback_linux_x86_64 OwnedOutputWindow::new CallbackOwners::new offset_pairs::emit_scale_index offset_pairs::emit_scale_index
+src/codegen_support/runtime/system/preg_split.rs
+    emit_preg_split_alloc_result_arm64 emit_allocate_capture_array emit_allocate_capture_array
+    emit_preg_split_push_piece_arm64 CaptureRowOwner::Stack .emit_append_and_retire CaptureRowOwner::Stack .emit_append_and_retire emit_release_capture_row
+    emit_preg_split_capture_loop_arm64 offset_pairs::emit_scale_index
+    emit_preg_split_alloc_result_x86_64 emit_allocate_capture_array emit_allocate_capture_array
+    emit_preg_split_push_piece_x86_64 CaptureRowOwner::Stack .emit_append_and_retire CaptureRowOwner::Stack .emit_append_and_retire emit_release_capture_row
+    emit_preg_split_capture_loop_x86_64 offset_pairs::emit_scale_index
+src/codegen_support/runtime/system/serialization_hooks.rs
+    emit_hook wire_reference_state::emit_store wire_reference_state::emit_store
+src/codegen_support/runtime/system/serialize.rs
+    emit_serialize_aarch64 wire_reference_state::emit_increment_serialize_counter packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair incomplete_object::emit_load_name_ptr incomplete_object::emit_load_property_hash wire_reference_state::emit_clear wire_reference_state::emit_increment_serialize_counter
+    emit_uncount_key_aarch64 wire_reference_state::emit_decrement_serialize_counter
+    emit_serialize_x86_64 wire_reference_state::emit_increment_serialize_counter packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair incomplete_object::emit_load_name_ptr incomplete_object::emit_load_property_hash wire_reference_state::emit_clear wire_reference_state::emit_increment_serialize_counter
+    emit_uncount_key_x86_64 wire_reference_state::emit_decrement_serialize_counter
+src/codegen_support/runtime/system/serialize/context.rs
+    emit wire_reference_state::emit_load wire_reference_state::emit_load wire_reference_state::emit_store wire_reference_state::emit_store
+src/codegen_support/runtime/system/unserialize/allowed_classes_aarch64.rs
+    emit scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_load_unserialize_state packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/system/unserialize/allowed_classes_x86_64.rs
+    emit scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word scoped_owners::emit_store_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_load_unserialize_state packed_slots::emit_load_indexed_word
+src/codegen_support/runtime/system/unserialize/context.rs
+    emit_unserialize_context_aarch64 scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state wire_reference_state::emit_load reference_registry::emit_clear_count scoped_owners::emit_clear_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state reference_registry::emit_clear_count scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state
+    emit_unserialize_context_x86_64 scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state wire_reference_state::emit_load reference_registry::emit_clear_count scoped_owners::emit_clear_unserialize_state scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state reference_registry::emit_clear_count scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state scoped_owners::emit_clear_unserialize_state
+src/codegen_support/runtime/system/unserialize/decoder_aarch64.rs
+    emit_entry wire_reference_state::emit_store wire_reference_state::emit_store
+    emit_parser scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state reference_registry::emit_branch_if_slot_out_of_range reference_registry::emit_clear_slot reference_registry::emit_branch_if_slot_out_of_range incomplete_object::emit_store_property_hash incomplete_object::emit_store_property_hash reference_registry::emit_branch_if_slot_out_of_range reference_registry::emit_clear_slot scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state reference_registry::emit_branch_if_slot_out_of_range layout::emit_load_mixed_tag layout::emit_load_mixed_tag
+src/codegen_support/runtime/system/unserialize/decoder_x86_64.rs
+    emit_entry wire_reference_state::emit_store wire_reference_state::emit_store
+    emit_parser scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state reference_registry::emit_branch_if_slot_out_of_range reference_registry::emit_clear_slot reference_registry::emit_branch_if_slot_out_of_range incomplete_object::emit_store_property_hash incomplete_object::emit_store_property_hash reference_registry::emit_branch_if_slot_out_of_range reference_registry::emit_clear_slot scoped_owners::emit_load_unserialize_state scoped_owners::emit_store_unserialize_state reference_registry::emit_branch_if_slot_out_of_range layout::emit_load_mixed_tag layout::emit_load_mixed_tag
+src/codegen_support/runtime/system/unserialize/diagnostics.rs
+    emit_unserialize_type_error_helper concat_owners::emit_replace_temporary_result concat_owners::emit_replace_temporary_result
+    emit_unserialize_object_string_error_helper concat_owners::emit_replace_temporary_result concat_owners::emit_replace_temporary_result
+src/codegen_support/runtime/system/unserialize/storage_aarch64.rs
+    emit_object_storage layout::emit_load_mixed_low layout::emit_load_mixed_low object_storage::emit_load_slot_low layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low object_storage::emit_load_slot_low object_storage::emit_load_slot_high object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_store_slot_high object_storage::emit_store_slot_low object_storage::emit_store_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_store_slot_high object_storage::emit_load_slot_high object_storage::emit_load_slot_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low
+src/codegen_support/runtime/system/unserialize/storage_x86_64.rs
+    emit_object_storage layout::emit_load_mixed_low layout::emit_load_mixed_low object_storage::emit_load_slot_low layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high object_storage::emit_load_slot_low object_storage::emit_load_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_store_slot_high object_storage::emit_store_slot_low object_storage::emit_store_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low object_storage::emit_store_slot_low object_storage::emit_store_slot_high object_storage::emit_load_slot_high object_storage::emit_load_slot_low object_storage::emit_store_slot_low object_storage::emit_clear_slot_high layout::emit_load_mixed_low
+src/codegen_support/runtime/zval/zval_pack.rs
+    emit_zval_pack layout::emit_load_mixed_pair layout::emit_load_mixed_tag
+    emit_zval_pack_linux_x86_64 layout::emit_load_mixed_pair layout::emit_load_mixed_tag
+src/codegen_support/runtime/zval/zval_pack_array_packed.rs
+    emit_zval_pack_array_packed array_header::emit_load_element_stride values::array_header::emit_load_value_type_tag packed_slots::emit_indexed_stride_address packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair packed_slots::emit_load_slot_pair
+    emit_zval_pack_array_packed_linux_x86_64 array_header::emit_load_element_stride values::array_header::emit_load_value_type_tag packed_slots::emit_indexed_stride_address packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_word packed_slots::emit_load_slot_pair packed_slots::emit_load_slot_pair
+src/codegen_support/runtime/zval/zval_unpack_array.rs
+    emit_zval_unpack_array emit_store_header_field
+    emit_zval_unpack_array_linux_x86_64 emit_store_header_field
+src/codegen_support/wrappers/callback.rs
+    emit_callback_wrapper callables::layout::emit_load_callback_environment_word
+    emit_x86_64_callback_wrapper callables::layout::emit_load_callback_environment_word
+    spill_captures callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word
+src/codegen_support/wrappers/callback/descriptor.rs
+    emit_aarch64_descriptor_callback_wrapper callables::layout::emit_load_callback_environment_word
+    emit_x86_64_descriptor_callback_wrapper callables::layout::emit_load_callback_environment_word
+    load_descriptor_prefix_arg_to_result callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word callables::layout::emit_load_callback_environment_word
+src/codegen_support/wrappers/fiber.rs
+    emit_aarch64_descriptor_invoker_wrapper emit_copy_fiber_arguments
+    emit_allocate_descriptor_start_arg_array_aarch64 callables::argument_storage::emit_allocate_mixed_array
+    emit_x86_64_descriptor_invoker_wrapper emit_copy_fiber_arguments
+    emit_allocate_descriptor_start_arg_array_x86_64 callables::argument_storage::emit_allocate_mixed_array
+    spill_variadic_start_arg_array_aarch64 callables::argument_storage::emit_allocate_mixed_array emit_copy_fiber_arguments
+    spill_variadic_start_arg_array_x86_64 callables::argument_storage::emit_allocate_mixed_array emit_copy_fiber_arguments
+crates/elephc-memoir/src/interop/hosted_retirement.c
+    ep_take_parked_host_exception ep_take_parked_host_exception
+    ep_parked_host_exceptions_release ep_take_parked_host_exception
+src/phpext/activation.c
+    ep_request_startup ep_state_drop_image
+    ZEND_MODULE_POST_ZEND_DEACTIVATE_D ep_state_drop_image
+    PHP_GSHUTDOWN_FUNCTION ep_state_drop_image
+    ep_restore_parked_host_exception ep_take_parked_host_exception
+    ep_commit_parked_host_exception ep_take_parked_host_exception
+    ep_clear_discarded_host_exception ep_take_parked_host_exception
+src/phpext/objects_host.c
+    ep_objects_replace_roots ep_stage_object_wrapper_root
+    ep_objects_sweep ep_object_index_discard_empty ep_object_index_discard_empty
+    ep_objects_finish_broken ep_stage_object_wrapper_root
+    ep_objects_shutdown ep_stage_object_wrapper_root

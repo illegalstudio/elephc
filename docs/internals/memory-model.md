@@ -235,7 +235,18 @@ preserve emitted instructions. Host CI audits the Cargo production-consumer grap
 and source boundary, runs the crate's layout contracts and compile-fail examples,
 and retains the compiler's bridge-catalog guard against target-program linkage.
 
-This page explains where every value lives in memory at runtime.
+The source audit checks repeated delegations against
+`scripts/ci/memoir_calls.txt`. Each indented row names a function followed by
+its ownership calls in source order. Keep repeated entries for separate cleanup
+paths. When changing a lifetime, review each affected backend and exit before
+updating the corresponding row. Run `python3 -B -m unittest scripts.ci.test_memoir_boundary`
+and `python3 -B scripts/audit_memoir_boundary.py`. The mutation tests remove
+individual calls from in-memory source copies. Executable heap tests still
+check the paths taken at runtime.
+
+Magician publishes an owned result through a single-use `RuntimeOwnerOut`.
+During native snapshot cleanup, Memoir takes the pending exception, clears the
+slot before invoking cleanup and publishes the surviving owner once.
 
 For `--emit phpext`, each PHP request owns a snapshot of these native writable
 regions. The adapter restores snapshots at stable addresses under a module-local

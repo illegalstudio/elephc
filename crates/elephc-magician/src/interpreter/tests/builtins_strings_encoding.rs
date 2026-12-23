@@ -886,6 +886,7 @@ impl Drop for LocaleGuard {
 }
 
 /// Installs the first available German Latin-1 locale and returns its restore guard.
+#[cfg(test)]
 fn install_german_latin1_locale() -> Option<LocaleGuard> {
     let category = if cfg!(target_os = "macos") { 2 } else { 0 };
     // SAFETY: libc owns the returned static C string; copy it before changing the locale.

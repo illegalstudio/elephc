@@ -14,7 +14,22 @@ use std::ptr::NonNull;
 use crate::runtime_owners::{RuntimeCell, RuntimeCellHandle};
 
 /// One validated writable output slot that receives an owned runtime cell.
-#[derive(Clone, Copy)]
+///
+/// Publication consumes the output so the same slot cannot be published twice.
+/// ```compile_fail,E0382
+/// use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
+/// fn twice(out: RuntimeOwnerOut) {
+///     out.publish_optional(None);
+///     out.publish_optional(None);
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use elephc_memoir::runtime_owner_out::RuntimeOwnerOut;
+/// fn duplicate(out: RuntimeOwnerOut) {
+///     let _ = out.clone();
+/// }
+/// ```
 pub struct RuntimeOwnerOut {
     slot: NonNull<*mut RuntimeCell>,
 }
@@ -23,11 +38,27 @@ impl RuntimeOwnerOut {
     /// Validates and clears a raw C ABI output slot before an operation can fail.
     ///
     /// # Safety
-    /// `slot` must be null or point to writable storage for one runtime-cell pointer.
+    /// A non-null `slot` must remain valid for an exclusive runtime-cell pointer write
+    /// until the returned output is consumed or dropped.
     pub unsafe fn prepare(slot: *mut *mut RuntimeCell) -> Option<Self> {
         let slot = NonNull::new(slot)?;
         unsafe { slot.as_ptr().write(std::ptr::null_mut()); }
         Some(Self { slot })
+    }
+
+    /// Takes the existing pending owner, clears its slot during cleanup and publishes
+    /// the surviving owner. A null value represents an empty slot.
+    ///
+    /// # Safety
+    /// A non-null value must transfer one live owned cell to `cleanup`. The callback
+    /// must return at most one owned cell and must not access the slot itself.
+    pub unsafe fn replace_pending(
+        slot: &mut *mut RuntimeCell,
+        cleanup: impl FnOnce(Option<RuntimeCellHandle>) -> Option<RuntimeCellHandle>,
+    ) {
+        let earlier = (!slot.is_null()).then(|| RuntimeCellHandle::from_raw(*slot));
+        let output = unsafe { Self::prepare(slot) }.expect("a borrowed slot is non-null");
+        output.publish_optional(cleanup(earlier));
     }
 
     /// Publishes one independently owned cell without changing its reference count.
@@ -91,6 +122,30 @@ mod tests {
         assert!(raw.is_null());
         output.publish(RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell));
         assert_eq!(raw as usize, 16);
+    }
+
+    /// Cleanup receives the previous owner once and can replace, clear or seed the slot.
+    #[test]
+    fn owner_output_replaces_pending_owners() {
+        let mut raw = 8usize as *mut RuntimeCell;
+        let next = 16usize as *mut RuntimeCell;
+        unsafe {
+            RuntimeOwnerOut::replace_pending(&mut raw, |earlier| {
+                assert_eq!(earlier.unwrap().as_ptr() as usize, 8);
+                Some(RuntimeCellHandle::from_raw(next))
+            });
+            assert_eq!(raw, next);
+            RuntimeOwnerOut::replace_pending(&mut raw, |earlier| {
+                assert_eq!(earlier.unwrap().as_ptr(), next);
+                None
+            });
+            assert!(raw.is_null());
+            RuntimeOwnerOut::replace_pending(&mut raw, |earlier| {
+                assert!(earlier.is_none());
+                Some(RuntimeCellHandle::from_raw(next))
+            });
+            assert_eq!(raw, next);
+        }
     }
 
     /// A null ABI slot is rejected without dereferencing it.

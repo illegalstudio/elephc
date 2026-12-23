@@ -3705,8 +3705,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/hash_slice.rs": {
         "function_sequences": (
-            ("emit_hash_slice", "HashPayloadSlots {", ".emit_acquire_for_insert("),
-            ("emit_hash_slice_linux_x86_64", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+            ("emit_hash_slice", "HashPayloadSlots { low: 24, reload_later: false }.emit_acquire_for_insert("),
+            ("emit_hash_slice_linux_x86_64", "HashPayloadSlots { low: 40, reload_later: false }.emit_acquire_for_insert("),
         ),
         "required": ("incref::emit_retain_staged_pointer(", ".emit_acquire_for_insert("),
         "production_forbidden": ("__rt_reference_cell_clone", 'instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
@@ -3742,8 +3742,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/hash_spread.rs": {
         "function_sequences": (
-            ("emit_hash_spread", "HashPayloadSlots {", ".emit_acquire_for_insert("),
-            ("emit_hash_spread_linux_x86_64", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+            ("emit_hash_spread", "HashPayloadSlots { low: 48, reload_later: true }.emit_acquire_for_insert("),
+            ("emit_hash_spread_linux_x86_64", "HashPayloadSlots { low: 56, reload_later: true }.emit_acquire_for_insert("),
         ),
         "required": (
             "hash_layout::emit_load_header_field(",
@@ -5101,13 +5101,17 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("_elephc_last_error_present", "_elephc_last_error_buffer"),
     },
     "crates/elephc-magician/src/ffi/scope.rs": {
+        "function_sequences": (
+            ("__elephc_eval_scope_release_native_snapshots_v1", "scope.take_reloaded_native_snapshots()",
+             "RuntimeOwnerOut::replace_pending(slot,", "release_native_owner_batch(owners, earlier)"),
+        ),
         "required": (
             "RuntimeOwnerOut::prepare(", ".publish(thrown)",
             "runtime_opaque_owner::publish_new(", "runtime_opaque_owner::reclaim(",
             "scope.take_reloaded_native_snapshots()", "release_native_owner_batch(owners, earlier)",
             "scope.take_native_snapshot(",
         ),
-        "forbidden_regex": (r"\*throwable\s*=",),
+        "forbidden_regex": (r"\*throwable\s*=", r"\*slot\b", r"RuntimeOwnerOut::prepare\(slot\)"),
         "production_forbidden": ("Box::new(", "Box::into_raw(", "Box::from_raw("),
     },
     "crates/elephc-magician/src/ffi/callables.rs": {
@@ -5807,27 +5811,80 @@ def scan_rust(source: str) -> RustSource:
     return RustSource(tuple(tokens), tuple(comments), tuple(literals))
 
 
+RUST_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|\n\s*|.)")
+CONCAT_OPEN = r"\bconcat\s*!\s*[(\[{]\s*"
+CONCAT_SUFFIX = re.compile(r"(?:" + CONCAT_OPEN + r")+$")
+
+
+def decode_escape(match: re.Match) -> str:
+    """Decode Rust string escapes for emitted assembly, without decoding raw strings."""
+    token = match[1]
+    if token.startswith("x") and len(token) == 3:
+        return chr(int(token[1:], 16))
+    if token.startswith("u{"):
+        return chr(int(token[2:-1].replace("_", ""), 16))
+    if token.startswith("\n"):
+        return ""
+    return {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}.get(token, token)
+
+
 def rust_string_literals(source: str) -> list[tuple[str, int]]:
-    """Read literal bodies and offsets, including raw strings and static concat! operands."""
+    """Fold static nested concat! operands, retaining the first literal's source offset."""
     parsed = scan_rust(source)
-    spans = parsed.literals
     source = mask_ranges(source, parsed.comments)
     result = []
-    previous_end = 0
-    joining = False
-    for start, end in spans:
+    previous_end = depth = 0
+    for start, end in parsed.literals:
         opening = source.index('"', start, end) + 1
         closing = source.rindex('"', opening, end)
         body = source[opening:closing]
+        if "\\" in body and "r" not in source[start:opening]:
+            body = RUST_ESCAPE.sub(decode_escape, body)
         gap = source[previous_end:start]
-        if joining and gap.strip() == ",":
+        nested = CONCAT_SUFFIX.search(gap)
+        prefix = gap[:nested.start()] if nested else gap
+        entered = nested.group().count("concat") if nested else 0
+        # A comma may separate sibling nested invocations inside the same concat!.
+        between = re.fullmatch(r"\s*(?:,?\s*[)}\]]\s*)*,\s*", prefix) if depth else None
+        exited = sum(prefix.count(ch) for ch in ")}]") if between else 0
+        if between and depth > exited:
             previous, offset = result.pop()
             result.append((previous + body, offset))
+            depth += entered - exited
         else:
-            joining = re.search(r"\bconcat\s*!\s*[(\[{]\s*$", gap) is not None
+            depth = entered
             result.append((body, opening))
         previous_end = end
     return result
+
+
+def disabled_in_production(expr: tuple[str, ...]) -> bool:
+    """Evaluate test=false, leaving feature and target predicates unknown."""
+    def evaluate(parts):
+        if parts in (("test",), ("false",)):
+            return False
+        if parts == ("true",):
+            return True
+        if len(parts) < 3 or parts[1] != "(" or parts[-1] != ")":
+            return None
+        values = []
+        start, depth = 2, 0
+        for index in range(2, len(parts)):
+            token = parts[index]
+            if not depth and token in (",", ")"):
+                if index > start:
+                    values.append(evaluate(parts[start:index]))
+                start = index + 1
+            depth += (token == "(") - (token == ")")
+        if parts[0] == "not" and len(values) == 1 and values[0] is not None:
+            return not values[0]
+        if parts[0] == "all":
+            return False if False in values else None if None in values else True
+        if parts[0] == "any":
+            return True if True in values else None if None in values else False
+        return None
+
+    return evaluate(expr) is False
 
 
 @lru_cache(maxsize=32)
@@ -5835,18 +5892,22 @@ def without_cfg_test_items(source: str) -> str:
     """Blank cfg(test) items while preserving source line numbers for diagnostics."""
     tokens = rust_tokens(source)
     ranges = []
-    markers = (("#", "[", "cfg", "(", "test", ")", "]"), ("#", "[", "test", "]"))
     index = 0
     while index < len(tokens):
         if tokens[index].text != "#":
             index += 1
             continue
-        marker = next((item for item in markers
-                       if tuple(t.text for t in tokens[index:index + len(item)]) == item), None)
-        if marker is None:
+        if tuple(t.text for t in tokens[index:index + 3]) not in (("#", "[", "cfg"), ("#", "[", "test")):
             index += 1
             continue
-        cursor = index + len(marker)
+        close = index + 3
+        while close < len(tokens) and tokens[close].text != "]":
+            close += 1
+        attr = tuple(t.text for t in tokens[index + 2:close])
+        if attr != ("test",) and not (attr[:2] == ("cfg", "(") and disabled_in_production(attr[2:-1])):
+            index += 1
+            continue
+        cursor = close + 1
         nested_header = 0
         while cursor < len(tokens):
             token = tokens[cursor].text
@@ -5990,6 +6051,80 @@ def function_bodies(tokens: tuple[Token, ...], name: str):
                     break
 
 
+@lru_cache(maxsize=1)
+def repeated_call_contracts() -> dict[str, dict[str, tuple[str, ...]]]:
+    """Load reviewed function-level call sequences, never infer expectations from the checkout."""
+    inventory = Path(__file__).with_name("ci") / "memoir_calls.txt"
+    result = {}
+    location = None
+    for number, line in enumerate(inventory.read_text().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        if not line.startswith(" "):
+            if line not in MIGRATED_SOURCE_CONTRACTS or line in result:
+                raise ValueError(f"{inventory}:{number}: unknown or duplicate consumer {line}")
+            location = line
+            result[location] = {}
+            continue
+        name, *calls = line.split()
+        if not calls or not location or name in result[location]:
+            raise ValueError(f"{inventory}:{number}: invalid or duplicate function {name}")
+        result[location][name] = tuple(calls)
+    if not result or not all(result.values()):
+        raise ValueError(f"{inventory}: empty ownership inventory")
+    return result
+
+
+def hosted_functions(code: str):
+    """Locate static C helpers and Zend lifecycle macro bodies in the hosted templates."""
+    header = r"(?m)^static\s+(?:\w+[ \t]+\**)*(?P<name>\w+)\s*\([^;{}]*\)\s*\{"
+    for match in re.finditer(header, code):
+        depth = 1
+        for brace in re.finditer(r"[{}]", code[match.end():]):
+            depth += 1 if brace[0] == "{" else -1
+            if depth == 0:
+                yield brace.start(), match.start("name"), match.end() + brace.start(), match["name"]
+                break
+
+
+def audit_repeated_calls(location: str, source: str) -> list[Finding]:
+    """Check order and multiplicity per backend, including repeated cleanup exits."""
+    expected = repeated_call_contracts().get(location, {})
+    required = MIGRATED_SOURCE_CONTRACTS[location].get("required", ())
+    calls = {step[:-1] for step in required if re.fullmatch(r"\.?\w+(?:::\w+)*\(", step)}
+    if not calls and not expected:
+        return []
+    src = without_cfg_test_items(source)
+    parsed = scan_rust(src)
+    code = mask_ranges(src, sorted(parsed.comments + parsed.literals))
+    positions = {}
+    tracked = {call for steps in expected.values() for call in steps}
+    for call in sorted(calls | tracked, key=len, reverse=True):
+        prefix = "" if call.startswith(".") else r"(?<!\w)"
+        hits = [m.start() for m in re.finditer(prefix + re.escape(call) + r"\s*\(", code)
+                if not re.search(r"\bfn\s+$", code[max(0, m.start() - 10):m.start()])]
+        if call in tracked or len(hits) > 1:
+            for offset in hits:
+                positions[offset] = call
+    if not positions and not expected:
+        return []
+    actual = {}
+    names = {parsed.tokens[i + 1].text for i, t in enumerate(parsed.tokens[:-1])
+             if t.text == "fn" and parsed.tokens[i + 1].text != "("}
+    # Assign nested helpers to their innermost function only.
+    spans = sorted((end - start, start, end, name) for name in names
+                   for start, end in function_bodies(parsed.tokens, name))
+    if location.endswith(".c"):
+        spans = list(hosted_functions(code))
+    for pos, call in sorted(positions.items()):
+        owner = next((name for _, start, end, name in spans if start <= pos < end), "<outside>")
+        actual.setdefault(owner, []).append(call)
+    return [Finding("memoir-delegation", location,
+                    f"{name}: expected {expected.get(name, ())}, found {tuple(actual.get(name, ()))}")
+            for name in sorted(set(expected) | set(actual))
+            if expected.get(name, ()) != tuple(actual.get(name, ()))]
+
+
 def audit_migrated_source_contract(
     location: str,
     source: str,
@@ -6007,7 +6142,9 @@ def audit_migrated_source_contract(
 
     def positions(fragment: str) -> list[int]:
         """A delegation must start in Rust code, except for explicit literal contracts."""
-        return [match.start() for match in re.finditer(re.escape(fragment), source)
+        left = r"(?<!\w)" if fragment[0].isalnum() or fragment[0] == "_" else ""
+        right = r"(?!\w)" if fragment[-1].isalnum() or fragment[-1] == "_" else ""
+        return [match.start() for match in re.finditer(left + re.escape(fragment) + right, source)
                 if fragment.startswith('"') or in_code(match.start())]
 
     for function, *steps in contract.get("function_sequences", ()):
@@ -6068,20 +6205,35 @@ def audit_migrated_source_contract(
     return findings
 
 
+def rust_aliases(tokens: tuple[Token, ...], name: str) -> set[str]:
+    """Recognize ordinary and grouped use paths with an explicit alias."""
+    return {name} | {tokens[i + 2].text for i, t in enumerate(tokens[:-2])
+                     if t.text == name and tokens[i + 1].text == "as"}
+
+
 def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
     """Keep production ABI Box allocation transitions inside Memoir."""
-    if "/tests/" in location or location.endswith("tests.rs"):
-        return []
     try:
         tokens = rust_tokens(without_cfg_test_items(source))
     except ValueError as error:
         return [Finding("rust-source", location, str(error))]
     findings = []
+    aliases = rust_aliases(tokens, "Box")
     for index, token in enumerate(tokens[:-2]):
-        if token.text != "Box" or tokens[index + 1].text != "::":
+        if token.text not in aliases or tokens[index + 1].text != "::":
             continue
-        operation = tokens[index + 2]
-        if operation.text not in {"into_raw", "from_raw"}:
+        cursor = index + 2
+        if tokens[cursor].text == "<":
+            depth = 1
+            cursor += 1
+            while cursor < len(tokens) and depth:
+                depth += (tokens[cursor].text == "<") - (tokens[cursor].text == ">")
+                cursor += 1
+            if cursor + 1 >= len(tokens) or tokens[cursor].text != "::":
+                continue
+            cursor += 1
+        operation = tokens[cursor]
+        if operation.text not in {"into_raw", "from_raw", "into_raw_with_allocator", "from_raw_in"}:
             continue
         findings.append(Finding(
             "raw-box-owner",
@@ -6094,8 +6246,6 @@ def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
 def audit_staged_owner_release(location: str, source: str) -> list[Finding]:
     """Prevent release from discarding a published inventory before destructors run."""
     if not location.startswith("crates/elephc-magician/src/") or "take_all" not in source:
-        return []
-    if "/tests/" in location or location.endswith("tests.rs"):
         return []
     try:
         tokens = rust_tokens(without_cfg_test_items(source))
@@ -6117,8 +6267,6 @@ def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding
     """Keep Magician's production raw byte-slice and C-string borrows inside Memoir."""
     if not location.startswith("crates/elephc-magician/src/"):
         return []
-    if "/tests/" in location or location.endswith("tests.rs"):
-        return []
     try:
         tokens = rust_tokens(without_cfg_test_items(source))
     except ValueError as error:
@@ -6130,10 +6278,11 @@ def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding
             f"{token.text} must use Memoir runtime_bytes",
         )
         for token in tokens
-        if token.text in {"from_raw_parts", "from_raw_parts_mut", "slice_from_raw_parts"}
+        if token.text in {"from_raw_parts", "from_raw_parts_mut", "slice_from_raw_parts", "slice_from_raw_parts_mut"}
     ]
+    strings = rust_aliases(tokens, "CStr")
     for index, token in enumerate(tokens[:-2]):
-        if token.text == "CStr" and [part.text for part in tokens[index + 1:index + 3]] == ["::", "from_ptr"]:
+        if token.text in strings and [part.text for part in tokens[index + 1:index + 3]] == ["::", "from_ptr"]:
             findings.append(Finding(
                 "raw-c-string-borrow",
                 f"{location}:{token.line}",
@@ -6146,8 +6295,6 @@ def audit_raw_ffi_byte_writes(location: str, source: str) -> list[Finding]:
     """Keep Magician's production raw byte writes inside Memoir."""
     if not location.startswith("crates/elephc-magician/src/"):
         return []
-    if "/tests/" in location or location.endswith("tests.rs"):
-        return []
     try:
         tokens = rust_tokens(without_cfg_test_items(source))
     except ValueError as error:
@@ -6159,7 +6306,7 @@ def audit_raw_ffi_byte_writes(location: str, source: str) -> list[Finding]:
             f"{token.text} must use Memoir runtime_bytes",
         )
         for token in tokens
-        if token.text in {"copy_nonoverlapping", "write_bytes"}
+        if token.text in {"copy_nonoverlapping", "write_bytes", "copy_to_nonoverlapping", "copy_from_nonoverlapping"}
     ]
 
 
@@ -6167,12 +6314,32 @@ def audit_raw_pointer_access(location: str, source: str) -> list[Finding]:
     """Keep production native memory dereferences inside Memoir."""
     findings = []
     if location.startswith("crates/elephc-magician/src/"):
-        if "/tests/" in location or location.endswith("tests.rs"):
-            return []
         try:
             tokens = rust_tokens(without_cfg_test_items(source))
         except ValueError as error:
             return [Finding("rust-source", location, str(error))]
+        modules = {
+            "ptr": {"read", "write", "copy", "replace", "swap", "swap_nonoverlapping", "drop_in_place"},
+            "alloc": {"alloc", "alloc_zeroed", "dealloc", "realloc"},
+            "libc": {"malloc", "calloc", "free", "realloc", "reallocarray", "posix_memalign",
+                     "aligned_alloc", "strdup", "strndup", "memcpy", "memmove", "memset"},
+        }
+        paths = {alias: ops for name, ops in modules.items() for alias in rust_aliases(tokens, name)}
+        for index, token in enumerate(tokens[:-2]):
+            if token.text not in paths or tokens[index + 1].text != "::":
+                continue
+            cursor = index + 2
+            grouped = tokens[cursor].text == "{"
+            while cursor < len(tokens) and tokens[cursor].text != "}":
+                operation = tokens[cursor]
+                if operation.text in paths[token.text]:
+                    findings.append(Finding(
+                        "raw-pointer-access", f"{location}:{operation.line}",
+                        f"{token.text}::{operation.text} must use a Memoir native memory operation",
+                    ))
+                if not grouped:
+                    break
+                cursor += 1
         findings.extend(
             Finding(
                 "raw-pointer-access",
@@ -6294,10 +6461,10 @@ RAW_ARRAY_OWNER_CALLS = re.compile(
 )
 RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(", "frame_owners::emit_release(")
 NATIVE_ALLOCATOR = r"(?:malloc|calloc|realloc|reallocarray|aligned_alloc|posix_memalign|free|strdup|strndup)"
-NATIVE_CALL = re.compile(r"\b(?:bl|call|b|jmp)\s+_?" + NATIVE_ALLOCATOR + r"\b")
-NATIVE_EMITTER = re.compile(r"(?:bl_c|emit_call_label|emit_jump|extern_symbol|\.call)\s*\([^;]*$")
+BRANCH = r"(?i:bl|callq?|b|jmpq?)"
+NATIVE_CALL = re.compile(r"\b" + BRANCH + r"\s+_?" + NATIVE_ALLOCATOR + r"\b")
 RAW_MEMORY_TEMPLATE_CALL = re.compile(
-    r"(?:(?:[\w.$]+):\s*)?(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
+    r"\b" + BRANCH + r"[ \t]+(?P<symbol>__rt_\w+)\b"
 )
 
 
@@ -6320,11 +6487,15 @@ def audit_centralized_memory_access(
         source = mask_ranges(source, scan_rust(source).comments)
     except ValueError as error:
         return [Finding("rust-source", location, str(error))]
+    # The Linux spelling table lists libc names as data, without issuing calls.
+    table = None
+    if location == "src/codegen_support/platform/linux_transform.rs":
+        table = re.search(r"const C_SYMBOLS: &\[&str\] = &\[[^\]]*\]", source)
     for body, body_offset in literals:
+        in_table = table and table.start() <= body_offset < table.end()
         if location.startswith(("src/codegen/", "src/codegen_support/")) and (
             NATIVE_CALL.search(body)
-            or (re.fullmatch("_?" + NATIVE_ALLOCATOR, body)
-                and NATIVE_EMITTER.search(source[max(0, body_offset - 160):body_offset]))
+            or (not in_table and re.fullmatch("_?" + NATIVE_ALLOCATOR, body))
         ):
             line = source.count("\n", 0, body_offset) + 1
             findings.append(Finding("native-allocator", f"{location}:{line}",
@@ -6358,14 +6529,18 @@ def audit_centralized_memory_access(
             direct = re.sub(r"\s+", "", statement)
             if owner_call:
                 # Inline assembly templates and direct call emitters bypass the buffer owner API.
-                inline_call = re.search(r"\b(?:bl|call|b|jmp)[ \t]+$", body[:match.start()])
+                inline_call = re.search(r"\b" + BRANCH + r"[ \t]+$", body[:match.start()])
                 # A standalone helper literal also covers an alias passed to an emitter later.
                 alias = symbol in RAW_HEAP_CALL_SYMBOLS and body == symbol
                 # Standalone test fixtures can compare expected assembly. An actual emitter
                 # invocation remains a boundary crossing regardless of the file name.
                 emitted = any(primitive in direct for primitive in RAW_HEAP_EMITTERS)
                 template = any(primitive in direct for primitive in (".instruction(", ".raw("))
-                if emitted or (inline_call and template) or (not test_file and (inline_call or alias)):
+                # Expected labels in test tables and assertions are data. Assigning a label
+                # to a callable alias must still fail, including in a test-named file.
+                assigned = re.search(r'(?<![=<>!])=\s*(?:concat\s*!\s*[(\[{]\s*)*(?:[bc]?r#*)?"$',
+                                     source[statement_start:body_offset]) is not None
+                if emitted or (inline_call and (template or not test_file)) or (alias and (assigned or not test_file)):
                     findings.append(Finding(
                         "raw-heap-call", f"{location}:{line_number}",
                         f"direct call to {symbol} must use a Memoir buffer or owner API",
@@ -6412,19 +6587,19 @@ def audit_mutable_storage_declarations(location: str, source: str) -> list[Findi
 def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
     """Keep private Memoir calls out of handwritten native assembly templates."""
     array_runtime = location.startswith("src/codegen_support/runtime/arrays/")
-    return [
-        Finding("native-allocator", f"{location}:{number}",
-                "libc allocation and release must use a Memoir owner")
-        for number, line in enumerate(source.splitlines(), start=1)
-        if NATIVE_CALL.match(line.lstrip())
-    ] + [
-        Finding("raw-heap-call", f"{location}:{number}",
-                f"{symbol} in an assembly template must use a Memoir fragment")
-        for number, line in enumerate(source.splitlines(), start=1)
-        if (match := RAW_MEMORY_TEMPLATE_CALL.match(line.lstrip()))
-        if (symbol := match.group("symbol")) in RAW_HEAP_CALL_SYMBOLS
-        or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol) is not None)
-    ]
+    findings = []
+    code = re.sub(r"/\*[\s\S]*?\*/", lambda m: " " + "\n" * m[0].count("\n"), source)
+    for number, line in enumerate(code.splitlines(), start=1):
+        line = re.split(r"//|#", line, maxsplit=1)[0]
+        if NATIVE_CALL.search(line):
+            findings.append(Finding("native-allocator", f"{location}:{number}",
+                                    "libc allocation and release must use a Memoir owner"))
+        for match in RAW_MEMORY_TEMPLATE_CALL.finditer(line):
+            symbol = match["symbol"]
+            if symbol in RAW_HEAP_CALL_SYMBOLS or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol)):
+                findings.append(Finding("raw-heap-call", f"{location}:{number}",
+                                        f"{symbol} in an assembly template must use a Memoir fragment"))
+    return findings
 
 
 def audit_exception_abi_symbols(location: str, source: str) -> list[Finding]:
@@ -6850,7 +7025,9 @@ def audit_checkout(root: Path) -> list[Finding]:
             findings.append(Finding(
                 "memoir-delegation", location, "migrated consumer source is missing"))
             continue
-        findings.extend(audit_migrated_source_contract(location, path.read_text(), contract))
+        source = path.read_text()
+        findings.extend(audit_migrated_source_contract(location, source, contract))
+        findings.extend(audit_repeated_calls(location, source))
     for path in sorted((root / "src/phpext").rglob("*.c")):
         findings.extend(audit_hosted_c_allocators(path.relative_to(root).as_posix(), path.read_text()))
     for source_root in (root / "src", root / "crates/elephc-magician/src"):

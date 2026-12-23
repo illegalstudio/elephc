@@ -38,9 +38,11 @@ pub unsafe extern "C" fn __elephc_eval_scope_release_native_snapshots_v1(
     if owners.is_empty() {
         return;
     }
-    let earlier = (!slot.is_null()).then(|| RuntimeCellHandle::from_raw(*slot));
-    let output = unsafe { RuntimeOwnerOut::prepare(slot) }.expect("pending slot is live");
-    output.publish_optional(crate::runtime_hooks::release::release_native_owner_batch(owners, earlier));
+    unsafe {
+        RuntimeOwnerOut::replace_pending(slot, |earlier| {
+            crate::runtime_hooks::release::release_native_owner_batch(owners, earlier)
+        });
+    }
 }
 
 /// Installs or clears the type of a native reference snapshot before interpreted assignments.

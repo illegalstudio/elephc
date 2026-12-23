@@ -1,5 +1,6 @@
 """Regression cases for Memoir Cargo features, source and linked bridge contents."""
 import ast
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from math import prod
@@ -30,6 +31,8 @@ from scripts.audit_memoir_boundary import (
     audit_raw_ffi_byte_writes,
     audit_raw_ffi_slice_construction,
     audit_raw_pointer_access,
+    audit_repeated_calls,
+    repeated_call_contracts,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
     audit_semantic_memory_transactions,
@@ -598,6 +601,96 @@ class MigratedSourceContractTests(unittest.TestCase):
                 findings = audit_centralized_memory_access("src/codegen/reader.rs", source)
                 self.assertEqual([f.code for f in findings], ["raw-heap-call"])
 
+    def test_only_live_identifiers_can_satisfy_delegation(self):
+        """Compound test predicates and local lookalikes must not stand in for production calls."""
+        contract = {"required": ("release(",)}
+        for code in ("local_release(x);", "#[cfg(any())] fn f() { release(x); }",
+                     "#[cfg(any(test))] fn f() { release(x); }",
+                     "#[cfg(all(test, unix))] fn f() { release(x); }",
+                     "#[cfg(not(not(test)))] fn f() { release(x); }"):
+            with self.subTest(code=code):
+                self.assertTrue(audit_migrated_source_contract("consumer.rs", code, contract))
+        for predicate in ("any(test, unix)", "all(not(test), unix)", "not(test)"):
+            code = "#[cfg(" + predicate + ")] fn f() { release(x); }"
+            self.assertEqual(audit_migrated_source_contract("consumer.rs", code, contract), [])
+
+    def test_single_cleanup_deletions_are_detected(self):
+        """Delete a real call in each consumer with repeated standalone lifetime operations."""
+        root = Path(__file__).resolve().parents[2]
+        tested = set()
+        for location, functions in repeated_call_contracts().items():
+            source = (root / location).read_text()
+            self.assertEqual(audit_repeated_calls(location, source), [], location)
+            calls = [call for steps in functions.values() for call in steps]
+            for name in dict.fromkeys(calls):
+                if calls.count(name) < 2 or not re.search("release|retire|acquire|retain|incref|decref|cleanup|destroy|free", name):
+                    continue
+                lines = list(re.finditer(r"(?m)^[ \t]*" + re.escape(name) + r"\([^;\n]*\);[ \t]*$", source))
+                if len(lines) < 2:
+                    continue
+                for line in (lines[0], lines[-1]):
+                    broken = source[:line.start()] + source[line.end():]
+                    with self.subTest(location=location, offset=line.start()):
+                        self.assertTrue(audit_repeated_calls(location, broken))
+                tested.add(location)
+                break
+        self.assertGreaterEqual(len(tested), 29)
+
+    def test_replacing_one_repeated_call_cannot_hide_behind_another_backend(self):
+        """Replace one occurrence per inventoried file, including hosted C templates."""
+        root = Path(__file__).resolve().parents[2]
+        for location, functions in repeated_call_contracts().items():
+            source = (root / location).read_text()
+            calls = [call for steps in functions.values() for call in steps]
+            for call in dict.fromkeys(calls):
+                if calls.count(call) < 2:
+                    continue
+                prefix = "" if call.startswith(".") else r"(?<!\w)"
+                match = re.search(prefix + re.escape(call) + r"\s*\(", source)
+                with self.subTest(location=location, call=call):
+                    self.assertIsNotNone(match)
+                    edited = source[:match.start()] + "alternate(" + source[match.end():]
+                    self.assertTrue(audit_repeated_calls(location, edited))
+                break
+
+    def test_scope_snapshot_cannot_bypass_pending_transaction(self):
+        """Other FFI functions in the same file cannot satisfy snapshot release obligations."""
+        location = "crates/elephc-magician/src/ffi/scope.rs"
+        source = (Path(__file__).resolve().parents[2] / location).read_text()
+        contract = MIGRATED_SOURCE_CONTRACTS[location]
+        self.assertEqual(audit_migrated_source_contract(location, source, contract), [])
+        for call in ("RuntimeOwnerOut::replace_pending(", "release_native_owner_batch("):
+            self.assertTrue(audit_migrated_source_contract(location, source.replace(call, "local("), contract))
+
+    def test_raw_transitions_in_production_and_test_named_files(self):
+        """File suffixes do not grant exemptions for native ownership transitions."""
+        for name in ("contests.rs", "ffi/tests.rs", "ffi/tests/helper.rs", "ffi/consumer.rs"):
+            path = "crates/elephc-magician/src/" + name
+            for code in ("Box::<Vec<u8>>::from_raw(p)", "use std::boxed::Box as O; O::into_raw(x)"):
+                self.assertTrue(audit_raw_ffi_box_ownership(path, code))
+            for code in ("std::ptr::read(p)", "core::ptr::copy(a, b, n)", "std::ptr::drop_in_place(p)",
+                         "std::alloc::dealloc(p, layout)", "libc::free(p)", "use std::ptr as p; p::write(x, v)",
+                         "use std::ptr::{read, write};"):
+                with self.subTest(path=path, code=code):
+                    self.assertTrue(audit_raw_pointer_access(path, code))
+            self.assertTrue(audit_raw_ffi_slice_construction(path, "ptr::slice_from_raw_parts_mut(p,n)"))
+            self.assertTrue(audit_raw_ffi_byte_writes(path, "p.copy_to_nonoverlapping(q, n)"))
+            self.assertEqual(audit_raw_pointer_access(path, "std::fs::read(path)"), [])
+
+    def test_nested_and_encoded_calls_and_assembly_variants(self):
+        """Recognize final symbol spelling, instruction suffixes and local labels."""
+        for code in ('let alloc = "malloc"; e.call(alloc);', 'let f = concat!("mal", "loc"); e.call(f);', r'e.call("__rt_heap_\x61lloc");',
+                     r'e.call("__rt_heap_\u{61}lloc");', 'e.instruction("callq __rt_heap_alloc");',
+                     'e.call(concat!("__rt_",concat!("heap_", "alloc")));',
+                     'e.call(concat!(concat!("__rt_", "heap_"), "alloc"));'):
+            with self.subTest(code=code):
+                self.assertTrue(audit_centralized_memory_access("src/codegen/extra.rs", code))
+        for line in ("L1: call malloc@PLT", "callq _free", "1: bl _malloc", "CALL __rt_heap_free",
+                     "callq __rt_heap_alloc", "jmpq __rt_heap_free", "call other; call __rt_heap_alloc"):
+            with self.subTest(line=line):
+                self.assertTrue(audit_memory_assembly_template("helper.S", line))
+        self.assertEqual(audit_memory_assembly_template("helper.S", "# call malloc\n/* callq _free */"), [])
+
     def test_each_backend_must_acquire_its_own_hash_payload(self):
         """Mutate actual consumers, including a complete omission on just one target."""
         for name in ("hash_slice", "hash_spread"):
@@ -607,6 +700,8 @@ class MigratedSourceContractTests(unittest.TestCase):
             self.assertEqual(audit_migrated_source_contract(location, source, contract), [])
             for line in (line for line in source.splitlines() if ".emit_acquire_for_insert(" in line):
                 with self.subTest(name=name, line=line):
+                    altered = line.replace("true", "false") if "true" in line else line.replace("false", "true")
+                    self.assertTrue(audit_migrated_source_contract(location, source.replace(line, altered), contract))
                     broken = source.replace(line, "// " + line, 1)
                     findings = audit_migrated_source_contract(location, broken, contract)
                     self.assertTrue(any(f.code == "memoir-delegation" for f in findings))
@@ -626,7 +721,10 @@ class MigratedSourceContractTests(unittest.TestCase):
         for path in ("src/codegen/foo_tests.rs", "src/codegen/tests/helper.rs", "src/tests.rs",
                      "src/codegen_support/runtime/sysv_call_alignment.rs"):
             self.assertEqual(audit_centralized_memory_access(path, 'let expected = "bl __rt_heap_alloc";'), [])
-            for live in ('e.call("__rt_heap_alloc");', 'e.instruction("bl __rt_heap_alloc");'):
+            table = 'const ENTRIES: [(&str, &[&str]); 1] = [("fixture", &["__rt_heap_alloc"])];'
+            self.assertEqual(audit_centralized_memory_access(path, table), [])
+            for live in ('e.call("__rt_heap_alloc");', 'e.instruction("bl __rt_heap_alloc");',
+                         'let alias = "__rt_heap_alloc"; e.call(alias);'):
                 with self.subTest(path=path, live=live):
                     findings = audit_centralized_memory_access(path, live)
                     self.assertEqual([f.code for f in findings], ["raw-heap-call"])
