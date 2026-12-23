@@ -733,3 +733,38 @@ fn test_operand_binding_with_an_alias_cannot_change_type() {
         assert!(error.contains("cannot reassign $t"), "{body}: {error}");
     }
 }
+
+/// Returns the line, column and message of every error the program is refused with, in order.
+fn reported_errors(source: &str) -> Vec<(u32, u32, String)> {
+    let mut errors: Vec<_> = check_source_full(source).expect_err(source).flatten().into_iter()
+        .map(|error| (error.span.line as u32, error.span.col as u32, error.message)).collect();
+    errors.sort();
+    errors
+}
+
+/// A body that type-checks with some guard facts is not blamed for the errors it has with the
+/// facts another, really wrong body was last checked with.
+#[test]
+fn test_refused_program_reports_only_the_real_errors() {
+    // The errors expected in `source`: one at the argument of each `strlen([])`.
+    let expected = |source: &str| -> Vec<(u32, u32, String)> {
+        source.lines().zip(1..).filter_map(|(line, number)| {
+            let column = line.find("strlen([])")? + "strlen(".len() + 1;
+            Some((number, column as u32, "strlen(): Argument #1 ($string) must be of type string, array given".to_string()))
+        }).collect()
+    };
+    let valid = "function ok(string|false $t, int $c): string|false { if ($t) { $y = $t; if ($c) { $y = false; } return $y; } return false; }";
+    let single = format!("<?php\n{valid}\nfunction bad(): int {{ return strlen([]); }}\necho ok('a', 0);");
+    assert_eq!(reported_errors(&single), expected(&single));
+
+    // `raised` and `mixed` need the facts their guards prove, `ok` and `both` must not get them,
+    // and each wrong call is reported alone.
+    let several = format!("<?php\n{valid}\n\
+function need(string $s): string {{ return $s; }}\n\
+function raised(?string $t): string {{ if ($t) {{ return need($t); }} return ''; }}\n\
+function both(string|false $t, int $c): string|false {{ if ($t) {{ $y = $t; if ($c) {{ $y = false; }} echo strlen([]); return $y; }} return false; }}\n\
+class A {{ function mixed(?string $t): int {{ if ($t) {{ need($t); }} return strlen([]); }} }}\n\
+echo ok('a', 0), raised('q'), both('a', 0);");
+    assert_eq!(expected(&several).len(), 2);
+    assert_eq!(reported_errors(&several), expected(&several));
+}

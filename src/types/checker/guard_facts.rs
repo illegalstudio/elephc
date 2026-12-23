@@ -13,11 +13,14 @@
 //!   the wider type allowed no longer fits. So a body is first checked without them, and uses
 //!   them only when it is refused.
 //! - A pass starts from a fresh checker, so a refused attempt leaves nothing behind.
+//! - A program no level makes pass reports each body at the level that left it the fewest errors.
 
 use std::collections::{HashMap, HashSet};
 
 use super::Checker;
+use crate::errors::CompileError;
 use crate::parser::ast::Expr;
+use crate::span::Span;
 use crate::types::{PhpType, TypeEnv};
 
 /// The optional guard facts a body is checked with, from none to all.
@@ -47,6 +50,10 @@ impl GuardFacts {
 /// belongs to the body that declares it, and the top level has none of the three.
 pub(crate) type BodyKey = (Option<String>, Option<String>, Option<String>);
 
+/// The distinct errors one pass reported in each body it refused. A body can be walked several
+/// times in a pass, so an error counts once per place and message.
+pub(crate) type RefusedBodies = HashMap<BodyKey, HashSet<(Span, String)>>;
+
 /// The levels one checker pass uses.
 #[derive(Clone, Default)]
 pub(crate) struct GuardFactLevels {
@@ -57,15 +64,19 @@ pub(crate) struct GuardFactLevels {
 }
 
 impl GuardFactLevels {
+    /// Returns the level of one body.
+    fn of(&self, body: &BodyKey) -> GuardFacts {
+        self.bodies.get(body).copied().unwrap_or_default().max(self.base)
+    }
+
     /// Raises the refused bodies, or every body when none of them can be raised.
     ///
     /// The second case covers an error reported outside a body. Returns `false` when all
     /// facts were in use already, so the error stands.
-    pub(crate) fn raise(&mut self, refused: &HashSet<BodyKey>) -> bool {
+    fn raise(&mut self, refused: &RefusedBodies) -> bool {
         let mut raised = false;
-        for key in refused {
-            let level = self.bodies.get(key).copied().unwrap_or_default().max(self.base);
-            if let Some(next) = level.raised() {
+        for key in refused.keys() {
+            if let Some(next) = self.of(key).raised() {
                 self.bodies.insert(key.clone(), next);
                 raised = true;
             }
@@ -76,6 +87,72 @@ impl GuardFactLevels {
         let Some(next) = self.base.raised() else { return false };
         self.base = next;
         true
+    }
+}
+
+/// What the driver does after a refused pass.
+pub(crate) enum NextPass {
+    /// Check again with the levels of the search.
+    Again,
+    /// Report this error.
+    Refuse(CompileError),
+}
+
+/// The search for levels that make a program pass, and its earlier refused passes.
+#[derive(Default)]
+pub(crate) struct GuardFactSearch {
+    /// Levels of the next pass.
+    pub(crate) levels: GuardFactLevels,
+    /// Every refused pass: its levels, the errors in its bodies and the error it reported.
+    refused: Vec<(GuardFactLevels, RefusedBodies, CompileError)>,
+    /// Whether the next pass only collects the errors to report.
+    reporting: bool,
+}
+
+impl GuardFactSearch {
+    /// Takes a refused pass and chooses the next one.
+    ///
+    /// `can_raise` says the pass withheld an optional fact. Once no level is left to try, the
+    /// program is refused with every body at the level that left it the fewest errors, the
+    /// lowest one on a tie: a body that passes at some level is not blamed for an error it only
+    /// has at the level tried last for the sake of another body.
+    pub(crate) fn after_refusal(
+        &mut self, error: CompileError, bodies: &RefusedBodies, can_raise: bool,
+    ) -> NextPass {
+        if self.reporting {
+            // Bodies share inferred types, so the combination is only kept when it is not worse.
+            let best = self.refused.drain(..).map(|(_, _, error)| error)
+                .min_by_key(|error| error.flatten().len());
+            return NextPass::Refuse(match best {
+                Some(best) if best.flatten().len() < error.flatten().len() => best,
+                _ => error,
+            });
+        }
+        self.refused.push((self.levels.clone(), bodies.clone(), error));
+        if can_raise && self.levels.raise(bodies) {
+            return NextPass::Again;
+        }
+        self.levels = self.least_refused_levels();
+        let same = |levels: &GuardFactLevels| levels.base == self.levels.base
+            && self.levels.bodies.keys().chain(levels.bodies.keys())
+                .all(|body| levels.of(body) == self.levels.of(body));
+        if let Some(index) = self.refused.iter().position(|(levels, ..)| same(levels)) {
+            return NextPass::Refuse(self.refused.swap_remove(index).2);
+        }
+        self.reporting = true;
+        NextPass::Again
+    }
+
+    /// Returns the level with the fewest errors for every body some pass refused.
+    fn least_refused_levels(&self) -> GuardFactLevels {
+        let bodies: HashSet<&BodyKey> = self.refused.iter().flat_map(|(_, bodies, _)| bodies.keys()).collect();
+        let bodies = bodies.into_iter().filter_map(|body| {
+            let level = self.refused.iter().map(|(levels, refused, _)| {
+                (refused.get(body).map_or(0, HashSet::len), levels.of(body))
+            }).min()?.1;
+            Some((body.clone(), level))
+        }).collect();
+        GuardFactLevels { base: GuardFacts::Declared, bodies }
     }
 }
 
@@ -95,7 +172,7 @@ impl Checker {
         if levels.bodies.is_empty() {
             return levels.base;
         }
-        levels.bodies.get(&self.guard_body()).copied().unwrap_or_default().max(levels.base)
+        levels.of(&self.guard_body())
     }
 
     /// Returns whether the body may use the optional facts, and remembers that one was asked for.
@@ -104,16 +181,18 @@ impl Checker {
         self.guard_facts() != GuardFacts::Declared
     }
 
-    /// Records that a return of `body` was refused, which is only known after the body was left.
-    pub(crate) fn record_refused_return(&mut self, body: BodyKey) {
+    /// Records that a return of `body` with type `ty` was refused, which is only known after the
+    /// body was left.
+    pub(crate) fn record_refused_return(&mut self, body: BodyKey, ty: &PhpType) {
         self.refusals += 1;
-        self.refused_bodies.insert(body);
+        self.refused_bodies.entry(body).or_default().insert((Span::dummy(), ty.to_string()));
     }
 
-    /// Records that the body being checked was refused.
-    pub(crate) fn record_refused_body(&mut self) {
+    /// Records that `error` refused the body being checked.
+    pub(crate) fn record_refused_body(&mut self, error: &CompileError) {
         self.refusals += 1;
-        self.refused_bodies.insert(self.guard_body());
+        let errors = error.flatten().into_iter().map(|error| (error.span, error.message));
+        self.refused_bodies.entry(self.guard_body()).or_default().extend(errors);
     }
 
     /// Remembers what a guarded local was before an optional fact narrowed it to `views`.

@@ -224,7 +224,7 @@ impl Checker {
             guard_alternative_reads: HashSet::new(),
             guard_alternative_returns: HashMap::new(),
             guard_fact_levels: Default::default(),
-            refused_bodies: HashSet::new(),
+            refused_bodies: HashMap::new(),
             refusals: 0,
             guard_view_inputs: HashMap::new(),
             saw_optional_guard: false,

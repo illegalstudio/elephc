@@ -380,7 +380,7 @@ impl Checker {
         if let Some(guarded) = info.guarded.as_ref().filter(|guarded| accepts(guarded)) {
             return guarded;
         }
-        self.record_refused_return(info.body.clone());
+        self.record_refused_return(info.body.clone(), &info.ty);
         &info.ty
     }
 

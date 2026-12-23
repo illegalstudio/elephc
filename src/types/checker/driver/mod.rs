@@ -102,7 +102,8 @@ use declaration_metadata::{
 ///
 /// A refused program is checked again the same way, with more of what its guards prove in the
 /// bodies that were refused (`guard_facts`). The level of a body only rises and has a maximum. A
-/// program without a guard that proves such a fact is refused at once.
+/// program without a guard that proves such a fact is refused at once. When no level helps, the
+/// errors reported are those of each body at the level that leaves it the fewest.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
@@ -125,14 +126,14 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
-    let mut guard_facts = super::guard_facts::GuardFactLevels::default();
+    let mut guard_facts = super::guard_facts::GuardFactSearch::default();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
-        checker.guard_fact_levels = guard_facts.clone();
+        checker.guard_fact_levels = guard_facts.levels.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
@@ -140,10 +141,14 @@ fn check_types_to_guard_fixpoint(
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
             continue;
         }
-        if result.is_err() && checker.saw_optional_guard && guard_facts.raise(&checker.refused_bodies) {
-            continue;
+        let error = match result {
+            Ok(global_env) => return Ok((checker, global_env)),
+            Err(error) => error,
+        };
+        match guard_facts.after_refusal(error, &checker.refused_bodies, checker.saw_optional_guard) {
+            super::guard_facts::NextPass::Again => {}
+            super::guard_facts::NextPass::Refuse(error) => return Err(error),
         }
-        return result.map(|global_env| (checker, global_env));
     }
 }
 

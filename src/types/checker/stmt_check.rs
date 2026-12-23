@@ -71,8 +71,8 @@ impl Checker {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
         }
         self.strict_types = outer_strict_types;
-        if result.is_err() && self.refusals == refusals {
-            self.record_refused_body();
+        if let Some(error) = result.as_ref().err().filter(|_| self.refusals == refusals) {
+            self.record_refused_body(error);
         }
         result
     }

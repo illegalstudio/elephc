@@ -856,7 +856,7 @@ pub(crate) struct Checker {
     /// Which optional guard facts each body of this pass may use. See `guard_facts`.
     pub(crate) guard_fact_levels: guard_facts::GuardFactLevels,
     /// The bodies this pass refused, which the driver may check again with more guard facts.
-    pub(crate) refused_bodies: HashSet<guard_facts::BodyKey>,
+    pub(crate) refused_bodies: guard_facts::RefusedBodies,
     /// Number of refusals recorded so far, so that a refused statement does not blame the body
     /// around it for an error reported deeper.
     pub(crate) refusals: usize,
