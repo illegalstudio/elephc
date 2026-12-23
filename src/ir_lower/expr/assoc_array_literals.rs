@@ -644,6 +644,25 @@ fn record_class_of_expr(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<St
         .then(|| normalized.to_string())
 }
 
+/// Returns the physical slot `$property` of `class_name` names from the current class scope.
+///
+/// `None` means the name is dynamic or inaccessible there.
+pub(super) fn scoped_property_index(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<usize> {
+    match crate::types::resolve_property_name(
+        ctx.classes, class_name, property, ctx.current_class.as_deref(),
+    ) {
+        crate::types::PropertyNameResolution::ScopePrivate { index, .. } => Some(index),
+        crate::types::PropertyNameResolution::Visible => {
+            ctx.classes.get(class_name)?.visible_property_index(property)
+        }
+        _ => None,
+    }
+}
+
 /// Returns the declared type for an object property expression used inside a literal.
 pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
     ctx: &LoweringContext<'_, '_>,
@@ -688,7 +707,10 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         // must match that result rather than stamp a raw object payload over the cell.
         return Some(PhpType::Mixed);
     }
-    if let Some((_, ty)) = class_info.properties.iter().find(|(name, _)| name == property) {
+    // A parent's private slot precedes the child's own slot of the same name in the layout.
+    let index = scoped_property_index(ctx, normalized, property)
+        .or_else(|| class_info.visible_property_index(property));
+    if let Some((_, ty)) = index.and_then(|index| class_info.properties.get(index)) {
         return Some(normalize_value_php_type(ty.codegen_repr()));
     }
     // A magic getter's result is whatever `__get()` returns. Without this fallback a property

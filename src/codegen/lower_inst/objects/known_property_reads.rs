@@ -312,7 +312,7 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell(
     let int_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_from_address(ctx.emitter, int_reg, base_reg, slot.offset); // load the reference-cell pointer from the property slot (no deref)
     if slot.is_declared {
-        emit_uninitialized_owned_ref_property_guard(ctx, &slot, int_reg);
+        emit_reference_fetch_initialization(ctx, &slot, int_reg);
     }
     promote_mixed_property_reference(ctx, &slot);
     store_ref_cell_pointer_result(ctx, inst)
@@ -361,6 +361,9 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_checked(
     ctx.load_value_to_reg(object, base_reg)?;
     let int_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_from_address(ctx.emitter, int_reg, base_reg, slot.offset); // load the reference-cell pointer from the property slot (no deref)
+    if slot.is_declared {
+        emit_reference_fetch_initialization(ctx, &slot, int_reg);
+    }
     promote_mixed_property_reference(ctx, &slot);
     store_ref_cell_pointer_result(ctx, inst)
 }
@@ -459,6 +462,9 @@ fn lower_mixed_load_prop_ref_cell_checked(
         let slot = &candidate.candidate.slot;
         if slot.php_type.reference_payload_compatible(expected) {
             abi::emit_load_from_address(ctx.emitter, int_reg, int_reg, slot.offset); // load the reference-cell pointer from the matched class's property slot
+            if slot.is_declared {
+                emit_reference_fetch_initialization(ctx, slot, int_reg);
+            }
             promote_mixed_property_reference(ctx, slot);
         } else {
             any_mismatch = true;
@@ -567,11 +573,7 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
         }
         abi::emit_load_from_address(ctx.emitter, int_reg, int_reg, candidate.candidate.slot.offset); // load the reference-cell pointer from the matched class's property slot
         if candidate.candidate.slot.is_declared {
-            emit_uninitialized_owned_ref_property_guard(
-                ctx,
-                &candidate.candidate.slot,
-                int_reg,
-            );
+            emit_reference_fetch_initialization(ctx, &candidate.candidate.slot, int_reg);
         }
         promote_mixed_property_reference(ctx, &candidate.candidate.slot);
         abi::emit_jump(ctx.emitter, &done_label);
