@@ -124,6 +124,37 @@ pub(crate) fn guard_runtime_value_by_receiver(
     value
 }
 
+/// Throws `TypeError("<prefix><runtime type><suffix>")` unless boxed `value` is callable.
+///
+/// It precedes a conversion to a descriptor, which ends the program on any other value.
+/// `release_on_reject` follows [`guard_runtime_object_value`].
+pub(crate) fn guard_callable_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    prefix: Expr,
+    suffix: &str,
+    release_on_reject: bool,
+    span: Span,
+) -> LoweredValue {
+    if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
+        return value;
+    }
+    let initialized = ctx.initialized_slots_snapshot();
+    let probe = crate::ir::RuntimeFnId::IsCallable;
+    let callable = ctx.emit_value(Op::RuntimeCall, vec![value.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(probe))),
+        PhpType::Bool, probe.effects(), Some(span));
+    let accepted = ctx.builder.create_named_block("object.boundary.callable.accepted", vec![]);
+    let rejected = ctx.builder.create_named_block("object.boundary.callable.rejected", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: callable.value,
+        then_target: accepted, then_args: vec![], else_target: rejected, else_args: vec![] });
+    ctx.builder.position_at_end(rejected);
+    throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+    value
+}
+
 /// Branches to `accepted` when boxed `value` satisfies `boundary`, leaving the builder
 /// positioned on the refusing edge.
 fn branch_on_boundary(

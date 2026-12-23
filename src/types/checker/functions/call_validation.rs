@@ -1599,14 +1599,19 @@ impl Checker {
                     }
                     // A `mixed` source needs the user callee whose lowering checks it, selected
                     // at compile time: an override may declare a wider parameter, which can
-                    // also accept a callable name or array this signature refuses.
+                    // also accept a callable name or array this signature refuses. A raw
+                    // `Closure` slot reaches such an override through no adapter, so a nullable or
+                    // union source stays refused there.
                     let closure_bound = !supplied_reference
                         && !runtime_descriptor_projection
                         && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                         && (param_binding == CalleeParamBinding::Coercive
                             || matches!(param_binding, CalleeParamBinding::CoerciveLateBound { widens_closure }
                                 if !crate::types::object_boundary::runtime_checked_object_source(&actual_ty)
-                                    && (!widens_closure || actual_ty.declares_callable())))
+                                    && (!widens_closure
+                                        || actual_ty == PhpType::DeclaredCallable
+                                        || actual_ty.declares_callable()
+                                            && expected_ty.codegen_repr() == PhpType::Mixed)))
                         && self.bind_closure_param_arg(
                             sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),
                             expected_ty,

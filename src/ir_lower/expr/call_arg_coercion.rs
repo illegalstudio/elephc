@@ -1211,7 +1211,12 @@ fn emit_object_param_guard(
     );
     if *param_ty == PhpType::Callable {
         if widened {
-            // The selected override takes any callable, which the slot holds as a descriptor.
+            // The selected method may accept more than a `Closure`, but the slot holds only a
+            // callable's descriptor.
+            let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
+            let value = crate::ir_lower::object_boundary_checks::guard_callable_value(
+                ctx, value, prefix, &suffix, release, span,
+            );
             return super::declared_callables::callable_descriptor(ctx, value, span);
         }
         return unbox_callable_param_storage(ctx, value, Some(span));
