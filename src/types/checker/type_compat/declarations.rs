@@ -936,18 +936,18 @@ impl Checker {
             }
         }
         if let Some(variadic_name) = decl.variadic.as_ref() {
-            let elem_ty = if decl.variadic_by_ref {
-                PhpType::Mixed
+            let storage = if decl.variadic_by_ref {
+                PhpType::Array(Box::new(PhpType::Mixed))
             } else if let Some(type_ann) = decl.variadic_type.as_ref() {
-                self.resolve_declared_param_type_hint(
+                crate::types::signatures::declared_variadic_storage(self.resolve_declared_param_type_hint(
                     type_ann,
                     decl.span,
                     &format!("Function '{}' variadic parameter ${}", name, variadic_name),
-                )?
+                )?)
             } else {
-                PhpType::Int
+                PhpType::Array(Box::new(PhpType::Int))
             };
-            param_types.push((variadic_name.clone(), PhpType::Array(Box::new(elem_ty))));
+            param_types.push((variadic_name.clone(), storage));
         }
         // The body must see the same boxed storage the callers pass. Reflection keeps the
         // declaration from `param_type_exprs`; see `fileinfo_prelude::abi`.

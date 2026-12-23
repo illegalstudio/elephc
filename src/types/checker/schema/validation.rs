@@ -129,7 +129,7 @@ pub(crate) fn build_method_sig(
                 ),
             )?;
             if let Some((_, ty)) = sig.params.last_mut() {
-                *ty = PhpType::Array(Box::new(elem_ty));
+                *ty = crate::types::signatures::declared_variadic_storage(elem_ty);
             }
         }
     }
