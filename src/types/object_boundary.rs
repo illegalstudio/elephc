@@ -24,7 +24,7 @@
 //!   and the raw `Array(Mixed)` of a compiler-synthesized `array` hint, are storage contracts
 //!   and stay outside. Returns and typed properties keep the class-only boundary.
 
-use super::{FunctionSig, PhpType};
+use super::{ClassInfo, FunctionSig, PhpType};
 use crate::parser::ast::TypeExpr;
 
 /// The class name a `Closure` declaration contributes to an accept set.
@@ -171,17 +171,14 @@ pub(crate) fn closure_return_boundary(expected: &PhpType) -> Option<ObjectBounda
     param_boundary(expected, true)
 }
 
-/// Returns the accept set of a static property whose declared type names `Closure`.
-///
-/// A property keeps no source hint, so a `callable(T): U` property answers as `Closure` too: its
-/// slot holds the same descriptor, which no other callable could fill.
-pub(crate) fn closure_property_boundary(declared: &PhpType) -> Option<ObjectBoundary> {
-    let names_closure = match declared {
-        PhpType::Callable => true,
-        PhpType::Union(members) => members.contains(&PhpType::Callable),
-        _ => false,
-    };
-    names_closure.then(|| class_boundary(declared, true)).flatten()
+/// Returns the accept set of static property `property` of `class` when its source hint names
+/// `Closure` (`ClassInfo::closure_static_properties`). A `callable(T): U` property has the same
+/// type and accepts every callable, so it has none.
+pub(crate) fn closure_property_boundary(
+    class: &ClassInfo, property: &str, declared: &PhpType,
+) -> Option<ObjectBoundary> {
+    class.closure_static_properties.contains(property)
+        .then(|| class_boundary(declared, true)).flatten()
 }
 
 /// Returns the accept set of a parameter `expected` whose source hint is `hint`, when that
@@ -217,6 +214,21 @@ pub(crate) fn proven_closure_source(actual: &PhpType) -> bool {
                     matches!(member, PhpType::Callable | PhpType::Void | PhpType::Never))
         }
         _ => false,
+    }
+}
+
+/// Returns whether a value of type `actual` is checked at run time by a class-like, `array` or
+/// `iterable` return; `closure` tells that the declared hint names `Closure`.
+///
+/// EIR lowering and the optimizer's throw facts both decide through this predicate, so a return
+/// that can throw is never treated as one that cannot. A `Closure` return checks
+/// every boxed value not proven to be one: the box can hold the string, array or invokable
+/// object a value declared `callable` was given.
+pub(crate) fn runtime_checked_return_source(closure: bool, actual: &PhpType) -> bool {
+    if closure {
+        actual.codegen_repr() == PhpType::Mixed && !proven_closure_source(actual)
+    } else {
+        runtime_checked_object_source(actual)
     }
 }
 
@@ -274,6 +286,20 @@ mod tests {
         ] {
             assert_eq!(declared_object_boundary(&rejected), None, "{rejected:?}");
         }
+    }
+
+    /// Verifies which sources a checked return tests: `mixed` and `object|null` everywhere, and a
+    /// value declared `callable` only where the hint names `Closure`.
+    #[test]
+    fn runtime_checked_return_source_follows_the_declared_hint() {
+        let object_or_null = PhpType::Union(vec![PhpType::Object(String::new()), PhpType::Void]);
+        for closure in [false, true] {
+            assert!(runtime_checked_return_source(closure, &PhpType::Mixed));
+            assert!(runtime_checked_return_source(closure, &object_or_null));
+            assert!(!runtime_checked_return_source(closure, &PhpType::Callable));
+        }
+        assert!(runtime_checked_return_source(true, &PhpType::DeclaredCallable));
+        assert!(!runtime_checked_return_source(false, &PhpType::DeclaredCallable));
     }
 
     /// Verifies a by-value parameter also accepts PHP's boxed `array` contract, alone or in a

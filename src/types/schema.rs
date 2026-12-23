@@ -488,6 +488,9 @@ pub struct ClassInfo {
     pub static_property_declaring_classes: HashMap<String, String>,
     pub static_property_visibilities: HashMap<String, Visibility>,
     pub declared_static_properties: HashSet<String>,
+    /// Static properties whose declared hint names `Closure`. Their type is the one a
+    /// `callable(T): U` property has, which accepts any callable.
+    pub closure_static_properties: HashSet<String>,
     pub final_static_properties: HashSet<String>,
     pub method_decls: Vec<ClassMethod>,
     pub methods: HashMap<String, FunctionSig>,

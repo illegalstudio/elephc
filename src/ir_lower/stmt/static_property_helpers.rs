@@ -73,7 +73,8 @@ pub(super) fn store_static_property(
 /// or class union), throwing PHP's `Cannot assign T to property C::$p of type Closure`.
 ///
 /// A plain `Closure` slot stores the raw descriptor, so the accepted value is unboxed; a
-/// nullable or union slot keeps the box. Any other property type returns `source` unchanged.
+/// nullable or union slot keeps the box. A plain `callable(T): U` slot converts a value declared
+/// `callable` instead of checking it. Any other property type returns `source` unchanged.
 pub(super) fn guard_static_closure_store(
     ctx: &mut LoweringContext<'_, '_>,
     receiver: &StaticReceiver,
@@ -86,16 +87,24 @@ pub(super) fn guard_static_closure_store(
     {
         return source;
     }
-    let Some((class_name, declared)) = static_receiver_class_name(ctx, receiver).and_then(|class| {
+    let Some((class_name, declared, boundary)) = static_receiver_class_name(ctx, receiver).and_then(|class| {
         let info = ctx.classes.get(class.as_str())?;
         let (_, ty) = info.static_properties.iter().find(|(name, _)| name == property)?;
         let owner = info.static_property_declaring_classes.get(property).unwrap_or(&class);
-        info.declared_static_properties.contains(property).then(|| (owner.clone(), ty.clone()))
+        info.declared_static_properties.contains(property).then(|| (
+            owner.clone(), ty.clone(),
+            crate::types::object_boundary::closure_property_boundary(info, property, ty),
+        ))
     }) else {
         return source;
     };
-    let Some(boundary) = crate::types::object_boundary::closure_property_boundary(&declared) else {
-        return source;
+    let Some(boundary) = boundary else {
+        // A `callable(T): U` slot stores the descriptor of whichever callable it is given.
+        return if declared == PhpType::Callable {
+            crate::ir_lower::expr::normalize_declared_callable(ctx, source, span)
+        } else {
+            source
+        };
     };
     let suffix = format!(
         " to property {}::${property} of type {}",

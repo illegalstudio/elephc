@@ -213,6 +213,10 @@ fn lower_reference_return(
             }
             crate::ir_lower::object_boundaries::guard_return(ctx, value, Some(span));
             super::return_coercions::guard_declared_callable_return_value(ctx, value, span);
+            // The cell keeps owning the value it holds, so a refusal releases nothing here.
+            let value = crate::ir_lower::object_boundaries::guard_runtime_object_return(
+                ctx, value, Some(span),
+            );
             acquire_and_return_reference_cell(ctx, value, span);
         }
         Some(ExprKind::PropertyAccess { object, property }) => {
@@ -221,6 +225,7 @@ fn lower_reference_return(
                 object: object.clone(),
                 property: property.clone(),
             }, span);
+            let property_ty = reference_return_property_type(ctx, object, property);
             let object = lower_expr(ctx, object);
             // php-src reads a CData field in write context as a storage-sharing view. A
             // by-reference return therefore hands the caller a view whose `FFI::addr()`
@@ -283,9 +288,13 @@ fn lower_reference_return(
             // never released here.
             let (object, receiver_owner) =
                 crate::ir_lower::expr::root_owned_call_operand(ctx, object, span);
-            if ctx.return_type_is_declared && ctx.return_php_type.declares_callable() {
-                // A `callable` result is checked on the value the cell holds, read through a
-                // temporary copy of the receiver so the object expression runs only once.
+            let callable_result = ctx.return_type_is_declared && ctx.return_php_type.declares_callable();
+            if callable_result
+                || crate::ir_lower::object_boundaries::return_checks_source(ctx, &property_ty)
+            {
+                // A `callable`, class-like, `array` or `iterable` result is checked on the value
+                // the cell holds, read through a temporary copy of the receiver so the object
+                // expression runs only once.
                 let receiver_ty = ctx.builder.value_php_type(object.value);
                 let receiver = ctx.declare_hidden_temp(receiver_ty.clone());
                 let copy = crate::ir_lower::ownership::acquire_if_refcounted(ctx, object, Some(span));
@@ -297,7 +306,11 @@ fn lower_reference_return(
                     },
                     span,
                 ));
-                super::return_coercions::guard_declared_callable_return_value(ctx, read, span);
+                if callable_result {
+                    super::return_coercions::guard_declared_callable_return_value(ctx, read, span);
+                } else {
+                    crate::ir_lower::object_boundaries::guard_runtime_object_return(ctx, read, Some(span));
+                }
                 crate::ir_lower::ownership::release_if_owned(ctx, read, Some(span));
             }
             let cell_ptr = ctx.emit_value(
@@ -441,6 +454,7 @@ fn publish_reference_return_value(
     value: LoweredValue,
     span: Span,
 ) {
+    let value = crate::ir_lower::object_boundaries::guard_runtime_object_return(ctx, value, Some(span));
     let staged = ctx.declare_synthetic_php_local(PhpType::Mixed);
     ctx.store_local(&staged, value, PhpType::Mixed, Some(span));
     ctx.mark_local_initialized(&staged);
@@ -527,6 +541,20 @@ fn property_reference_return_payload_matches(
         return true;
     };
     property_ty.reference_payload_compatible(&ctx.return_php_type)
+}
+
+/// Returns the declared type of a property returned by reference, or `mixed` when the receiver's
+/// class does not decide it, so its value is checked at run time.
+fn reference_return_property_type(
+    ctx: &LoweringContext<'_, '_>, object: &Expr, property: &str,
+) -> PhpType {
+    if !receiver_class_is_statically_decided(ctx, object) {
+        return PhpType::Mixed;
+    }
+    crate::ir_lower::expr::instance_object_class_for_ir(ctx, object)
+        .and_then(|class| ctx.classes.get(class.trim_start_matches('\\')))
+        .and_then(|class| class.visible_property(property))
+        .map_or(PhpType::Mixed, |(_, (_, ty))| ty.clone())
 }
 
 /// Returns whether the receiver's CLASS is settled by this frame's own storage.

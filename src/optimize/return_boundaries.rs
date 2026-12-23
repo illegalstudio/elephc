@@ -8,10 +8,10 @@
 //! Key details:
 //! - Unknown source representations stay conservative; parameter facts survive only without writes.
 //! - Lexical scopes isolate nested functions, methods, and closures.
-//! - An `array` or `iterable` return checks a `mixed` source, which the checker records like a
-//!   scalar one: a statically typed array always passes it.
-//! - A class-like return checks a `mixed` or `object|null` source, and a `Closure` return one
-//!   declared `callable` (`types::object_boundary`);
+//! - An `array` or `iterable` return is checked only where the checker recorded the returned
+//!   expression, like a scalar one: a statically typed array always passes it.
+//! - Which sources a class-like, `array` or `iterable` return checks is the one predicate
+//!   `types::object_boundary::runtime_checked_return_source`;
 //!   only an object-hinted parameter that the body never writes, and whose hint does not
 //!   combine the bare `object` type with `null`, is known to pass it.
 
@@ -31,6 +31,8 @@ pub(crate) struct ReturnBoundaryFacts {
     /// A declared `array` or `iterable` return, alone or with classes and `null`, checks a
     /// `mixed` value.
     declared_container: bool,
+    /// The hint names `Closure`, whose boundary checks more sources (a `callable` value).
+    declared_closure: bool,
     declared_result: PhpType,
     stable_parameters: TypeEnv,
     stable_object_parameters: Vec<String>,
@@ -50,6 +52,7 @@ impl ReturnBoundaryFacts {
         let declared_scalar = declared_scalar_return(hint);
         let declared_object = hint.is_some_and(object_hint);
         let declared_container = hint.is_some_and(container_hint);
+        let declared_closure = hint.is_some_and(crate::types::object_boundary::hint_names_closure);
         let declared_result = match hint {
             Some(TypeExpr::Never) => PhpType::Never,
             _ => parameter_type(hint),
@@ -62,6 +65,7 @@ impl ReturnBoundaryFacts {
                 declared_callable,
                 declared_object,
                 declared_container,
+                declared_closure,
                 declared_result,
                 stable_parameters: TypeEnv::new(),
                 stable_object_parameters: Vec::new(),
@@ -77,7 +81,8 @@ impl ReturnBoundaryFacts {
         let stable_parameters = stable.into_iter()
             .map(|(name, hint)| (name.to_string(), parameter_type(hint))).collect();
         Rc::new(Self {
-            declared_scalar, declared_callable, declared_object, declared_container, declared_result,
+            declared_scalar, declared_callable, declared_object, declared_container,
+            declared_closure, declared_result,
             stable_parameters, stable_object_parameters,
         })
     }
@@ -86,13 +91,24 @@ impl ReturnBoundaryFacts {
     /// under the declaring file's `strict` mode.
     fn checks_source(&self, source: &PhpType, strict: bool) -> bool {
         self.declared_callable
-            || (self.declared_object && crate::types::object_boundary::runtime_checked_closure_source(source))
-            || (self.declared_container && *source == PhpType::Mixed)
+            || (self.declared_object && self.checks_boundary_source(source))
+            || self.container_checks_source(source)
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(true, &PhpType::Int, source),
                 Some(declared) => crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict),
                 None => false,
             }
+    }
+
+    /// Asks the predicate shared with the checker and EIR lowering whether a class-like,
+    /// `array` or `iterable` boundary checks a value of `source` type.
+    fn checks_boundary_source(&self, source: &PhpType) -> bool {
+        crate::types::object_boundary::runtime_checked_return_source(self.declared_closure, source)
+    }
+
+    /// Returns whether a declared `array` or `iterable` return checks a value of `source` type.
+    fn container_checks_source(&self, source: &PhpType) -> bool {
+        self.declared_container && self.checks_boundary_source(source)
     }
 
     /// Exposes only the representation promised by the source declaration.
@@ -240,7 +256,7 @@ pub(crate) fn active_return_boundary_checks_source(source: &PhpType, strict: boo
 /// of checked type `source` under the declaring file's `strict` mode (the checker records it).
 pub(crate) fn active_scalar_return_needs_guard(source: &PhpType, strict: bool) -> bool {
     ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
-        (facts.declared_container && *source == PhpType::Mixed)
+        facts.container_checks_source(source)
             || matches!(&facts.declared_scalar, Some(declared @ (PhpType::Str | PhpType::Float | PhpType::Bool))
             if crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict))))
 }
@@ -257,6 +273,13 @@ fn statically_object_parameter_hint(hint: &TypeExpr) -> bool {
         TypeExpr::Union(members) => !members.iter().any(bare_object) && object_hint(hint),
         _ => object_hint(hint),
     }
+}
+
+/// Returns whether a value bound to a parameter declared `hint` can be refused at run time with a
+/// `TypeError` naming a class, `array`, `iterable` or `callable`.
+pub(super) fn hint_checks_runtime_value(hint: &TypeExpr) -> bool {
+    object_hint(hint) || container_hint(hint)
+        || crate::types::checker::type_expr_declares_callable(hint)
 }
 
 /// Recognizes a class, interface, `object` or nullable-class return hint.
