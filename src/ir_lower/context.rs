@@ -6440,7 +6440,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         input: LoweredValue,
         span: Option<Span>,
     ) -> LoweredValue {
-        let owns_input = self.value_is_owning_temporary(input);
+        // A string read from a boxed slot (`$a && $t = f()`, then a store of another type) is a copy
+        // made by the read. The final slot type is not known yet: the backend skips the release of
+        // a read that turns out to borrow the slot.
+        let owns_input = self.value_is_owning_temporary(input)
+            || (self.builder.value_php_type(input.value).codegen_repr() == PhpType::Str
+                && self.builder.value_defining_op(input.value) == Some(Op::LoadLocal)
+                && self.value_needs_release_after_use(input));
         // A first-class callable is an owned Closure object held as an `I64` pointer, so `truthy`
         // would hand it back as its own condition and nothing could release it after the
         // branch. A Closure is always truthy: materialize that constant and release the
