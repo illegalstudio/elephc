@@ -21,6 +21,8 @@ use super::super::Checker;
 pub(crate) struct ReturnInfo {
     pub ty: PhpType,
     pub has_value: bool,
+    /// Whether EIR lowering checks this value against a declared `array` at run time.
+    pub runtime_array: bool,
 }
 
 /// Adds one scalar member to an inferred return type, the way [`nullable_return_type`] adds
@@ -85,12 +87,15 @@ impl Checker {
                 let recorded = self
                     .flow_typed_returns
                     .get(&(stmt as *const Stmt as usize))
-                    .filter(|(span, _)| *span == stmt.span)
-                    .map(|(_, ty)| ty.clone());
-                if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    .filter(|(span, _, _)| *span == stmt.span)
+                    .map(|(_, ty, runtime_array)| (ty.clone(), *runtime_array));
+                if let Some((ty, runtime_array)) = recorded
+                    .or_else(|| self.infer_type(expr, env).ok().map(|ty| (ty, false)))
+                {
                     returns.push(ReturnInfo {
                         ty,
                         has_value: true,
+                        runtime_array,
                     });
                 }
             }
@@ -98,6 +103,7 @@ impl Checker {
                 returns.push(ReturnInfo {
                     ty: PhpType::Void,
                     has_value: false,
+                    runtime_array: false,
                 });
             }
             StmtKind::If {
@@ -350,6 +356,21 @@ impl Checker {
         let null_only = matches!(hint, TypeExpr::Named(name) if name.as_str().eq_ignore_ascii_case("null"));
         let coverage_type = if null_only { &PhpType::Mixed } else { expected };
         self.require_declared_return_coverage(coverage_type, body, span, context)
+    }
+
+    /// Checks one collected return against the declared hint, accepting a value whose `array`
+    /// check EIR lowering performs at run time.
+    pub(crate) fn require_compatible_return_info(
+        &self, hint: &TypeExpr, expected: &PhpType, info: &ReturnInfo,
+        span: crate::span::Span, context: &str,
+    ) -> Result<(), CompileError> {
+        if info.runtime_array
+            && crate::types::object_boundary::declared_param_boundary(expected)
+                .is_some_and(|boundary| boundary.array)
+        {
+            return Ok(());
+        }
+        self.require_compatible_return_hint(hint, expected, &info.ty, info.has_value, span, context)
     }
 
     /// Keeps source null and void return rules separate while retaining their shared runtime value.

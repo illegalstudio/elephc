@@ -19,7 +19,8 @@
 //!   `?array`, `array|A|null`): `declared_param_boundary`. Its storage is the boxed
 //!   packed-or-hash payload, so the checked value is bound unchanged. A written `array<T>`,
 //!   and the raw `Array(Mixed)` of a compiler-synthesized `array` hint, are storage contracts
-//!   and stay outside. Returns and typed properties keep the class-only boundary.
+//!   and stay outside. Typed properties keep the class-only boundary, and so do returns, except
+//!   for a `mixed` value of a body whose static changes type (`Checker::body_retypes_static`).
 
 use super::PhpType;
 
@@ -30,7 +31,7 @@ pub(crate) struct ObjectBoundary {
     pub(crate) classes: Vec<String>,
     /// Whether the declaration admits `null`.
     pub(crate) nullable: bool,
-    /// Whether the declaration admits a PHP `array` (parameters only, see
+    /// Whether the declaration admits a PHP `array` (see
     /// [`declared_param_boundary`]).
     pub(crate) array: bool,
 }

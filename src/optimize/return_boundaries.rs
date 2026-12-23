@@ -25,6 +25,9 @@ pub(crate) struct ReturnBoundaryFacts {
     /// `TypeError`; every return is treated as a possible throw, which is conservative.
     declared_callable: bool,
     declared_object: bool,
+    /// The declaration names PHP's `array`. Only a returned expression the checker recorded is
+    /// checked at run time (a `mixed` value of a body whose static changes type).
+    declared_array: bool,
     declared_result: PhpType,
     stable_parameters: TypeEnv,
     stable_object_parameters: Vec<String>,
@@ -43,6 +46,7 @@ impl ReturnBoundaryFacts {
     ) -> Rc<Self> {
         let declared_scalar = declared_scalar_return(hint);
         let declared_object = hint.is_some_and(object_hint);
+        let declared_array = hint.is_some_and(array_hint);
         let declared_result = match hint {
             Some(TypeExpr::Never) => PhpType::Never,
             _ => parameter_type(hint),
@@ -54,6 +58,7 @@ impl ReturnBoundaryFacts {
                 declared_scalar,
                 declared_callable,
                 declared_object,
+                declared_array,
                 declared_result,
                 stable_parameters: TypeEnv::new(),
                 stable_object_parameters: Vec::new(),
@@ -69,7 +74,7 @@ impl ReturnBoundaryFacts {
         let stable_parameters = stable.into_iter()
             .map(|(name, hint)| (name.to_string(), parameter_type(hint))).collect();
         Rc::new(Self {
-            declared_scalar, declared_callable, declared_object, declared_result,
+            declared_scalar, declared_callable, declared_object, declared_array, declared_result,
             stable_parameters, stable_object_parameters,
         })
     }
@@ -78,6 +83,7 @@ impl ReturnBoundaryFacts {
     /// under the declaring file's `strict` mode.
     fn checks_source(&self, source: &PhpType, strict: bool) -> bool {
         self.declared_callable
+            || (self.declared_array && *source == PhpType::Mixed)
             || (self.declared_object && crate::types::object_boundary::runtime_checked_object_source(source))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(true, &PhpType::Int, source),
@@ -98,6 +104,7 @@ impl ReturnBoundaryFacts {
     fn may_throw(&self, expr: &Expr) -> bool {
         self.declared_callable
             || (self.declared_object && !self.object_source(expr))
+            || (self.declared_array && super::binding_decisions::is_scalar_guard_site(expr.span))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(
                     true, &PhpType::Int, &self.source_type(expr),
@@ -230,6 +237,21 @@ pub(crate) fn active_scalar_return_needs_guard(source: &PhpType, strict: bool) -
     ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
         matches!(&facts.declared_scalar, Some(declared @ (PhpType::Str | PhpType::Float | PhpType::Bool))
             if crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict))))
+}
+
+/// Returns whether the active return boundary declares PHP's `array`, alone or in a union.
+pub(crate) fn active_return_declares_array() -> bool {
+    ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts| facts.declared_array))
+}
+
+/// Recognizes a return hint that names PHP's `array`, alone, nullable or in a union.
+fn array_hint(hint: &TypeExpr) -> bool {
+    match hint {
+        TypeExpr::Named(name) => name.as_str().eq_ignore_ascii_case("array"),
+        TypeExpr::Nullable(inner) => array_hint(inner),
+        TypeExpr::Union(members) => members.iter().any(array_hint),
+        _ => false,
+    }
 }
 
 /// Recognizes a parameter hint whose value the class-like return boundary never re-checks.

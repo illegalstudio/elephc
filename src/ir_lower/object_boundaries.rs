@@ -351,15 +351,23 @@ pub(super) fn guard_return(
 /// Checks a `mixed` or `object|null` value against a declared class-like return type.
 ///
 /// The checker admits that return because PHP checks it at run time; the rejected branch throws
-/// `Return value must be of type T, <type> returned`. The value stays boxed for the caller's
+/// `Return value must be of type T, <type> returned`. A `mixed` value at a declared `array`
+/// return is checked the same way where the checker recorded `site`. The value stays boxed for the caller's
 /// ordinary return-storage coercion.
 pub(super) fn guard_runtime_object_return(
-    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Option<Span>,
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Option<Span>, site: Option<Span>,
 ) -> LoweredValue {
     let source = ctx.builder.value_php_type(value.value);
     if !ctx.return_type_is_declared || source == ctx.return_php_type { return value; }
     let declared = late_static_return_type(ctx);
+    // The checker records a `mixed` value it admitted at an `array` return.
+    let checked_array = !source.is_php_array()
+        && site.is_some_and(|site| ctx.scalar_guard_arg_sites.contains(&site));
     let Some(boundary) = crate::types::object_boundary::runtime_object_boundary(&declared, &source)
+        .or_else(|| checked_array
+            .then(|| crate::types::object_boundary::declared_param_boundary(&declared))
+            .flatten()
+            .filter(|boundary| boundary.array))
     else { return value; };
     let callable = callable_label(ctx);
     let expected = return_type_label(ctx).unwrap_or_else(||

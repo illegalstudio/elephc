@@ -194,6 +194,12 @@ impl Checker {
         }
     }
 
+    /// Returns whether a static of the current body is stored wider than its initializer's type.
+    pub(crate) fn body_retypes_static(&self) -> bool {
+        self.static_storage_facts.iter()
+            .any(|((scope, _), fact)| *scope == self.current_loop_storage_scope && fact.widened.is_some())
+    }
+
     /// Counts how often the statics of `scope` and its lexical closures were widened.
     pub(crate) fn static_storage_revisions_within(&self, scope: &str) -> usize {
         self.static_storage_facts.iter()

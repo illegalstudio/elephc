@@ -1692,3 +1692,48 @@ echo away(), away();
         "36|412|88",
     );
 }
+
+/// Verifies that arrays cached in a static, or replacing its value, can be returned as `array`,
+/// and that any other value read from such a static raises PHP's `TypeError` there.
+#[test]
+fn test_static_caches_return_declared_arrays() {
+    assert_clean_reference_program(
+        r#"<?php
+function pairs(string $k): array {
+    static $memo = [];
+    if (!isset($memo[$k])) { $memo[$k] = [1.5, 2.5]; }
+    return $memo[$k];
+}
+echo implode(",", pairs("p")), "|", implode(",", pairs("p")), "|";
+function lists(int $k): array {
+    static $memo = [[0]];
+    $memo[$k] ??= ["s" . $k];
+    $found = $memo[$k];
+    return $found;
+}
+echo implode(",", lists(0)), implode(",", lists(1)), implode(",", lists(1)), "|";
+function lazy(): array { static $c = null; $c ??= ["a" => 1]; return $c; }
+echo lazy()["a"], lazy()["a"], "|";
+function before(): ?array { static $c = null; $old = $c; $c = [1, 2]; return $old; }
+echo json_encode([before(), before()]), "|";
+class Cache {
+    static function get(string $k): array {
+        static $m = null;
+        if ($m === null) { $m = []; }
+        if (!isset($m[$k])) { $m[$k] = [$k, strlen($k)]; }
+        return $m[$k];
+    }
+}
+echo implode(",", Cache::get("ab")), implode(",", Cache::get("ab")), "|";
+$f = function (): array { static $c = null; if (!$c) { $c = [7]; } return $c; };
+echo count($f()), $f()[0], "|";
+function wrong(int $n): array { static $c = null; $c = $n > 1 ? [$n] : "text"; return $c; }
+function guarded(int $n): string {
+    try { return "ok" . wrong($n)[0]; } catch (TypeError $e) { return $e->getMessage(); }
+}
+echo guarded($argc + 1), "|", guarded($argc);
+"#,
+        "1.5,2.5|1.5,2.5|0s1s1|11|[null,[1,2]]|ab,2ab,2|17|ok2|\
+         wrong(): Return value must be of type array, string returned",
+    );
+}

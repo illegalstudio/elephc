@@ -787,7 +787,9 @@ The next call reads a static with whatever value the previous one left, so its s
 every store of the body and not only the initializer. When a store has another storage type,
 lowering starts the body again with the static boxed as `Mixed` from its declaration. The type
 checker follows the same rule for the types it infers (`checker/static_storage.rs`): it walks
-the body again with the declaration bound to the type all its stores need.
+the body again with the declaration bound to the type all its stores need. Such a
+body may return a `mixed` value as `array`: the checker records the returned expression in
+`scalar_guard_arg_sites`, and lowering checks the value there and throws PHP's `TypeError`.
 
 A function static that its body binds by reference (an `=&` alias, a by-reference capture or
 argument, an `&$x` array element) or passes to `unset()` does not use a `StaticLocal` slot. Its symbol, a

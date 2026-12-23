@@ -232,13 +232,21 @@ impl Checker {
                     if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types) {
                         self.record_scalar_guard_arg_site(e.span);
                     }
+                    // A static that changes type is read as `mixed`, and so is what the body
+                    // takes out of it. PHP checks such a value at a declared `array` return.
+                    let runtime_array = returned == PhpType::Mixed
+                        && crate::optimize::active_return_declares_array()
+                        && self.body_retypes_static();
+                    if runtime_array {
+                        self.record_scalar_guard_arg_site(e.span);
+                    }
                     // Record the type as observed HERE, in flow order, so the later
                     // flow-insensitive return-coverage pass does not apply a narrowing that
                     // only holds further down the body to this return. See
                     // `Checker::flow_typed_returns`.
                     self.flow_typed_returns.insert(
                         stmt as *const Stmt as usize,
-                        (stmt.span, returned),
+                        (stmt.span, returned, runtime_array),
                     );
                     // `function &f() { return $obj->prop; }` returns a reference to the
                     // property, so promote it to a reference property program-wide.
