@@ -7,7 +7,8 @@
 //!
 //! Key details:
 //! - The truthiness of a local, `is_object()`, the alternatives of an `||` over `mixed` and a
-//!   false `do`-`while` or `for` condition are optional facts. A narrower type is not only
+//!   false `do`-`while` or `for` condition are optional facts. So is the type of a local that a
+//!   later `&&` or `||` operand binds, which is `mixed` without it. A narrower type is not only
 //!   accepted in more places: every type derived from it is narrower too, and a later store that
 //!   the wider type allowed no longer fits. So a body is first checked without them, and uses
 //!   them only when it is refused.

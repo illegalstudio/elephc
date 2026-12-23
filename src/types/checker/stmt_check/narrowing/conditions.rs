@@ -197,16 +197,20 @@ impl Checker {
     /// the assigned `$t` in its body, as a store under `if ($a)` is read after it. Without the
     /// entry the local would be an undefined variable there, typed `null`. The published type
     /// includes `null` for the paths that skipped the operand: an inferred return or property
-    /// type taken from the bare binding would convert that `null` away. A second chain that
+    /// type taken from the bare binding would convert that `null` away. A body starts with the
+    /// binding as `mixed`, and takes its type only when refused without it (`guard_facts`): a
+    /// callee parameter inferred from that type could refuse what it stores. A second chain that
     /// binds the same local to another type joins both, since either operand may have run:
     /// `rebindable` names the locals that still held only such a binding before this operand.
     fn publish_operand_bindings(
         &mut self, env: &mut TypeEnv, operand: &TypeEnv, rebindable: &HashSet<String>, span: Span,
     ) {
         let mut published = Vec::new();
+        let mut typed = None;
         for (name, bound) in operand {
             if Self::narrowed_place_key_is_property(name) { continue; }
             let ty = match env.get(name) {
+                None if !*typed.get_or_insert_with(|| self.uses_optional_guard_facts()) => PhpType::Mixed,
                 None => self.normalize_union_type(vec![bound.clone(), PhpType::Void]),
                 Some(current) if current != bound && rebindable.contains(name) =>
                     self.join_flow_views(current, bound),
@@ -218,7 +222,8 @@ impl Checker {
         env.extend(published.iter().cloned());
         self.publish_binding_read_views(env);
         for (name, _) in published {
-            let (published, bound) = (env[&name].clone(), operand[&name].clone());
+            let published = env[&name].clone();
+            let bound = if published == PhpType::Mixed { PhpType::Mixed } else { operand[&name].clone() };
             self.operand_bound_locals.insert(name, OperandBinding { published, bound, operand: span });
         }
     }
