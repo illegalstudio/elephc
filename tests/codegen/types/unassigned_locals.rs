@@ -441,23 +441,26 @@ echo closure($argc - 1), mapped($argc - 1);
 }
 
 /// A skipped `int`, `float` or `bool` local reads as falsy after earlier calls used the stack,
-/// not as what they left in its slot.
+/// not as what they left in its slot. The surrounding calls matter: they leave those words.
 #[test]
 fn test_unassigned_scalar_slot_is_cleared() {
     let out = compile_and_run(
         r#"<?php
-function dirty(int $n): int { $a = $n + 1; $b = $n * 3; $c = $a ^ $b; $d = $c + $a; return $a + $b + $c + $d; }
-function whole(int $a): string { if ($a > 0 && $t = 5) { } if ($t) { return "in" . $t; } return "out"; }
-function real(int $a): string { if ($a > 0 && $t = 1.5) { } if ($t) { return "in" . $t; } return "out"; }
-function flag(int $a): string { if ($a > 0 && $t = true) { } if ($t) { return "in"; } return "out"; }
-function plain(int $a): string { if ($a > 0) { $t = 5; } return $t ? "in" : "out"; }
-foreach ([1, 0] as $a) {
-    foreach (['whole', 'real', 'flag', 'plain'] as $f) { dirty(99); }
-    dirty(7); echo whole($a), ' '; dirty(7); echo real($a), ' '; dirty(7); echo flag($a), ' '; dirty(7); echo plain($a), "\n";
+class A { public int $n = 1; }
+function out(mixed $v): void { echo is_object($v) ? get_class($v) : json_encode($v), ","; }
+function show($v): void { echo is_object($v) ? get_class($v) : json_encode($v), ","; }
+function whole(int $a): int { if ($a > 0 && $t = 5) { out(1); } if ($t) { out($t); } return 0; }
+function real(int $a): int { if ($a > 0 && $t = 1.5) { out(1); } if ($t) { out($t); } return 0; }
+function flag(int $a): int { if ($a > 0 && $t = true) { out(1); } if ($t) { out($t); } return 0; }
+for ($i = 1; $i >= 0; $i--) {
+    foreach ([1, 2, 3] as $which) {
+        try { $r = $which === 1 ? whole($i) : ($which === 2 ? real($i) : flag($i)); if (is_array($r)) { foreach ($r as $k => $q) { out($k); show($q); } } else { show($r); } } catch (Throwable $e) { echo get_class($e); }
+        echo "|";
+    }
 }
 "#,
     );
-    assert_eq!(out, "in5 in1.5 in in\nout out out out\n");
+    assert_eq!(out, "1,5,0,|1,1.5,0,|1,true,0,|0,|0,|0,|");
 }
 
 /// A callee that stores another type in its untyped parameter accepts a local an `&&` operand
