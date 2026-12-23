@@ -362,19 +362,20 @@ fn eval_declared_return_class_accepts(
         return Ok(target.eq_ignore_ascii_case("Closure"));
     }
     let identity = values.object_identity(value)?;
-    if let Some(class) = context.dynamic_object_class(identity) {
-        return Ok(eval_declared_dynamic_object_is_a(
-            class.name(),
-            &target,
-            context,
-        ));
+    if context
+        .dynamic_object_class(identity)
+        .is_some_and(|class| eval_declared_dynamic_object_is_a(class.name(), &target, context))
+    {
+        return Ok(true);
     }
-    if values.object_is_a(value, &target, false)? {
+    // An eval class also satisfies whatever its compiled ancestors implement, such as the
+    // `Throwable` of an exception whose parent class is native.
+    if eval_foreach_object_is_a(value, &target, context, values)? {
         return Ok(true);
     }
     if target.eq_ignore_ascii_case("Traversable") {
-        return Ok(values.object_is_a(value, "Iterator", false)?
-            || values.object_is_a(value, "IteratorAggregate", false)?);
+        return Ok(eval_foreach_object_is_a(value, "Iterator", context, values)?
+            || eval_foreach_object_is_a(value, "IteratorAggregate", context, values)?);
     }
     Ok(false)
 }

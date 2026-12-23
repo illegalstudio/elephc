@@ -236,7 +236,7 @@ pub(super) fn eval_native_method_with_evaluated_args_unchecked_bridge_scope_with
     // PHP names the declaring class in a return-type diagnostic, not the called subclass.
     let callee = format!("{}::{}", signature_owner.trim_start_matches('\\'), method_name);
     let signature = number_scalar_binding_signature(signature_owner,
-        context.native_method_signature(signature_owner, method_name));
+        native_dispatch_signature(signature_owner, class_name, method_name, context));
     let return_type = signature.as_ref().and_then(|signature| signature.return_type().cloned());
     let bound_args =
         bind_native_callable_bound_args_with_mode(signature, evaluated_args, Some(&callee), by_ref_mode, context, values)?;
@@ -276,6 +276,25 @@ pub(super) fn eval_native_method_with_evaluated_args_unchecked_bridge_scope_with
         result
     });
     finish_native_bound_call(result, &bound_args, context, values)
+}
+
+/// Returns the signature of the body an instance call enters.
+///
+/// It is the declaring class's signature, except for `Exception::getCode()`: PHP reports
+/// `Exception` as its declaring class for every receiver, yet the PDO prelude implements it again
+/// in `PDOException`, with another return type. The receiver's own registration describes that body.
+fn native_dispatch_signature(
+    signature_owner: &str,
+    class_name: &str,
+    method_name: &str,
+    context: &ElephcEvalContext,
+) -> Option<NativeCallableSignature> {
+    let retained_owner = signature_owner.trim_start_matches('\\').eq_ignore_ascii_case("Exception")
+        && method_name.eq_ignore_ascii_case("getCode");
+    retained_owner
+        .then(|| context.native_method_signature(class_name, method_name))
+        .flatten()
+        .or_else(|| context.native_method_signature(signature_owner, method_name))
 }
 
 /// Calls one generated/AOT static method after native signature binding.
