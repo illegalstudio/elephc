@@ -86,6 +86,11 @@ Mixing a string with a *concrete number* (`$s < 1`) is still rejected at compile
 `mixed` operand when runtime comparison with a number is required. See
 [Known incompatibilities with PHP](types.md#known-incompatibilities-with-php).
 
+An `int` ordered against a string that spells an `int` compares exactly, whichever side is
+`mixed`. With `$n` holding `9007199254740993`, `"9007199254740992" < $n` is `true`. This does
+not extend to `==` and `!=`, which still compare an `int` with a numeric string as floats and
+can report a difference past 2^53 as equal.
+
 Two **integer** strings compare exactly, as `int`, not by rounding both through a `float`
 first. That is what makes a difference past 2^53 survive, and it applies to `==` as well:
 

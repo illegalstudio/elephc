@@ -8604,6 +8604,28 @@ eval($code);
     );
 }
 
+/// Issue #2168 through the eval bridge: an int and an integer string beyond 2^53 order exactly.
+///
+/// Every expectation measured against the host PHP 8.5.13.
+#[test]
+fn test_dynamic_eval_orders_an_int_against_an_integer_string_exactly() {
+    let out = compile_and_run(
+        r#"<?php
+$code = $argc > 1 ? $argv[1] : '$s = "9007199254740992";
+$n = 9007199254740993;
+var_dump($s <=> $n, $n <=> $s, $s < $n, $n <= $s);';
+eval($code);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(-1)\n\
+         int(1)\n\
+         bool(true)\n\
+         bool(false)\n"
+    );
+}
+
 /// Verifies compiled helpers resolve eval-declared class names through the eval bridge.
 #[test]
 fn test_dynamic_eval_compiled_get_class_sees_eval_declared_classes() {
