@@ -76,12 +76,12 @@ pub fn emit_classify_for_copy(
     }
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("b.ls {refcounted}"));
-            emitter.instruction(&format!("b {scalar}"));
+            emitter.instruction(&format!("b.ls {refcounted}"));                 // route the payload according to its tag range
+            emitter.instruction(&format!("b {scalar}"));                        // route the payload according to its tag range
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("jbe {refcounted}"));
-            emitter.instruction(&format!("jmp {scalar}"));
+            emitter.instruction(&format!("jbe {refcounted}"));                  // route the payload according to its tag range
+            emitter.instruction(&format!("jmp {scalar}"));                      // route the payload according to its tag range
         }
     }
 }
@@ -89,8 +89,8 @@ pub fn emit_classify_for_copy(
 /// Emits the target branch selected by the immediately preceding equality comparison.
 fn branch_equal(emitter: &mut impl Emitter, label: &str) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),
-        Arch::X86_64 => emitter.instruction(&format!("je {label}")),
+        Arch::AArch64 => emitter.instruction(&format!("b.eq {label}")),         // select the matching payload acquisition path
+        Arch::X86_64 => emitter.instruction(&format!("je {label}")),            // select the matching payload acquisition path
     }
 }
 
@@ -104,6 +104,38 @@ pub struct HashPayloadSlots {
 }
 
 impl HashPayloadSlots {
+    /// Acquires a staged value for slicing or spreading before the caller chooses its key.
+    /// Reference entries must be cloned before the generic pointer or scalar classification.
+    pub fn emit_acquire_for_insert(self, emitter: &mut impl Emitter, prefix: &str) {
+        let reference = format!("{prefix}_value_reference");
+        let string = format!("{prefix}_value_str");
+        let scalar = format!("{prefix}_value_scalar");
+        let retain = format!("{prefix}_value_ref");
+        let insert = format!("{prefix}_insert");
+        self.emit_reload_tag(emitter);
+        let (tag, scratch) = match emitter.arch() {
+            Arch::AArch64 => ("x5", "x9"),
+            Arch::X86_64 => ("r9", "r10"),
+        };
+        crate::emit_compare_array_value_type(emitter, tag, crate::ValueTag::REFERENCE_CELL);
+        branch_equal(emitter, &reference);
+        emit_classify_for_copy(
+            emitter, PayloadTagEncoding::ArrayValue, tag, scratch, &string, &retain, &scalar, true,
+        );
+        emitter.label(&scalar);
+        self.emit_reload(emitter);
+        emitter.emit_jump(&insert);
+        emitter.label(&reference);
+        self.emit_clone_reference_for_insert(emitter);
+        emitter.emit_jump(&insert);
+        emitter.label(&string);
+        self.emit_persist_string(emitter);
+        emitter.emit_jump(&insert);
+        emitter.label(&retain);
+        self.emit_retain_pointer(emitter);
+        emitter.label(&insert);
+    }
+
     /// Loads the staged words for insertion.
     pub fn emit_reload(self, emitter: &mut impl Emitter) {
         let high = self.low + 8;
@@ -166,6 +198,11 @@ impl HashPayloadSlots {
     /// Clones a staged reference cell into the insert ABI and clears the unused high word.
     pub fn emit_clone_reference_for_insert(self, emitter: &mut impl Emitter) {
         emit_clone_staged_reference(emitter, self.low);
+        if self.reload_later {
+            // Key normalization clobbers the insert registers. Reload the clone, even if
+            // the source cell was unaliased and the clone has a different address.
+            crate::frame_owners::emit_store_runtime_slot(emitter, emitter.int_result_reg(), self.low);
+        }
         let high = self.low + 8;
         match emitter.arch() {
             Arch::AArch64 => {

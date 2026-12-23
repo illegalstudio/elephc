@@ -9,9 +9,6 @@
 //! - By-reference variadics hold tag 11 markers whose high word names the cell's storage layout.
 //! - Every value is borrowed: one stack Mixed cell is passed to `__rt_backtrace_print_arg`.
 
-use crate::codegen_support::callable_invoker_args::{
-    INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE,
-};
 use crate::codegen_support::runtime::arrays::gc_candidates::op;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
 
@@ -106,7 +103,7 @@ pub(crate) fn emit_backtrace_print_variadic(e: &mut Emitter) {
     write_symbol(e, "_bt_arg_sensitive", 31);
     abi::emit_jump(e, "__rt_bt_variadic_printed");
     e.label("__rt_bt_variadic_visible");
-    resolve_value(e);
+    elephc_memoir::values::variadic_projection::emit_resolve_value(e, CELL, SCALAR_TAG);
     abi::emit_call_label(e, "__rt_backtrace_print_arg");
 
     e.label("__rt_bt_variadic_printed");
@@ -154,90 +151,6 @@ fn write_symbol(e: &mut Emitter, symbol: &str, length: i64) {
     abi::emit_symbol_address(e, abi::int_arg_reg_name(e.target, 0), symbol);
     abi::emit_load_int_immediate(e, abi::int_arg_reg_name(e.target, 1), length);
     abi::emit_call_label(e, "__rt_stdout_write");
-}
-
-/// Leaves the borrowed box of the current entry's PHP value in the integer result register.
-///
-/// Follows reference cells, so the box printed is the aliased value and never a marker.
-fn resolve_value(e: &mut Emitter) {
-    let result = abi::int_result_reg(e);
-    let (tag, storage) = match e.target.arch {
-        Arch::AArch64 => ("x9", "x10"),
-        Arch::X86_64 => ("r10", "r11"),
-    };
-    // -- inline scalar slots share header type 0: the declared type tells them apart --
-    abi::emit_load_temporary_stack_slot(e, tag, CELL);
-    abi::emit_branch_if_zero_wide(e, tag, "__rt_bt_variadic_scalar");
-    abi::emit_load_temporary_stack_slot(e, storage, CELL + 8);
-    sentinels::emit_normalize_pointer_word_tag(e, tag, storage, result, "__rt_bt_variadic_tagged");
-    abi::emit_store_to_sp(e, tag, CELL);
-    // -- a hash entry in a reference set points at a cell that owns a boxed value --
-    op(e, &format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"), &format!("cmp r10, {INVOKER_ARG_REF_CELL_TAG}"), "is this entry a PHP reference?");
-    op(e, "b.eq __rt_bt_variadic_boxed_cell", "je __rt_bt_variadic_boxed_cell", "print the value the reference aliases");
-    abi::emit_jump(e, "__rt_bt_variadic_cell_ready");
-
-    e.label("__rt_bt_variadic_scalar");
-    abi::emit_load_temporary_stack_slot(e, tag, SCALAR_TAG);
-    abi::emit_store_to_sp(e, tag, CELL);
-    e.label("__rt_bt_variadic_cell_ready");
-    abi::emit_temporary_stack_address(e, result, CELL);
-
-    // -- peel boxes until a concrete value or a caller-reference marker appears --
-    e.label("__rt_bt_variadic_peel");
-    abi::emit_branch_if_int_result_zero(e, "__rt_bt_variadic_resolved");
-    abi::emit_load_from_address(e, tag, result, 0);
-    abi::emit_load_from_address(e, storage, result, 8);
-    op(e, "cmp x9, #7", "cmp r10, 7", "a nested box hands over to its child");
-    op(e, "b.ne __rt_bt_variadic_marker", "jne __rt_bt_variadic_marker", "examine a concrete tag");
-    abi::emit_reg_move(e, result, storage);
-    abi::emit_jump(e, "__rt_bt_variadic_peel");
-    e.label("__rt_bt_variadic_marker");
-    op(e, &format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"), &format!("cmp r10, {INVOKER_ARG_REF_CELL_TAG}"), "by-reference variadics store markers for the caller's variables");
-    op(e, "b.ne __rt_bt_variadic_resolved", "jne __rt_bt_variadic_resolved", "print an ordinary value from its own box");
-    abi::emit_load_from_address(e, tag, result, 16);
-    abi::emit_store_to_sp(e, storage, CELL + 8);
-
-    // -- the marker's source layout selects how the caller's storage is read --
-    op(e, "cmp x9, #7", "cmp r10, 7", "does the caller's storage hold a box?");
-    op(e, "b.eq __rt_bt_variadic_boxed_cell", "je __rt_bt_variadic_boxed_cell", "print the boxed value");
-    op(e, &format!("cmp x9, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}"), &format!("cmp r10, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}"), "is it an inline nullable integer?");
-    op(e, "b.eq __rt_bt_variadic_nullable", "je __rt_bt_variadic_nullable", "its own tag follows the payload");
-    abi::emit_store_to_sp(e, tag, CELL);
-    abi::emit_branch_if_zero_wide(e, tag, "__rt_bt_variadic_untyped");
-    e.label("__rt_bt_variadic_typed");
-    abi::emit_load_temporary_stack_slot(e, storage, CELL + 8);
-    abi::emit_load_from_address(e, tag, storage, 0);
-    abi::emit_store_to_sp(e, tag, CELL + 8);
-    abi::emit_load_temporary_stack_slot(e, tag, CELL);
-    // Only a string owns a second word; other layouts leave the unused one to the formatter.
-    op(e, "cmp x9, #1", "cmp r10, 1", "is the aliased value a string?");
-    op(e, "b.ne __rt_bt_variadic_cell_final", "jne __rt_bt_variadic_cell_final", "single-word payloads are complete");
-    abi::emit_load_from_address(e, storage, storage, 8);
-    abi::emit_store_to_sp(e, storage, CELL + 16);
-    abi::emit_jump(e, "__rt_bt_variadic_cell_final");
-
-    // -- boxing a hash reference drops its layout: the managed cell itself still records it --
-    e.label("__rt_bt_variadic_untyped");
-    abi::emit_reg_move(e, result, storage);
-    abi::emit_call_label(e, "__rt_reference_cell_owner");
-    abi::emit_branch_if_int_result_zero(e, "__rt_bt_variadic_typed");
-    op(e, "ldrb w9, [x0, #-7]", "movzx r10d, BYTE PTR [rax - 7]", "read the payload descriptor above the heap kind");
-    op(e, "and w9, w9, #0x7f", "and r10d, 0x7f", "discard the collector bit");
-    op(e, "cmp w9, #7", "cmp r10d, 7", "does the managed cell own a box?");
-    op(e, "b.ne __rt_bt_variadic_typed", "jne __rt_bt_variadic_typed", "read the inline integer instead");
-    e.label("__rt_bt_variadic_boxed_cell");
-    abi::emit_load_temporary_stack_slot(e, storage, CELL + 8);
-    abi::emit_load_from_address(e, result, storage, 0);
-    abi::emit_jump(e, "__rt_bt_variadic_peel");
-
-    e.label("__rt_bt_variadic_nullable");
-    abi::emit_load_from_address(e, tag, storage, 8);
-    abi::emit_store_to_sp(e, tag, CELL);
-    abi::emit_load_from_address(e, tag, storage, 0);
-    abi::emit_store_to_sp(e, tag, CELL + 8);
-    e.label("__rt_bt_variadic_cell_final");
-    abi::emit_temporary_stack_address(e, result, CELL);
-    e.label("__rt_bt_variadic_resolved");
 }
 
 #[cfg(test)]

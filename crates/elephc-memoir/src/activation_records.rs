@@ -360,7 +360,12 @@ pub fn emit_push_frame<E: AssemblyEmitter + TargetAbi>(
     emit_optional_callback(emitter, scratch, activation.cleanup);
     emitter.store_at_offset(scratch, offset - CLEANUP);
     emitter.store_at_offset(frame_pointer, offset - DATA);
-    emit_optional_callback(emitter, scratch, activation.reader);
+    // A frame reader is a local label. A GOT entry can resolve to its section start on ARM64.
+    if let Some(reader) = activation.reader {
+        emitter.emit_local_symbol_address(scratch, reader);
+    } else {
+        emitter.emit_load_int_immediate(scratch, 0);
+    }
     emitter.store_at_offset(scratch, offset - FRAME_READER);
     if let Some(source) = activation.caller_line {
         emitter.emit_load_symbol_to_reg(scratch, source, 0);

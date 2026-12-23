@@ -125,8 +125,8 @@ fn error(e: &mut Emitter) {
         if index == 0 { abi::emit_jump(e, "__rt_coroutine_close_error_alloc"); }
     }
     e.label("__rt_coroutine_close_error_alloc");
-    op(e, "mov x0, #24", "mov eax, 24", "allocate the compact native Error class and message layout");
     elephc_memoir::coroutine_storage::emit_compact_error(e);
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(e, abi::int_result_reg(e));
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(e, abi::int_result_reg(e));
     abi::emit_frame_restore(e, 48);
     abi::emit_jump(e, "__rt_throw_current");

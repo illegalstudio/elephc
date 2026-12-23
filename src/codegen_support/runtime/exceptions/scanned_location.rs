@@ -32,10 +32,7 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             emitter.instruction("cbz x10, __rt_tokenizer_location_done");       // non-Throwable objects have no location storage
             // -- write the metadata while keeping the receiver borrowed --
             emitter.label("__rt_tokenizer_location_store");
-            emitter.instruction("ldr x9, [x0, x10]");                           // the word may already hold this Throwable's trace reference
-            emitter.instruction("bfxil x9, x1, #0, #32");                       // replace only the creation line
-            emitter.instruction("orr x9, x9, #0x8000000000000000");             // and mark it as a scanned-buffer location
-            emitter.instruction("str x9, [x0, x10]");                           // stamp the borrowed receiver without touching PHP values
+            throwable_storage::emit_update_scanned_line(emitter);
             // -- return the original line without its private marker --
             emitter.label("__rt_tokenizer_location_done");
             emitter.instruction("mov x0, x2");                                  // expose the plain integer result
@@ -57,8 +54,7 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             emitter.instruction("jz __rt_tokenizer_location_done");             // leave unrelated objects untouched
             // -- write the metadata while keeping the receiver borrowed --
             emitter.label("__rt_tokenizer_location_store");
-            emitter.instruction("mov DWORD PTR [rax + r10], ecx");              // replace only the creation line, keeping any trace reference
-            emitter.instruction("or BYTE PTR [rax + r10 + 7], 0x80");           // mark it as a scanned-buffer location
+            throwable_storage::emit_update_scanned_line(emitter);
             // -- return the original line without its private marker --
             emitter.label("__rt_tokenizer_location_done");
             throwable_storage::emit_clear_scanned_creation_line(emitter, "rcx"); // remove private metadata from the returned integer

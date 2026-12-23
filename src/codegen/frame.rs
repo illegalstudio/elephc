@@ -740,7 +740,7 @@ fn emit_backtrace_reader_retire(ctx: &mut FunctionContext<'_>) {
     if !ctx.backtrace_activation || ctx.is_main || !runs_destructors {
         return;
     }
-    abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 24);
+    abi::emit_store_zero_to_local_slot(ctx.emitter, offset - elephc_memoir::activation_records::FRAME_READER);
 }
 
 /// Removes the current PHP frame from the cleanup activation chain on return.

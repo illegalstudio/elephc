@@ -336,6 +336,8 @@ pub enum CoroutineField {
     CallableWrapper,
     /// Coroutine that resumes after the current suspension.
     Caller,
+    /// Activation chain parked by the suspended coroutine.
+    OwnCallFrame,
     /// Maximum number of caller-visible start arguments.
     UserArgumentMax,
     /// Number of start arguments supplied for the active invocation.
@@ -348,6 +350,7 @@ impl CoroutineField {
         match self {
             Self::Callable => FIBER_CALLABLE_OFFSET as usize,
             Self::CallableWrapper => FIBER_CALLABLE_WRAPPER_OFFSET as usize,
+            Self::OwnCallFrame => FIBER_OWN_CALL_FRAME_OFFSET as usize,
             Self::Caller => FIBER_CALLER_OFFSET as usize,
             Self::UserArgumentMax => FIBER_USER_ARG_MAX_OFFSET as usize,
             Self::StartArgumentCount => FIBER_START_ARG_COUNT_OFFSET as usize,
@@ -816,9 +819,9 @@ pub fn emit_unwind_marker(emitter: &mut impl crate::Emitter) {
     }
 }
 
-/// Allocates an ordinary Error owner and transfers three staged words from the current stack.
+/// Allocates an Error throwable owner and transfers three staged words from the current stack.
 pub fn emit_compact_error(emitter: &mut impl crate::Emitter) {
-    crate::values::object_storage::emit_allocate_object(emitter);
+    crate::values::throwable_storage::emit_allocate(emitter);
     // -- store the class and immutable message metadata in their existing order --
     for offset in [0, 8, 16] {
         match emitter.arch() {
@@ -832,6 +835,9 @@ pub fn emit_compact_error(emitter: &mut impl crate::Emitter) {
             }
         }
     }
+    let payload = emitter.int_result_reg();
+    crate::values::throwable_storage::emit_default_code(emitter, payload);
+    crate::values::throwable_storage::emit_empty_previous(emitter, payload);
 }
 
 #[cfg(test)]

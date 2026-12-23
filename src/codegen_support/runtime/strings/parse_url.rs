@@ -130,6 +130,7 @@ fn emit_parse_url_throw_component_aarch64(emitter: &mut Emitter) {
     throwable_storage::emit_message_pair_aarch64(emitter, "x10", "x11");
     throwable_storage::emit_default_code(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish the active ValueError for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame before unwinding
@@ -166,6 +167,7 @@ fn emit_parse_url_throw_component_x86_64(emitter: &mut Emitter) {
     throwable_storage::emit_frame_message(emitter, elephc_memoir::FrameOffset::new(24));
     throwable_storage::emit_default_code(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame before unwinding
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

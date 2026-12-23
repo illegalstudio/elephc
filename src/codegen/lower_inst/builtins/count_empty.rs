@@ -138,6 +138,34 @@ fn emit_non_countable_object_type_error(
     ctx.load_value_to_result(value)?;
     let receiver_reg = abi::int_result_reg(ctx.emitter);
     elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, receiver_reg, receiver_reg);
+    let not_countable = ctx.next_label("count_object_not_countable");
+    let user_minus_one = ctx.next_label("count_object_user_minus_one");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x11", "x0");
+            ctx.emitter.instruction(&format!("tbnz x11, #63, {}", not_countable)); // synthetic negative ids have no metadata
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_iface_method_count", 0);
+            ctx.emitter.instruction("cmp x11, x10");                            // is the id within the dense table?
+            ctx.emitter.instruction(&format!("b.hs {}", not_countable));        // out-of-range ids have no entry
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_count_ptrs");
+            ctx.emitter.instruction("ldr x10, [x10, x11, lsl #3]");             // the class's `count`, or 0
+            ctx.emitter.instruction(&format!("cbnz x10, {}", user_minus_one));  // a Countable class returned -1 itself
+        }
+        Arch::X86_64 => {
+            // -- a Countable class may answer -1 itself: only a class without `count` raises --
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r10", "rax");
+            ctx.emitter.instruction("test r10, r10");                           // reject negative synthetic class ids
+            ctx.emitter.instruction(&format!("js {}", not_countable));          // synthetic ids have no metadata
+            ctx.emitter.instruction("cmp r10, QWORD PTR [rip + _class_iface_method_count]"); // is the id within the dense table?
+            ctx.emitter.instruction(&format!("jae {}", not_countable));         // out-of-range ids have no entry
+            ctx.emitter.instruction("lea r11, [rip + _class_count_ptrs]");      // dense Countable::count table
+            ctx.emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");      // the class's `count`, or 0
+            ctx.emitter.instruction("test r11, r11");                           // does the class implement Countable?
+            ctx.emitter.instruction(&format!("jnz {}", user_minus_one));        // a Countable class returned -1 itself
+        }
+    }
+    ctx.emitter.label(&not_countable);
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, receiver_reg, "object");
     runtime_class_messages::emit_concat_static_prefix(ctx, COUNT_TYPE_ERROR_PREFIX);
     runtime_class_messages::emit_concat_static_suffix(ctx, " given");

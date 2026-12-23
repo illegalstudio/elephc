@@ -99,16 +99,14 @@ pub fn emit_associate(emitter: &mut impl Emitter, throwable: &str) {
     Field::Owner.emit_store(emitter, throwable);
 }
 
-/// Skips the snapshot if its owner differs from the active Throwable or its metadata expired.
+/// Skips the snapshot if its owner differs from the supplied Throwable or its metadata expired.
 pub fn emit_branch_if_unavailable(emitter: &mut impl Emitter, skip: &str) {
-    use crate::exception_state::ACTIVE_EXCEPTION;
     match emitter.arch() {
         Arch::AArch64 => {
             Field::Valid.emit_load(emitter, "x10");
             emitter.instruction(&format!("cbz x10, {skip}"));                   // skip if no diagnostic snapshot is pending
             Field::Owner.emit_load(emitter, "x10");
-            ACTIVE_EXCEPTION.emit_load(emitter, "x11");
-            emitter.instruction("cmp x11, x10");                                // compare the escaping and recorded Throwable identities
+            emitter.instruction("cmp x0, x10");                                 // compare the escaping and recorded Throwable identities
             emitter.instruction(&format!("b.ne {skip}"));                       // skip if another exception is escaping
         }
         Arch::X86_64 => {
@@ -116,8 +114,7 @@ pub fn emit_branch_if_unavailable(emitter: &mut impl Emitter, skip: &str) {
             emitter.instruction("test r10, r10");                               // check if a diagnostic snapshot is pending
             emitter.instruction(&format!("jz {skip}"));                         // skip if no diagnostic snapshot is pending
             Field::Owner.emit_load(emitter, "r10");
-            ACTIVE_EXCEPTION.emit_load(emitter, "r11");
-            emitter.instruction("cmp r11, r10");                                // compare the escaping and recorded Throwable identities
+            emitter.instruction("cmp rax, r10");                                // compare the escaping and recorded Throwable identities
             emitter.instruction(&format!("jne {skip}"));                        // skip if another exception is escaping
         }
     }
