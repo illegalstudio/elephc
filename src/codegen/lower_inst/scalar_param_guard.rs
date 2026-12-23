@@ -352,7 +352,7 @@ fn emit_override_dispatch(
             // A boxed receiver (`?C`) holds the object pointer in the unboxed payload.
             emit_branch_if_null_cell(ctx, &named);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            emit_tag_not_equal_branch(ctx, 6, &named);
+            emit_tag_not_equal_branch(ctx, ValueTag::OBJECT, &named);
             let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
             super::enums::emit_move_reg(ctx, class_id, payload);
         } else if !matches!(loaded, PhpType::Object(_)) {

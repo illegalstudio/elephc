@@ -1684,8 +1684,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // payload buffer (template prefix + entry content); _phar_write_len is the
     // bytes used; _phar_write_tpl_len locates the entry payload. The path and
     // entry ptr/len pairs let literal writes call the elephc-phar
-    // read-modify-write bridge. The url ptr/len pair keeps a runtime-built
-    // phar:// URL alive until fclose() can route it through the URL bridge.
+    // read-modify-write bridge.
     // Fallback only: one stream at a time; synthetic fd 0x50000000.
     io_scratch::PHAR_OUTPUT.append(&mut out, &target);
     out.push_str(&comm_directive("_phar_write_len", 8, target));
@@ -1694,8 +1693,6 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_phar_write_path_len", 8, target));
     out.push_str(&comm_directive("_phar_write_entry_ptr", 8, target));
     out.push_str(&comm_directive("_phar_write_entry_len", 8, target));
-    io_scratch::PHAR_URL_POINTER.append(&mut out, &target);
-    io_scratch::PHAR_URL_LENGTH.append(&mut out, &target);
     // _user_filter_registry: 128 (filter_name, class_name) registrations,
     // each entry 32 bytes (filter_name_ptr/len + class_name_ptr/len). Slot
     // is free when filter_name_ptr is null. User filter IDs are slot_index

@@ -10,7 +10,7 @@
 //! - A serializer returning its own receiver walks the public properties once,
 //!   for ordinary classes and enums alike (php-src semantics).
 
-use elephc_memoir::strings::concat_checkpoint::PrefixCheckpoint;
+use elephc_memoir::strings::concat_checkpoint::{PrefixCheckpoint, ProjectionOwners};
 use elephc_memoir::values::property_descriptor::{
     self, JsonHeaderField, JsonPropertyField,
 };
@@ -126,11 +126,13 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_depth_limit");
     emitter.instruction("ldr x10, [x9]");                                       // capture the outer JSON depth limit before user code can change it
     emitter.instruction("str x10, [sp, #72]");                                  // save _json_depth_limit across jsonSerialize()
+    let owners = ProjectionOwners::new(emitter);
     prefix.emit_save(emitter, "__rt_json_obj_jsonserialize_invoke");
+    owners.emit_begin(emitter);
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the receiver object pointer for the method call
     emitter.instruction("ldr x14, [sp, #32]");                                  // reload the saved jsonSerialize method target
     emitter.instruction("blr x14");                                             // invoke jsonSerialize on the receiver and capture the boxed mixed result
-    emitter.instruction("str x0, [sp, #48]");                                   // park the boxed mixed return value across the prefix-restore loop
+    owners.emit_replace_receiver(emitter);
     prefix.emit_restore(emitter, "__rt_json_obj_prefix_restore", "__rt_json_obj_jsonserialize_after_restore");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_last_error");
     emitter.instruction("ldr x10, [sp, #80]");                                  // reload the outer JSON error state after user code returns
@@ -162,12 +164,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #0]");                                   // load the original receiver identity
     emitter.instruction("cmp x9, x10");                                         // did jsonSerialize return its own receiver?
     emitter.instruction("b.ne __rt_json_obj_jsonserialize_mixed");              // distinct objects retain recursive encoding
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x10");
-    abi::emit_symbol_address(emitter, "x13", "_class_enum_kinds");
-    emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // identify persistent enum receivers
-    emitter.instruction("cbz x13, __rt_json_obj_jsonserialize_mixed");          // ordinary classes retain their existing recursive path
-    emitter.instruction("bl __rt_decref_mixed");                                // retire the owned result box while its enum receiver remains persistent
-    emitter.instruction("ldr x12, [sp, #0]");                                   // reload the still-owned receiver after cleanup
+    emitter.instruction("ldr x12, [sp, #0]");                                   // reload the receiver kept alive by the saved result box
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
     abi::emit_symbol_address(emitter, "x13", "_class_json_desc_ptrs");
     emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // recover the descriptor overwritten by prefix storage
@@ -177,10 +174,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #48]");                                   // reload a non-self result for ordinary recursive encoding
     emitter.instruction("bl __rt_json_encode_mixed");                           // encode the boxed mixed return value as JSON
     emitter.instruction("stp x1, x2, [sp, #32]");                               // checkpoint the encoded result slice across depth cleanup
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 160);
-    emitter.instruction("ldr x0, [sp, #48]");                                   // recover the owned serializer result after encoding
-    emitter.instruction("str xzr, [sp, #16]");                                  // clear the result owner before its normal release
-    emitter.instruction("bl __rt_decref_mixed");                                // release the temporary projection and its nested values
+    owners.emit_release(emitter);
     emitter.instruction("bl __rt_json_depth_exit");                             // balance object entry after recursive result encoding
     emitter.instruction("ldp x1, x2, [sp, #32]");                               // restore the encoded result slice after cleanup
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address after JsonSerializable encoding
@@ -436,9 +430,8 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     // -- preserve scratch and JSON state across a self-return destructor --
     emitter.instruction("add x0, sp, #128");                                    // address the output descriptor before publishing its final cursor
     emitter.instruction("bl __rt_strbuf_sync");                                 // publish the final scratch offset before preserving its bytes
-    abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // load the scratch length a nested destructor could overwrite
-    emitter.instruction("str x10, [sp, #8]");                                   // save the scratch length and eventual concat offset
+    let scratch = PrefixCheckpoint { length: "[sp, #8]", owner: "[sp, #0]" };
+    scratch.emit_capture(emitter);
     abi::emit_symbol_address(emitter, "x9", "_json_last_error");
     emitter.instruction("ldr x10, [x9]");                                       // capture the current JSON error before the destructor runs
     emitter.instruction("str x10, [sp, #80]");                                  // save _json_last_error across the self-return release
@@ -454,33 +447,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_json_depth_limit");
     emitter.instruction("ldr x10, [x9]");                                       // capture the current depth limit before the destructor runs
     emitter.instruction("str x10, [sp, #72]");                                  // save _json_depth_limit across the self-return release
-    abi::emit_symbol_address(emitter, "x1", "_concat_buf");
-    emitter.instruction("ldr x2, [sp, #8]");                                    // pass the exact scratch length to the persistence helper
-    emitter.instruction("bl __rt_str_persist");                                 // copy every scratch byte a nested destructor could overwrite
-    emitter.instruction("str x1, [sp, #0]");                                    // keep the scratch copy in its owner slot
-    emitter.instruction("str x2, [sp, #8]");                                    // keep the returned copy length for the restore loop
-    emitter.instruction("add x11, sp, #0");                                     // address the scratch-copy owner slot for exceptional cleanup
-    abi::emit_link_call_operand_owner_at_stack(emitter, "x11", false, 208);
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 160);
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the self-return box after detaching its guard
-    emitter.instruction("str xzr, [sp, #16]");                                  // clear the owner before a destructor can reenter cleanup
-    emitter.instruction("bl __rt_decref_mixed");                                // release the self-return box after its receiver was encoded
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the scratch-copy length for restoration
-    emitter.instruction("cbz x10, __rt_json_obj_release_scratch_done");         // skip the copy loop for an empty scratch prefix
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the owned scratch copy
-    abi::emit_symbol_address(emitter, "x12", "_concat_buf");
-    emitter.instruction("mov x13, #0");                                         // initialize the scratch restore index
-    emitter.label("__rt_json_obj_release_scratch_restore");
-    emitter.instruction("cmp x13, x10");                                        // have we restored every saved scratch byte?
-    emitter.instruction("b.ge __rt_json_obj_release_scratch_done");             // leave the loop once the scratch prefix is restored
-    emitter.instruction("ldrb w14, [x11, x13]");                                // load one saved scratch byte
-    emitter.instruction("strb w14, [x12, x13]");                                // restore that byte after the destructor returned
-    emitter.instruction("add x13, x13, #1");                                    // advance to the next scratch byte
-    emitter.instruction("b __rt_json_obj_release_scratch_restore");             // continue restoring the saved prefix
-    emitter.label("__rt_json_obj_release_scratch_done");
-    abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the preserved scratch length
-    emitter.instruction("str x10, [x9]");                                       // restore the outer concat offset after the destructor
+    owners.emit_release_preserving_prefix(emitter, scratch);
     abi::emit_symbol_address(emitter, "x9", "_json_last_error");
     emitter.instruction("ldr x10, [sp, #80]");                                  // reload the preserved JSON error
     emitter.instruction("str x10, [x9]");                                       // restore _json_last_error after the destructor
@@ -496,10 +463,6 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_json_depth_limit");
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the preserved depth limit
     emitter.instruction("str x10, [x9]");                                       // restore _json_depth_limit after the destructor
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 208);
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the scratch copy after restoring its bytes
-    emitter.instruction("str xzr, [sp, #0]");                                   // clear the scratch-copy owner before releasing it
-    emitter.instruction("bl __rt_decref_any");                                  // release the temporary scratch copy
     emitter.label("__rt_json_obj_finalize_depth");
     emitter.instruction("bl __rt_json_depth_exit");                             // decrement _json_active_depth before computing the result slice
     // Return the finished slice and publish the scratch offset for the caller.
@@ -616,11 +579,13 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 88], r10");                       // save _json_indent_depth across jsonSerialize()
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_depth_limit", 0);       // capture the outer JSON depth limit before user code can change it
     emitter.instruction("mov QWORD PTR [rbp - 96], r10");                       // save _json_depth_limit across jsonSerialize()
+    let owners = ProjectionOwners::new(emitter);
     prefix.emit_save(emitter, "__rt_json_obj_jsonserialize_invoke_x");
+    owners.emit_begin(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the receiver object pointer as the SysV $this argument
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the saved jsonSerialize method target
     emitter.instruction("call rdx");                                            // invoke jsonSerialize on the receiver and capture the boxed mixed result
-    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the boxed mixed return value across the prefix-restore loop
+    owners.emit_replace_receiver(emitter);
     prefix.emit_restore(emitter, "__rt_json_obj_prefix_restore_x", "__rt_json_obj_jsonserialize_after_restore_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the outer JSON error state after user code returns
     abi::emit_store_reg_to_symbol(emitter, "r10", "_json_last_error", 0);       // restore _json_last_error before encoding the serialized value
@@ -647,12 +612,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_load_mixed_low(emitter, "rcx", "rax");
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 8]");                        // compare against the original receiver identity
     emitter.instruction("jne __rt_json_obj_jsonserialize_mixed_x");             // distinct objects retain recursive encoding
-    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rcx");
-    abi::emit_symbol_address(emitter, "rdi", "_class_enum_kinds");
-    emitter.instruction("cmp QWORD PTR [rdi + rcx*8], 0");                      // identify persistent enum receivers
-    emitter.instruction("je __rt_json_obj_jsonserialize_mixed_x");              // ordinary classes retain their existing recursive path
-    emitter.instruction("call __rt_decref_mixed");                              // retire the owned result box while its enum receiver remains persistent
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the still-owned receiver after cleanup
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver kept alive by the saved result box
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rcx", "rax");
     abi::emit_symbol_address(emitter, "rdi", "_class_json_desc_ptrs");
     emitter.instruction("mov rdi, QWORD PTR [rdi + rcx*8]");                    // recover the descriptor overwritten by prefix storage
@@ -664,10 +624,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // Save the (rax, rdx) result across __rt_json_depth_exit.
     emitter.instruction("mov QWORD PTR [rbp - 120], rax");                      // checkpoint the encoded result pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // checkpoint the encoded result length
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // recover the owned serializer result after encoding
-    emitter.instruction("mov QWORD PTR [rbp - 136], 0");                        // clear the result owner before its normal release
-    emitter.instruction("call __rt_decref_mixed");                              // release the temporary projection and its nested values
+    owners.emit_release(emitter);
     emitter.instruction("call __rt_json_depth_exit");                           // balance object entry after recursive result encoding
     emitter.instruction("mov rax, QWORD PTR [rbp - 120]");                      // restore the encoded result pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // restore the encoded result length
@@ -897,8 +854,8 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     // -- preserve scratch and JSON state across a self-return destructor --
     emitter.instruction("lea rdi, [rbp - 128]");                                // address the output descriptor before publishing its final cursor
     emitter.instruction("call __rt_strbuf_sync");                               // publish the final scratch offset before preserving its bytes
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_concat_off", 0);             // load the scratch length a nested destructor could overwrite
-    emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the scratch length and eventual concat offset
+    let scratch = PrefixCheckpoint { length: "[rbp - 16]", owner: "[rbp - 8]" };
+    scratch.emit_capture(emitter);
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_last_error", 0);        // capture the current JSON error before the destructor runs
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // save _json_last_error across the self-return release
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_active_flags", 0);      // capture the current JSON flags before the destructor runs
@@ -909,33 +866,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 88], r10");                       // save _json_indent_depth across the self-return release
     abi::emit_load_symbol_to_reg(emitter, "r10", "_json_depth_limit", 0);       // capture the current depth limit before the destructor runs
     emitter.instruction("mov QWORD PTR [rbp - 96], r10");                       // save _json_depth_limit across the self-return release
-    abi::emit_symbol_address(emitter, "rax", "_concat_buf");
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // pass the exact scratch length to the persistence helper
-    emitter.instruction("call __rt_str_persist");                               // copy every scratch byte a nested destructor could overwrite
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the scratch copy in its owner slot
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // keep the returned copy length for the restore loop
-    emitter.instruction("lea r11, [rbp - 8]");                                  // address the scratch-copy owner slot for exceptional cleanup
-    abi::emit_link_call_operand_owner_at_stack(emitter, "r11", false, 48);
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 136]");                      // reload the self-return box after detaching its guard
-    emitter.instruction("mov QWORD PTR [rbp - 136], 0");                        // clear the owner before a destructor can reenter cleanup
-    emitter.instruction("call __rt_decref_mixed");                              // release the self-return box after its receiver was encoded
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the scratch-copy length for restoration
-    emitter.instruction("test r10, r10");                                       // check whether any scratch bytes need restoration
-    emitter.instruction("je __rt_json_obj_release_scratch_done_x");             // skip the copy loop for an empty scratch prefix
-    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the owned scratch copy
-    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
-    emitter.instruction("xor ecx, ecx");                                        // initialize the scratch restore index
-    emitter.label("__rt_json_obj_release_scratch_restore_x");
-    emitter.instruction("cmp rcx, r10");                                        // have we restored every saved scratch byte?
-    emitter.instruction("jae __rt_json_obj_release_scratch_done_x");            // leave the loop once the scratch prefix is restored
-    emitter.instruction("mov dl, BYTE PTR [r11 + rcx]");                        // load one saved scratch byte
-    emitter.instruction("mov BYTE PTR [r9 + rcx], dl");                         // restore that byte after the destructor returned
-    emitter.instruction("add rcx, 1");                                          // advance to the next scratch byte
-    emitter.instruction("jmp __rt_json_obj_release_scratch_restore_x");         // continue restoring the saved prefix
-    emitter.label("__rt_json_obj_release_scratch_done_x");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the preserved scratch length
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_concat_off", 0);            // restore the outer concat offset after the destructor
+    owners.emit_release_preserving_prefix(emitter, scratch);
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the preserved JSON error
     abi::emit_store_reg_to_symbol(emitter, "r10", "_json_last_error", 0);       // restore _json_last_error after the destructor
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the preserved JSON flags
@@ -946,10 +877,6 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_json_indent_depth", 0);     // restore _json_indent_depth after the destructor
     emitter.instruction("mov r10, QWORD PTR [rbp - 96]");                       // reload the preserved depth limit
     abi::emit_store_reg_to_symbol(emitter, "r10", "_json_depth_limit", 0);      // restore _json_depth_limit after the destructor
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, 48);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the scratch copy after restoring its bytes
-    emitter.instruction("mov QWORD PTR [rbp - 8], 0");                          // clear the scratch-copy owner before releasing it
-    emitter.instruction("call __rt_decref_any");                                // release the temporary scratch copy
     emitter.label("__rt_json_obj_finalize_depth_x");
     emitter.instruction("call __rt_json_depth_exit");                           // decrement _json_active_depth before computing the result slice
     emitter.instruction("lea rdi, [rbp - 128]");                                // address of the output-buffer descriptor

@@ -105,3 +105,84 @@ impl PrefixCheckpoint<'_> {
         }
     }
 }
+
+/// Two independent exception records in the JSON serializer frame. Offsets are stack-relative.
+pub struct ProjectionOwners {
+    prefix: usize,
+    result: usize,
+    cell: usize,
+    receiver: usize,
+    returned: usize,
+}
+
+/// Serializer frames place the same owners above different saved registers.
+impl ProjectionOwners {
+    /// Selects the layout used by the native object projection callback.
+    pub fn new(emitter: &impl Emitter) -> Self {
+        match emitter.arch() {
+            Arch::AArch64 => Self { prefix: 208, result: 160, cell: 16, receiver: 0, returned: 48 },
+            Arch::X86_64 => Self { prefix: 48, result: 0, cell: 240 - 136, receiver: 240 - 8, returned: 240 - 72 },
+        }
+    }
+
+    /// Publishes an initialized owner in the preallocated activation.
+    fn link(emitter: &mut impl Emitter, slot: usize, record: usize) {
+        let address = if emitter.arch() == Arch::AArch64 { "x11" } else { "r11" };
+        emitter.emit_temporary_stack_address(address, slot);
+        crate::owner_records::publish_stack(emitter, address, record, crate::owner_records::Context {
+            head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+            cleanup: "__rt_cleanup_call_operand_owner",
+            visitor: "__rt_gc_operand_frame_owners",
+        });
+    }
+
+    /// Removes the exact record, preserving other owners above it.
+    fn unlink(emitter: &mut impl Emitter, record: usize) {
+        let address = emitter.secondary_scratch_reg();
+        emitter.emit_temporary_stack_address(address, record);
+        crate::owner_records::unlink_record(emitter, crate::exception_state::CALL_FRAME_CHAIN.symbol());
+    }
+
+    /// Keeps the prefix and receiver live through a throwing callback.
+    pub fn emit_begin(&self, emitter: &mut impl Emitter) {
+        let prefix = if emitter.arch() == Arch::AArch64 { 40 } else { 240 - 64 };
+        Self::link(emitter, prefix, self.prefix);
+        let result = emitter.int_result_reg();
+        emitter.emit_load_temporary_stack_slot(result, self.receiver);
+        emitter.emit_call_label("__rt_incref");
+        emitter.emit_load_temporary_stack_slot(result, self.receiver);
+        emitter.emit_store_to_sp(result, self.cell);
+        Self::link(emitter, self.cell, self.result);
+    }
+
+    /// Transfers the guard to the result before releasing the callback receiver.
+    pub fn emit_replace_receiver(&self, emitter: &mut impl Emitter) {
+        let result = emitter.int_result_reg();
+        emitter.emit_store_to_sp(result, self.returned);
+        emitter.emit_load_temporary_stack_slot(result, self.cell);
+        let scratch = emitter.secondary_scratch_reg();
+        emitter.emit_load_temporary_stack_slot(scratch, self.returned);
+        emitter.emit_store_to_sp(scratch, self.cell);
+        emitter.emit_call_label("__rt_decref_any");
+        Self::unlink(emitter, self.prefix);
+    }
+
+    /// Takes the returned box before its final release can reenter PHP.
+    pub fn emit_release(&self, emitter: &mut impl Emitter) {
+        Self::unlink(emitter, self.result);
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.cell);
+        let stack = if emitter.arch() == Arch::AArch64 { "sp" } else { "rsp" };
+        emitter.emit_store_zero_to_address(stack, self.cell);
+        emitter.emit_call_label("__rt_decref_mixed");
+    }
+
+    /// A self-return box can run a destructor after the object has been rendered.
+    pub fn emit_release_preserving_prefix(&self, emitter: &mut impl Emitter, checkpoint: PrefixCheckpoint<'_>) {
+        let slot = if emitter.arch() == Arch::AArch64 { 0 } else { 240 - 8 };
+        checkpoint.emit_save(emitter, "__rt_json_obj_release_saved");
+        Self::link(emitter, slot, self.prefix);
+        self.emit_release(emitter);
+        Self::unlink(emitter, self.prefix);
+        checkpoint.emit_restore(emitter, "__rt_json_obj_release_scratch_restore", "__rt_json_obj_release_scratch_done");
+    }
+}

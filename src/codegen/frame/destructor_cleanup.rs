@@ -61,7 +61,7 @@ fn emit_release_saved_return(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
         abi::emit_release_local_ref_cell_preserving_exception(ctx.emitter, result, &payload);
     } else if *ty == PhpType::Str {
         let (ptr, _) = abi::string_result_regs(ctx.emitter);
-        abi::emit_unary_cleanup_preserving_exception(ctx.emitter, "__rt_heap_free_safe", ptr);
+        abi::emit_unary_cleanup_preserving_exception(ctx.emitter, elephc_memoir::buffers::owned_bytes::SAFE_RELEASE_SYMBOL, ptr);
     } else {
         abi::emit_decref_preserving_exception(ctx.emitter, ty);
     }

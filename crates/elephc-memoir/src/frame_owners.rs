@@ -248,6 +248,18 @@ pub fn emit_release_borrowed_raw_ref_cell(
     done: &str,
 ) {
     let arm = emitter.arch() == Arch::AArch64;
+    if arm {
+        emitter.instruction("ldr w9, [x0, #-12]");                              // load the raw cell's owner count shared with any returned lease
+        emitter.instruction(&format!("cbz w9, {done}"));                        // skip a cell another owner already retired
+        emitter.instruction("subs w9, w9, #1");                                 // retire only this frame's alias of the cell
+        emitter.instruction("str w9, [x0, #-12]");                              // publish the remaining owner count
+        emitter.instruction(&format!("b.ne {done}"));                           // keep the cell and payload while a returned reference still owns them
+    } else {
+        emitter.instruction("cmp DWORD PTR [rax - 12], 0");                     // detect a cell another owner already retired
+        emitter.instruction(&format!("je {done}"));                             // already retired cells own no payload
+        emitter.instruction("sub DWORD PTR [rax - 12], 1");                     // retire only this frame's alias of the cell
+        emitter.instruction(&format!("jne {done}"));                            // keep the cell and payload while a returned reference still owns them
+    }
     emitter.instruction(if arm { "str x0, [sp]" } else { "mov QWORD PTR [rsp], rax" }); // retain the raw cell owner until its payload cleanup finishes
     emitter.instruction(if arm { "str xzr, [sp, #8]" } else { "mov QWORD PTR [rsp + 8], 0" }); // keep this cell's pending flag separate from the enclosing owner walk
     if let Some(payload_entry) = payload_entry {

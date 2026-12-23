@@ -145,7 +145,11 @@ fn publish_call_site(
     // which keeps the hot int path free of it.
     let warns_at_call_site = inst.effects.contains(crate::ir::Effects::MAY_WARN)
         && !inst.replaces_local_owner()
-        && !matches!(inst.op, Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot);
+        && !matches!(
+            inst.op,
+            Op::ReleaseLocalRefCell | Op::ReleaseLocalSlot | Op::ReleaseRawLocalSlot
+                | Op::EnumBackingStringToInt | Op::EnumBackingMixedToInt | Op::ReturnBoundaryMixedToInt
+        );
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
@@ -603,24 +607,24 @@ fn emit_frame_reader_prologue(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!(
                 "sub sp, sp, #{}",
                 FrameReaderStorage::bytes(Arch::AArch64)
-            )); // reserve callback state and saved frame linkage
+            ));                                                                 // reserve callback state and saved frame linkage
             ctx.emitter.instruction(&format!(
                 "stp x29, x30, [sp, #{}]",
                 FrameReaderStorage::aarch64_linkage_offset()
-            )); // preserve the callback caller frame
+            ));                                                                 // preserve the callback caller frame
             ctx.emitter.instruction(&format!("ldr x9, [x0, #{FRAME_CALLER_LINE}]"));                       // load the source frame's caller line
             ctx.emitter.instruction(&format!(
                 "str x9, [sp, #{}]",
                 FrameReaderField::Line.offset()
-            )); // save the caller line for frame materialization
+            ));                                                                 // save the caller line for frame materialization
             ctx.emitter.instruction(&format!(
                 "str x1, [sp, #{}]",
                 FrameReaderField::Options.offset()
-            )); // save the original debug options mask
+            ));                                                                 // save the original debug options mask
             ctx.emitter.instruction(&format!(
                 "str x2, [sp, #{}]",
                 FrameReaderField::PrintIndex.offset()
-            )); // save the materialize or print mode selector
+            ));                                                                 // save the materialize or print mode selector
             ctx.emitter.instruction(&format!("ldr x29, [x0, #{DATA}]"));        // switch local reads to the suspended PHP frame
         }
         Arch::X86_64 => {
@@ -628,20 +632,20 @@ fn emit_frame_reader_prologue(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!(
                 "sub rsp, {}",
                 FrameReaderStorage::bytes(Arch::X86_64)
-            )); // reserve callback state with SysV alignment
+            ));                                                                 // reserve callback state with SysV alignment
             ctx.emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {FRAME_CALLER_LINE}]"));           // load the source frame's caller line
             ctx.emitter.instruction(&format!(
                 "mov QWORD PTR [rsp + {}], rax",
                 FrameReaderField::Line.offset()
-            )); // save the caller line for frame materialization
+            ));                                                                 // save the caller line for frame materialization
             ctx.emitter.instruction(&format!(
                 "mov QWORD PTR [rsp + {}], rsi",
                 FrameReaderField::Options.offset()
-            )); // save the original debug options mask
+            ));                                                                 // save the original debug options mask
             ctx.emitter.instruction(&format!(
                 "mov QWORD PTR [rsp + {}], rdx",
                 FrameReaderField::PrintIndex.offset()
-            )); // save the materialize or print mode selector
+            ));                                                                 // save the materialize or print mode selector
             ctx.emitter.instruction(&format!("mov rbp, QWORD PTR [rdi + {DATA}]")); // switch local reads to the suspended PHP frame
         }
     }
@@ -654,18 +658,18 @@ fn emit_frame_reader_epilogue(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!(
                 "ldp x29, x30, [sp, #{}]",
                 FrameReaderStorage::aarch64_linkage_offset()
-            )); // restore the callback caller frame
+            ));                                                                 // restore the callback caller frame
             ctx.emitter.instruction(&format!(
                 "add sp, sp, #{}",
                 FrameReaderStorage::bytes(Arch::AArch64)
-            )); // release callback scratch storage
+            ));                                                                 // release callback scratch storage
             ctx.emitter.instruction("ret");                                     // return the frame result to the trace walker
         }
         Arch::X86_64 => {
             ctx.emitter.instruction(&format!(
                 "add rsp, {}",
                 FrameReaderStorage::bytes(Arch::X86_64)
-            )); // release callback scratch storage
+            ));                                                                 // release callback scratch storage
             ctx.emitter.instruction("pop rbp");                                 // restore the callback caller frame pointer
             ctx.emitter.instruction("ret");                                     // return the frame result to the trace walker
         }

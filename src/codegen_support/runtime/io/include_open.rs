@@ -47,6 +47,7 @@
 //!   exception activation chain points `__rt_stream_include_open_unwind` at, so an error
 //!   handler that throws from one of the warnings leaks nothing.
 
+use elephc_memoir::buffers::owned_bytes;
 use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -130,7 +131,7 @@ const TRY_LEN: usize = 168;
 /// The cleanup record: the previous activation, the callback, its data (this frame's
 /// pointer), two unused words and the GC owner visitor.
 const GUARD: usize = 216;
-const GUARD_BYTES: usize = 48;
+const GUARD_BYTES: usize = elephc_memoir::activation_records::EXTENDED_BYTES;
 /// The `struct stat` of the open file (macOS's 144 bytes is the largest layout).
 const STAT: usize = 384;
 const STAT_BYTES: usize = 160;
@@ -500,19 +501,7 @@ fn setup(a: &mut Asm<'_>) {
 
     a.note("-- an allocation (in a hosted build) or a warning's error handler can throw: --");
     a.note("-- the record, linked before the first allocation, releases the buffers then --");
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.area(t0, GUARD);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, UNWIND);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    owned_bytes::emit_reader_guard(a.e, GUARD, UNWIND);
 
     a.note("-- the directive a program changed wins over the startup value it published --");
     abi::emit_load_symbol_to_reg(a.e, t1, "_include_path_ptr", 0);
@@ -533,7 +522,7 @@ fn setup(a: &mut Asm<'_>) {
     a.add(ret, ret);
     a.li(t0, max_path(a) + 64);
     a.add(ret, t0);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.store(ret, WORK);
     a.li(t1, 0);
     a.load(t3, NAME);
@@ -555,7 +544,7 @@ fn setup(a: &mut Asm<'_>) {
     a.add(t0, t1);
     a.store(t0, TRY);
     a.li(ret, max_path(a));
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.store(ret, REAL);
 
 }
@@ -1128,7 +1117,7 @@ fn plain_open(a: &mut Asm<'_>) {
     a.load(ret, FD);
     let descriptor = a.arg(0);
     a.mov(descriptor, ret);
-    libc(a, "close");
+    elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(a.e);
     a.li(t0, -1);
     a.store(t0, FD);
     fail_open_with_errno(a);
@@ -1189,12 +1178,10 @@ fn answer(a: &mut Asm<'_>) {
     a.li(t0, 0);
     a.store(t0, URL);
     a.label("answer");
-    let record = a.arg(0);
-    a.area(record, GUARD);
-    a.call("__rt_exception_unguard_owned");
+    owned_bytes::emit_detach_reader(a.e, GUARD);
     for slot in [WORK, REAL] {
         a.load(ret, slot);
-        a.call("__rt_heap_free_safe");
+        owned_bytes::emit_release_safe_result(a.e);
     }
     a.load(ret, URL);
     abi::emit_frame_restore(a.e, FRAME);
@@ -1210,22 +1197,11 @@ fn emit_unwind(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, UNWIND_FRAME);
     let mut a = Asm::new(emitter, UNWIND);
     let [t0, ..] = a.t;
-    let ret = a.ret;
-    let frame = a.arg(0);
-    a.store(frame, 8);
-    for slot in [WORK, REAL] {
-        a.load(t0, 8);
-        a.subi(t0, slot as u32);
-        a.load_word(ret, t0, 0);
-        a.call("__rt_heap_free_safe");
-    }
-    a.load(t0, 8);
-    a.subi(t0, FD as u32);
-    a.load_word(t0, t0, 0);
+    owned_bytes::emit_reader_unwind(&mut a, [WORK, REAL], FD);
     a.bri(Cond::Lt, t0, 0, "closed");
     let descriptor = a.arg(0);
     a.mov(descriptor, t0);
-    libc(&mut a, "close");
+    elephc_memoir::buffers::native_fd_owner::emit_close_transferred_fd(a.e);
     a.label("closed");
     abi::emit_frame_restore(a.e, UNWIND_FRAME);
     abi::emit_return(a.e);
