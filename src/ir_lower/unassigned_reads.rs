@@ -43,6 +43,7 @@ pub(super) fn lower_guarded(
     ctx.local_value_reads.clear();
     ctx.raw_value_sinks.clear();
     ctx.raw_returned_values.clear();
+    ctx.checked_value_sinks.clear();
     ctx.unboxed_guard_reads.clear();
     begin_lowering(ctx);
     let assigned_on_entry = ctx.initialized_slots_snapshot();
@@ -218,9 +219,26 @@ fn loads_kept_raw(ctx: &LoweringContext<'_, '_>) -> HashSet<InstId> {
         .filter_map(|value| function.value(copy_origin(function, *value)))
         .filter_map(|value| match value.def { ValueDef::Instruction { inst, .. } => Some(inst), _ => None })
         .collect();
-    let mut pending: Vec<Destination> =
-        exposed_slots(ctx).into_iter().map(Destination::Slot).collect();
-    for value in ctx.raw_value_sinks.iter().copied().chain(element_reference_sources(function)) {
+    let exposed = exposed_slots(ctx).into_iter().map(Destination::Slot).collect();
+    let sinks = ctx.raw_value_sinks.iter().copied().chain(element_reference_sources(function));
+    loads.extend(loads_reaching(function, &stores, exposed, sinks));
+    // A callback was checked against the element types: only a read it saw as `mixed` may be boxed.
+    let checked = loads_reaching(function, &stores, Vec::new(), ctx.checked_value_sinks.iter().copied());
+    loads.extend(checked.into_iter().filter(|id| !ctx.local_value_reads.get(id).is_some_and(|(name, span)| {
+        ctx.local_value_read_types.get(&(ctx.loop_storage_scope.clone(), *span, name.clone()))
+            == Some(&PhpType::Mixed)
+    })));
+    loads
+}
+
+/// Returns the instructions whose value reaches one of `pending` or `sinks` unchanged, through
+/// the slots and containers `stores` lists the written values of.
+fn loads_reaching(
+    function: &Function, stores: &HashMap<Destination, Vec<ValueId>>,
+    mut pending: Vec<Destination>, sinks: impl Iterator<Item = ValueId>,
+) -> HashSet<InstId> {
+    let mut loads = HashSet::new();
+    for value in sinks {
         let origin = copy_origin(function, value);
         if let Some(ValueDef::Instruction { inst, .. }) = function.value(origin).map(|value| value.def) {
             loads.insert(inst);

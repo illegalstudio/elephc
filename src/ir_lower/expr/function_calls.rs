@@ -332,9 +332,20 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     } else if let Some(php_type) =
         registry_builtin_result_type(ctx, canonical, args, &operands, expr.span)
     {
-        // The checker derived the elements of the result from the types of these arguments.
-        if matches!(php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }) {
-            operands.iter().for_each(|operand| ctx.require_raw_value(*operand));
+        // The checker derived concrete elements of the result from the types of these arguments.
+        // Boxed elements take an argument the checker saw as `mixed`, except the callback itself.
+        let raw_elements = match php_type.codegen_repr() {
+            PhpType::Array(element) | PhpType::AssocArray { value: element, .. } =>
+                Some(element.codegen_repr() != PhpType::Mixed),
+            _ => None,
+        };
+        for operand in &operands {
+            let callback = ctx.builder.value_php_type(*operand).codegen_repr() == PhpType::Callable;
+            match raw_elements {
+                Some(raw) if raw || callback => ctx.require_raw_value(*operand),
+                Some(_) => ctx.checked_value_sinks.push(*operand),
+                None => {}
+            }
         }
         php_type
     } else {

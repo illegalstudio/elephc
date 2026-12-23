@@ -576,3 +576,17 @@ echo twice($argc, $argc - 1), twice($argc - 1, $argc), json_encode(branch($argc)
     );
     assert_eq!(out, "ba01ba[1]\"x\"");
 }
+
+/// `array_map()` over a literal holding a local that a skipped operand would have bound passes
+/// the callback `null`, not the zero of the local's type, for every scalar class.
+#[test]
+fn test_array_map_over_an_unassigned_operand_binding_sees_null() {
+    for (value, shown) in [("true", "true"), ("5", "5"), ("1.5", "1.5"), ("'xy'", "\"xy\"")] {
+        let source = format!(
+            "<?php function f(int $a): string {{ if ($a > 0 && $t = {value}) {{ }} \
+             $r = array_map(fn($q) => $q, [$t]); return json_encode($r[0]) . (is_null($r[0]) ? ' null' : ' set'); }} \
+             echo f($argc), '|', f($argc - 1);"
+        );
+        assert_eq!(compile_and_run(&source), format!("{shown} set|null null"), "{value}");
+    }
+}

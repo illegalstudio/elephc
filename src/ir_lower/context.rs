@@ -763,6 +763,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) unboxed_guard_reads: HashSet<(String, Span)>,
     /// Values handed to a consumer that needs the type the checker saw, not a boxed one.
     pub(crate) raw_value_sinks: Vec<ValueId>,
+    /// Values a callback receives at the type the checker saw, which may itself be `mixed`.
+    pub(crate) checked_value_sinks: Vec<ValueId>,
     /// Values returned in container storage inferred from the assigned type, which has no `null`.
     pub(crate) raw_returned_values: Vec<ValueId>,
     /// Value reads that may precede any assignment and therefore test the local's hidden flag.
@@ -992,6 +994,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             unboxed_guard_reads: HashSet::new(),
             raw_value_sinks: Vec::new(),
             raw_returned_values: Vec::new(),
+            checked_value_sinks: Vec::new(),
             guarded_value_reads: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
