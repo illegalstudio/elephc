@@ -320,6 +320,15 @@ pub(super) fn lower_array_access_object_probe(
     index: &Expr,
     value: &Expr,
 ) -> LoweredValue {
+    // PHP evaluates the subscripts before it fetches the receiver chain (#2776).
+    if let Some(staged) =
+        super::late_dimension_reads::stage_late_receiver_read(ctx, array, index, value)
+    {
+        let result =
+            lower_array_access_object_probe(ctx, &staged.array, &staged.index, &staged.expr);
+        super::late_dimension_reads::release_staged_subscripts(ctx, staged, value.span);
+        return result;
+    }
     if let ExprKind::PropertyAccess { object, property } = &array.kind {
         if property_expr_can_be_uninitialized(ctx, object, property) {
             return lower_guarded_property_array_access(ctx, object, property, index, value);

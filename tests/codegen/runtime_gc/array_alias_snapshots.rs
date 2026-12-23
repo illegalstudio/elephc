@@ -308,3 +308,43 @@ chains();
         "NEW|NEW|set|NEW|OLD",
     );
 }
+
+/// `??` on an `ArrayAccess` receiver evaluates the subscript first too: a subscript that
+/// replaces the object is probed on the new one, and its key string is released (#2776).
+#[test]
+fn test_coalesce_fetches_array_access_receiver_after_subscript() {
+    assert_clean(
+        r#"<?php
+class Box implements ArrayAccess {
+    public function __construct(public array $d) {}
+    function offsetExists(mixed $o): bool { echo "E($o)"; return isset($this->d[$o]); }
+    function offsetGet(mixed $o): mixed { echo "G($o)"; return $this->d[$o]; }
+    function offsetSet(mixed $o, mixed $v): void { $this->d[$o] = $v; }
+    function offsetUnset(mixed $o): void { unset($this->d[$o]); }
+}
+class Holder {
+    public ?Box $b = null;
+    public mixed $m = null;
+    public array $a = [];
+    function key(string $k): string {
+        $this->b = new Box([$k . "1" => "new"]);
+        $this->m = new Box([$k . "1" => ["x" => "deep"]]);
+        $this->a = [$k . "1" => new Box(["x" => 7])];
+        return $k . "1";
+    }
+    function probe(): void {
+        echo $this->b[$this->key("p")] ?? "none", "|", $this->m[$this->key("q")]["x"] ?? "none", "|";
+        echo $this->a[$this->key("r")]["x"] ?? "none", "|", $this->a[$this->key("s")]["zz"] ?? "none", "|";
+    }
+}
+(new Holder)->probe();
+function swap(&$o) { $o = new Box(["y1" => "swapped"]); return "y" . "1"; }
+$o = new Box([]);
+echo $o[swap($o)] ?? "none", "|";
+function make(): Box { echo "make "; return new Box(["y1" => "call"]); }
+function key_of(): string { echo "key "; return "y1"; }
+echo make()[key_of()] ?? "none";
+"#,
+        "E(p1)G(p1)new|E(q1)G(q1)deep|E(x)G(x)7|E(zz)none|E(y1)G(y1)swapped|make key E(y1)G(y1)call",
+    );
+}

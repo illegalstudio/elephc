@@ -3,7 +3,8 @@
 //! when evaluating a subscript may replace or modify that receiver.
 //!
 //! Called from:
-//! - `crate::ir_lower::expr::array_access::lower_array_access_with_missing_warning()`.
+//! - `crate::ir_lower::expr::array_access::lower_array_access_with_missing_warning()` and
+//!   `lower_array_access_object_probe()`.
 //! - `crate::ir_lower::expr::native_isset::lower_native_isset_offset_probe()` and
 //!   `crate::ir_lower::expr::lazy_isset::lower_lazy_empty_without_native()`.
 //!
