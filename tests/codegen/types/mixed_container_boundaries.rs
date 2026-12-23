@@ -441,3 +441,36 @@ made7
 "#,
     );
 }
+
+/// An `iterable` interface parameter checks the implementation that runs: `mixed` takes `null` and
+/// objects, `?iterable` takes `null`, and an `iterable` one refuses both under its own name.
+#[test]
+fn test_interface_iterable_parameter_checks_the_selected_implementation() {
+    let out = compile_and_run(
+        r#"<?php
+class Foo {}
+interface I { function on(iterable $f); }
+class B implements I { function on(mixed $f) { echo gettype($f); } }
+class C implements I { function on(?iterable $f) { echo gettype($f); } }
+class D implements I { function on(iterable $f) { echo gettype($f); } }
+function go(I $i, mixed $v) {
+    try { $i->on($v); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; }
+    echo "\n";
+}
+foreach ([null, new Foo(), [1]] as $v) { go(new B(), $v); go(new C(), $v); go(new D(), $v); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"NULL
+NULL
+D::on(): Argument #1 ($f) must be of type Traversable|array, null given
+object
+C::on(): Argument #1 ($f) must be of type Traversable|array|null, Foo given
+D::on(): Argument #1 ($f) must be of type Traversable|array, Foo given
+array
+array
+array
+"#,
+    );
+}
