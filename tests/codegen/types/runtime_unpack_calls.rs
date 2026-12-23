@@ -353,3 +353,33 @@ M::m(): Argument #1 ($cb) must be of type callable, string given
 "#);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Each unpacked array is bound before the next argument is evaluated, so a duplicate or unknown
+/// name throws without running it.
+#[test]
+fn test_runtime_unpack_binds_each_argument_before_the_next_is_evaluated() {
+    let source = r#"<?php
+function mk(string $m, int $n, array $v): array { echo $m; return $n > 0 ? $v : []; }
+function L($v = 9) { echo "L"; return $v; }
+function f($a, ...$r) { return json_encode([$a, $r]); }
+function g($a, $b = 1, $c = 2) { return json_encode([$a, $b, $c]); }
+class K { function __construct(...$r) { echo json_encode($r); } function m($a, ...$r) { return json_encode([$a, $r]); } }
+$n = $argc; $k = "K"; $o = new K;
+try { echo f(...mk("a", $n, ["a" => 1]), ...mk("b", $n, ["a" => 2]), z: L()); } catch (Error $e) { echo "|", $e->getMessage(), "\n"; }
+try { echo g(...mk("a", $n, ["a" => 1]), ...mk("b", $n, ["a" => 2]), c: L()); } catch (Error $e) { echo "|", $e->getMessage(), "\n"; }
+try { echo g(...mk("a", $n, ["q" => 1]), c: L()); } catch (Error $e) { echo "|", $e->getMessage(), "\n"; }
+try { new $k(...mk("a", $n, ["s" => 1]), ...mk("b", $n, ["s" => 2]), z: L()); } catch (Error $e) { echo "|", $e->getMessage(), "\n"; }
+echo f(...mk("a", $n, [1, 2]), ...mk("b", $n, [3]), z: L()), g(...mk("a", $n, [1]), c: L(str_repeat("x", $n))), f(L(4), ...mk("a", $n, ["q" => str_repeat("y", $n)]), z: L()), "\n";
+$x = "old"; echo f($x, ...mk("a", $n, [$x = str_repeat("n", $n)]), z: $x), "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, r#"[]ab|Named parameter $a overwrites previous argument
+ab|Named parameter $a overwrites previous argument
+a|Unknown named parameter $q
+ab|Named parameter $s overwrites previous argument
+abL[1,{"0":2,"1":3,"z":9}]aL[1,1,"x"]LaL[4,{"q":"y","z":9}]
+a["old",{"0":"n","z":"n"}]
+"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

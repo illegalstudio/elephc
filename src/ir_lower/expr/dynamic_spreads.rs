@@ -34,15 +34,6 @@ struct SpreadBindings {
     span: Span,
 }
 
-/// An evaluated argument stays rooted until every source expression has completed.
-enum StagedSpreadArgument {
-    Spread(String),
-    Named(usize, String),
-    /// A written `name: value` no parameter takes, which a declared variadic collects.
-    Extra(String, String),
-    Positional(String),
-}
-
 /// Lowers the arguments of a call to a user function, method, constructor or closure.
 ///
 /// A source declared `array` has packed-or-hash `mixed` storage, so its keys are known only at
@@ -148,22 +139,6 @@ fn bind_boxed_spread_args(
     }
     let span = args.first()?.span;
     let plan = crate::types::call_args::plan_call_args(sig, args, span, false, variadic).ok()?;
-    let mut staged = Vec::with_capacity(plan.source_args.len());
-    for arg in &plan.source_args {
-        staged.push(match &arg.kind {
-            ExprKind::Spread(source) => StagedSpreadArgument::Spread(root_value(ctx, source)),
-            ExprKind::NamedArg { name, value } => {
-                let index = crate::types::call_args::named_param_index(sig, crate::types::call_args::regular_param_count(sig), name);
-                let value = root_value(ctx, value);
-                match index {
-                    Some(index) => StagedSpreadArgument::Named(index, value),
-                    None if variadic => StagedSpreadArgument::Extra(name.to_string(), value),
-                    None => unreachable!("shared planner validated fixed named argument"),
-                }
-            }
-            _ => StagedSpreadArgument::Positional(root_value(ctx, arg)),
-        });
-    }
     let mut state = SpreadBindings {
         slots: Vec::new(), filled: Vec::new(),
         next: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
@@ -189,16 +164,38 @@ fn bind_boxed_spread_args(
             ));
         state.filled.push(initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span)));
     }
-    for arg in &staged {
-        match arg {
-            StagedSpreadArgument::Spread(source) => lower_source(ctx, sig, &state, source),
-            StagedSpreadArgument::Named(index, value) => bind_named(ctx, sig, &state, *index, value),
-            StagedSpreadArgument::Extra(name, value) => {
-                let key = Expr::new(ExprKind::StringLiteral(name.clone()), span);
-                collect_extra_named(ctx, &state, &key, value);
+    // PHP binds each argument as soon as it is evaluated: a duplicate or unknown name throws
+    // before the next argument runs.
+    let mut staged = Vec::with_capacity(plan.source_args.len());
+    for arg in &plan.source_args {
+        staged.push(match &arg.kind {
+            ExprKind::Spread(source) => {
+                let source = root_value(ctx, source);
+                lower_source(ctx, sig, &state, &source);
+                source
             }
-            StagedSpreadArgument::Positional(value) => bind_positional(ctx, &state, value),
-        }
+            ExprKind::NamedArg { name, value } => {
+                let index = crate::types::call_args::named_param_index(sig, crate::types::call_args::regular_param_count(sig), name);
+                let value = root_value(ctx, value);
+                match index {
+                    Some(index) => {
+                        bind_named(ctx, sig, &state, index, &value);
+                        value
+                    }
+                    None if variadic => {
+                        let key = Expr::new(ExprKind::StringLiteral(name.to_string()), span);
+                        collect_extra_named(ctx, &state, &key, &value);
+                        value
+                    }
+                    None => unreachable!("shared planner validated fixed named argument"),
+                }
+            }
+            _ => {
+                let value = root_value(ctx, arg);
+                bind_positional(ctx, &state, &value);
+                value
+            }
+        });
     }
     if !hidden && !user_call {
         let count = ctx.load_local(&state.next, Some(span));
@@ -298,11 +295,7 @@ fn bind_boxed_spread_args(
                 release_slot_keeping_owner(ctx, &state.slots[index], span);
             }
         }
-        for arg in staged.iter().rev() {
-            let (StagedSpreadArgument::Spread(source)
-            | StagedSpreadArgument::Named(_, source)
-            | StagedSpreadArgument::Extra(_, source)
-            | StagedSpreadArgument::Positional(source)) = arg;
+        for source in staged.iter().rev() {
             release_slot_keeping_owner(ctx, source, span);
         }
     }
@@ -353,13 +346,7 @@ fn bind_boxed_spread_args(
     for slot in string_slots.into_iter().flatten().rev() {
         retire_slot(ctx, &slot, span);
     }
-    for arg in staged.into_iter().rev() {
-        let source = match arg {
-            StagedSpreadArgument::Spread(source)
-            | StagedSpreadArgument::Named(_, source)
-            | StagedSpreadArgument::Extra(_, source)
-            | StagedSpreadArgument::Positional(source) => source,
-        };
+    for source in staged.into_iter().rev() {
         retire_slot(ctx, &source, span);
     }
     Some(if preserve_values { operands } else { {
