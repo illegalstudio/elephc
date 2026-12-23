@@ -6,11 +6,11 @@
 //! - `expr::local_values` through the reads this module selects.
 //!
 //! Key details:
-//! - A concrete slot is zeroed by the prologue, and zero is a real value of its type (`""` may be
-//!   a null pointer, `0.0`, `false`). The slot must keep its type all the same: by-reference
-//!   callees, aliases and copies were checked against it. So a hidden flag per local records
-//!   whether it is assigned (`crate::ir::AssignmentTracker`), and only the reads that may come
-//!   first test it.
+//! - A concrete slot is zeroed at entry, by the prologue or by `clear_unassigned_scalars`, and
+//!   zero is a real value of its type (`""` may be a null pointer, `0.0`, `false`). The slot must
+//!   keep its type all the same: by-reference callees, aliases and copies were checked against
+//!   it. So a hidden flag per local records whether it is assigned
+//!   (`crate::ir::AssignmentTracker`), and only the reads that may come first test it.
 //! - Definite assignment is computed on the lowered CFG. The facts lowering tracks as it goes
 //!   describe the path lowered last, not every path into a loop exit or a skipped `&&` operand.
 //! - A handler is entered from any point of its body, so it receives the state at its push.
@@ -42,6 +42,7 @@ pub(super) fn lower_guarded(
     ctx.guarded_value_reads.clear();
     ctx.local_value_reads.clear();
     ctx.raw_value_sinks.clear();
+    ctx.raw_returned_values.clear();
     ctx.unboxed_guard_reads.clear();
     begin_lowering(ctx);
     let assigned_on_entry = ctx.initialized_slots_snapshot();
@@ -78,6 +79,32 @@ pub(super) fn begin_lowering(ctx: &mut LoweringContext<'_, '_>) {
         flags.insert(name, ctx.local_slots[&flag]);
     }
     ctx.builder.assignments_mut().begin(flags);
+}
+
+/// Clears at entry the `int`, `float` and `bool` slots some path loads before assigning them.
+///
+/// The prologue clears the slots it has to release, not these: a read left raw because its uses
+/// treat zero and `null` alike would see whatever the frame held before.
+pub(super) fn clear_unassigned_scalars(
+    ctx: &mut LoweringContext<'_, '_>, assigned_on_entry: &HashSet<LocalSlotId>,
+) {
+    let function = ctx.builder.function();
+    let loads: HashSet<InstId> = ctx.local_value_reads.keys().copied()
+        .filter(|id| ctx.builder.assignments().is_value_load(*id)
+            && loaded_slot(function, *id).is_some_and(|slot| !assigned_on_entry.contains(&slot)
+                && matches!(ctx.builder.local_php_type(slot).codegen_repr(),
+                    PhpType::Int | PhpType::Float | PhpType::Bool))).collect();
+    if loads.is_empty() {
+        return;
+    }
+    let candidates = loads.iter().filter_map(|id| loaded_slot(function, *id)).collect();
+    let mut slots: Vec<LocalSlotId> = loads_before_assignment(ctx, &candidates, &loads).into_iter()
+        .filter_map(|id| loaded_slot(function, id)).collect();
+    slots.sort_by_key(|slot| slot.as_raw());
+    slots.dedup();
+    for slot in slots {
+        ctx.builder.zero_slot_at_entry(slot);
+    }
 }
 
 /// Returns the value reads that some path reaches before the local is assigned.
@@ -186,7 +213,11 @@ fn loads_kept_raw(ctx: &LoweringContext<'_, '_>) -> HashSet<InstId> {
             _ => {}
         }
     }
-    let mut loads = HashSet::new();
+    // The returned load alone: what was stored in the local before it still sees its own `null`.
+    let mut loads: HashSet<InstId> = ctx.raw_returned_values.iter()
+        .filter_map(|value| function.value(copy_origin(function, *value)))
+        .filter_map(|value| match value.def { ValueDef::Instruction { inst, .. } => Some(inst), _ => None })
+        .collect();
     let mut pending: Vec<Destination> =
         exposed_slots(ctx).into_iter().map(Destination::Slot).collect();
     for value in ctx.raw_value_sinks.iter().copied().chain(element_reference_sources(function)) {

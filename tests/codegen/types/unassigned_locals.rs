@@ -439,3 +439,86 @@ echo closure($argc - 1), mapped($argc - 1);
     );
     assert_eq!(out, "[5,5][4,5][[1,2],[1,2]]/full\n1/emptynone");
 }
+
+/// A skipped `int`, `float` or `bool` local reads as falsy after earlier calls used the stack,
+/// not as what they left in its slot.
+#[test]
+fn test_unassigned_scalar_slot_is_cleared() {
+    let out = compile_and_run(
+        r#"<?php
+function dirty(int $n): int { $a = $n + 1; $b = $n * 3; $c = $a ^ $b; $d = $c + $a; return $a + $b + $c + $d; }
+function whole(int $a): string { if ($a > 0 && $t = 5) { } if ($t) { return "in" . $t; } return "out"; }
+function real(int $a): string { if ($a > 0 && $t = 1.5) { } if ($t) { return "in" . $t; } return "out"; }
+function flag(int $a): string { if ($a > 0 && $t = true) { } if ($t) { return "in"; } return "out"; }
+function plain(int $a): string { if ($a > 0) { $t = 5; } return $t ? "in" : "out"; }
+foreach ([1, 0] as $a) {
+    foreach (['whole', 'real', 'flag', 'plain'] as $f) { dirty(99); }
+    dirty(7); echo whole($a), ' '; dirty(7); echo real($a), ' '; dirty(7); echo flag($a), ' '; dirty(7); echo plain($a), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "in5 in1.5 in in\nout out out out\n");
+}
+
+/// A callee that stores another type in its untyped parameter accepts a local an `&&` operand
+/// bound, for every storage class.
+#[test]
+fn test_operand_binding_passed_to_a_parameter_that_changes_type() {
+    for (value, shown) in [
+        ("[1, 2]", "[1,2]"), ("['k' => 1]", "{\"k\":1}"), ("new O", "{\"n\":1}"),
+        ("5", "5"), ("1.5", "1.5"), ("true", "true"), ("'xy'", "\"xy\""),
+    ] {
+        let source = format!(
+            "<?php class O {{ public int $n = 1; }}
+function un($x) {{ if ($x === 'zz') {{ $x = false; }} return $x; }}
+function f(int $a): string {{ if ($a > 0 && $t = {value}) {{ echo 'in '; }} return json_encode(un($t)); }}
+echo f($argc), ' ', f($argc - 1);"
+        );
+        assert_eq!(compile_and_run(&source), format!("in {shown} null"), "{value}");
+    }
+}
+
+/// `array_values()` of an operand-bound list yields boxed elements, as its checked type says.
+#[test]
+fn test_operand_bound_list_through_array_values_and_spread() {
+    let out = compile_and_run(
+        r#"<?php
+function out(mixed $v): void { echo json_encode($v), ","; }
+function f(int $a) { if ($a > 0 && $t = [1, 2]) { out(1); } if ($a) { out(max(...array_values($t))); out($t); } return 0; }
+for ($i = 1; $i >= 0; $i--) { out(f($i)); echo "|"; }
+"#,
+    );
+    assert_eq!(out, "1,2,[1,2],0,|0,|");
+}
+
+/// A conditionally assigned closure returned in a list can be called by the caller.
+#[test]
+fn test_conditional_closure_returned_in_a_list() {
+    let out = compile_and_run(
+        r#"<?php
+function branch(int $a) { if ($a > 0) { $t = fn($q) => $q + 1; } return [$t]; }
+function loop(int $a) { for ($i = 0; $i < $a; $i++) { $t = fn($q) => $q + 2; } return [$t]; }
+function pick(int $a) { switch ($a) { case 1: $t = fn($q) => $q + 3; } return [$t]; }
+foreach ([branch($argc), loop($argc), pick($argc)] as $r) { foreach ($r as $c) { echo $c(1), ","; } }
+foreach ([branch($argc - 1), loop($argc - 1), pick($argc - 1)] as $r) { echo json_encode($r[0]); }
+"#,
+    );
+    assert_eq!(out, "2,3,4,nullnullnull");
+}
+
+/// Iterating a list that was returned unassigned does not crash when the return type was inferred
+/// from the assignment. The storage has no `null`, so only the iteration is checked.
+#[test]
+fn test_unassigned_list_returned_by_an_undeclared_function_can_be_iterated() {
+    let out = compile_and_run(
+        r#"<?php
+function listed(int $a) { for ($i = 0; $i < $a; $i++) { $t = [1, 2]; } return $t; }
+foreach ([1, 0] as $a) {
+    $list = listed($a);
+    if (is_array($list)) { foreach ($list as $item) { echo $item; } }
+    echo "|";
+}
+"#,
+    );
+    assert_eq!(out, "12||");
+}

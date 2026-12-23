@@ -339,7 +339,9 @@ again with a hidden boolean flag per local, which the builder updates whenever a
 instruction assigns or unsets the slot, or hands its address to a call
 (`src/ir/assignment.rs`). Only the named reads test the flag and yield a boxed
 value or `null`. A scalar read is guarded only for a use that can tell `null` from
-zero, and a read copied into storage whose address escapes stays raw.
+zero, and a read copied into storage whose address escapes stays raw. The frame
+prologue clears only slots it must release, so `clear_unassigned_scalars` zeroes
+the remaining `int`, `float` and `bool` slots in the entry block.
 Code that predicts a local's type before lowering it, such as the element type of
 an array literal, asks `LoweringContext::local_read_type`, which answers `mixed`
 for a guarded read.

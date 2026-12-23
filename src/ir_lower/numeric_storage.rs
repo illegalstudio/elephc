@@ -112,13 +112,20 @@ fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueI
     false
 }
 
+/// Lowers a body, then clears the scalar slots it can read before it assigns them.
+pub(crate) fn lower_body(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+    let assigned_on_entry = ctx.initialized_slots_snapshot();
+    lower_with_final_storage(ctx, body);
+    super::unassigned_reads::clear_unassigned_scalars(ctx, &assigned_on_entry);
+}
+
 /// Replays numeric loop reads and admitted closure calls against their final Mixed storage.
 ///
 /// The proof is sealed from the discovery pass, whose entry seeds are still the
 /// proven `I64`/`F64` types. Replaying must not re-seed those locals from the Mixed
 /// label it is about to force. Parameter and reference cases keep descriptor calls;
 /// by-value parameters can separately acquire Mixed frame storage through their prologue.
-pub(crate) fn lower_body(
+fn lower_with_final_storage(
     ctx: &mut LoweringContext<'_, '_>,
     body: &[Stmt],
 ) {

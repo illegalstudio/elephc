@@ -172,6 +172,24 @@ impl<'f> Builder<'f> {
         self.func.blocks[block_index].instructions.push(store_inst);
     }
 
+    /// Clears a slot before any other instruction of the function.
+    ///
+    /// The clear comes first, so a store the entry block already makes to the slot survives.
+    pub(crate) fn zero_slot_at_entry(&mut self, slot: LocalSlotId) {
+        let clear = InstId::from_raw(self.func.instructions.len() as u32);
+        self.func.instructions.push(Instruction::new(
+            Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)), None,
+            IrType::Void, PhpType::Void, Ownership::NonHeap, Op::ZeroLocalSlot.default_effects(), None,
+        ));
+        let entry = self.func.entry;
+        self.func.blocks[entry.as_raw() as usize].instructions.insert(0, clear);
+        for value in &mut self.func.values {
+            if let ValueDef::Instruction { block, index, .. } = &mut value.def {
+                if *block == entry { *index += 1; }
+            }
+        }
+    }
+
     /// Moves the insertion cursor to the end of a block.
     pub fn position_at_end(&mut self, block: BlockId) {
         self.assert_block_exists(block);
