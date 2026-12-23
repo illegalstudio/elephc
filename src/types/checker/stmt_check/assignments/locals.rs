@@ -420,6 +420,12 @@ pub(super) fn check_ref_assign(
     checker.invalidate_local_flow_narrowing(target, env);
     if let ExprKind::Variable(source_name) = &source.kind {
         checker.invalidate_local_flow_narrowing(source_name, env);
+        // Both names share the storage the condition operand bound, at the type it bound.
+        if checker.operand_binding_is_current(source_name, env) {
+            if let Some(binding) = checker.operand_bound_locals.remove(source_name) {
+                env.insert(source_name.clone(), binding.bound);
+            }
+        }
     }
     if crate::names::append_update_alias_kind(target).is_some() {
         if let ExprKind::ArrayAccess { array, .. } = &source.kind {
@@ -1517,8 +1523,11 @@ fn merge_local_assignment_type(
                 return Ok(());
             }
             // The operand that bound the name may not have run, and no declaration or earlier
-            // statement fixed its type: `if ($a && $t = f()) { $t = (int) $t; }`.
-            if checker.operand_binding_is_current(name, env) {
+            // statement fixed its type: `if ($a && $t = f()) { $t = (int) $t; }`. An alias or a
+            // by-reference capture still addresses the storage at the old type.
+            if checker.operand_binding_is_current(name, env)
+                && checker.local_binding_is_unaliased(name)
+            {
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }

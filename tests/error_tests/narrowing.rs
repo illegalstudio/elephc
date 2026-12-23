@@ -732,3 +732,18 @@ fn test_loop_exit_condition_needs_to_be_the_only_way_out() {
         assert!(error.contains("parameter $a expects array"), "{body}: {error}");
     }
 }
+
+/// A local bound by a condition operand keeps its type once a reference or a by-reference
+/// capture addresses it: storing another type there left the alias reading foreign storage.
+#[test]
+fn test_operand_binding_with_an_alias_cannot_change_type() {
+    for body in [
+        "if ($a && $t = s($a)) { $r = &$t; $t = 5; } return 0;",
+        "if ($a && $t = s($a)) { } $r = &$t; $t = [1]; return 0;",
+        "if ($a && $t = s($a)) { } $f = function () use (&$t) { return 1; }; $t = 5; return $f();",
+    ] {
+        let source = format!("<?php function s(int $a): string {{ return 's' . $a; }} function f(int $a): int {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("cannot reassign $t"), "{body}: {error}");
+    }
+}
