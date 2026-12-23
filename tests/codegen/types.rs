@@ -66,3 +66,5 @@ mod never;
 mod fallthrough;
 #[path = "types/iterable/mod.rs"]
 mod iterable;
+#[path = "types/override_return_slots.rs"]
+mod override_return_slots;

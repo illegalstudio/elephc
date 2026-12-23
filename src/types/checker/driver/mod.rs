@@ -647,6 +647,9 @@ fn check_types_pass(
             class.extends.as_ref().map(|parent| (name.clone(), parent.clone()))).collect();
         checker.exception_analysis = Some(crate::optimize::CheckerExceptionAnalysis::new(program, &registered_parents));
     }
+    // Function bodies are checked before method inference and keep the types they read, so an
+    // overridden method whose return is still a syntactic guess reads as `mixed` until then.
+    let guessed_returns = checker.widen_guessed_override_returns();
     let (_, initial_top_level_errors) = checker.check_top_level_program(program);
 
     checker.resolve_unchecked_functions(&mut errors);
@@ -662,6 +665,7 @@ fn check_types_pass(
     // Enum method bodies are not part of `flattened_classes` (enums are registered separately via
     // the enum schema pass), so they would otherwise skip body checking entirely. Flatten them
     // into method-checkable units here — their signatures already live in `checker.classes`.
+    checker.restore_guessed_override_returns(guessed_returns);
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
     checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;

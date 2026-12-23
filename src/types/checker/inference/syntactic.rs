@@ -40,22 +40,47 @@ pub fn infer_return_type_syntactic(body: &[Stmt]) -> PhpType {
 /// Recursively collects `PhpType` values from all Return statements in a statement tree.
 ///
 /// Used by `infer_return_type_syntactic` to gather return types from a function body.
-/// Handles control-flow structures (if/else, while, try/catch, switch, match) by recursing
-/// into their nested bodies. Skips declarations and other non-executable statements.
 fn collect_return_types_syntactic(stmt: &Stmt, types: &mut Vec<PhpType>) {
+    visit_returns_syntactic(stmt, &mut |value| {
+        types.push(value.map(infer_expr_type_syntactic).unwrap_or(PhpType::Void));
+    });
+}
+
+/// Whether every `return` in `body` yields a literal (or nothing), so its syntactic return
+/// type is exact rather than the `int` fallback `infer_expr_type_syntactic` gives any
+/// expression it cannot classify without the checker.
+pub(crate) fn returns_are_syntactically_exact(body: &[Stmt]) -> bool {
+    let mut exact = true;
+    for stmt in body {
+        visit_returns_syntactic(stmt, &mut |value| {
+            exact &= value.is_none_or(|expr| {
+                matches!(
+                    expr.kind,
+                    ExprKind::StringLiteral(_)
+                        | ExprKind::IntLiteral(_)
+                        | ExprKind::FloatLiteral(_)
+                        | ExprKind::BoolLiteral(_)
+                        | ExprKind::Null
+                )
+            });
+        });
+    }
+    exact
+}
+
+/// Calls `visit` with the value of every Return statement in a statement tree.
+///
+/// Handles control-flow structures (if/else, loops, try/catch/finally, switch) by recursing
+/// into their nested bodies. Skips declarations and other non-executable statements.
+fn visit_returns_syntactic(stmt: &Stmt, visit: &mut dyn FnMut(Option<&Expr>)) {
     match &stmt.kind {
         StmtKind::NamespaceDecl { .. } | StmtKind::UseDecl { .. } => {}
         StmtKind::NamespaceBlock { body, .. } => {
             for inner in body {
-                collect_return_types_syntactic(inner, types);
+                visit_returns_syntactic(inner, visit);
             }
         }
-        StmtKind::Return(Some(expr)) => {
-            types.push(infer_expr_type_syntactic(expr));
-        }
-        StmtKind::Return(None) => {
-            types.push(PhpType::Void);
-        }
+        StmtKind::Return(value) => visit(value.as_ref()),
         StmtKind::If {
             then_body,
             elseif_clauses,
@@ -63,16 +88,16 @@ fn collect_return_types_syntactic(stmt: &Stmt, types: &mut Vec<PhpType>) {
             ..
         } => {
             for s in then_body {
-                collect_return_types_syntactic(s, types);
+                visit_returns_syntactic(s, visit);
             }
             for (_, body) in elseif_clauses {
                 for s in body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
             if let Some(body) = else_body {
                 for s in body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
         }
@@ -81,7 +106,7 @@ fn collect_return_types_syntactic(stmt: &Stmt, types: &mut Vec<PhpType>) {
         | StmtKind::For { body, .. }
         | StmtKind::Foreach { body, .. } => {
             for s in body {
-                collect_return_types_syntactic(s, types);
+                visit_returns_syntactic(s, visit);
             }
         }
         StmtKind::Try {
@@ -90,28 +115,28 @@ fn collect_return_types_syntactic(stmt: &Stmt, types: &mut Vec<PhpType>) {
             finally_body,
         } => {
             for s in try_body {
-                collect_return_types_syntactic(s, types);
+                visit_returns_syntactic(s, visit);
             }
             for catch_clause in catches {
                 for s in &catch_clause.body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
             if let Some(body) = finally_body {
                 for s in body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
         }
         StmtKind::Switch { cases, default, .. } => {
             for (_, body) in cases {
                 for s in body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
             if let Some(body) = default {
                 for s in body {
-                    collect_return_types_syntactic(s, types);
+                    visit_returns_syntactic(s, visit);
                 }
             }
         }
