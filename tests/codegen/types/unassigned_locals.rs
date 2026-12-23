@@ -393,7 +393,6 @@ fn test_loop_scalar_without_null_test_keeps_scalar_storage() {
     assert!(output.stderr.contains("HEAP DEBUG: allocs=1 "), "{}", output.stderr);
 }
 
-
 /// A guarded read stored in an array literal agrees with the storage predicted for the literal,
 /// for every element type and in keyed, nested, spread and returned literals.
 #[test]
@@ -420,4 +419,23 @@ foreach ([1, 0] as $a) {
         "{\"k\":[1]}{\"k\":\"x\",\"j\":[\"x\",\"s\"]}[1,5,5]{\"a\":{\"b\":1.5}}{\"3\":true,\"k\":true}{\"k\":{\"n\":4},\"l\":[{\"n\":4}]}2{\"k\":8}\n\
          {\"k\":null}{\"k\":null,\"j\":[null,\"s\"]}[1,null,null]{\"a\":{\"b\":null}}{\"3\":null,\"k\":null}{\"k\":null,\"l\":[null]}1{\"k\":null}\n",
     );
+}
+
+/// Consumers whose result or storage was typed from the assigned value alone still compile and
+/// still see that value: container builtins, untyped property slots, and `empty()` on a boxed
+/// closure.
+#[test]
+fn test_unassigned_local_in_consumers_typed_from_the_assigned_value() {
+    let out = compile_and_run(
+        r#"<?php
+class Slots { public $v; public static $s; }
+function filled(int $a): string { for ($i = 0; $i < $a; $i++) { $t = 5; } return json_encode(array_fill(0, 2, $t)); }
+function mapped(int $a): string { if ($a > 0) { $t = fn(int $q) => $q + 3; } return $a > 0 ? json_encode(array_map($t, [1, 2])) : 'none'; }
+function stored(int $a): string { for ($i = 0; $i < $a; $i++) { $t = [1, 2]; } $p = new Slots; $p->v = $t; Slots::$s = $t; return json_encode([$p->v, Slots::$s]); }
+function closure(int $a): string { if ($a > 0) { $t = fn(int $q) => $q; } return is_null($t) . '/' . (empty($t) ? 'empty' : 'full'); }
+echo filled($argc), mapped($argc), stored($argc), closure($argc), "\n";
+echo closure($argc - 1), mapped($argc - 1);
+"#,
+    );
+    assert_eq!(out, "[5,5][4,5][[1,2],[1,2]]/full\n1/emptynone");
 }

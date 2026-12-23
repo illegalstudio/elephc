@@ -332,6 +332,10 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     } else if let Some(php_type) =
         registry_builtin_result_type(ctx, canonical, args, &operands, expr.span)
     {
+        // The checker derived the elements of the result from the types of these arguments.
+        if matches!(php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }) {
+            operands.iter().for_each(|operand| ctx.require_raw_value(*operand));
+        }
         php_type
     } else {
         call_return_type(ctx, canonical, &operands)

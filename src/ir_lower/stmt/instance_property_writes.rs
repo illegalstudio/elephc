@@ -745,6 +745,13 @@ fn lower_property_slot_assign(
     // outer receiver lease until source cleanup completes because retiring a fresh Stringable
     // source can invoke a destructor that throws after publication.
     let stored_property_ty = object_property_type(ctx, object.value, property);
+    if let Some(slot) = &stored_property_ty {
+        let declared = crate::ir_lower::expr::singular_object_class(&ctx.builder.value_php_type(object.value))
+            .and_then(|(class, _)| ctx.classes.get(class.trim_start_matches('\\')))
+            .is_some_and(|class| class.visible_property(property)
+                .is_some_and(|(index, _)| class.property_slot_is_declared(index, property)));
+        ctx.require_raw_property_value(value.value, slot, declared);
+    }
     let source_pins = if value.value != object.value
         && (retained_abstract_setter || stored_property_ty.as_ref().is_none_or(|property_ty| {
             property_store_keeps_independent_ref(property_ty, &ctx.builder.value_php_type(value.value))

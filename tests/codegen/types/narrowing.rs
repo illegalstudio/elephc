@@ -1500,7 +1500,6 @@ const LOOP_EXITS: &str = "\
 2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
 ";
 
-
 /// Verifies code after a guard keeps every store the unguarded type allows (#2317 follow-up): a
 /// copy of a truthy local takes `false`, `null` or the next search result, also in a program
 /// where another function needs the narrowed type.

@@ -1948,6 +1948,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.raw_value_sinks.push(value);
     }
 
+    /// Marks a value stored in a property whose slot has no representation for `null`.
+    ///
+    /// The slot of an untyped property has the type of the values stored in it, and a container
+    /// slot takes a pointer to that container, not a box. A declared scalar property accepts a
+    /// box and checks it, which is what refuses the `null`.
+    pub(crate) fn require_raw_property_value(&mut self, value: ValueId, slot: &PhpType, declared: bool) {
+        let slot = slot.codegen_repr();
+        let admits_null = matches!(slot, PhpType::Mixed | PhpType::TaggedScalar | PhpType::Void | PhpType::Never);
+        let checks_scalar = declared
+            && matches!(slot, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str);
+        if !admits_null && !checks_scalar {
+            self.require_raw_value(value);
+        }
+    }
+
     /// Returns whether every assignment of a local happens in this function's own code.
     fn local_can_be_unassigned(&self, name: &str) -> bool {
         self.local_kinds.get(name).copied() == Some(LocalKind::PhpLocal)
