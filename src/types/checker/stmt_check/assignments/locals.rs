@@ -1528,7 +1528,7 @@ fn merge_local_assignment_type(
             if checker.operand_binding_is_current(name, env)
                 && checker.local_binding_is_unaliased(name)
             {
-                env.insert(name.to_string(), ty.clone());
+                begin_binding_after_operand(checker, name, ty, env);
                 return Ok(());
             }
             // A local holding one array layout takes a value of the declared type `array`, whose
@@ -1552,6 +1552,10 @@ fn merge_local_assignment_type(
             ));
         }
         if let Some(merged_ty) = merged_ty {
+            if checker.operand_binding_is_current(name, env) && checker.local_binding_is_unaliased(name) {
+                begin_binding_after_operand(checker, name, ty, env);
+                return Ok(());
+            }
             checker.operand_bound_locals.remove(name);
             // A storage-only re-bind (see `splits_numeric_binding`), at the eligibility the
             // retype above uses. Nothing typing-visible changes: the environment still takes the
@@ -1644,6 +1648,16 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Starts a local's first ordinary binding over what only a boolean operand had bound.
+///
+/// The store that follows `if ($a && $t = f()) { ... }` is the first one that surely runs, so the
+/// local takes its type and its conditional depth, as it does when nothing bound it before.
+fn begin_binding_after_operand(checker: &mut Checker, name: &str, ty: &PhpType, env: &mut TypeEnv) {
+    checker.operand_bound_locals.remove(name);
+    checker.local_binding_depth.insert(name.to_string(), checker.local_conditional_depth);
+    env.insert(name.to_string(), ty.clone());
 }
 
 /// Files `span` as a boxed store site of the regex output `name`.

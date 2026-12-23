@@ -1499,3 +1499,17 @@ for ($i = 0; $i < 2; $i++) {
 const LOOP_EXITS: &str = "\
 2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
 ";
+
+/// Verifies the first store after `if ($a && $t = f())` starts a new binding, which later stores
+/// may retype like any other unconditional one.
+#[test]
+fn test_first_store_after_a_condition_operand_is_a_new_binding() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $a): int { if ($a && $t = strrev('ab')) { echo $t; } $t = 'x'; $t = [1]; return count($t); }
+function g(int $a): string { if ($a && $t = strrev('ab')) { echo $t; } $t = 'x'; $t = 4; $t = [$t, 'y']; return $t[1]; }
+echo f(0), f(1), g(0), g(1), "\n";
+"#,
+    );
+    assert_eq!(out, "1ba1ybay\n");
+}
