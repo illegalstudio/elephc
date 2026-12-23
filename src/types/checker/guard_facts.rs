@@ -80,8 +80,12 @@ impl GuardFactLevels {
 }
 
 impl Checker {
-    /// Names the body being checked.
+    /// Names the body being checked. A function is named alone: it is walked again, possibly from
+    /// inside a method, when a callee's return type changes, and must keep its level there.
     pub(crate) fn guard_body(&self) -> BodyKey {
+        if let Some(function) = self.current_function.as_ref().filter(|name| self.fn_decls.contains_key(*name)) {
+            return (None, None, Some(function.clone()));
+        }
         (self.current_class.clone(), self.current_method.clone(), self.current_function.clone())
     }
 

@@ -1558,3 +1558,42 @@ echo f(0), f(1), g(0), g(1), "\n";
     );
     assert_eq!(out, "1ba1ybay\n");
 }
+
+/// A function checked under its guards is walked again when a later call changes the return type of
+/// a function it calls; the second walk keeps the same guard facts and the same results.
+#[test]
+fn test_guard_facts_survive_a_second_walk_of_the_body() {
+    let out = compile_and_run(
+        r##"<?php
+function packs(...$xs) { return $xs; }
+function need(string $s): string { return $s; }
+function reader(?string $t): string { $p = packs(1); if ($t) { $c = $t; return need($t) . count($p) . $c; } return 'n' . json_encode($p); }
+echo reader('a'), reader(null), "\n";
+echo json_encode(packs(1, 'x', 2.5)), json_encode(packs('k')), "\n";
+echo reader('b'), reader(null), "\n";
+"##,
+    );
+    assert_eq!(out, r##"a1an[1]
+[1,"x",2.5]["k"]
+b1bn[1]
+"##);
+}
+
+/// The second walk of a function can start inside a method, and must not lose what the first one
+/// was allowed to prove, nor leak one body's guarded types into another with the same local names.
+#[test]
+fn test_guard_facts_do_not_depend_on_where_a_body_is_walked_from() {
+    let out = compile_and_run(
+        r##"<?php
+function pick(...$xs) { foreach ($xs as $x) { if ($x !== null) { return $x; } } return null; }
+function len(string $s): int { return strlen($s); }
+class A { public function go(string|false $v): string { if ($v) { $c = $v; $n = len($v); $c = false; return $n . json_encode($c) . json_encode(pick(1)); } return 'no'; } }
+function outer(string|false $v): string { $r = pick(5); if ($v) { $c = $v; $n = len($v); $c = false; return $n . json_encode($c) . json_encode($r); } return 'no' . json_encode($r); }
+echo (new A)->go('abc'), (new A)->go(false), outer('xy'), outer(false), "\n";
+echo json_encode(pick('z', 1)), json_encode(pick(null, [1, 'b'])), outer('q'), "\n";
+"##,
+    );
+    assert_eq!(out, r##"3false1no2false5no5
+"z"[1,"b"]1false5
+"##);
+}
