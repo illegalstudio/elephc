@@ -16,10 +16,14 @@
 //!   array, or `false`.
 //! - Bit 0 of the flags word keeps sections; bit 1 hands the input over: it is a heap string the
 //!   caller owns no more, freed as soon as it is copied, or before the "Invalid scanner mode"
-//!   warning, so no warning handler that throws can leak it.
+//!   warning, so no warning handler that throws can leak it. Bit 2 marks a file's contents,
+//!   which php's scanner reads to their end, NUL bytes included (`FLAG_FILE`). Bit 3 feeds
+//!   `get_browser()`'s table (`FLAG_BROWSCAP`): the section and entry callbacks are browscap's,
+//!   and a syntax error goes to stderr as php's startup `PHP:  <message>` line instead of a
+//!   warning.
 //! - The mode is cast to a C `int` as php-src does; anything but `INI_SCANNER_NORMAL`,
 //!   `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` warns "Invalid scanner mode" and answers false.
-//!   The input ends at its first NUL byte, as php-src's `strlen()` does.
+//!   A string input ends at its first NUL byte, as php-src's `strlen()` does.
 //! - Everything a parse owns hangs off one heap context (`layout`), released in one place.
 //!   An array constant's "Array to string conversion" warning can run an error handler that
 //!   throws, so while the parser runs a cleanup record in the exception activation chain
@@ -49,6 +53,12 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// The entry point's symbol.
 pub(crate) const CORE: &str = "__rt_parse_ini_core";
+/// The flags bit of an input read from a file: it is scanned to its end, NUL bytes included.
+pub(crate) const FLAG_FILE: i64 = 4;
+/// The flags bit of a browscap parse (`crate::codegen_support::runtime::system::browscap`).
+pub(crate) const FLAG_BROWSCAP: i64 = 8;
+/// The helper that writes a startup error fragment to stderr.
+const STDERR_FRAGMENT: &str = "__rt_ini_stderr_fragment";
 /// The cleanup callback's symbol.
 const UNWIND: &str = "__rt_parse_ini_unwind";
 
@@ -76,7 +86,11 @@ const GUARD: usize = 224;
 const GUARD_BYTES: usize = 48;
 /// Whether the input is the caller's heap string to free once copied.
 const OWNED: usize = 232;
-const FRAME: usize = 256;
+/// Whether the input is a file's contents, scanned past NUL bytes (`FLAG_FILE`).
+const KEEP_NUL: usize = 240;
+/// Whether this is a browscap parse (`FLAG_BROWSCAP`).
+const BROWSCAP: usize = 248;
+const FRAME: usize = 272;
 
 /// The cleanup callback's frame.
 const UNWIND_FRAME: usize = 32;
@@ -88,6 +102,7 @@ const DIGITS_BYTES: usize = 32;
 pub(crate) fn emit_parse_ini(emitter: &mut Emitter) {
     emit_core(emitter);
     emit_unwind(emitter);
+    emit_stderr_fragment(emitter);
     file::emit_parse_ini_file(emitter);
     scanner::emit_ini_lex(emitter);
     parser::emit_ini_parse(emitter);
@@ -97,7 +112,8 @@ pub(crate) fn emit_parse_ini(emitter: &mut Emitter) {
 
 /// Emits `__rt_parse_ini_core(input, len, mode, flags, env, fname)`.
 fn emit_core(emitter: &mut Emitter) {
-    assert!(FRAME - 16 >= OWNED && OWNED > GUARD && FRAME % 16 == 0);
+    assert!(FRAME - 16 >= BROWSCAP && BROWSCAP > KEEP_NUL && KEEP_NUL > OWNED && OWNED > GUARD);
+    assert!(FRAME % 16 == 0);
     assert!(GUARD - GUARD_BYTES >= DIGITS && DIGITS - DIGITS_BYTES >= BOX);
     assert!(SYMS - 32 > COUNT);
     emitter.blank();
@@ -114,7 +130,11 @@ fn emit_core(emitter: &mut Emitter) {
     truncate_at_nul(&mut a);
     allocate_context(&mut a);
     run(&mut a);
-    emit_error_warning(&mut a);
+    a.load(a.t[0], BROWSCAP);
+    a.bri(Cond::Ne, a.t[0], 0, "startup_error");
+    emit_error_message(&mut a, Sink::Warning);
+    a.label("startup_error");
+    emit_error_message(&mut a, Sink::Startup);
 
     a.label("false");
     let [tag, low, high] = a.boxed;
@@ -127,14 +147,17 @@ fn emit_core(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
-/// Splits the flags word: bit 0 stays in `SECTIONS`, bit 1 moves to `OWNED`.
+/// Splits the flags word: bit 0 stays in `SECTIONS`, bits 1, 2 and 3 move to `OWNED`,
+/// `KEEP_NUL` and `BROWSCAP`.
 fn split_flags(a: &mut Asm<'_>) {
     let [t0, t1, t2, ..] = a.t;
     a.load(t0, SECTIONS);
-    a.mov(t1, t0);
-    a.li(t2, 2);
-    ops::and(a, t1, t2);
-    a.store(t1, OWNED);
+    for (bit, slot) in [(2, OWNED), (FLAG_FILE, KEEP_NUL), (FLAG_BROWSCAP, BROWSCAP)] {
+        a.mov(t1, t0);
+        a.li(t2, bit);
+        ops::and(a, t1, t2);
+        a.store(t1, slot);
+    }
     a.li(t2, 1);
     ops::and(a, t0, t2);
     a.store(t0, SECTIONS);
@@ -164,9 +187,9 @@ fn check_mode(a: &mut Asm<'_>) {
     a.label("invalid_mode");
     a.note("-- the warning's handler can throw: an input handed over is freed first --");
     release_owned_input(a, "invalid_mode_input_kept");
-    send_text(a, "_rt_warning_prefix", "Warning: ".len());
+    send_text(a, Sink::Warning, "_rt_warning_prefix", "Warning: ".len());
     a.note("-- the closing newline completes the warning --");
-    send_ini_text(a, "_ini_text_scanner_mode");
+    send_ini_text(a, Sink::Warning, "_ini_text_scanner_mode");
     a.area(t1, DIGITS);
     a.li(t2, 10);
     a.li(t0, 0);
@@ -179,9 +202,11 @@ fn check_mode(a: &mut Asm<'_>) {
     a.label("mode_checked");
 }
 
-/// Cuts the input at its first NUL byte.
+/// Cuts a string input at its first NUL byte; a file's contents are scanned to their end.
 fn truncate_at_nul(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, ..] = a.t;
+    a.load(t0, KEEP_NUL);
+    a.bri(Cond::Ne, t0, 0, "nul_scanned");
     a.load(t0, INPUT);
     a.load(t1, LEN);
     a.li(t2, 0);
@@ -273,7 +298,7 @@ fn allocate_context(a: &mut Asm<'_>) {
     a.store_word(t1, t0, C_LIMIT);
     a.li(t1, 1);
     a.store_word(t1, t0, C_LINENO);
-    for (slot, word) in [(MODE, C_MODE), (SECTIONS, C_SECTIONS), (ENV, C_ENV)] {
+    for (slot, word) in [(MODE, C_MODE), (SECTIONS, C_SECTIONS), (ENV, C_ENV), (BROWSCAP, C_BROWSCAP)] {
         a.load(t1, slot);
         a.store_word(t1, t0, word);
     }
@@ -359,21 +384,48 @@ fn run(a: &mut Asm<'_>) {
     a.call(memory::RELEASE);
 }
 
-/// Sends the data symbol `symbol` of `count` bytes as a warning fragment.
-fn send_text(a: &mut Asm<'_>, symbol: &str, count: usize) {
+/// Where `ini_error()`'s message goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sink {
+    /// A warning, as `parse_ini_string()` and `parse_ini_file()` report it.
+    Warning,
+    /// stderr, as php prints an error of the ini file it parses at startup: browscap's.
+    Startup,
+}
+
+impl Sink {
+    /// The helper that receives every fragment but the last.
+    fn fragment(self) -> &'static str {
+        match self {
+            Sink::Warning => "__rt_diag_warning_fragment",
+            Sink::Startup => STDERR_FRAGMENT,
+        }
+    }
+
+    /// Prefixes this sink's local labels so both writers can live in one routine.
+    fn label(self, name: &str) -> String {
+        match self {
+            Sink::Warning => name.to_string(),
+            Sink::Startup => format!("startup_{name}"),
+        }
+    }
+}
+
+/// Sends the data symbol `symbol` of `count` bytes as a fragment of `sink`.
+fn send_text(a: &mut Asm<'_>, sink: Sink, symbol: &str, count: usize) {
     let [pointer, length] = a.message;
     a.symbol(pointer, symbol);
     a.li(length, count as i64);
-    a.call("__rt_diag_warning_fragment");
+    a.call(sink.fragment());
 }
 
-/// Sends one of the parser's texts as a warning fragment.
-fn send_ini_text(a: &mut Asm<'_>, symbol: &str) {
-    send_text(a, symbol, text_len(symbol));
+/// Sends one of the parser's texts as a fragment of `sink`.
+fn send_ini_text(a: &mut Asm<'_>, sink: Sink, symbol: &str) {
+    send_text(a, sink, symbol, text_len(symbol));
 }
 
-/// Sends the name of the symbol in `symbol` as a warning fragment.
-fn send_symbol_name(a: &mut Asm<'_>, symbol: &str) {
+/// Sends the name of the symbol in `symbol` as a fragment of `sink`.
+fn send_symbol_name(a: &mut Asm<'_>, sink: Sink, symbol: &str) {
     let [pointer, length] = a.message;
     let [t0, ..] = a.t;
     a.mov(t0, symbol);
@@ -382,71 +434,103 @@ fn send_symbol_name(a: &mut Asm<'_>, symbol: &str) {
     a.add(t0, pointer);
     a.load_word(pointer, t0, 0);
     a.load_word(length, t0, 8);
-    a.call("__rt_diag_warning_fragment");
+    a.call(sink.fragment());
 }
 
-/// `ini_error()`: `Warning: <message> in <name> on line <n>\n`, then the warning's own
-/// terminator. The source name sits in `INPUT`/`LEN` once the context is gone.
-fn emit_error_warning(a: &mut Asm<'_>) {
+/// `ini_error()`: `<message> in <name> on line <n>\n`, sent to `sink`. A warning carries the
+/// `Warning: ` prefix and its own terminator after the message's newline; a startup error is
+/// php's `PHP:  ` line on stderr. Both answer false. The source name sits in `INPUT`/`LEN` once
+/// the context is gone.
+fn emit_error_message(a: &mut Asm<'_>, sink: Sink) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
-    send_text(a, "_rt_warning_prefix", "Warning: ".len());
+    let (syntax, located, expected) = (sink.label("syntax"), sink.label("located"), sink.label("expected"));
+    let (expected_or, expected_name) = (sink.label("expected_or"), sink.label("expected_name"));
+    match sink {
+        Sink::Warning => send_text(a, sink, "_rt_warning_prefix", "Warning: ".len()),
+        Sink::Startup => send_ini_text(a, sink, "_ini_text_startup"),
+    }
     a.load(t0, STATUS);
-    a.bri(Cond::Eq, t0, 1, "syntax");
-    send_ini_text(a, "_ini_text_exhausted");
-    a.jmp("located");
+    a.bri(Cond::Eq, t0, 1, &syntax);
+    send_ini_text(a, sink, "_ini_text_exhausted");
+    a.jmp(&located);
 
-    a.label("syntax");
-    send_ini_text(a, "_ini_text_syntax");
+    a.label(&syntax);
+    send_ini_text(a, sink, "_ini_text_syntax");
     a.load(t0, COUNT);
-    a.bri(Cond::Eq, t0, 0, "located");
-    send_ini_text(a, "_ini_text_unexpected");
+    a.bri(Cond::Eq, t0, 0, &located);
+    send_ini_text(a, sink, "_ini_text_unexpected");
     a.load(t0, SYMS);
-    send_symbol_name(a, t0);
+    send_symbol_name(a, sink, t0);
     a.li(t0, 1);
     a.store(t0, INDEX);
-    a.label("expected");
+    a.label(&expected);
     a.load(t0, INDEX);
     a.load(t1, COUNT);
-    a.br(Cond::Hs, t0, t1, "located");
-    a.bri(Cond::Ne, t0, 1, "expected_or");
-    send_ini_text(a, "_ini_text_expecting");
-    a.jmp("expected_name");
-    a.label("expected_or");
-    send_ini_text(a, "_ini_text_or");
-    a.label("expected_name");
+    a.br(Cond::Hs, t0, t1, &located);
+    a.bri(Cond::Ne, t0, 1, &expected_or);
+    send_ini_text(a, sink, "_ini_text_expecting");
+    a.jmp(&expected_name);
+    a.label(&expected_or);
+    send_ini_text(a, sink, "_ini_text_or");
+    a.label(&expected_name);
     a.load(t0, INDEX);
     a.shl(t0, 3);
     a.area(t1, SYMS);
     a.add(t1, t0);
     a.load_word(t0, t1, 0);
-    send_symbol_name(a, t0);
+    send_symbol_name(a, sink, t0);
     a.load(t0, INDEX);
     a.addi(t0, 1);
     a.store(t0, INDEX);
-    a.jmp("expected");
+    a.jmp(&expected);
 
-    a.label("located");
-    send_ini_text(a, "_ini_text_in");
+    a.label(&located);
+    send_ini_text(a, sink, "_ini_text_in");
     let [pointer, length] = a.message;
     a.load(length, LEN);
     a.load(pointer, INPUT);
-    a.call("__rt_diag_warning_fragment");
-    send_ini_text(a, "_ini_text_on_line");
-    a.note("-- the line, ini_error()'s newline, and the terminator that completes the warning --");
+    a.call(sink.fragment());
+    send_ini_text(a, sink, "_ini_text_on_line");
+    a.note("-- the line and ini_error()'s newline; a warning adds the terminator that completes it --");
     a.area(t0, DIGITS);
     a.li(t1, 0);
     a.load(t2, LINE);
     a.append_decimal(t0, t1, t2, [t3, t4, t5]);
     a.li(t2, 10);
-    a.strb(t2, t0, t1);
-    a.addi(t1, 1);
-    a.strb(t2, t0, t1);
-    a.addi(t1, 1);
+    let newlines = if sink == Sink::Warning { 2 } else { 1 };
+    for _ in 0..newlines {
+        a.strb(t2, t0, t1);
+        a.addi(t1, 1);
+    }
     let [pointer, length] = a.message;
     a.mov(length, t1);
     a.area(pointer, DIGITS);
-    a.call("__rt_diag_warning");
+    match sink {
+        Sink::Warning => a.call("__rt_diag_warning"),
+        Sink::Startup => a.call(STDERR_FRAGMENT),
+    }
     a.jmp("false");
+}
+
+/// Emits `__rt_ini_stderr_fragment(pointer, length)`: writes one fragment of a startup error to
+/// stderr. It takes the bytes in the registers `__rt_diag_warning_fragment` does.
+fn emit_stderr_fragment(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: ini parser startup error fragment ---");
+    emitter.label_global(STDERR_FRAGMENT);
+    abi::emit_frame_prologue(emitter, 16);
+    let mut a = Asm::new(emitter, STDERR_FRAGMENT);
+    let [pointer, length] = a.message;
+    let [t0, t1, ..] = a.t;
+    a.mov(t0, pointer);
+    a.mov(t1, length);
+    let (fd, buffer, count) = (a.arg(0), a.arg(1), a.arg(2));
+    a.li(fd, 2);
+    a.mov(buffer, t0);
+    a.mov(count, t1);
+    a.call("__rt_fd_write");
+    abi::emit_frame_restore(a.e, 16);
+    abi::emit_return(a.e);
 }
 
 /// Emits `__rt_parse_ini_unwind(frame)`: releases the context of a `__rt_parse_ini_core`

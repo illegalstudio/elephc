@@ -482,6 +482,49 @@ pub(crate) fn startup_max_execution_time() -> String {
         .unwrap_or_else(|| "0".to_string())
 }
 
+/// Returns the `browscap` file a compiled program loads at startup, as php-src's browscap module
+/// does in its MINIT: the last `--ini` / `elephc.toml` value through the INI scanner, up to a NUL
+/// byte, or `None` when it is unset or empty. The name matches exactly, as php-src's directive
+/// table does: `-d BROWSCAP=x` sets nothing.
+pub(crate) fn startup_browscap() -> Option<String> {
+    let value = startup_browscap_text()?;
+    let value = value.split('\0').next().unwrap_or_default();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Returns the startup text of the `browscap` directive, which `ini_get()` reports: the last
+/// `--ini` / `elephc.toml` value through the INI scanner, or `None` when none sets it.
+pub(crate) fn startup_browscap_text() -> Option<String> {
+    let value = ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == "browscap")
+        .map(|(_, value)| value)?;
+    Some(crate::opcache::directives::ini_scanner_value(&value).to_string())
+}
+
+/// Returns whether php-src shows a startup message instead of only logging it: the last
+/// `display_startup_errors` override read as an INI boolean, on by default since PHP 8.0.
+pub(crate) fn display_startup_errors_enabled() -> bool {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "display_startup_errors")
+        .map(|(_, value)| ini_bool(crate::opcache::directives::ini_scanner_value(value)))
+        .unwrap_or(true)
+}
+
+/// Returns whether the startup `variables_order` registers `$_SERVER`, as php-src's
+/// `php_auto_globals_create_server()` decides: the last override contains `S` or `s`. Without
+/// one, php-cli's `EGPCS` default does.
+pub(crate) fn startup_server_variables_enabled() -> bool {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "variables_order")
+        .is_none_or(|(_, value)| value.contains(['S', 's']))
+}
+
 /// Returns the seconds the startup `max_execution_time` arms, `0` for none.
 pub(crate) fn startup_time_limit_seconds() -> i64 {
     time_limit_seconds(&startup_max_execution_time())

@@ -68,8 +68,11 @@ pub(super) const C_YYVAL: usize = 256;
 pub(super) const C_GROW: usize = 288;
 pub(super) const C_GROW_LEN: usize = 296;
 pub(super) const C_GROW_CAP: usize = 304;
+/// Whether the parse feeds `get_browser()`'s table: the section and entry callbacks go to
+/// `crate::codegen_support::runtime::system::browscap`, and nothing enters the result.
+pub(super) const C_BROWSCAP: usize = 312;
 /// The bytes of the context.
-pub(super) const C_SIZE: usize = 312;
+pub(super) const C_SIZE: usize = 320;
 
 /// The zero bytes after the input copy, php-src's `ZEND_MMAP_AHEAD`.
 pub(super) const PAD: usize = 32;

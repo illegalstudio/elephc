@@ -136,6 +136,7 @@ pub(super) fn lower(
         RuntimeFnId::PhpStripWhitespace => Some({
             crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_STRIP)
         }),
+        RuntimeFnId::GetBrowser => Some(crate::codegen::lower_inst::builtins::get_browser::lower_get_browser(ctx, inst)),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),
