@@ -64,7 +64,7 @@ pub fn emit_reserve_byte_for_integer(emitter: &mut impl Emitter, ready: &str) {
 /// Input and output use the ordinary string result registers. The caller's temporary
 /// source may be on the stack and must live through the copy.
 pub fn emit_copy_staged_result(emitter: &mut impl Emitter, ready: &str) {
-    abi::emit_call_label(emitter, "__rt_strcopy");
+    super::strcopy::emit_copy_result(emitter);
     if emitter.arch() == Arch::AArch64 {
         abi::emit_reg_move(emitter, "x0", "x1");
     }

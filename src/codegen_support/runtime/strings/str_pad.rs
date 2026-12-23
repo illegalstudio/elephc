@@ -124,7 +124,7 @@ pub fn emit_str_pad(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return
 
     emitter.label("__rt_str_pad_noop");
-    emitter.instruction("bl __rt_strcopy");                                     // copy input as-is
+    elephc_memoir::strings::strcopy::emit_copy_result(emitter);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame
     emitter.instruction("add sp, sp, #64");                                     // deallocate
     emitter.instruction("ret");                                                 // return
@@ -243,7 +243,7 @@ fn emit_str_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_str_pad_noop_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the input string pointer before delegating the no-padding case to strcopy()
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the input string length before delegating the no-padding case to strcopy()
-    emitter.instruction("call __rt_strcopy");                                   // copy the unmodified input string into concat storage so str_pad() still returns owned string storage
+    elephc_memoir::strings::strcopy::emit_copy_result(emitter);
     emitter.instruction("add rsp, 96");                                         // release the str_pad() spill slots before returning the copied no-op result
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the caller
     emitter.instruction("ret");                                                 // return the copied input string in the standard x86_64 string result registers

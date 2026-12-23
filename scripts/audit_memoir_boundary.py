@@ -1655,13 +1655,27 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_compare(",
         ),
     },
+    "src/codegen/lower_inst/builtins/strings/simple.rs": {
+        "required": ("strcopy::emit_copy_result(",),
+        "forbidden": ('__rt_strcopy"',),
+    },
+    "src/codegen_support/runtime/strings/str_pad.rs": {
+        "required": ("strcopy::emit_copy_result(",),
+        "forbidden": ('__rt_strcopy"',),
+    },
+    "src/codegen_support/runtime/strings/ucwords.rs": {
+        "required": ("strcopy::emit_copy_result(",),
+        "forbidden": ('__rt_strcopy"',),
+    },
     "src/codegen/lower_inst/builtins/strings/printf.rs": {
         "required": (
+            "strcopy::emit_copy_result(",
             "Option<elephc_memoir::strings::sprintf_record::SprintfRecordTag>",
             "SprintfRecordTag::ERASED_ITERABLE",
             "sprintf_record::emit_load(",
         ),
         "forbidden": (
+            '__rt_strcopy"',
             "fn sprintf_deferred_record_tag(ty: &PhpType) -> Option<i64>",
             "PhpType::Iterable => Some(11)",
         ),
