@@ -783,3 +783,23 @@ try { echo g(new Plain()), "\n"; } catch (TypeError $e) { echo $e->getMessage(),
         "-1 5 -1\ncount(): Argument #1 ($value) must be of type Countable|array, Plain given\n"
     );
 }
+
+/// A null or missing fourth member of the `__unserialize()` payload resets the iterator class to
+/// `ArrayIterator`, and a leading backslash on that name still serializes as null.
+#[test]
+fn test_array_object_unserialize_resets_iterator_class() {
+    let out = compile_and_run(
+        r#"<?php
+class MyIt extends ArrayIterator {}
+$null = new ArrayObject([1], 0, "MyIt");
+$null->__unserialize([0, [2], [], null]);
+echo $null->getIteratorClass(), ":", get_class($null->getIterator()), "\n";
+$absent = new ArrayObject([1], 0, "MyIt");
+$absent->__unserialize([0, [2], []]);
+echo $absent->getIteratorClass(), ":", get_class($absent->getIterator()), "\n";
+$slash = new ArrayObject([1], 0, "\\ArrayIterator");
+var_dump($slash->__serialize()[3]);
+"#,
+    );
+    assert_eq!(out, "ArrayIterator:ArrayIterator\nArrayIterator:ArrayIterator\nNULL\n");
+}
