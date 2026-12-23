@@ -117,6 +117,7 @@ pub mod get_loaded_extensions;
 pub mod get_mangled_object_vars;
 pub mod get_required_files;
 pub mod get_resources;
+pub mod get_browser;
 pub mod getdate;
 pub mod getenv;
 pub mod getmypid;

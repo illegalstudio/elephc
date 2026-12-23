@@ -17,6 +17,7 @@ mod getdate;
 mod getopt;
 mod last_error;
 mod assertions;
+mod browscap;
 mod highlight;
 mod ini_config;
 mod ini_parse;
@@ -89,6 +90,11 @@ pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
 pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
+pub(crate) use browscap::{
+    emit_browscap, emit_browscap_data, CAPTURE_AGENT as BROWSCAP_CAPTURE_AGENT, DISPLAY_LOG as BROWSCAP_DISPLAY_LOG,
+    DISPLAY_STDERR as BROWSCAP_DISPLAY_STDERR, DISPLAY_STDOUT as BROWSCAP_DISPLAY_STDOUT, GET_BROWSER,
+    HEADERS as BROWSCAP_HEADERS, STARTUP as BROWSCAP_STARTUP,
+};
 pub(crate) use highlight::{
     emit_highlight, emit_highlight_data, FLAG_BOX, FLAG_RETURN, HIGHLIGHT, KIND_FILE, KIND_SHOW,
     KIND_SOURCE, KIND_STRIP, RELEASE_FN as HIGHLIGHT_RELEASE_FN, SCAN_FN as HIGHLIGHT_SCAN_FN,

@@ -396,6 +396,8 @@ mod nested_write_review;
 mod registry_arity;
 #[path = "error_tests/highlight.rs"]
 mod highlight;
+#[path = "error_tests/get_browser.rs"]
+mod get_browser;
 #[path = "error_tests/ini_config.rs"]
 mod ini_config;
 #[path = "error_tests/memory_metrics.rs"]

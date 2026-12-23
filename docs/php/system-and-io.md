@@ -38,6 +38,7 @@ sidebar:
 | `highlight_file()` | `highlight_file(string $filename, bool $return = false): string\|bool` | `highlight_string()` for a file opened as PHP's `include` opens it, past a leading `#!` line; `false` and a `Failed opening '…' for highlighting` warning when it cannot be opened |
 | `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
 | `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
+| `get_browser()` | `get_browser(?string $user_agent = null, bool $return_array = false): object\|array\|false` | The capabilities of a user agent from the browscap file the `browscap` directive names, loaded when the program starts; see [`get_browser()`](#get_browser) |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -403,6 +404,45 @@ is written, charged against `memory_limit` together with the scanner's own list 
 built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
 of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
 within.
+
+### `get_browser()`
+
+`get_browser()` describes a user agent from a [browscap](https://browscap.org/) file. As in
+PHP, the file is named by the `browscap` directive and read once, when the program starts,
+before any script code runs; it is set at compile time with `--ini` or `elephc.toml`:
+
+```bash
+elephc build --ini browscap=/etc/php/browscap.ini app.php
+```
+
+```php
+<?php
+$browser = get_browser("Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0", true);
+echo $browser["browser"], " on ", $browser["platform"], "\n";
+```
+
+- The file is opened relative to the working directory of the running program, as PHP opens
+  it relative to the working directory of the process. A `--web` server reads it once in its
+  master process, before the workers start.
+- The lookup is PHP's: a section named exactly like the lowercased agent, else the first one
+  equal to it case aside, else the wildcard section (`*` and `?`) with the most literal bytes,
+  else `Default Browser Capability Settings`, else `false`. The answer holds
+  `browser_name_regex`, `browser_name_pattern`, `parent` and the lowercased keys of the section
+  and its parents, as a `stdClass` or, with `$return_array`, an array.
+- Without an agent, `get_browser()` reads `$_SERVER['HTTP_USER_AGENT']` as it was when the
+  program started (the environment variable, when `variables_order` registers `$_SERVER`).
+  Under `--web` it reads the current request's `User-Agent` header, in any spelling `$_SERVER`
+  files as `HTTP_USER_AGENT` (`user_agent` too), the last one when several do.
+- An unset or empty directive makes every call warn `browscap ini directive not set` and answer
+  `false`. `ini_get('browscap')` reports the startup value and `ini_set()` refuses it, as PHP
+  does for a `PHP_INI_SYSTEM` directive.
+- The startup messages are PHP's: a file that cannot be opened, or a section that names itself as
+  its parent, ends the program with status 254; a section name longer than 65535 bytes is
+  skipped with a warning. They follow `display_errors` and `display_startup_errors`.
+
+**Known incompatibilities:** under `--web` the agent comes only from the request's headers;
+a server whose environment holds `HTTP_USER_AGENT` does not fall back to it for a request
+without the header, as `php -S` would.
 
 ## PHP version surface
 
