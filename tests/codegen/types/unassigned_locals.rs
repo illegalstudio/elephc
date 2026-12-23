@@ -1,0 +1,214 @@
+//! Purpose:
+//! Regression tests for locals read on a path that never assigned them.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness.
+//!
+//! Key details:
+//! - PHP reads such a local as `null`; `isset()`, `??`, null tests and boxing must all see it,
+//!   whatever storage the assigned value would use.
+//! - A genuine `""`, `[]`, `0.0` or `false` must stay set. `str_repeat("x", 0)` matters because
+//!   its empty string is a null pointer at run time.
+//! - Heap-debug runs cover the owners the boxed storage adds.
+
+use super::*;
+
+/// Values of every storage class, with the `gettype()` name each one reports once assigned.
+const VALUES: [(&str, &str); 12] = [
+    ("s($a)", "string"),
+    ("''", "string"),
+    ("str_repeat('x', 0)", "string"),
+    ("substr('abc', 1, 0)", "string"),
+    ("[$a]", "array"),
+    ("[]", "array"),
+    ("['k' => $a]", "array"),
+    ("0.0", "double"),
+    ("false", "boolean"),
+    ("0", "integer"),
+    ("new O", "object"),
+    ("fn() => 1", "object"),
+];
+
+/// Builds one program holding `form` once per value, called with 0 (skipped) and 1 (assigned).
+///
+/// `VALUE` in `form` is replaced by the assigned expression. Returns the source and its output.
+fn program(form: &str) -> (String, String) {
+    let mut source = String::from(
+        "<?php function s(int $a): string { return 's' . $a; } class O { public int $p = 1; }\n",
+    );
+    let mut expected = String::new();
+    for (index, (value, ty)) in VALUES.iter().enumerate() {
+        let body = form.replace("VALUE", value);
+        source.push_str(&format!(
+            "function t{index}(int $a): string {{ {body} \
+             return (isset($t) ? 'set' : 'unset') . '/' . gettype($t ?? null) \
+             . '/' . (($t ?? null) === null ? 'null' : 'value'); }}\n\
+             echo t{index}(0), ' ', t{index}(1), PHP_EOL;\n",
+        ));
+        expected.push_str(&format!("unset/NULL/null set/{ty}/value\n"));
+    }
+    (source, expected)
+}
+
+/// A plain `if` that did not run leaves its local null for every storage class.
+#[test]
+fn test_unassigned_local_after_if_reads_null() {
+    let (source, expected) = program("if ($a > 0) { $t = VALUE; }");
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// A skipped `&&` operand leaves the local it assigns null, on the false path of the condition.
+#[test]
+fn test_unassigned_local_after_skipped_and_operand_reads_null() {
+    let (source, expected) = program("if ($a > 0 && (($t = VALUE) || true) && $a > 1) { return 'no'; }");
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// A loop that never iterates and a `switch` no label matches leave their locals null.
+#[test]
+fn test_unassigned_local_after_loop_and_switch_reads_null() {
+    for form in [
+        "for ($i = 0; $i < $a; $i++) { $t = VALUE; }",
+        "switch ($a) { case 1: $t = VALUE; break; case 2: $t = VALUE; }",
+    ] {
+        let (source, expected) = program(form);
+        assert_eq!(compile_and_run(&source), expected, "form: {form}");
+    }
+}
+
+/// A handler sees a local null when the throw came before the assignment.
+#[test]
+fn test_unassigned_local_after_caught_throw_reads_null() {
+    let (source, expected) = program(
+        "try { if ($a < 1) { throw new Exception('e'); } $t = VALUE; } catch (Exception $e) { }",
+    );
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// `unset()` followed by a conditional assignment restores the unassigned state.
+#[test]
+fn test_unassigned_local_after_unset_and_conditional_assignment_reads_null() {
+    let (source, expected) = program("$t = VALUE; unset($t); if ($a > 0) { $t = VALUE; }");
+    assert_eq!(compile_and_run(&source), expected);
+}
+
+/// The short-circuit programs that a published operand binding makes compile print PHP's answer.
+#[test]
+fn test_unassigned_operand_binding_forms_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+function s(int $a): string { return "s" . $a; }
+function statement(int $a): string { $a > 0 && $t = s($a); return isset($t) ? $t : 'unset'; }
+function fallback(int $a): string { $a > 0 && $t = s($a); return $t ?? 'dflt'; }
+function guard(int $a): string { if ($a > 0 && $t = s($a)) { return $t; } return isset($t) ? 'set' : 'unset'; }
+function listed(int $a): string { if ($a > 0 && $t = [$a]) { return 'y'; } return isset($t) ? 'set' . count($t) : 'unset'; }
+function negated(int $a): string { if (!($a > 0 && $t = s($a))) { return isset($t) ? 'set' : 'unset'; } return $t; }
+function either(int $a): string { if ($a > 0 || $t = s($a)) { return isset($t) ? $t : 'unset'; } return 'no'; }
+function nested(int $a, int $b): string { if (($a > 0 && $t = s($a)) || $b > 0) { return gettype($t ?? null); } return 'n'; }
+function rebound(int $a): string {
+    if ($a > 0 && ($t = s($a)) && $a > 1) { $t = strlen($t); return gettype($t); }
+    return gettype($t ?? null);
+}
+function looped(int $a): string {
+    for ($i = 0; $i < 3; $i++) { if ($i >= $a && $t = s($i)) { } $r[] = isset($t) ? $t : '-'; }
+    return implode(',', $r);
+}
+echo statement(0), statement(1), "|", fallback(0), fallback(1), "|", guard(0), guard(1), "|";
+echo listed(0), listed(1), "|", negated(0), negated(1), "|", either(0), either(1), "|";
+echo nested(0, 0), nested(0, 1), nested(1, 0), "|", rebound(0), rebound(1), rebound(2), "|";
+echo looped(0), " ", looped(1), " ", looped(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "unsets1|dflts1|unsets1|unsety|unsets1|s0unset|nNULLstring|NULLstringinteger|\
+         s0,s1,s2 -,s1,s2 -,-,-",
+    );
+}
+
+/// Captures, generators and top-level code read an unassigned local as null too.
+#[test]
+fn test_unassigned_local_in_captures_generators_and_main() {
+    let out = compile_and_run(
+        r#"<?php
+function byRef(int $a): string {
+    if ($a > 0) { $t = str_repeat("x", 0); }
+    $f = function () use (&$t) { return isset($t) ? "set" : "unset"; };
+    return $f();
+}
+function byValue(int $a): string {
+    if ($a > 0) { $t = "v"; }
+    $f = function () use ($t) { return isset($t) ? "set" . $t : "unset"; };
+    return $f();
+}
+function gen(int $a) { if ($a > 0) { $t = "g"; } yield isset($t) ? $t : "none"; }
+echo byRef(0), byRef(1), "|", byValue(1), "|";
+foreach (gen(0) as $v) { echo $v; }
+foreach (gen(1) as $v) { echo $v; }
+if ($argc > 5) { $top = "x"; }
+echo "|", isset($top) ? "set" : "unset", gettype($top ?? null);
+if ($argc > 0) { $top = ""; }
+echo "|", isset($top) ? "set" : "unset", gettype($top);
+"#,
+    );
+    assert_eq!(out, "unsetset|setv|noneg|unsetNULL|setstring");
+}
+
+/// Boxed storage must not disturb containers created by a first write inside a loop.
+#[test]
+fn test_loop_created_containers_read_after_the_loop() {
+    let out = compile_and_run(
+        r#"<?php
+for ($i = 0; $i < 3; $i++) { $line = "l" . $i; $list[] = $line; $map["k" . $i] = $i; }
+echo $line, count($list), implode(",", $list), json_encode($map), "|";
+function built(int $n): string {
+    for ($i = 0; $i < $n; $i++) { $list[] = $i; $map["k" . $i] = [$i]; }
+    return isset($list, $map) ? json_encode([$list, $map]) : "none";
+}
+function edited(int $n): int {
+    if ($n > 1) { $a = [1, 2]; }
+    if ($n > 1) { $a[] = 5; $a[0]++; [$x, $y] = $a; return $x + $y + count($a); }
+    return 0;
+}
+echo built(2), built(0), "|", edited(2), edited(1);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"l23l0,l1,l2{"k0":0,"k1":1,"k2":2}|[[0,1],{"k0":[0],"k1":[1]}]none|70"#
+    );
+}
+
+/// Boxing a conditionally assigned local neither leaks nor over-releases its value.
+#[test]
+fn test_unassigned_local_storage_is_heap_balanced() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class O { public array $x = []; }
+function text(int $a): string { if ($a > 0) { $t = "s" . $a; $t .= "!"; } return $t ?? "none"; }
+function items(int $a): int { for ($i = 0; $i < $a; $i++) { $t = [$i, "v" . $i]; $t[] = $a; } return isset($t) ? count($t) : -1; }
+function object(int $a): int { if ($a > 1) { $o = new O; $o->x[] = "p" . $a; } return isset($o) ? count($o->x) : -1; }
+function caught(int $a): string {
+    try { if ($a > 1) { throw new Exception("e" . $a); } $t = "t" . $a; } catch (Exception $e) { }
+    return isset($t) ? $t : $e->getMessage();
+}
+for ($i = 0; $i < 4; $i++) { echo text($i), items($i), object($i), caught($i), ","; }
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "none-1-1t0,s1!3-1t1,s2!31e2,s3!31e3,");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A scalar assigned in a loop stays unboxed when nothing after the loop can observe `null`.
+#[test]
+fn test_loop_scalar_without_null_test_keeps_scalar_storage() {
+    let output = compile_and_run_with_heap_debug(
+        "<?php function last(int $n): int { for ($i = 0; $i < $n; $i++) { $x = $i & 7; } return $x + 1; } \
+         echo last($argc + 99), isset($argc) ? 'set' : 'unset';",
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "4set");
+    // The one block belongs to the entry point; a boxed `$x` would add one per iteration.
+    assert!(output.stderr.contains("HEAP DEBUG: allocs=1 "), "{}", output.stderr);
+}

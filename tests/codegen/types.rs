@@ -32,6 +32,8 @@ mod enum_case_constant_expressions;
 mod enum_keyed_review;
 #[path = "types/type_annotations.rs"]
 mod type_annotations;
+#[path = "types/unassigned_locals.rs"]
+mod unassigned_locals;
 #[path = "types/nullable_array_merge.rs"]
 mod nullable_array_merge;
 #[path = "types/narrowing.rs"]

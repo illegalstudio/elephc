@@ -756,6 +756,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Ordinals keep an unset/rebound variable independent from its old storage.
     /// This map fixes storage only; fast arithmetic needs its own numeric-domain proof.
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
+    /// `load_local` instructions that read a frame local's PHP value, as opposed to the loads
+    /// that fetch its storage for a write. `unassigned_reads` checks them for paths that have
+    /// not assigned the local. Ids left by a discarded lowering are revalidated there.
+    pub(crate) local_value_loads: HashSet<crate::ir::InstId>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -977,6 +981,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
+            local_value_loads: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -1907,6 +1912,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && self.local_slots.contains_key(name)
             && !self.local_uses_global_storage(name)
             && !self.is_ref_bound_local(name)
+    }
+
+    /// Records the load behind a by-value read of a plain frame local.
+    pub(crate) fn record_local_value_load(&mut self, name: &str, value: ValueId) {
+        if !self.local_is_plain_frame_slot(name)
+            || crate::names::is_generated_local_name(name)
+            || self.eval_barrier_active
+        {
+            return;
+        }
+        if let Some(crate::ir::ValueDef::Instruction { inst, .. }) =
+            self.builder.function().value(value).map(|value| value.def)
+        {
+            self.local_value_loads.insert(inst);
+        }
     }
 
     /// Records that a local currently aliases by-reference storage.
