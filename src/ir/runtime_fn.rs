@@ -3991,6 +3991,10 @@ impl RuntimeFnId {
                 // on every call, including through `DateTime::format()` and `__debugInfo()`.
                 | RuntimeFnId::Date
                 | RuntimeFnId::Gmdate
+                // The grouped number is assembled in concat storage from a float, an integer
+                // and two separator bytes. The default bucket suppressed the release of boxed
+                // numbers and owned separators, so `number_format($mixed[0], 1)` leaked a cell.
+                | RuntimeFnId::NumberFormat
         ) {
             BuiltinResultOwnership::Independent
         } else {
@@ -4893,6 +4897,7 @@ mod tests {
             RuntimeFnId::Vsprintf,
             RuntimeFnId::Date,
             RuntimeFnId::Gmdate,
+            RuntimeFnId::NumberFormat,
         ] {
             assert_eq!(
                 target.result_ownership(),
