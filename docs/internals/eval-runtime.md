@@ -418,6 +418,18 @@ the formatter copies them, and escaped `__toString()` exceptions enter the nativ
 `__rt_throw_current` path so surrounding compiled `try`/`catch` blocks remain
 authoritative.
 
+An eval-declared class that extends a compiled class keeps the compiled parent's
+class id in its object header, so class-id tables and vtables select the
+parent's method. Every native object-to-string route therefore asks
+`__elephc_eval_dynamic_object_has_to_string` first
+(`abi::emit_eval_object_has_to_string`) and uses the string-context bridge when
+it answers yes: the shared casts, the compiled `__toString` dispatch, explicit
+`__toString()` calls on a typed receiver, and `unserialize()`'s
+`allowed_classes`. The uncaught-exception report asks
+`__elephc_eval_dynamic_object_class_name` for the class name for the same
+reason. The probes are emitted only when the eval bridge is linked, and not for
+a receiver whose static class is final.
+
 Scope setters retain the value stored in the context; getters expose borrowed
 handles. An expression consumer that requires an owned PHP value copies that
 borrowed cell through the shared scope-copy helper. Arrays retain their cursor

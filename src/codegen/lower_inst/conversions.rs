@@ -380,6 +380,7 @@ pub(in crate::codegen) fn emit_mixed_string_dispatch_from_result(
     ctx.emitter.label(&object_label);
     discard_preserved_mixed_pointer(ctx);
     move_unboxed_mixed_object_payload(ctx, receiver_reg);
+    emit_eval_declared_object_string(ctx, receiver_reg, &mode, &done_label)?;
     emit_mixed_method_class_dispatch(
         ctx,
         receiver_reg,
@@ -406,6 +407,53 @@ pub(in crate::codegen) fn emit_mixed_string_dispatch_from_result(
     } else { emit_mixed_missing_tostring_error(ctx, receiver_reg); }
     ctx.emitter.label(&done_label);
     Ok(())
+}
+
+/// Converts the object in `receiver` through the eval bridge when its class was declared by
+/// `eval()`, then jumps to `done_label`; a native object falls through.
+///
+/// An eval class that extends a compiled one keeps the parent's class id, so this must run
+/// before any dispatch on that id. `receiver` must survive a C call. Emits nothing when the
+/// program does not link the bridge.
+fn emit_eval_declared_object_string(
+    ctx: &mut FunctionContext<'_>,
+    receiver: &str,
+    mode: &MixedStringContextMode,
+    done_label: &str,
+) -> Result<()> {
+    if !ctx.module.required_runtime_features.eval_bridge {
+        return Ok(());
+    }
+    let native_label = ctx.next_label("object_string_native");
+    abi::emit_eval_object_has_to_string(ctx.emitter, receiver);
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &native_label);
+    emit_erased_object_string(ctx, receiver, mode)?;
+    abi::emit_jump(ctx.emitter, done_label);
+    ctx.emitter.label(&native_label);
+    Ok(())
+}
+
+/// Converts `value`, whose static class has `__toString()`, through the eval bridge when its
+/// runtime class was declared by `eval()`; a native object falls through.
+///
+/// Returns the label the bridge path jumps to with the converted string, or `None` when no
+/// probe is needed: the program has no eval bridge, or the class is final.
+pub(super) fn emit_eval_declared_value_string(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    class_name: &str,
+    mode: MixedStringContextMode,
+) -> Result<Option<String>> {
+    if !ctx.module.required_runtime_features.eval_bridge
+        || !object_class_dispatches_tostring(ctx, class_name)
+    {
+        return Ok(None);
+    }
+    let receiver_reg = abi::nested_call_reg(ctx.emitter);
+    let done_label = ctx.next_label("object_string_eval_done");
+    ctx.load_value_to_reg(value, receiver_reg)?;
+    emit_eval_declared_object_string(ctx, receiver_reg, &mode, &done_label)?;
+    Ok(Some(done_label))
 }
 
 /// Converts an erased object through the shared formatter's owned, exception-safe string ABI.
@@ -542,6 +590,16 @@ pub(in crate::codegen) fn emit_object_tostring_or_exit_error(
     let candidates = mixed_method_candidates(ctx, "__toString", 1)?;
     let no_match_label = ctx.next_label("exit_object_no_tostring");
     let done_label = ctx.next_label("exit_object_done");
+    let receiver_reg = if ctx.module.required_runtime_features.eval_bridge {
+        // The caller passes a caller-saved register, which the bridge probe would destroy.
+        let preserved_reg = abi::nested_call_reg(ctx.emitter);
+        abi::emit_reg_move(ctx.emitter, preserved_reg, receiver_reg);
+        let mode = MixedStringContextMode::Stdout;
+        emit_eval_declared_object_string(ctx, preserved_reg, &mode, &done_label)?;
+        preserved_reg
+    } else {
+        receiver_reg
+    };
     let match_labels = candidates
         .iter()
         .map(|candidate| {
@@ -652,7 +710,22 @@ fn lower_object_to_string(
         return store_if_result(ctx, inst);
     }
     if object_class_has_tostring(ctx, normalized) {
-        return lower_runtime_object_method_call(ctx, inst, normalized, "__toString");
+        let value = expect_operand(inst, 0)?;
+        let mode = MixedStringContextMode::Result;
+        let Some(eval_label) = emit_eval_declared_value_string(ctx, value, normalized, mode)?
+        else {
+            return lower_runtime_object_method_call(ctx, inst, normalized, "__toString");
+        };
+        let done_label = ctx.next_label("object_string_stored");
+        lower_runtime_object_method_call(ctx, inst, normalized, "__toString")?;
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&eval_label);
+        if let Some(result) = inst.result {
+            ctx.store_runtime_return_ownership(result);
+        }
+        store_if_result(ctx, inst)?;
+        ctx.emitter.label(&done_label);
+        return Ok(());
     }
     if object_class_dispatches_tostring(ctx, normalized) {
         let value = *inst.operands.first().ok_or_else(|| {
@@ -731,6 +804,7 @@ pub(in crate::codegen) fn emit_object_tostring_dispatch(
     ctx.load_value_to_result(value)?;
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, receiver_reg, result_reg);
+    emit_eval_declared_object_string(ctx, receiver_reg, &mode, &done_label)?;
     emit_mixed_method_class_dispatch(
         ctx,
         receiver_reg,
@@ -748,7 +822,12 @@ pub(in crate::codegen) fn emit_object_tostring_dispatch(
         abi::emit_jump(ctx.emitter, &done_label);
     }
     ctx.emitter.label(&no_match_label);
-    emit_mixed_missing_tostring_error(ctx, receiver_reg);
+    if ctx.module.required_runtime_features.eval_bridge {
+        // The bridge names the eval class in the conversion error, not its compiled parent.
+        emit_erased_object_string(ctx, receiver_reg, &mode)?;
+    } else {
+        emit_mixed_missing_tostring_error(ctx, receiver_reg);
+    }
     ctx.emitter.label(&done_label);
     Ok(())
 }
