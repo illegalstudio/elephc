@@ -149,7 +149,7 @@ impl Checker {
     /// this infers concrete types from the call-site arguments and updates the stored
     /// signature in place. Handles both regular parameters and variadic parameters,
     /// including the special case of unknown-named variadic arguments which widen
-    /// the variadic element type to `Iterable`.
+    /// the variadic collector to the descriptor container (`array<mixed>`).
     pub(crate) fn specialize_untyped_function_params(
         &mut self,
         name: &str,
@@ -211,7 +211,7 @@ impl Checker {
                     .collect();
                 if Self::has_unknown_named_variadic_arg(args, &regular_names) {
                     if let Some((_, variadic_ty)) = stored_sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
                     }
                 } else {
                     let mut elem_ty = actual_arg_types[regular_param_count].clone();
@@ -408,8 +408,9 @@ impl Checker {
                     .iter()
                     .position(|(param_name, _)| param_name == variadic_name)
                 {
-                    if param_types[variadic_index].1 != PhpType::Iterable {
-                        param_types[variadic_index].1 = PhpType::Iterable;
+                    let container = crate::types::signatures::descriptor_variadic_container();
+                    if param_types[variadic_index].1 != container {
+                        param_types[variadic_index].1 = container;
                         changed = true;
                     }
                 }
