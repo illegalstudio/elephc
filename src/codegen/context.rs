@@ -276,7 +276,8 @@ impl<'a> FunctionContext<'a> {
             exception_activation_offset: layout.exception_activation_offset,
             exception_cleanup_activation: layout.exception_cleanup_activation,
             unwinding_cleanup: false,
-            backtrace_activation: layout.backtrace_activation,
+            backtrace_activation: layout.backtrace_activation
+                && !super::frame::is_compiler_helper(module, function),
             backtrace_enabled: module_runtime.backtrace,
             alloc_site_line: None,
             epilogue_emitted: false,

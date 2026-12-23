@@ -9,7 +9,7 @@
 //! - The entry boundary consumes only that marker; real cleanup exceptions propagate.
 //! - A reserved coroutine word records force-close state without changing public layouts.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels::x86_64_heap_kind_word};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels::{emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word}};
 use crate::codegen_support::runtime::arrays::gc_candidates::{load, op, restore, save};
 
 /// Offset of a borrowed forced-unwind marker, zero outside a force-close operation.
@@ -34,7 +34,7 @@ fn close(e: &mut Emitter) {
     op(e, "b.ne __rt_coroutine_close_return", "jne __rt_coroutine_close_return", "leave empty or already completed coroutine bodies untouched");
     op(e, "mov x0, #8", "mov eax, 8", "allocate one internal object-shaped marker with no PHP properties");
     abi::emit_call_label(e, "__rt_heap_alloc");
-    kind(e);
+    kind(e, 4);
     op(e, "mov x9, #-3", "mov QWORD PTR [rax], -3", "the internal class sentinel is outside every PHP catch hierarchy");
     if e.target.arch == Arch::AArch64 { op(e, "str x9, [x0]", "", "stamp the uncatchable forced-unwind class identity"); }
     save(e, 8);
@@ -111,21 +111,24 @@ fn error(e: &mut Emitter) {
         if index == 0 { abi::emit_jump(e, "__rt_coroutine_close_error_alloc"); }
     }
     e.label("__rt_coroutine_close_error_alloc");
-    op(e, "mov x0, #24", "mov eax, 24", "allocate the compact native Error class and message layout");
+    op(e, "mov x0, #56", "mov eax, 56", "allocate the standard Throwable payload");
     abi::emit_call_label(e, "__rt_heap_alloc");
-    kind(e);
+    kind(e, 6);
     abi::emit_call_label(e, "__rt_object_handle_acquire");
     for (source, destination) in [(0, 0), (8, 8), (16, 16)] {
-        op(e, &format!("ldr x9, [sp, #{source}]"), &format!("mov r10, QWORD PTR [rsp + {source}]"), "recover one owned compact-error field");
+        op(e, &format!("ldr x9, [sp, #{source}]"), &format!("mov r10, QWORD PTR [rsp + {source}]"), "recover one saved error field");
         op(e, &format!("str x9, [x0, #{destination}]"), &format!("mov QWORD PTR [rax + {destination}], r10"), "publish the native class or immutable message metadata");
     }
+    op(e, "str xzr, [x0, #24]", "mov QWORD PTR [rax + 24], 0", "the exception code defaults to zero");
+    op(e, "str xzr, [x0, #40]", "mov QWORD PTR [rax + 40], 0", "the previous exception defaults to null");
+    emit_throwable_creation_line_from_call_site(e, abi::int_result_reg(e));
     abi::emit_store_reg_to_symbol(e, abi::int_result_reg(e), "_exc_value", 0);
     abi::emit_frame_restore(e, 48);
     abi::emit_jump(e, "__rt_throw_current");
 }
 
-/// Stamps canonical native object storage without fabricating PHP ownership metadata.
-fn kind(e: &mut Emitter) {
-    op(e, "mov x9, #4", &format!("mov r10, 0x{:x}", x86_64_heap_kind_word(4)), "use the canonical target-aware physical object representation");
+/// Stamps heap kind `kind` (4 for the internal marker, 6 for a PHP Throwable) on a new object.
+fn kind(e: &mut Emitter, kind: u32) {
+    op(e, &format!("mov x9, #{kind}"), &format!("mov r10, 0x{:x}", x86_64_heap_kind_word(kind)), "use the canonical target-aware physical object representation");
     op(e, "str x9, [x0, #-8]", "mov QWORD PTR [rax - 8], r10", "publish managed object storage before exception handling observes it");
 }

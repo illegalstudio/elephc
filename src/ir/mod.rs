@@ -22,6 +22,7 @@ mod pcntl_runtime;
 pub(crate) mod parameter_roots;
 mod print;
 mod runtime_call;
+mod throwable_traces;
 mod types;
 mod validator;
 mod value;

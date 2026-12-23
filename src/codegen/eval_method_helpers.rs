@@ -1044,7 +1044,7 @@ fn emit_aarch64_builtin_throwable_method_dispatch(
         emit_aarch64_builtin_throwable_method_name_branch(
             module, emitter, data, "getprevious", BUILTIN_THROWABLE_GET_PREVIOUS_LABEL,
         );
-        for (method, label) in [("getfile", "__elephc_eval_throwable_file"), ("getline", "__elephc_eval_throwable_line")] {
+        for (method, label, _, _) in BUILTIN_THROWABLE_RUNTIME_METHODS {
             emit_aarch64_builtin_throwable_method_name_branch(module, emitter, data, method, label);
         }
         emitter.label(&next_label);
@@ -1082,7 +1082,7 @@ fn emit_x86_64_builtin_throwable_method_dispatch(
         emit_x86_64_builtin_throwable_method_name_branch(
             module, emitter, data, "getprevious", BUILTIN_THROWABLE_GET_PREVIOUS_LABEL,
         );
-        for (method, label) in [("getfile", "__elephc_eval_throwable_file"), ("getline", "__elephc_eval_throwable_line")] {
+        for (method, label, _, _) in BUILTIN_THROWABLE_RUNTIME_METHODS {
             emit_x86_64_builtin_throwable_method_name_branch(module, emitter, data, method, label);
         }
         emitter.label(&next_label);
@@ -1353,7 +1353,7 @@ fn emit_aarch64_builtin_throwable_method_bodies(
     emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
-    emit_builtin_throwable_location_bodies(module, emitter, done_label, fail_label);
+    emit_builtin_throwable_runtime_bodies(module, emitter, done_label, fail_label);
 }
 
 /// Emits x86_64 bodies for compact Throwable methods used by eval.
@@ -1381,30 +1381,39 @@ fn emit_x86_64_builtin_throwable_method_bodies(
     emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
-    emit_builtin_throwable_location_bodies(module, emitter, done_label, fail_label);
+    emit_builtin_throwable_runtime_bodies(module, emitter, done_label, fail_label);
 }
 
-/// Materializes runtime-aware Throwable location results for opaque eval method calls.
-fn emit_builtin_throwable_location_bodies(
+/// Compact Throwable methods answered by one runtime helper: method key, body label, helper that
+/// takes the object and whether its result is an owned string (an integer otherwise).
+const BUILTIN_THROWABLE_RUNTIME_METHODS: [(&str, &str, &str, bool); 4] = [
+    ("getfile", "__elephc_eval_throwable_file", "__rt_throwable_get_file", true),
+    ("getline", "__elephc_eval_throwable_line", "__rt_throwable_get_line", false),
+    ("gettraceasstring", "__elephc_eval_throwable_trace", "__rt_throwable_get_trace_string", true),
+    ("__tostring", "__elephc_eval_throwable_to_string", "__rt_throwable_to_string", true),
+];
+
+/// Materializes runtime-computed Throwable results for opaque eval method calls.
+fn emit_builtin_throwable_runtime_bodies(
     module: &Module,
     emitter: &mut Emitter,
     done_label: &str,
     fail_label: &str,
 ) {
-    for file in [true, false] {
-        emitter.label(if file { "__elephc_eval_throwable_file" } else { "__elephc_eval_throwable_line" });
+    for (_, label, helper, owned_string) in BUILTIN_THROWABLE_RUNTIME_METHODS {
+        emitter.label(label);
         match emitter.target.arch {
             Arch::AArch64 => {
                 emit_aarch64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
-                emitter.instruction("ldr x0, [sp, #16]");                       // reload the Throwable receiver for location access
+                emitter.instruction("ldr x0, [sp, #16]");                       // reload the Throwable receiver for the runtime helper
             }
             Arch::X86_64 => {
                 emit_x86_64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
-                emitter.instruction("mov rax, QWORD PTR [rbp - 24]");           // reload the Throwable receiver for location access
+                emitter.instruction("mov rax, QWORD PTR [rbp - 24]");           // reload the Throwable receiver for the runtime helper
             }
         }
-        abi::emit_call_label(emitter, if file { "__rt_throwable_get_file" } else { "__rt_throwable_get_line" });
-        if file {
+        abi::emit_call_label(emitter, helper);
+        if owned_string {
             crate::codegen::emit_box_current_owned_value_as_mixed(emitter, &PhpType::Str);
         } else {
             crate::codegen::emit_box_current_value_as_mixed(emitter, &PhpType::Int);

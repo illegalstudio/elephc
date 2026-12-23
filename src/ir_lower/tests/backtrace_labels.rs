@@ -38,6 +38,29 @@ fn backtrace_reader_entries_have_real_local_symbols_on_all_targets() {
     }
 }
 
+/// A shared library addresses its readers directly: a GOT entry for a file-local label resolves to
+/// the enclosing function on AArch64, so reading a trace would call that function again.
+#[test]
+fn shared_library_readers_bypass_the_global_offset_table() {
+    use crate::codegen::{Emit, Instrumentation, WebIsolation};
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            "<?php function tracedFrame(int $value): array { return debug_backtrace(); } echo count(tracedFrame($argc));",
+            std::path::Path::new("main.php"), std::path::Path::new("."), Target::parse(name).unwrap());
+        let asm = crate::codegen::generate_user_asm_from_ir_with_options(
+            &module, false, false, Instrumentation::Off, false, false, false,
+            Emit::Cdylib, &std::collections::HashMap::new(), false, false,
+            WebIsolation::default(),
+        ).unwrap();
+        let references: Vec<_> = asm.lines().map(str::trim)
+            .filter(|line| line.contains("__bt_reader") && !line.ends_with(':')).collect();
+        assert!(!references.is_empty(), "{name}");
+        for reference in references {
+            assert!(!reference.to_ascii_lowercase().contains("got"), "{name}: {reference}");
+        }
+    }
+}
+
 /// The Apple assembler must address a generated reader more than eight MiB into its caller.
 fn assemble_distant_reader(entry: &str) {
     use std::io::Write;

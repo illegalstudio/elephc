@@ -74,3 +74,58 @@ fn verify_boxed_operator_graphs_are_shared(target: &str) {
 }
 
 supported_target_cases!(boxed_operator_graphs_are_shared, verify_boxed_operator_graphs_are_shared);
+
+/// An operand published for the unwinder is never released while that record is active: the
+/// operator that throws next (`/ 0`, `% 0`, a negative shift) would release it a second time.
+#[test]
+fn failing_boxed_operators_release_their_operands_once_on_all_targets() {
+    let source = "<?php \
+        function boxedDiv(mixed $left, mixed $right): mixed { return $left / $right; } \
+        function boxedMod(mixed $left, mixed $right): mixed { return $left % $right; } \
+        function boxedPow(mixed $left, mixed $right): mixed { return $left ** $right; } \
+        function boxedShift(mixed $left, mixed $right): mixed { return $left << $right; } \
+        function boxedNegate(mixed $value): mixed { return -$value; } \
+        function boxedStep(mixed $value): mixed { return ++$value; } \
+        function boxedEqual(mixed $left, mixed $right): bool { return $left == $right; } \
+        function boxedLess(mixed $left, mixed $right): bool { return $left < $right; } \
+        $xml = new SimpleXMLElement('<r>6</r>'); \
+        echo boxedDiv($xml, 2), boxedMod($xml, 2), boxedPow($xml, 2), boxedShift($xml, 2), \
+            boxedNegate($xml), boxedStep($xml), boxedEqual($xml, 2), boxedLess($xml, 2);";
+    for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+        let module = try_lower_source_at_for_target_with_reachability(
+            source, Path::new("main.php"), Path::new("."), Target::parse(target).unwrap(), true,
+        ).unwrap();
+        let helpers = module.functions.iter()
+            .filter(|function| function.name.starts_with("__eir_boxed_operator@"))
+            .collect::<Vec<_>>();
+        assert!(helpers.len() >= 7, "{target}: every operator goes through its shared helper");
+        for helper in helpers {
+            let mut published = 0;
+            for block in &helper.blocks {
+                let mut stored = std::collections::HashMap::new();
+                let mut active = Vec::new();
+                for id in &block.instructions {
+                    let instruction = &helper.instructions[id.as_raw() as usize];
+                    match (instruction.op, &instruction.immediate) {
+                        (Op::StoreLocal, Some(Immediate::LocalSlot(slot))) => {
+                            stored.insert(*slot, instruction.operands[0]);
+                        }
+                        (Op::PushCallOperandOwner, Some(Immediate::LocalSlot(slot))) => {
+                            published += 1;
+                            active.push(*slot);
+                        }
+                        (Op::PopCallOperandOwner, Some(Immediate::LocalSlot(slot))) => {
+                            active.retain(|published| published != slot);
+                        }
+                        (Op::Release, _) => assert!(
+                            active.iter().all(|slot| stored.get(slot) != Some(&instruction.operands[0])),
+                            "{target}: {} releases an operand its unwind record still owns", helper.name,
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            assert!(published > 0, "{target}: {} publishes its operands", helper.name);
+        }
+    }
+}

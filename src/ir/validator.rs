@@ -414,6 +414,7 @@ fn validate_instruction_effects(
 /// operand PHP type used for type-proven refinements.
 /// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
 /// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
+/// A string `cast` of an object additionally admits exactly the effects of its `__toString()`.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
@@ -467,10 +468,14 @@ fn validate_instruction_effects_with_operand(
             ))
         )
         && inst.effects == expected | Effects::MAY_THROW;
+    let object_string_refinement = inst.op == Op::Cast
+        && inst.immediate == Some(Immediate::CastTarget(IrType::Str))
+        && operand_type.is_some_and(|ty| inst.effects == Op::string_cast_effects(ty));
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
         && !array_operator_refinement
+        && !object_string_refinement
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {

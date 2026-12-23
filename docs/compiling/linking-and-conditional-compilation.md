@@ -477,10 +477,9 @@ second changes only what the file says about itself.
 
 A linked **executable** is stripped of its symbol table. Runtime introspection
 uses compiler-emitted descriptors rather than linker symbol names.
-`Throwable::getTrace()` and `getTraceAsString()` currently return an empty array
-and string; the uncaught-exception report walks the live activation chain
-instead of the symbol table, so it prints its stack trace from a stripped binary
-too. The linker names are unnecessary at run time and are roughly a quarter of
+A Throwable records its stack trace by walking the live activation chain instead
+of the symbol table, so `getTraceAsString()` and the uncaught-exception report
+print the same trace from a stripped binary. The linker names are unnecessary at run time and are roughly a quarter of
 the file:
 
 | program | linked | stripped |

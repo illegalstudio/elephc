@@ -39,7 +39,8 @@ pub(super) fn lower_compare(
             return result;
         }
         if let Some(result) = object_operators::lower_dynamic_object_binary(ctx, lhs, op, rhs, expr, true,
-            |ctx| lower_compare_values(ctx, lhs, op, rhs, left, right, expr, false)) {
+            |ctx| object_operators::lower_with_borrowed_operands(ctx, lhs, rhs, expr.span,
+                |ctx, lhs, rhs| lower_compare_values(ctx, lhs, op, rhs, left, right, expr, false))) {
             return result;
         }
     }

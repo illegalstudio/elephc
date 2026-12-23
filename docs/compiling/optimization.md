@@ -558,6 +558,8 @@ accept, as a borrowed argument) plus a few of its own:
   remain eligible;
 - the program does not observe PHP frames: when anything can call `debug_backtrace()` (or
   the eval bridge is linked), every method call stays, so backtraces never lose a frame.
+  When the program can print a Throwable's stack trace (`echo $e`, `getTraceAsString()`),
+  every function or method that can raise one keeps its real call too.
 
 The splice keeps what a real call does. A receiver that is null at run time still raises
 `Call to a member function m() on null` before the body runs (the check is omitted only
@@ -600,6 +602,8 @@ Owning strings, arrays, objects and arbitrary `mixed` frame storage, reference
 or variadic parameters, methods, closures, generators, static/global aliases,
 exception handlers and unresolved dispatch retain ordinary calls. Eval or
 backtrace argument snapshots anywhere in the module disable this optimization.
+Recursion that can raise a Throwable also stays in programs that can print its
+stack trace, because PHP lists every level.
 Mutual components are limited to 16 functions and 4096 total EIR instructions
 per entry to bound code duplication; self recursion has no cloning limit.
 

@@ -52,6 +52,7 @@ mod reflection;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
+mod throwable_to_string;
 mod validation_context;
 mod core_methods;
 

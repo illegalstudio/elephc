@@ -334,7 +334,7 @@ impl Module {
     }
 
     /// Iterates every function-like body: functions, methods, closures and generated wrappers.
-    fn function_bodies(&self) -> impl Iterator<Item = &Function> + '_ {
+    pub(crate) fn function_bodies(&self) -> impl Iterator<Item = &Function> + '_ {
         self.functions
             .iter()
             .chain(self.class_methods.iter())

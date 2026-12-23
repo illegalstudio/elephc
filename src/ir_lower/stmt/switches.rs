@@ -252,12 +252,10 @@ pub(super) fn lower_dynamic_switch_dispatch(
                 // Loose equality handles string/string, string/scalar, float/numeric,
                 // and mixed cases exactly as PHP's `==` would inside an if/elseif chain.
                 let expression = Expr::new(ExprKind::Null, case_expr.span);
-                let compare = |ctx: &mut LoweringContext<'_, '_>, pin_operands| {
-                    let pins = if pin_operands {
-                        crate::ir_lower::expr::pin_in_flight_owners(
-                            ctx, &[subject.value, case_value.value], case_expr.span,
-                        )
-                    } else { Vec::new() };
+                let compare = |ctx: &mut LoweringContext<'_, '_>| {
+                    let pins = crate::ir_lower::expr::pin_in_flight_owners(
+                        ctx, &[subject.value, case_value.value], case_expr.span,
+                    );
                     let result = ctx.emit_value(
                         Op::LooseEq, vec![subject.value, case_value.value], None,
                         PhpType::Bool, Op::LooseEq.default_effects(), Some(case_expr.span),
@@ -267,8 +265,8 @@ pub(super) fn lower_dynamic_switch_dispatch(
                 };
                 crate::ir_lower::expr::object_operators::lower_dynamic_object_binary(
                     ctx, subject, &crate::parser::ast::BinOp::Eq, case_value,
-                    &expression, false, |ctx| compare(ctx, false),
-                ).unwrap_or_else(|| compare(ctx, true))
+                    &expression, false, compare,
+                ).unwrap_or_else(|| compare(ctx))
             } else {
                 let case_value = coerce_to_int(ctx, case_value, Some(case_expr.span));
                 ctx.emit_value(
