@@ -22,6 +22,8 @@ pub(crate) struct ReturnInfo {
     pub ty: PhpType,
     /// What a `mixed` value is under the guards at its return, when they prove more than `ty`.
     pub guarded: Option<PhpType>,
+    /// The body that returns it.
+    pub body: crate::types::checker::guard_facts::BodyKey,
     pub has_value: bool,
 }
 
@@ -98,6 +100,7 @@ impl Checker {
                     returns.push(ReturnInfo {
                         ty,
                         guarded,
+                        body: self.guard_body(),
                         has_value: true,
                     });
                 }
@@ -106,6 +109,7 @@ impl Checker {
                 returns.push(ReturnInfo {
                     ty: PhpType::Void,
                     guarded: None,
+                    body: self.guard_body(),
                     has_value: false,
                 });
             }
@@ -363,16 +367,21 @@ impl Checker {
 
     /// Selects the type a return is checked as: its own, or what its guards prove when the
     /// declared type refuses the `mixed` it reads as and accepts the guarded alternatives.
+    /// Records the body as refused when neither is accepted.
     pub(crate) fn checked_return_type<'a>(
-        &self, expected: &PhpType, info: &'a ReturnInfo,
+        &mut self, expected: &PhpType, info: &'a ReturnInfo,
     ) -> &'a PhpType {
         let accepts = |ty: &PhpType| {
             self.require_compatible_return_type(expected, ty, true, crate::span::Span::dummy(), "").is_ok()
         };
-        match &info.guarded {
-            Some(guarded) if !accepts(&info.ty) && accepts(guarded) => guarded,
-            _ => &info.ty,
+        if accepts(&info.ty) {
+            return &info.ty;
         }
+        if let Some(guarded) = info.guarded.as_ref().filter(|guarded| accepts(guarded)) {
+            return guarded;
+        }
+        self.record_refused_return(info.body.clone());
+        &info.ty
     }
 
     /// Keeps source null and void return rules separate while retaining their shared runtime value.

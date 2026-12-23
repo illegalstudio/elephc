@@ -292,6 +292,8 @@ function linkOf(string $path): string {
 }
 ```
 
+A narrower type also narrows everything derived from it, so the facts from truthiness, `is_object()`, several alternatives of a `mixed` value and a finished `do`-`while` or `for` loop are used only in a function that does not type-check without them. A copy such as `$copy = $target` keeps the type from before the guard unless the function needs the narrower one, so `$copy = false` may follow.
+
 ```php
 function describe($x): string {        // $x may be int or a Point across call sites
     if (is_int($x)) {

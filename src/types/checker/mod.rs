@@ -34,6 +34,7 @@ mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
+mod guard_facts;
 mod generic_method;
 mod generic_new;
 mod generic_variance;
@@ -852,6 +853,17 @@ pub(crate) struct Checker {
     pub guard_alternative_reads: HashSet<Span>,
     /// The type of a `mixed` return under its guards' alternatives, keyed as `flow_typed_returns`.
     pub guard_alternative_returns: HashMap<usize, (Span, PhpType)>,
+    /// Which optional guard facts each body of this pass may use. See `guard_facts`.
+    pub(crate) guard_fact_levels: guard_facts::GuardFactLevels,
+    /// The bodies this pass refused, which the driver may check again with more guard facts.
+    pub(crate) refused_bodies: HashSet<guard_facts::BodyKey>,
+    /// Number of refusals recorded so far, so that a refused statement does not blame the body
+    /// around it for an error reported deeper.
+    pub(crate) refusals: usize,
+    /// The types an optional fact gave a guarded local, each with the type it had before.
+    pub(crate) guard_view_inputs: HashMap<String, Vec<(PhpType, PhpType)>>,
+    /// Whether this pass withheld an optional guard fact, or gave a copy its wider type.
+    pub(crate) saw_optional_guard: bool,
     /// The `unset()` ARGUMENTS whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed there. EIR lowering consults these to abandon the old frame slot instead of
     /// null-storing into it. The name is half the key: a `Span` has no file identity and include

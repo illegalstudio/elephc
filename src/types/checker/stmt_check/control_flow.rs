@@ -908,7 +908,8 @@ impl Checker {
                 self.record_loop_tail_end(&tail_env, backedge.is_some());
                 if backedge.is_some() { *env = tail_env; }
                 let frame = self.pop_loop_flow();
-                let exits_on_condition = can_exit && backedge.is_some() && !frame.has_breaks();
+                let exits_on_condition = can_exit && backedge.is_some() && !frame.has_breaks()
+                    && self.uses_optional_guard_facts();
                 self.publish_loop_flow(frame, env);
                 if exits_on_condition {
                     self.keep_loop_exit_complement(condition, env)?;
@@ -1331,7 +1332,7 @@ impl Checker {
         self.record_loop_tail_end(&tail_env, backedge.is_some());
         if backedge.is_some() { *env = tail_env; }
         let frame = self.pop_loop_flow();
-        let exits_on_condition = can_exit && !frame.has_breaks();
+        let exits_on_condition = can_exit && !frame.has_breaks() && self.uses_optional_guard_facts();
         self.publish_loop_flow(frame, env);
         // The joined types cover the entry and every value the update or a `continue` path
         // hands to the condition, which is always the last thing the loop evaluates.

@@ -42,6 +42,7 @@ use crate::types::{PhpType, TypeEnv};
 use super::super::Checker;
 
 mod conditions;
+pub(in crate::types::checker) use conditions::collect_forwarded_locals;
 mod operand_writes;
 
 /// A detected type-guard narrowing: the guarded binding's env key and the types it takes in the
@@ -212,8 +213,13 @@ impl Checker {
         if matches!(target, GuardTarget::AnyResource) && matched == complement {
             return Ok(None);
         }
-        if target.requires_unaliased_subset() && matched == current && complement == current {
-            return Ok(None);
+        if target.requires_unaliased_subset() {
+            if matched == current && complement == current || !self.uses_optional_guard_facts() {
+                return Ok(None);
+            }
+            if !Self::narrowed_place_key_is_property(&key) {
+                self.record_guard_view_input(&key, &current, [&matched, &complement]);
+            }
         }
         // `!` on the condition and a self-negating guard (`isset(...)`, `!== null`) each swap the
         // branches, so two negations cancel out — `negated` is already that XOR.

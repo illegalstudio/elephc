@@ -117,7 +117,14 @@ pub(super) fn check_assign(
     // A promotable `array<int>` stored into a candidate local stays raw, and the local is then
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
-    check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$t = $t` keeps what the guard proved: only another local starts from the wider type.
+    let widened = match &value.kind {
+        ExprKind::Variable(source) if source == name => Vec::new(),
+        _ => checker.widen_copied_views(value, env),
+    };
+    let checked = check_assign_value_type(checker, name, value, span, env, stmt_form);
+    checker.restore_copied_views(widened, env);
+    checked?;
     // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
     // is a declared `int`.
     let declared = checker.typed_local_names.get(name).cloned();

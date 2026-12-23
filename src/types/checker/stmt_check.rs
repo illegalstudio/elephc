@@ -17,7 +17,7 @@ mod loop_entry;
 mod loop_catches;
 mod switch_storage;
 mod narrowing;
-pub(super) use narrowing::type_is_definitely_non_null;
+pub(super) use narrowing::{collect_forwarded_locals, type_is_definitely_non_null};
 
 pub(super) use assignments::expr_is_string_offset_target;
 
@@ -62,6 +62,7 @@ impl Checker {
             | StmtKind::StaticPropertyArrayAssign { .. })).then(|| self.snapshot_flow_exit(env));
         let outer_strict_types = self.strict_types;
         self.strict_types = stmt.strict_types;
+        let refusals = self.refusals;
         let result = crate::strict_php::with_source_mode(stmt.source_mode, || {
             self.check_stmt_in_current_source_mode(stmt, env)
         });
@@ -70,6 +71,9 @@ impl Checker {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
         }
         self.strict_types = outer_strict_types;
+        if result.is_err() && self.refusals == refusals {
+            self.record_refused_body();
+        }
         result
     }
 

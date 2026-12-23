@@ -317,6 +317,7 @@ impl Checker {
             if Self::narrowed_place_key_is_property(key)
                 || !self.local_binding_is_unaliased(key)
                 || !members.iter().all(|member| self.binds_without_weak_conversion(member))
+                || !self.uses_optional_guard_facts()
             {
                 return original.clone();
             }
@@ -440,20 +441,32 @@ impl Checker {
     }
 }
 
-/// Collects the variables whose value an expression returns unchanged, through its branches.
-fn collect_forwarded_reads(value: &Expr, reads: &mut HashSet<Span>) {
+/// Collects the variable reads whose value an expression returns unchanged, through its branches.
+fn forwarded_reads<'a>(value: &'a Expr, reads: &mut Vec<(&'a str, Span)>) {
     match &value.kind {
-        ExprKind::Variable(_) if value.span.identifies_a_node() => {
-            reads.insert(value.span);
-        }
+        ExprKind::Variable(name) => reads.push((name, value.span)),
         ExprKind::Ternary { then_expr, else_expr, .. } => {
-            collect_forwarded_reads(then_expr, reads);
-            collect_forwarded_reads(else_expr, reads);
+            forwarded_reads(then_expr, reads);
+            forwarded_reads(else_expr, reads);
         }
         ExprKind::Match { arms, default, .. } => {
-            for (_, arm) in arms { collect_forwarded_reads(arm, reads); }
-            if let Some(default) = default { collect_forwarded_reads(default, reads); }
+            for (_, arm) in arms { forwarded_reads(arm, reads); }
+            if let Some(default) = default { forwarded_reads(default, reads); }
         }
         _ => {}
     }
+}
+
+/// Collects the positions of the reads an expression forwards.
+fn collect_forwarded_reads(value: &Expr, reads: &mut HashSet<Span>) {
+    let mut forwarded = Vec::new();
+    forwarded_reads(value, &mut forwarded);
+    reads.extend(forwarded.into_iter().map(|(_, span)| span).filter(|span| span.identifies_a_node()));
+}
+
+/// Collects the names of the locals whose value an expression forwards.
+pub(in crate::types::checker) fn collect_forwarded_locals(value: &Expr, names: &mut HashSet<String>) {
+    let mut forwarded = Vec::new();
+    forwarded_reads(value, &mut forwarded);
+    names.extend(forwarded.into_iter().map(|(name, _)| name.to_string()));
 }

@@ -99,6 +99,10 @@ use declaration_metadata::{
 ///
 /// A program with variadic closures that some call may hand string keys is checked again with
 /// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
+///
+/// A refused program is checked again the same way, with more of what its guards prove in the
+/// bodies that were refused (`guard_facts`). The level of a body only rises and has a maximum. A
+/// program without a guard that proves such a fact is refused at once.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
@@ -111,7 +115,8 @@ pub(super) fn check_types_impl(
 }
 
 /// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
-/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+/// checks its callee summaries were built with stop growing and no refused body can be given
+/// more guard facts (see [`check_types_impl`]).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
@@ -120,17 +125,22 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    let mut guard_facts = super::guard_facts::GuardFactLevels::default();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.guard_fact_levels = guard_facts.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            continue;
+        }
+        if result.is_err() && checker.saw_optional_guard && guard_facts.raise(&checker.refused_bodies) {
             continue;
         }
         return result.map(|global_env| (checker, global_env));

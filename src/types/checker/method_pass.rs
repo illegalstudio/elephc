@@ -521,10 +521,11 @@ impl Checker {
                     let skip_compat_check = matches!(declared, PhpType::Never);
                     if !skip_compat_check {
                         for return_info in &return_infos {
+                            let returned = self.checked_return_type(&declared, return_info);
                             if let Err(error) = self.require_compatible_return_hint(
                                 type_ann,
                                 &declared,
-                                self.checked_return_type(&declared, return_info),
+                                returned,
                                 return_info.has_value,
                                 method.span,
                                 &format!("Method '{}::{}' return type", class.name, method.name),

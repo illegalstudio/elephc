@@ -1500,6 +1500,35 @@ const LOOP_EXITS: &str = "\
 2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
 ";
 
+
+/// Verifies code after a guard keeps every store the unguarded type allows (#2317 follow-up): a
+/// copy of a truthy local takes `false`, `null` or the next search result, also in a program
+/// where another function needs the narrowed type.
+#[test]
+fn test_copy_of_a_truthy_local_takes_what_the_local_could_hold() {
+    let source = r#"<?php
+class A { public int $n = 2; }
+function wrap(string $s): string { return "<$s>"; }
+function guarded(?string $t): string { if ($t) { return wrap($t); } return "none"; }
+function reset_copy(string|false $t, int $c): string|false { if ($t) { $y = $t; if ($c) { $y = false; } return $y; } return false; }
+function walk(string $s): int { $p = strpos($s, "c"); $sum = 0; while ($p) { $q = $p; $sum += $q; $q = strpos($s, "c", $p + 1); $p = $q; } return $sum; }
+function objects(int|A $t, bool $c): string { if (is_object($t)) { $y = $t; if ($c) { $y = 5; } return gettype($y); } return "n"; }
+function branches(string|false $t, bool $c): string|false { if (!$t) { return "e"; } $y = $c ? $t : "d"; if ($c) { $y = false; } return $y; }
+function both(string|false $t, bool $c): string { if ($t) { $y = $t; if ($c) { $y = false; } return wrap($t) . var_export($y, true); } return "x"; }
+function waits(int $k): string { $n = 0; do { $t = $n > $k ? "v" . $n : false; $n++; } while ($t === false); $y = $t; if ($k) { $y = false; } return wrap($t) . var_export($y, true); }
+echo guarded("a"), guarded(null), "|";
+var_dump(reset_copy("a", 0), reset_copy("a", 1), reset_copy(false, 1));
+echo walk("abcabc"), walk("ab"), "|", objects(new A, false), objects(new A, true), objects(3, true), "|";
+var_dump(branches("a", true), branches("a", false), branches(false, true));
+echo both("a", false), both("a", true), both(false, true), "|", waits(0), waits(2), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "<a>none|string(1) \"a\"\nbool(false)\nbool(false)\n70|objectintegern|bool(false)\nstring(1) \"d\"\nstring(1) \"e\"\n\
+         <a>'a'<a>falsex|<v1>'v1'<v3>false\n"
+    );
+}
+
 /// Verifies a guard nested in an `A || B || C` guard leaves the `mixed` value `mixed`, so an
 /// argument still binds it at run time (#2315 follow-up).
 #[test]
