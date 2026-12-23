@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::codegen::null_local_proof::{null_store_reaches_load, pointer_slot_read_as_null};
 use crate::ir::{BlockId, Function, Immediate, InstId, Instruction, LocalKind, LocalSlotId, Op,
     SlotEffect, Terminator, ValueDef, ValueId};
 use crate::parser::ast::Stmt;
@@ -96,7 +97,9 @@ fn guarded_reads(
     retain_null_observing_scalars(function, &mut loads, returns_null);
     let candidates = loads.iter().filter_map(|id| loaded_slot(function, *id)).collect();
     let copied = loads_kept_raw(ctx);
+    let exposed = exposed_slots(ctx);
     loads_before_assignment(ctx, &candidates, &loads).into_iter()
+        .filter(|id| !reads_stored_null(function, *id, &exposed))
         .filter_map(|id| Some((id, ctx.local_value_reads.get(&id)?)))
         .filter(|(id, read)| !copied.contains(id) || ctx.unboxed_guard_reads.contains(read))
         .map(|(_, read)| read.clone()).collect()
@@ -259,6 +262,16 @@ fn loses_null(function: &Function, id: InstId) -> bool {
     local.kind == LocalKind::PhpLocal
         && (lacks_null(&local.php_type)
             || function.instruction(id).is_some_and(|inst| lacks_null(&inst.result_php_type)))
+}
+
+/// Returns whether a load is already typed `null` and every path to it stored `null`: the backend
+/// answers it from the same proof, without a flag.
+fn reads_stored_null(function: &Function, id: InstId, exposed: &HashSet<LocalSlotId>) -> bool {
+    let (Some(inst), Some(slot)) = (function.instruction(id), loaded_slot(function, id)) else { return false };
+    inst.op == Op::LoadLocal
+        && function.locals.get(slot.as_raw() as usize).is_some_and(|local|
+            pointer_slot_read_as_null(&local.php_type, &inst.result_php_type))
+        && null_store_reaches_load(function, id, slot, exposed.contains(&slot))
 }
 
 /// Drops the scalar loads whose every use treats zero and `null` alike.
