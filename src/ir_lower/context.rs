@@ -667,7 +667,7 @@ pub(crate) struct LoweringContext<'m, 'f> {
     ref_bound_locals: HashSet<String>,
     /// Statics of this body that need a persistent reference cell (`lower_static_var`).
     pub(crate) statics_used_by_reference: HashSet<String>,
-    /// Statics whose persistent cell must hold a boxed payload from its declaration. Discovery
+    /// Statics whose persistent storage must hold a boxed payload from its declaration. Discovery
     /// facts for `numeric_storage::lower_body`, so a snapshot restore deliberately keeps them.
     pub(crate) boxed_static_cells: HashSet<String>,
     /// Statics whose cell a typed scalar by-reference parameter addresses, with the first such
@@ -3236,6 +3236,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.widen_static_cell_local(name);
             }
         }
+        // A boxed static owns whatever box it is given, so a concrete value is boxed first and
+        // the ordinary retain and release below balance that box. A container is then reached
+        // through its box as well: a typed view would write a detached copy of the array.
+        let boxed_static = self.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+            && previous_slot.is_some_and(|slot| {
+                self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
+            });
+        let (value, php_type) = if boxed_static
+            && self.builder.value_php_type(value.value).codegen_repr() != PhpType::Mixed
+        {
+            let container = matches!(
+                php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }
+            );
+            let boxed = self.box_value_as_mixed(value, PhpType::Mixed, span);
+            (boxed, if container { PhpType::Mixed } else { php_type })
+        } else {
+            (value, php_type)
+        };
         let previous_type = self.local_type(name);
         // A declared object view can sit over a boxed reference payload. PHP validates that
         // view on entry but still permits the function body to replace the shared cell with a
@@ -3916,6 +3934,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             Op::UnsetLocal.default_effects(),
             span,
         );
+        let was_static_cell = self.static_cell_locals.contains(name);
         self.unmark_ref_bound_local(name);
         self.clear_reference_marker_array_local(name);
         if detaches_reference {
@@ -3934,7 +3953,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.abandon_local_binding(name);
             return null;
         }
-        if self.eval_barrier_active || self.eval_scope_read_param.is_some() {
+        // A static's cell was built from this slot's payload layout, which the unset must not
+        // retype either: the initializer passes through the slot on its way into the cell.
+        if was_static_cell || self.eval_barrier_active || self.eval_scope_read_param.is_some() {
             // The runtime state word distinguishes an attached native payload cell from the raw
             // zero left after detachment. Preserve the established frame layout so earlier eval
             // synchronization keeps using the cell's physical ABI; only the flow type becomes

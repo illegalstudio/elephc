@@ -445,6 +445,11 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A static may change type between calls, and the next call sees the value the last
+one left: `static $n = 0; $n += 0.5;` counts `0.5`, `1`, `1.5`. `unset($n)` only
+ends the variable's link to the static for the rest of that call; the static
+keeps its value.
+
 ## Pass by reference
 
 ```php

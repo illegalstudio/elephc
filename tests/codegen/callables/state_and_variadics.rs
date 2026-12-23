@@ -1582,3 +1582,113 @@ echo go();
         "{error}"
     );
 }
+
+/// Verifies that a static whose value changes type is read with its current type on the next
+/// call, wherever the retyping store is and whatever reads or returns the value.
+#[test]
+fn test_static_keeps_type_changed_by_a_store() {
+    assert_clean_reference_program(
+        r#"<?php
+function add() { static $x = 0; $x += 1.5; return $x; }
+echo add(), ",", add(), ",", add(), "|";
+function before() { static $x = 0; $old = $x; $x += 1.5; return $old; }
+echo before(), ",", before(), "|";
+function halve() { static $x = 1; $old = $x * 2; $x /= 4; return $old; }
+echo halve(), ",", halve(), "|";
+function over() { static $x = PHP_INT_MAX; $old = $x; $x++; return $old; }
+var_dump(is_float(over()), is_float(over()));
+function toInt() { static $x = 1.0; $old = $x; $x = 2; return $old; }
+var_dump(toInt(), toInt());
+function gone() { static $x = 0; $old = $x; $x = null; return $old; }
+echo json_encode([gone(), gone()]);
+function set() { static $x = null; $old = $x; $x = 5; return $old; }
+echo json_encode([set(), set()]);
+function text(int $n) { static $x = 0; if ($n > 1) $x = "big"; return $x; }
+echo text($argc), text($argc + 1), text($argc), "|";
+function flag() { static $x = false; if (!$x) { $x = strlen("abc"); } return $x; }
+echo flag(), flag(), "|";
+function loop() { for ($i = 0; $i < 2; $i++) { static $x = 0; $x += 0.5; } return $x; }
+echo loop(), ",", loop(), "|";
+class K {
+    function m() { static $x = 1; $x /= 2; return $x; }
+    static function s() { static $x = "a"; $x = strlen($x); return $x; }
+}
+$k = new K;
+echo $k->m(), ",", $k->m(), ",", K::s(), K::s(), "|";
+$c = function () { static $x = 1; $x *= 1.5; return $x; };
+echo $c(), ",", $c(), "|";
+function eachq() { static $x = 1; $old = $x; foreach (["p", "q"] as $x) {} return $old; }
+echo each_twice(), "|";
+function each_twice() { return eachq() . eachq(); }
+function listed() { static $x = 1; $old = $x; [$x, $y] = ["a", "b"]; return $old . $y; }
+echo listed(), listed();
+"#,
+        "1.5,3,4.5|0,1.5|2,0.5|bool(false)\nbool(true)\nfloat(1)\nint(2)\n[0,null][null,5]\
+         0bigbig|33|1,2|0.5,0.25,11|1.5,2.25|1q|1bab",
+    );
+}
+
+/// Verifies that arrays and objects replacing a static's value, and writes into them, persist.
+#[test]
+fn test_static_retyped_to_containers_and_objects() {
+    assert_clean_reference_program(
+        r#"<?php
+function nest() { static $x = 0; $x = [$x]; return json_encode($x); }
+echo nest(), nest(), "|";
+function push() { static $x = ["a"]; $old = $x; $x[] = 2; return $old; }
+echo json_encode(push()), json_encode(push()), "|";
+function keyed() { static $x = [1]; $x["k"] = "v"; return json_encode($x); }
+echo key_twice(), "|";
+function key_twice() { return keyed() . keyed(); }
+function refill() { static $x = []; $x = [1, 2]; $x[] = 3; $x[0] = 9; return json_encode($x); }
+echo refill(), refill(), "|";
+function lazy() { static $x = null; if ($x === null) { $x = [3, 1, 2]; sort($x); } $x[] = 5; return json_encode($x); }
+echo lazy(), lazy(), "|";
+class A { public int $v = 1; function hi() { return $this->v++; } }
+class B extends A { function hi() { return 10 + $this->v; } }
+function single(): A { static $x = null; $x ??= new A(); return $x; }
+echo single()->hi(), single()->hi(), "|";
+function other(): A { static $x = null; if (!$x) { $x = new A(); } return $x; }
+echo other()->hi(), other()->hi(), "|";
+function swap() { static $x = new A(); $r = $x->hi(); if ($r === 2) { $x = new B(); } return $r; }
+echo swap(), swap(), swap(), "|";
+function drop() { static $x = new A(); $r = $x === null ? "nil" : $x->hi(); $x = null; return $r; }
+echo drop(), drop();
+"#,
+        "[0][[0]]|[\"a\"][\"a\",2]|{\"0\":1,\"k\":\"v\"}{\"0\":1,\"k\":\"v\"}|[9,2,3][9,2,3]|\
+         [1,2,3,5][1,2,3,5,5]|12|12|1211|1nil",
+    );
+}
+
+/// Verifies that `unset` ends a static's binding without changing the value the next call reads.
+#[test]
+fn test_unset_static_keeps_its_value() {
+    assert_clean_reference_program(
+        r#"<?php
+function plain() { static $x = 5; $o = $x; unset($x); return $o; }
+echo plain(), plain(), "|";
+function counted() { static $x = 5; $x++; $o = $x; unset($x); return $o; }
+echo counted(), counted(), "|";
+function reused() { static $x = 5; $o = $x; unset($x); $x = "q"; return $o . $x; }
+echo reused(), reused();
+"#,
+        "55|67|5q5q",
+    );
+}
+
+/// Verifies that a typed `int &` parameter keeps working on a static that arithmetic also writes.
+#[test]
+fn test_static_arithmetic_with_typed_reference_parameter() {
+    assert_clean_reference_program(
+        r#"<?php
+function inc(int &$a): void { $a += 2; }
+function step() { static $x = 0; inc($x); $x++; return $x; }
+echo step(), step(), "|";
+function twice() { static $x = 0; inc($x); $x = $x * 2; $y = $x; return $y; }
+echo twice(), twice(), "|";
+function away() { static $x = 0; $y = 7; inc($x); $x = &$y; $x++; return $y; }
+echo away(), away();
+"#,
+        "36|412|88",
+    );
+}

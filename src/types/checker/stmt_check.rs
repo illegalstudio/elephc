@@ -65,6 +65,7 @@ impl Checker {
         let result = crate::strict_php::with_source_mode(stmt.source_mode, || {
             self.check_stmt_in_current_source_mode(stmt, env)
         });
+        self.record_static_arrays(env);
         // Global bindings record retirement separately before each source-order alias change.
         if result.is_ok() && !matches!(stmt.kind, StmtKind::Foreach { .. } | StmtKind::Global { .. }) {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);

@@ -184,12 +184,14 @@ impl Checker {
         self.promotable_view_denials_within(scope)
     }
 
-    /// Counts the view denials of `scope` and its lexical closures.
+    /// Counts the facts that repeat a walk of `scope`: the view denials and the widened statics
+    /// of the body and its lexical closures.
     pub(crate) fn promotable_view_denials_within(&self, scope: &str) -> usize {
         self.promotable_view_denied
             .iter()
             .filter(|(walked, _)| crate::types::loop_storage_scope_is_within(walked, scope))
             .count()
+            + self.static_storage_revisions_within(scope)
     }
 
     /// Returns the type a whole-value read of `name` has: a promotable `array<int>` local may be

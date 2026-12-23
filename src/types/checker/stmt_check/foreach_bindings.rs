@@ -44,11 +44,13 @@ impl Checker {
             ExprKind::ArrayLiteralMixed(values) => !values.is_empty(),
             _ => true,
         };
+        self.record_static_store(value_name, &value_type);
         env.insert(value_name.to_string(), value_type);
         self.definitely_bound_locals.insert(value_name.to_string());
         if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }
         if let Some((name, ty)) = &key {
             let retired = self.binding_retirement_type(name, env);
+            self.record_static_store(name, ty);
             env.insert((*name).to_string(), ty.clone());
             self.definitely_bound_locals.insert((*name).to_string());
             if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }

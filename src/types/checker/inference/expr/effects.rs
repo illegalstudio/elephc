@@ -146,6 +146,7 @@ impl Checker {
                     return Ok(result_ty);
                 }
                 if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                    self.record_static_store(name, &updated);
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }
@@ -161,6 +162,7 @@ impl Checker {
                 // Same retype as the pre-form: only the RESULT differs, and it was already
                 // computed above against the type the local held before the update.
                 if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                    self.record_static_store(name, &updated);
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }

@@ -469,6 +469,11 @@ fn call_args_uses_local(callee: Callee<'_>, args: &[Expr], probe: Probe<'_>) -> 
         if !passes_bare_local {
             return false;
         }
+        // `unset($x)` ends the binding and leaves the static's value alone, which only a static
+        // that owns a cell can express.
+        if matches!(callee, Callee::Function(name) if name.eq_ignore_ascii_case("unset")) {
+            return probe.callees.is_none() || expr_is_variable(place, probe.name);
+        }
         match ref_params {
             // A named argument does not sit at its positional index, so its parameter is not
             // identified here; treat it the same way as an unresolved callee.

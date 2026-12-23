@@ -169,20 +169,22 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     );
     let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
     let binds_cell = ctx.static_needs_ref_cell(name);
-    let boxed_cell = binds_cell && ctx.boxed_static_cells.contains(name);
-    let storage_type = if initialized_type == PhpType::Void || empty_array || boxed_cell {
+    // A store elsewhere in the body needs a wider type than the initializer's, and the next
+    // call reads it here.
+    let boxed = ctx.boxed_static_cells.contains(name);
+    let storage_type = if initialized_type == PhpType::Void || empty_array || boxed {
         PhpType::Mixed
     } else {
         initialized_type
     };
     let slot = if binds_cell { ctx.declare_static_ref_cell(name) }
         else { ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal) };
+    let value = if storage_type == PhpType::Mixed && (binds_cell || boxed) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+    } else {
+        value
+    };
     if binds_cell {
-        let value = if storage_type == PhpType::Mixed {
-            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
-        } else {
-            value
-        };
         ctx.publish_static_ref_cell(name, slot, value, storage_type.clone(), span);
     } else {
         ctx.builder.emit_with_effects(

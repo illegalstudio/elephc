@@ -126,8 +126,8 @@ pub(crate) fn lower_body(
         super::integer_local_contracts::conditional_declarations(body);
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
-    // A later use can require a boxed payload in the persistent cell of a `static` after
-    // earlier stores already chose its narrow one. Lower again with every such cell boxed from
+    // A later use can require a boxed payload in the persistent storage of a `static` after
+    // earlier accesses already chose its narrow one. Lower again with every such static boxed from
     // its declaration; the set only grows, and is bounded by the statics of the body.
     // Learning that a typed parameter addresses a cell changes which stores box it, so the
     // boxed set starts over then; that can happen once per static at most.
@@ -245,7 +245,7 @@ pub(crate) fn is_checked_int_seed(ctx: &LoweringContext<'_, '_>, mut value: Valu
     false
 }
 
-/// Records the static cells some store gave a payload their narrow type cannot describe.
+/// Records the statics some store gave a payload their narrow type cannot describe.
 ///
 /// Element writes and mutating builtins publish a converted container straight into the cell,
 /// so the emitted stores are the one place that shows every payload it receives. They are
@@ -277,6 +277,31 @@ fn box_retyped_static_cells(ctx: &mut LoweringContext<'_, '_>) {
             && !(*cell == PhpType::Int && ctx.typed_static_cells.contains_key(name))
         {
             retyped.push(name.clone());
+        }
+    }
+    // A static without a cell is read by the next call with the type its initializer stored.
+    let initial: HashMap<_, _> = function.instructions.iter()
+        .filter(|inst| inst.op == Op::InitStaticLocal)
+        .filter_map(|inst| {
+            let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
+            let value = function.value(*inst.operands.first()?)?;
+            Some((slot, value.php_type.codegen_repr()))
+        })
+        .collect();
+    for inst in function.instructions.iter().filter(|inst| inst.op == Op::StoreStaticLocal) {
+        let (Some(Immediate::LocalSlot(slot)), Some(&value)) = (&inst.immediate, inst.operands.first())
+        else {
+            continue;
+        };
+        // An initializer already stored boxed keeps its slot `Mixed`, whatever type its value has.
+        let Some(initial) = initial.get(slot).filter(|ty| !matches!(ty, PhpType::Mixed | PhpType::Void))
+        else {
+            continue;
+        };
+        let local = &function.locals[slot.as_raw() as usize];
+        let stored = function.value(value).map(|value| value.php_type.codegen_repr());
+        if stored.as_ref() != Some(initial) {
+            retyped.extend(local.name.clone());
         }
     }
     ctx.boxed_static_cells.extend(retyped);

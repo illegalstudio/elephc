@@ -323,6 +323,7 @@ impl Checker {
             && !property_runtime_guard
             && self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
         {
+            self.pin_static_integer(expected_ty, arg);
             let message = if expected_ty.codegen_repr() == PhpType::TaggedScalar {
                 by_ref_storage_recovery(context, expected_ty)
             } else {

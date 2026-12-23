@@ -456,6 +456,7 @@ pub(super) fn check_ref_assign(
     checker.ref_assign_aliased_locals.insert(target.to_string());
     checker.record_reference_alias_root(source);
     checker.record_ref_assign_alias_root(source);
+    checker.record_static_rebinding(target);
     let result = match &source.kind {
         ExprKind::Variable(source_name) => {
             check_ref_assign_variable(checker, target, source_name, span, env)
@@ -1211,6 +1212,7 @@ fn merge_local_assignment_type(
     env: &mut TypeEnv,
     stmt_form: bool,
 ) -> Result<(), CompileError> {
+    checker.record_static_assignment(name, ty, value, env);
     // This visit RE-DECIDES the site, so any decision a superseded walk recorded for it is
     // dropped first. The checker walks a body more than once (top level twice, method bodies
     // to stability, a function body once per call-site re-specialization) and only the LAST
@@ -1772,6 +1774,7 @@ pub(super) fn check_list_unpack(
     for var in vars {
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
+        checker.record_static_store(var, &unpack_ty);
         env.insert(var.clone(), unpack_ty.clone());
         update_list_unpack_callable_metadata(checker, var, value, &unpack_ty);
         checker.reflection_class_targets.remove(var);
@@ -1916,6 +1919,8 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    // Stores later in the body decide what the next call reads here.
+    let ty = checker.static_declaration_type(name, ty);
     env.insert(name.to_string(), ty);
     Ok(())
 }

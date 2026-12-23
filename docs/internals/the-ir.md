@@ -783,8 +783,14 @@ Each instruction has:
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
 
+The next call reads a static with whatever value the previous one left, so its slot must fit
+every store of the body and not only the initializer. When a store has another storage type,
+lowering starts the body again with the static boxed as `Mixed` from its declaration. The type
+checker follows the same rule for the types it infers (`checker/static_storage.rs`): it walks
+the body again with the declaration bound to the type all its stores need.
+
 A function static that its body binds by reference (an `=&` alias, a by-reference capture or
-argument, an `&$x` array element) does not use a `StaticLocal` slot. Its symbol, a
+argument, an `&$x` array element) or passes to `unset()` does not use a `StaticLocal` slot. Its symbol, a
 `StaticRefCell` slot, owns a managed reference cell. `InitStaticLocal` publishes the first cell
 and retains it; every execution of the declaration then loads the cell with `LoadStaticLocal`
 and binds the ordinary PHP local to it through the one-operand form of `PromoteLocalRefCell`.

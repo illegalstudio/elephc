@@ -2148,10 +2148,17 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// Static locals are never killable.
+/// A static may change type like any PHP variable, also after `unset` ended its binding.
+/// `--strict-locals` keeps refusing both.
 #[test]
-fn test_static_local_not_killable() {
-    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
+fn test_static_local_type_change_needs_permissive_locals() {
+    for source in [
+        "<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();",
+        "<?php function f() { static $a = 1; $a = \"x\"; } f();",
+    ] {
+        expect_no_error(source);
+        expect_error_strict(source, "cannot reassign $a from int to string");
+    }
 }
 
 /// Global-bound locals are never killable.
