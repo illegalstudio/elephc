@@ -20,6 +20,8 @@ mod decorators;
 mod interfaces;
 #[path = "spl/introspection.rs"]
 mod introspection;
+#[path = "spl/iterator_class.rs"]
+mod iterator_class;
 #[path = "spl/iterator_helpers.rs"]
 mod iterator_helpers;
 #[path = "spl/heaps.rs"]

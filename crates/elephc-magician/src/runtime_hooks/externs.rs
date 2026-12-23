@@ -711,6 +711,11 @@ unsafe extern "C" {
     #[link_name = "__elephc_eval_install_closure_bind_hook_v1"]
     pub(super) fn __elephc_eval_install_closure_bind_hook(callback: usize);
 
+    /// Installs the highlight scan and its release that the generated `highlight_*()` and
+    /// `php_strip_whitespace()` read, in place of the tokenizer bridge an eval host lacks.
+    #[link_name = "__elephc_eval_install_highlight_scan_hook_v1"]
+    pub(super) fn __elephc_eval_install_highlight_scan_hook(scan: usize, release: usize);
+
     /// Reports whether one natively built array entry still belongs to a live PHP reference set.
     /// Every argument is borrowed; the query allocates nothing and cannot throw.
     #[link_name = "__elephc_eval_array_entry_is_shared_reference_v1"]

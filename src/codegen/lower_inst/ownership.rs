@@ -312,10 +312,9 @@ pub(in crate::codegen::lower_inst) fn release_value_if_owned(ctx: &mut FunctionC
         return release_transient_string(ctx, value);
     }
     if value_is_scratch_string(ctx, value)? {
-        // `trim` and `md5` may answer with a view or a fresh string and then
-        // skip releasing that answer. A normalized `(string)` cast still owns
-        // the copy it passed in, so that copy is released with the answer,
-        // after the caller has read it.
+        // `trim` may answer with a view and then skip releasing that answer. A
+        // normalized `(string)` cast still owns the copy it passed in, so that
+        // copy is released with the answer, after the caller has read it.
         return release_normalized_string_cast_copies(ctx, value);
     }
 
@@ -419,8 +418,8 @@ pub(super) fn lower_forward(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// The copy exists only so a mixed local or a `??` temporary can be released
 /// before the call. `trim` may return a view of that copy, so the copy stays
 /// alive until the call's result is released, which is after the caller reads it.
-/// Only calls that do not keep the argument are included. `ini_set` stores the
-/// pointer and must not have it freed here.
+/// Only calls whose result may alias the argument, and that do not keep it, are
+/// included. `ini_set` stores the pointer and must not have it freed here.
 fn release_normalized_string_cast_copies(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
@@ -472,7 +471,12 @@ fn release_normalized_string_cast_copies(
     Ok(())
 }
 
-/// Returns whether this runtime call reads its string arguments without storing them.
+/// Returns whether this runtime call may return a view of a string argument it does not store.
+///
+/// Only results that may alias an argument belong here. EIR lowering already releases the
+/// operands of `Independent`, `Fresh` and `NonHeap` calls (`md5`, `sprintf`, `printf`) right
+/// after the call; releasing them again with the result would free whichever string has
+/// reused the block since.
 fn runtime_call_discards_string_argument(inst: &Instruction) -> bool {
     let Some(Immediate::RuntimeCall(target)) = &inst.immediate else {
         return false;
@@ -488,11 +492,6 @@ fn runtime_call_discards_string_argument(inst: &Instruction) -> bool {
             | RuntimeFnId::Ltrim
             | RuntimeFnId::Rtrim
             | RuntimeFnId::Chop
-            | RuntimeFnId::Md5
-            | RuntimeFnId::Sha1
-            | RuntimeFnId::Sprintf
-            | RuntimeFnId::Vsprintf
-            | RuntimeFnId::Printf
     )
 }
 

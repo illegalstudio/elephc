@@ -143,7 +143,8 @@ pub(super) fn lower_numeric_binary_from_values(
         return result;
     }
     if let Some(result) = object_operators::lower_dynamic_object_binary(ctx, lhs, op, rhs, expr, true,
-        |ctx| lower_numeric_binary_values(ctx, lhs, op, rhs, left, right, expr)) {
+        |ctx| object_operators::lower_with_borrowed_operands(ctx, lhs, rhs, expr.span,
+            |ctx, lhs, rhs| lower_numeric_binary_values(ctx, lhs, op, rhs, left, right, expr))) {
         return result;
     }
     lower_numeric_binary_values(ctx, lhs, op, rhs, left, right, expr)

@@ -169,6 +169,8 @@ mod by_ref_place_args;
 mod nullable_ref_writeback;
 #[path = "runtime_gc/by_ref_variadic_writeback.rs"]
 mod by_ref_variadic_writeback;
+#[path = "runtime_gc/heterogeneous_variadics.rs"]
+mod heterogeneous_variadics;
 #[path = "runtime_gc/variadic_key_writes.rs"]
 mod variadic_key_writes;
 #[path = "runtime_gc/omitted_by_ref_default_args.rs"]
@@ -242,6 +244,7 @@ mod descriptor_reference_args;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;
+mod keyed_closure_collector;
 mod class_name_owners;
 mod handler_registration_owners;
 mod closure_reference_owners;
@@ -343,6 +346,8 @@ mod numeric_seed_cells;
 mod settype_foreach;
 #[path = "runtime_gc/static_object_exports.rs"]
 mod static_object_exports;
+#[path = "runtime_gc/var_export_owners.rs"]
+mod var_export_owners;
 #[path = "runtime_gc/gmp_exception_operands.rs"]
 mod gmp_exception_operands;
 
@@ -364,3 +369,7 @@ mod deep_release;
 mod property_receiver_arguments;
 #[path = "runtime_gc/consuming_reference_cow.rs"]
 mod consuming_reference_cow;
+#[path = "runtime_gc/magic_call_argument_owners.rs"]
+mod magic_call_argument_owners;
+#[path = "runtime_gc/formatter_argument_owners.rs"]
+mod formatter_argument_owners;

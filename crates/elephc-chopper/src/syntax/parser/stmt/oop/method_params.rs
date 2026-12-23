@@ -11,8 +11,9 @@
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
+use crate::syntax::names::{Name, NameKind};
 use crate::syntax::parser::ast::{
-    AttributeGroup, ClassProperty, Expr, ExprKind, PropertyHooks, RuntimeExpr, RuntimeWrite, Stmt, StmtKind, TypeExpr,
+    AttributeGroup, BinOp, ClassMethod, ClassProperty, Expr, ExprKind, StaticReceiver, PropertyHooks, RuntimeExpr, RuntimeWrite, Stmt, StmtKind, TypeExpr,
     Visibility,
 };
 use crate::syntax::parser::expr::parse_expr;
@@ -118,13 +119,10 @@ pub(super) fn parse_method_params(
         } else {
             None
         };
-        let (is_ref, ref_span) = if *pos < tokens.len() && tokens[*pos].0 == Token::Ampersand {
-            let ref_span = tokens[*pos].1.span;
+        let is_ref = *pos < tokens.len() && tokens[*pos].0 == Token::Ampersand;
+        if is_ref {
             *pos += 1;
-            (true, Some(ref_span))
-        } else {
-            (false, None)
-        };
+        }
         if *pos < tokens.len() && tokens[*pos].0 == Token::Ellipsis {
             if !validation_only() && promotion.is_some() {
                 return Err(CompileError::runtime_unsupported(
@@ -189,12 +187,13 @@ pub(super) fn parse_method_params(
                             ));
                         }
                     }
-                    if !validation_only() && !crate::syntax::parser::runtime_fragment() && readonly && is_ref {
-                        return Err(CompileError::new(
-                            ref_span.unwrap_or(property_span),
-                            "Readonly promoted property cannot be by-reference",
-                        ));
-                    }
+                    // PHP accepts a by-reference readonly promoted property and throws only
+                    // when the constructor binds the reference, so the compiled build keeps an
+                    // ordinary readonly property and replaces the binding with that throw.
+                    let readonly_reference = !validation_only()
+                        && !crate::syntax::parser::runtime_fragment()
+                        && readonly
+                        && is_ref;
                     promoted_properties.push(ClassProperty {
                         name: n.clone(),
                         visibility,
@@ -207,7 +206,7 @@ pub(super) fn parse_method_params(
                         is_final,
                         is_static: false,
                         is_abstract: false,
-                        by_ref: is_ref,
+                        by_ref: is_ref && !readonly_reference,
                         is_promoted: true,
                         // PHP keeps constructor-promotion defaults on the parameter,
                         // not on the promoted property's default metadata.
@@ -215,7 +214,11 @@ pub(super) fn parse_method_params(
                         span: property_span,
                         attributes: attributes.clone(),
                     });
-                    promoted_assignments.push(promoted_property_assignment(&n, is_ref, param_span));
+                    promoted_assignments.push(if readonly_reference {
+                        readonly_reference_promotion_error(&n, param_span)
+                    } else {
+                        promoted_property_assignment(&n, is_ref, param_span)
+                    });
                 }
                 param_attributes.push(attributes);
                 params.push((n, type_ann, default, is_ref));
@@ -328,6 +331,66 @@ fn parse_promoted_param_modifiers(
         is_final,
         span,
     }))
+}
+
+/// Builds the statement that replaces the reference binding of a readonly by-reference promoted
+/// property: `throw new \Error("Cannot indirectly modify readonly property " . self::class .
+/// "::$<name>")`, the catchable Error PHP raises when the constructor binds the reference.
+/// `self::class` names the declaring class, which for a trait constructor is the using class.
+pub(super) fn readonly_reference_promotion_error(name: &str, span: Span) -> Stmt {
+    let literal = |text: String| Expr::new(ExprKind::StringLiteral(text), span);
+    let message = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(Expr::new(ExprKind::BinaryOp {
+            left: Box::new(literal("Cannot indirectly modify readonly property ".to_string())),
+            op: BinOp::Concat,
+            right: Box::new(Expr::new(ExprKind::ClassConstant {
+                receiver: StaticReceiver::Self_,
+            }, span)),
+        }, span)),
+        op: BinOp::Concat,
+        right: Box::new(literal(format!("::${name}"))),
+    }, span);
+    let error = Expr::new(ExprKind::NewObject {
+        class_name: Name::from_parts(NameKind::FullyQualified, vec!["Error".to_string()]),
+        args: vec![message],
+    }, span);
+    Stmt::new(StmtKind::Throw(error), span)
+}
+
+/// Applies the readonly by-reference promotion rule to the promoted properties of a `readonly
+/// class`, which the parameter parser cannot see: each by-reference promoted property becomes an
+/// ordinary (readonly) property and its constructor binding becomes the readonly Error throw.
+/// The binding is the first `$this-><name> = $<name>` statement of the constructor body, since
+/// promoted assignments are prepended to it in parameter order.
+pub(super) fn apply_readonly_class_reference_promotions(
+    properties: &mut [ClassProperty],
+    methods: &mut [ClassMethod],
+) {
+    if validation_only() || crate::syntax::parser::runtime_fragment() {
+        return;
+    }
+    let Some(constructor) = methods
+        .iter_mut()
+        .find(|method| method.name.eq_ignore_ascii_case("__construct"))
+    else {
+        return;
+    };
+    for property in properties
+        .iter_mut()
+        .filter(|property| property.is_promoted && property.by_ref)
+    {
+        property.by_ref = false;
+        let binding = constructor.body.iter_mut().find(|stmt| matches!(
+            &stmt.kind,
+            StmtKind::PropertyAssign { object, property: target, value }
+                if matches!(object.kind, ExprKind::This)
+                    && target == &property.name
+                    && matches!(&value.kind, ExprKind::Variable(variable) if variable == &property.name)
+        ));
+        if let Some(binding) = binding {
+            *binding = readonly_reference_promotion_error(&property.name, binding.span);
+        }
+    }
 }
 
 /// Builds a synthetic `PropertyAssign` statement: `$this-><name> = $<name>` using the

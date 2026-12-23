@@ -130,3 +130,42 @@ echo "end\n";
     assert_eq!(output.stdout, "dtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\ndtor\ngi(): Return value must be of type int, EvalBox returned\ndtor\ngs(): Return value must be of type string, EvalBox returned\ndtor\ngf(): Return value must be of type float, EvalBox returned\nend\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
+
+/// A mixed numeric string returned through a declared `int` is refused when it is outside the
+/// int range, like PHP's weak return coercion, while an in-range one still binds.
+#[test]
+fn test_declared_int_return_refuses_out_of_range_numeric_string() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function pass(mixed $v): int { return $v; }
+foreach (["1e999", "9223372036854775808", "9223372036854775807", " 7 "] as $s) {
+    try { var_dump(pass(str_repeat($s, 1))); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "pass(): Return value must be of type int, string returned\npass(): Return value must be of type int, string returned\nint(9223372036854775807)\nint(7)\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// A throwing handler for the float-string precision deprecation of a declared `int` return
+/// still releases the returned temporary, and it sees the `return` statement's line.
+#[test]
+fn test_declared_int_return_precision_handler_throw_releases_temporary() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function (int $no, string $msg, string $file, int $line): bool {
+    throw new Exception("$line: $msg");
+});
+function mk(): mixed { return str_repeat('1.5', 1); }
+function f(): int {
+    return mk();
+}
+try { var_dump(f()); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+restore_error_handler();
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "7: Implicit conversion from float-string \"1.5\" to int loses precision\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}

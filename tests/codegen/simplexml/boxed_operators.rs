@@ -74,3 +74,34 @@ fn test_simplexml_shared_boxed_operator_graphs_bundle() {
 fn test_simplexml_shared_boxed_operator_graphs_unoptimized_bundle() {
     without_ir_opt(assert_shared_boxed_operator_graphs);
 }
+
+/// A trace never lists the shared operator helper, whose borrowed operands may already be
+/// released, and still describes the PHP function that evaluated the failing operator.
+#[test]
+fn test_simplexml_operator_failure_traces_bundle() {
+    if skip_without_xml_native("test_simplexml_operator_failure_traces_bundle") { return; }
+    let output = compile_and_run_with_heap_debug(r#"<?php
+function traceDiv(mixed $left, mixed $right): mixed { return $left / $right; }
+function traceMod(mixed $left, mixed $right): mixed { return $left % $right; }
+function traceShift(mixed $left, mixed $right): mixed { return $left << $right; }
+$node = new SimpleXMLElement('<r>6</r>');
+foreach (['traceDiv', 'traceMod', 'traceShift'] as $index => $name) {
+    try {
+        if ($index === 0) { traceDiv($node, $argc - 1); }
+        if ($index === 1) { traceMod($node, $argc - 1); }
+        if ($index === 2) { traceShift($node, $argc - 2); }
+    } catch (Error $error) {
+        echo get_class($error), '|', str_replace(__FILE__, 'F', $error->getTraceAsString()), "\n";
+    }
+}
+unset($node, $error, $name, $index);
+"#);
+    assert!(output.success, "stdout={} stderr={}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        "DivisionByZeroError|#0 F(8): traceDiv(Object(SimpleXMLElement), 0)\n#1 {main}\n\
+         DivisionByZeroError|#0 F(9): traceMod(Object(SimpleXMLElement), 0)\n#1 {main}\n\
+         ArithmeticError|#0 F(10): traceShift(Object(SimpleXMLElement), -1)\n#1 {main}\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

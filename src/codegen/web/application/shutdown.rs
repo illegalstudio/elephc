@@ -74,6 +74,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     scope.call(emitter, "__rt_include_path_release", false);
     scope.call(emitter, "__rt_time_limit_release", false);
     scope.call(emitter, "__rt_assert_reset", false);
+    scope.call(emitter, "__rt_highlight_release", false);
     // The bootstrap's `{main}` bound the startup `assert.callback` once for every request.
     scope.call(emitter, "__rt_assert_callback_release_startup", false);
     scope.call(emitter, "__rt_error_clear_last", false);

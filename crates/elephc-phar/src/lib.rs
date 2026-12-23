@@ -20,12 +20,16 @@ mod archive_api;
 mod archive_core;
 mod binary;
 mod compression;
+mod entry_ops;
+mod entry_path;
 mod ffi_archive;
 mod ffi_stream;
 mod model;
 mod native;
+mod native_manifest;
 mod signature;
 mod streams;
+mod tar_manifest;
 mod tar_read;
 mod tar_write;
 mod zip_crypto;
@@ -41,6 +45,10 @@ use binary::*;
 #[allow(unused_imports)]
 use compression::*;
 #[allow(unused_imports)]
+use entry_ops::*;
+#[allow(unused_imports)]
+use entry_path::*;
+#[allow(unused_imports)]
 use ffi_archive::*;
 #[allow(unused_imports)]
 use ffi_stream::*;
@@ -49,9 +57,13 @@ use model::*;
 #[allow(unused_imports)]
 use native::*;
 #[allow(unused_imports)]
+use native_manifest::*;
+#[allow(unused_imports)]
 use signature::*;
 #[allow(unused_imports)]
 use streams::*;
+#[allow(unused_imports)]
+use tar_manifest::*;
 #[allow(unused_imports)]
 use tar_read::*;
 #[allow(unused_imports)]
@@ -65,11 +77,12 @@ use zip_write::*;
 
 pub use archive_api::{
     archive_is_valid, archive_validation_error, delete_entry_bytes, delete_url_bytes,
-    entry_names_bytes, extract_entry_bytes, extract_url_bytes, put_entry_bytes,
+    entry_names_bytes, extract_entry_bytes, extract_url_bytes, has_entry, put_entry_bytes,
     put_url_bytes, set_archive_compression,
 };
 pub use ffi_archive::*;
 pub use ffi_stream::*;
+pub use streams::php_write_entry_name;
 
 #[cfg(test)]
 mod tests;

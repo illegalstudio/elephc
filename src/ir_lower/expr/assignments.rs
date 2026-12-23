@@ -399,7 +399,11 @@ pub(crate) fn lower_null_coalesce_update_stmt_to(
         Op::IsNull.default_effects(),
         Some(span),
     );
-    crate::ir_lower::ownership::release_if_owned(ctx, current, Some(span));
+    // A string element of a static property array is a borrowed view into the stored hash:
+    // only a probe that produced its own reference may be released here (#2153).
+    if ctx.value_needs_release_after_use(current) {
+        crate::ir_lower::ownership::release_if_owned(ctx, current, Some(span));
+    }
     let split_initialized = ctx.initialized_slots_snapshot();
     let insert_block = ctx.builder.create_named_block("coalesce_assign.default", Vec::new());
     let merge = ctx.builder.create_named_block("coalesce_assign.merge", Vec::new());
@@ -844,7 +848,8 @@ pub(super) fn lower_inc_dec(
         let one = lower_int_literal(ctx, 1, expr);
         let new = object_operators::lower_object_binary_values(ctx, old, &op, one, expr)
             .or_else(|| object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, true,
-                |ctx| lower_str_inc_dec(ctx, old, increment, expr)));
+                |ctx| object_operators::lower_with_pinned_operands(ctx, old, one, expr.span,
+                    |ctx| lower_str_inc_dec(ctx, old, increment, expr))));
         if let Some(new) = new {
             let stored_type = if plan.result_type(&op).is_int_float_union() { PhpType::Mixed } else { existing_type };
             ctx.store_local(name, new, stored_type, Some(expr.span));
@@ -888,7 +893,8 @@ pub(super) fn lower_inc_dec(
         let one = lower_int_literal(ctx, 1, expr);
         let op = if increment { BinOp::Add } else { BinOp::Sub };
         let new = object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, true,
-            |ctx| lower_str_inc_dec(ctx, old, increment, expr))
+            |ctx| object_operators::lower_with_pinned_operands(ctx, old, one, expr.span,
+                |ctx| lower_str_inc_dec(ctx, old, increment, expr)))
             .unwrap_or_else(|| lower_str_inc_dec(ctx, old, increment, expr));
         ctx.store_local(name, new, PhpType::Mixed, Some(expr.span));
         return if post {

@@ -1216,6 +1216,16 @@ pub(crate) fn pinned_transfer_owner(
     Some(owner.value)
 }
 
+/// Reads a pinned operand back as a borrowed view, so its consumer leaves the release to the pin.
+/// An operand that needed no pin is returned unchanged.
+pub(super) fn pinned_operand_view(
+    ctx: &mut LoweringContext<'_, '_>, pins: &[PinnedInFlightOwner], operand: LoweredValue, span: Span,
+) -> LoweredValue {
+    if pins.is_empty() { return operand; }
+    let value = pinned_transfer_owner(ctx, pins, span).expect("one operand has one pin");
+    LoweredValue { value, ir_type: ctx.builder.value_type(value) }
+}
+
 /// Releases argument owners after their call returns, clearing each slot before PHP cleanup.
 /// An escaping destructor therefore finds an empty record rather than releasing the owner twice.
 pub(crate) fn release_pinned_in_flight_owners(

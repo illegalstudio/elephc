@@ -32,7 +32,8 @@ use crate::value::{RuntimeCell, RuntimeCellHandle};
 #[cfg(not(test))]
 use externs::{
     __elephc_eval_install_closure_bind_hook, __elephc_eval_install_dynamic_object_clone_hook,
-    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_value_array_new,
+    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_install_highlight_scan_hook,
+    __elephc_eval_value_array_new,
     __elephc_eval_value_array_set, __elephc_eval_value_int, __elephc_eval_value_object_from_raw,
 };
 
@@ -133,6 +134,45 @@ pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
 pub(crate) unsafe fn install_closure_bind_hook(callback: usize) {
     unsafe {
         __elephc_eval_install_closure_bind_hook(callback);
+    }
+}
+
+/// Charges `bytes` of an eval highlight scan against the program's `memory_limit`; over the
+/// limit an ordinary program stops with PHP's memory fatal, and a host that returns refuses.
+#[cfg(not(test))]
+fn charge_highlight_scan(bytes: usize) -> Option<Box<dyn std::any::Any>> {
+    elephc_memory_contract::Charge::new(bytes).map(|charge| Box::new(charge) as Box<dyn std::any::Any>)
+}
+
+/// Scans `len` bytes at `source` into the chopper's highlight snapshot, charged against the
+/// program's `memory_limit` until the runtime releases it; a refused charge answers null and
+/// writes its byte count through `refused`.
+///
+/// # Safety
+/// A nonempty source must point to `len` readable bytes for the duration of the call, and a
+/// non-null `refused` to one writable word.
+#[cfg(not(test))]
+unsafe extern "C" fn eval_highlight_scan(
+    source: *const u8,
+    len: usize,
+    refused: *mut usize,
+) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
+    unsafe {
+        elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_highlight_scan, refused)
+    }
+}
+
+/// Installs the chopper's charged highlight scan and its release into the generated runtime,
+/// which reads them for `highlight_*()` and `php_strip_whitespace()`: an eval host links no
+/// tokenizer bridge for the direct calls to publish.
+#[cfg(not(test))]
+pub(crate) fn install_highlight_scan_hook() {
+    use elephc_chopper::syntax::php_tokenizer::highlight::highlight_release;
+    unsafe {
+        __elephc_eval_install_highlight_scan_hook(
+            eval_highlight_scan as *const () as usize,
+            highlight_release as *const () as usize,
+        );
     }
 }
 

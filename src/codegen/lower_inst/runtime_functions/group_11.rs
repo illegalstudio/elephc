@@ -76,6 +76,9 @@ pub(super) fn lower(
         RuntimeFnId::IniParseQuantity => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
         }),
+        RuntimeFnId::ParseIniFile => Some({
+            crate::codegen::lower_inst::builtins::parse_ini::lower_parse_ini_file(ctx, inst)
+        }),
         RuntimeFnId::ParseIniString => Some({
             crate::codegen::lower_inst::builtins::parse_ini::lower_parse_ini_string(ctx, inst)
         }),
@@ -114,6 +117,24 @@ pub(super) fn lower(
         }),
         RuntimeFnId::ElephcIniAssertSet => Some({
             crate::codegen::lower_inst::builtins::assert::lower_ini_assert_set(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniHighlightGet => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_ini_highlight_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniHighlightSet => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_ini_highlight_set(ctx, inst)
+        }),
+        RuntimeFnId::HighlightString => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_SOURCE)
+        }),
+        RuntimeFnId::HighlightFile => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_FILE)
+        }),
+        RuntimeFnId::ShowSource => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_SHOW)
+        }),
+        RuntimeFnId::PhpStripWhitespace => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_STRIP)
         }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)

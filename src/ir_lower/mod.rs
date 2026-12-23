@@ -15,6 +15,7 @@ mod boxed_array_appends;
 mod builtin_datetime;
 mod clone_overrides;
 mod closure_param_hints;
+mod keyed_variadic_closures;
 mod closure_scopes;
 mod context;
 mod diagnostics;
@@ -52,6 +53,7 @@ mod reflection;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
+mod throwable_to_string;
 mod validation_context;
 mod core_methods;
 

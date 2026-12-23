@@ -69,6 +69,11 @@ pub(super) fn lower(
             store_if_result(ctx, inst)
         }
         RuntimeCallTarget::ThrowableInitialize => lower_throwable_initialize(ctx, inst),
+        RuntimeCallTarget::ThrowableToString => {
+            ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+            abi::emit_call_label(ctx.emitter, "__rt_throwable_to_string");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::ExceptionChain => lower_exception_chain(ctx, inst),
         RuntimeCallTarget::ExceptionFinallyChain => lower_exception_finally_chain(ctx, inst),
         RuntimeCallTarget::ExceptionDiscard => lower_exception_discard(ctx, inst),
@@ -795,7 +800,7 @@ fn unary_string_symbol(runtime: UnaryStringRuntime) -> &'static str {
         UnaryStringRuntime::NlToBr => "__rt_nl2br",
         UnaryStringRuntime::QuoteMeta => "__rt_quotemeta",
         UnaryStringRuntime::QuotedPrintableEncode => "__rt_quoted_printable_encode",
-        UnaryStringRuntime::RawUrlDecode => "__rt_urldecode",
+        UnaryStringRuntime::RawUrlDecode => "__rt_rawurldecode",
         UnaryStringRuntime::RawUrlEncode => "__rt_rawurlencode",
         UnaryStringRuntime::StripSlashes => "__rt_stripslashes",
         UnaryStringRuntime::StrRot13 => "__rt_str_rot13",

@@ -14,7 +14,8 @@ use super::{
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
     HASH_UNKNOWN_ALGO_MSG, HASH_UPDATE_FINALIZED_CTX_MSG, ICONV_STRPOS_OFFSET_MSG,
     MIXED_SORT_NON_SCALAR_MSG,
-    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER, OB_NTC_CREATE_FAIL,
+    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER, OB_FATAL_PREFIX,
+    OB_NTC_CREATE_FAIL, OB_START_NAME,
     OB_NTC_G_CLEAN, OB_NTC_G_END_CLEAN, OB_NTC_G_END_FLUSH, OB_NTC_G_FLUSH, OB_NTC_G_GET_CLEAN,
     OB_NTC_G_GET_FLUSH, OB_NTC_NO_CLEAN, OB_NTC_NO_END_CLEAN, OB_NTC_NO_END_FLUSH,
     NAMED_PARAMETER_OVERWRITE_PREFIX, NAMED_PARAMETER_OVERWRITE_SUFFIX,
@@ -392,6 +393,11 @@ pub(crate) fn emit_runtime_data_fixed(
     // running during __rt_ob_flush_all may call exit() again; the guard makes
     // the nested drain a no-op instead of an infinite loop.
     out.push_str(&comm_directive("_ob_flushing", 8, target));
+    // _ob_hold: non-zero while a highlight_string()/highlight_file() body runs. An output
+    // callback's exception is then held in _ob_held_exc instead of thrown, and while one is
+    // held no user handler runs: php's pending exception, which zend_highlight() discards.
+    out.push_str(&comm_directive("_ob_hold", 8, target));
+    out.push_str(&comm_directive("_ob_held_exc", 8, target));
     // _elephc_eval_ob_handler_fn: installed Rust callback (magician) that runs
     // an eval-registered ob_start() handler: fn(id, buf, len, phase) -> Mixed
     // result cell pointer (0 = pass-through). Called via __rt_ob_eval_trampoline.
@@ -448,6 +454,8 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_ob_warn_bad_callback_generic", OB_WARN_BAD_CALLBACK_GENERIC),
         ("_ob_ntc_create_fail", OB_NTC_CREATE_FAIL),
         ("_ob_fatal_in_handler", OB_FATAL_IN_HANDLER),
+        ("_ob_fatal_prefix", OB_FATAL_PREFIX),
+        ("_ob_start_name", OB_START_NAME),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
@@ -529,6 +537,9 @@ pub(crate) fn emit_runtime_data_fixed(
     for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
+    // A producer sets this word before finishing a `Warning: ` diagnostic that php raises as
+    // E_COMPILE_WARNING (a scanner warning of `highlight_*()`); the dispatcher consumes it.
+    out.push_str(&comm_directive(crate::codegen_support::runtime::COMPILE_WARNING_FLAG, 8, target));
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
@@ -551,6 +562,7 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
+    crate::codegen_support::runtime::system::emit_highlight_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));
@@ -1230,6 +1242,7 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_uncaught_exc_stack_trace", "\\nStack trace:\\n"),
         ("_uncaught_exc_next", "\\n\\nNext "),
         ("_uncaught_exc_hash", "#"),
+        ("_throwable_main_trace", "#0 {main}"),
         ("_uncaught_exc_main", " {main}"),
         ("_uncaught_exc_thrown_in", "\\n  thrown in "),
         ("_uncaught_exc_on_line", " on line "),
@@ -1637,6 +1650,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // reader. Dynamic phar:// paths publish it before calling the runtime
     // reader; literal phar:// paths are still decoded at compile time.
     out.push_str(".p2align 3\n.globl _elephc_phar_extract_url_fn\n_elephc_phar_extract_url_fn:\n    .quad 0\n");
+    // _elephc_phar_url_stat_fn: indirect pointer to the elephc-phar bridge's url_stat,
+    // published with the reader: an include-style open asks it whether a `phar://`
+    // include_path candidate whose entry did not read still stands, as php's url_stat decides.
+    out.push_str(".p2align 3\n.globl _elephc_phar_url_stat_fn\n_elephc_phar_url_stat_fn:\n    .quad 0\n");
     // _elephc_phar_put_entry_fn: indirect pointer to the elephc-phar native
     // writer bridge. phar:// write paths publish it so finalize can preserve
     // existing native PHAR entries instead of regenerating a single-entry file.
@@ -1659,6 +1676,11 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".p2align 3\n.globl _elephc_phar_get_metadata_fn\n_elephc_phar_get_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_metadata_fn\n_elephc_phar_set_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_archive_error_fn\n_elephc_phar_archive_error_fn:\n    .quad 0\n");
+    // _elephc_phar_has_entry_fn: the elephc-phar lookup behind Phar::offsetExists().
+    out.push_str(".p2align 3\n.globl _elephc_phar_has_entry_fn\n_elephc_phar_has_entry_fn:\n    .quad 0\n");
+    // _elephc_phar_entry_op_fn: the elephc-phar bridge behind the other ArrayAccess methods
+    // and Phar::delete().
+    out.push_str(".p2align 3\n.globl _elephc_phar_entry_op_fn\n_elephc_phar_entry_op_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_stub_fn\n_elephc_phar_get_stub_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_stub_fn\n_elephc_phar_set_stub_fn:\n    .quad 0\n");
     // Per-file (PharFileInfo) metadata read/write bridges.
@@ -2135,6 +2157,9 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_bt_arg_callable", "Object(Closure)"),
         ("_bt_arg_object_open", "Object("),
         ("_bt_arg_close", ")"),
+        ("_bt_arg_separator", ", "),
+        ("_bt_arg_name_end", ": "),
+        ("_bt_arg_sensitive", "Object(SensitiveParameterValue)"),
         ("_bt_arg_quote", "'"),
         ("_bt_arg_ellipsis", "..."),
         ("_bt_arg_zero_frac", ".0"),

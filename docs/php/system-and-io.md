@@ -33,6 +33,11 @@ sidebar:
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
 | `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
+| `parse_ini_file()` | `parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse an ini file with the same scanner and grammar as `parse_ini_string()`, after opening it as PHP's `include` opens a file: through `include_path`, then beside the running script, and through the `php://`, `compress.zlib://`, `compress.bzip2://`, `php://filter/` and `phar://` wrappers, while URL wrappers are refused as under `allow_url_include=0`; see [`parse_ini_file()`](#parse_ini_file) |
+| `highlight_string()` | `highlight_string(string $string, bool $return = false): string\|true` | Print PHP source as HTML coloured by the `highlight.*` directives, as PHP's `zend_highlight()` writes it, and answer `true`; with `$return`, answer that HTML instead. See [Source highlighting](#source-highlighting) |
+| `highlight_file()` | `highlight_file(string $filename, bool $return = false): string\|bool` | `highlight_string()` for a file opened as PHP's `include` opens it, past a leading `#!` line; `false` and a `Failed opening '…' for highlighting` warning when it cannot be opened |
+| `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
+| `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -267,6 +272,138 @@ $config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
 `define()` gives a value only at run time reads as its name, and a constant defined after the
 call is already known before it.
 
+### `parse_ini_file()`
+
+`parse_ini_file()` parses a file with `parse_ini_string()`'s scanner and grammar, so the
+sections flag, the scanner modes, constants and `${NAME}` references behave the same. It opens
+the file the way PHP's `include` opens one, so a relative name does not depend on the working
+directory alone:
+
+```php
+// config/app.ini sits beside this script; profiles/ is on the include_path.
+$settings = parse_ini_file("config/app.ini", true, INI_SCANNER_TYPED);
+set_include_path(__DIR__ . "/profiles" . PATH_SEPARATOR . get_include_path());
+$profile = parse_ini_file("staging.ini", true);
+```
+
+- A plain name is looked up under each `include_path` entry, then beside the running script
+  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
+  names inside that archive, as in PHP; a name that is a directory there (or an entry that
+  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
+  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
+  name while `include_path` is empty, resolve against the working directory only. A name that
+  resolves nowhere is tried against the working directory and warns `Failed to open stream:
+  No such file or directory`, naming the path as PHP does.
+- `php://memory` and `php://temp` read as an empty file, `php://stdout` and `php://stderr`
+  read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
+  `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
+- `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
+  same way, through `include_path` and with the same refusals (an inner resource found in a
+  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
+  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
+- `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
+  server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
+  a `file://` URL with a host warns `Remote host file access not supported`, and an unknown
+  scheme warns `Unable to find the wrapper` twice before the name is tried as a path.
+- A directory or another file that is not a regular file warns `Failed to open stream` and
+  answers `false`. A read that fails raises PHP's `E_NOTICE` (`Read of N bytes failed with
+  errno=...`) and answers `false`.
+- An empty name or one holding a NUL byte throws `ValueError`, and so does a negative
+  `php://temp/maxmemory:` size.
+
+**Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
+`Failed to open stream: operation failed` without calling the wrapper
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
+does not open warns `operation failed` instead of PHP's `phar error: ...` text
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
+(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
+stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
+known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
+`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
+when the program links their readers, as it does once it calls `parse_ini_file()` with a
+name that can reach them; in any other program such a name fails to open. Like
+`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
+compile-time `open_basedir`, where PHP refuses a file outside it
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
+
+### Source highlighting
+
+`highlight_string()`, `highlight_file()` and `show_source()` write PHP source as HTML the way
+PHP's `zend_highlight()` does, and `php_strip_whitespace()` writes it the way `zend_strip()`
+does. Both read the source with PHP's own scanner, so every token gets the class PHP gives it:
+
+```php
+highlight_string('<?php echo "Hi"; // greet');
+// <pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php </span>
+// <span style="color: #007700">echo </span><span style="color: #DD0000">"Hi"</span>
+// <span style="color: #007700">; </span><span style="color: #FF8000">// greet</span></code></pre>
+// (one line in the real output)
+ini_set("highlight.keyword", "purple");
+$html = highlight_file(__DIR__ . "/example.php", true);
+echo php_strip_whitespace(__DIR__ . "/example.php");
+```
+
+- The colours are the `highlight.comment`, `highlight.default`, `highlight.html`,
+  `highlight.keyword` and `highlight.string` directives: PHP's defaults, or the startup values
+  `--ini` / `elephc.toml` give. `ini_set()` stores any text and answers the previous one,
+  `ini_get_all()` lists them under Core with access `7`, and, as in PHP, `ini_restore()` does
+  not change them at run time; they return to their startup values at the end of every `--web`
+  request.
+- `<`, `>`, `&` and a tab (four spaces) are escaped, and the output is written as PHP writes
+  it, one byte at a time, so a chunked output buffer sees the same writes.
+- `$return` makes the call answer the HTML instead of printing it, through an output buffer of
+  its own above the caller's; a flag known only at run time works too. `highlight_string()`
+  runs with `error_reporting()` at `E_ERROR`, as in PHP, and puts the mask back afterwards.
+- The arguments bind by PHP's parameter rules, left to right, in direct calls, through
+  callables and inside `eval()`: `$string` / `$filename` takes a `Stringable` object through
+  its `__toString()` and refuses an array or another object with a `TypeError`, a name with a
+  NUL byte is refused before `$return` binds, and `$return` converts a scalar (`null` after
+  PHP's deprecation). Under `strict_types=1` only a string and a `bool` bind.
+- A file opens as `parse_ini_file()` opens one (see [`parse_ini_file()`](#parse_ini_file)):
+  through `include_path`, beside the running script and through the same wrappers. A leading
+  `#!` line is skipped through its newline, or the whole file when it has none.
+  `highlight_string()` never skips one.
+- A file that cannot be opened warns as the open does, then `highlight_file()` and
+  `show_source()` warn `Failed opening '…' for highlighting` and answer `false`, and
+  `php_strip_whitespace()` answers `""`. Those warnings reach the caller's output even in return
+  mode, and like every stream warning they show a URL without its password
+  (`http://...@host/x`), as in PHP. An empty name or a negative `php://temp/maxmemory:` size
+  throws `ValueError` after the
+  "Failed opening" warning, which a user error handler then does not see, as in PHP; a name with
+  a NUL byte throws before any open.
+- An output callback that throws while the HTML is written does not stop it: as in PHP, the
+  call writes the rest and answers its usual result, that buffer and any user handler below it
+  pass the bytes through unchanged from then on, and the exception is discarded. In return
+  mode and in `php_strip_whitespace()` the text goes to the call's own buffer, which runs no
+  callback.
+- Return mode and `php_strip_whitespace()` inside a running output handler stop the program
+  with PHP's fatal error `highlight_string(): Cannot use output buffering in output buffering
+  display handlers` (naming the builtin called), with its location and `Stack trace:`: the open
+  buffers are dropped, the shutdown functions run and the exit status is 255. Echo mode works
+  there, its output discarded with the rest of the handler's.
+- The scanner's one warning in this mode, `Octal escape sequence overflow \400 is greater than
+  \377`, is an `E_COMPILE_WARNING`: it goes out between the tokens around it, names the calling
+  line, never reaches a user error handler, and is recorded by `error_get_last()`.
+- The four builtins work inside `eval()` and through a name known only at run time.
+
+**Known incompatibilities:** PHP opens a new `<span>` whenever a token's colour is a different
+string in memory, so two classes set to the same text by `ini_set()` with a value built at run
+time get a span each; elephc compares the colours' text and gives them one. The open shares
+`parse_ini_file()`'s limits: a scheme registered with `stream_wrapper_register()` is not called
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)) and `open_basedir` is not applied
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)). A diagnostic raised inside
+`eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
+Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
+buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
+`Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
+an output handler lists the frames elephc's traces list: not the builtin's own frame nor the
+handler's `[internal function]` frame, and none at all in a program that neither throws nor
+reads a backtrace. The source is scanned into a list of four 64-bit words per token before it
+is written, charged against `memory_limit` together with the scanner's own list while it is
+built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
+of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
+within.
+
 ## PHP version surface
 
 elephc targets a PHP **language profile** selected by `--php-version`
@@ -369,6 +506,10 @@ and the reported string changes only after that restore succeeds.
 `ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
 a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
 directive returns to its startup value at the end of every `--web` request.
+
+The `highlight.*` colours are runtime-mutable through `ini_set()` and `ini_alter()`, but, as in
+php-src, `ini_restore()` leaves them as they are: php registers them without a handler, which a
+run-time restore refuses. See [Source highlighting](#source-highlighting).
 
 `max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
 `ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
@@ -917,8 +1058,11 @@ Output buffering state is shared between statically compiled code and
 `eval()`'d code: a buffer started inside `eval()` captures static echoes and
 vice versa, and handlers registered inside `eval()` run on flushes triggered
 from static code or at script end. Output produced inside a handler is
-discarded and calling `ob_start()` from inside a handler is a fatal error,
-matching PHP. `fwrite(STDOUT, ...)` writes to the real file descriptor and
+discarded and calling `ob_start()` from inside a handler is PHP's fatal error
+`ob_start(): Cannot use output buffering in output buffering display handlers`, with its
+location and `Stack trace:` (the open buffers are dropped, the shutdown functions run and the
+exit status is 255), matching PHP; its trace lacks PHP's `ob_start()` and
+`[internal function]` frames, as elephc's traces do. `fwrite(STDOUT, ...)` writes to the real file descriptor and
 bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000

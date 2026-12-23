@@ -174,7 +174,7 @@ pub(super) fn register_closure_param_lines(display_name: &str, span: Span) {
 }
 
 /// Returns where parameter `index` of `callee` is declared, if known.
-fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
+pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
     PARAM_DECL_LINES.with(|slot| {
         slot.borrow().get(&crate::names::php_symbol_key(callee)).and_then(|sites| sites.get(index).copied())
     })
@@ -232,6 +232,8 @@ pub(super) enum GuardSource {
     Unrecorded,
     /// Never guarded (an omitted parameter's default, or a variadic tail).
     Skip,
+    /// The caller already ran every check of the parameter, a scalar union's included.
+    Checked,
 }
 
 /// Returns the declared scalar a runtime-typed argument must be checked against.
@@ -277,7 +279,7 @@ pub(super) fn guarded_scalar_param(
             &ctx.builder.value_php_type(value),
             crate::source::current_strict_types(),
         ),
-        GuardSource::Skip => false,
+        GuardSource::Skip | GuardSource::Checked => false,
     };
     needed.then(|| declared.clone())
 }

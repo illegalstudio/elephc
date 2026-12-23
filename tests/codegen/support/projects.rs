@@ -37,6 +37,7 @@ fn generate_project_asm(
         .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
         .map(|path| path.display().to_string())
         .collect();
+    seed_fixture_stream_readers(&check_result.required_libraries, ir_module.required_runtime_features);
     let exported_functions = HashMap::new();
     let regalloc_linear = !matches!(std::env::var("ELEPHC_REGALLOC").as_deref(), Ok("stack"));
     let generated_user_asm = elephc::codegen::generate_user_asm_from_ir_with_options_and_features(
@@ -171,6 +172,46 @@ pub(crate) fn compile_cli_file_and_run_with_flags_per_argv(
     argvs: &[&[&str]],
 ) -> Vec<String> {
     compile_cli_file_and_run_with_native_and_flags_per_argv(source, &[], false, flags, argvs)
+}
+
+/// Writes a multi-file fixture, compiles `main_file` with the `elephc` CLI (the real
+/// prelude-injection pipeline, which the library-level multi-file helpers only partly mirror)
+/// and runs the binary from the fixture root, returning its stdout.
+///
+/// The binary lands beside `main_file`, so a main file in a subdirectory runs with a working
+/// directory that differs from the executing file's directory.
+pub(crate) fn compile_cli_files_and_run(files: &[(&str, &str)], main_file: &str) -> String {
+    let dir = make_cli_test_dir("elephc_cli_files_test");
+    for (path, content) in files {
+        let full_path = dir.join(path);
+        if let Some(parent) = full_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full_path, content).unwrap();
+    }
+
+    let php_path = dir.join(main_file);
+    let compile_out = elephc_cli_command(&dir)
+        .arg(&php_path)
+        .output()
+        .expect("failed to run elephc CLI");
+    assert!(
+        compile_out.status.success(),
+        "elephc CLI failed: {}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let output = run_binary(&php_path.with_extension(""), &dir);
+    assert!(
+        output.status.success(),
+        "CLI-compiled binary exited with error: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+    .0
 }
 
 /// Compiles a CLI fixture with arbitrary compiler FLAGS and asserts compilation FAILS.

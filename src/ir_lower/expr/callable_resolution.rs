@@ -532,6 +532,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                exact_array_builtins::lower_in_place_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
             if let Some(sig) = sig.as_ref() {
                 // A callable reaching `array_unshift` binds its property receiver at argument
                 // position, exactly like the direct call.
@@ -696,7 +701,12 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
-    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+    // A string callback is always PHP-source data, which never names a compiler-only builtin:
+    // it names the user's function of that name, if any.
+    if crate::ftp_prelude::hides_function(ctx.classes, callback)
+        || (crate::types::checker::builtins::catalog::compiler_only_builtin(callback)
+            && lookup_folded_name(ctx.functions.keys(), callback).is_none())
+    {
         return None;
     }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
@@ -710,7 +720,9 @@ pub(super) fn resolve_static_string_callable(
     if let Some(function_name) = lookup_folded_name(ctx.extern_functions.keys(), callback) {
         return Some(StaticCallableBinding::ExternFunction(function_name));
     }
-    if let Some(function_name) = canonical_builtin_function_name(callback) {
+    if let Some(function_name) = canonical_builtin_function_name(callback)
+        .filter(|name| !crate::types::checker::builtins::catalog::compiler_only_builtin(name))
+    {
         return Some(StaticCallableBinding::Builtin(function_name));
     }
     if let Some(function_name) = lookup_folded_name(ctx.functions.keys(), callback) {

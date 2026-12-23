@@ -30,6 +30,7 @@ mod multiple;
 mod object_storage;
 mod patch;
 mod phar;
+mod phar_entries;
 mod recursive;
 mod recursive_array;
 mod recursive_iterator_iterator;

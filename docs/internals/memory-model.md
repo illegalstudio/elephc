@@ -1594,7 +1594,8 @@ fd 2 write, because php's stderr form starts at `Fatal error:`), so a compile-ti
 and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
 unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
 is not called. The location is the last diagnostic site compiled code published
-(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads); the trace
+(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads), written
+with the trace by `__rt_fatal_site_trace`, which `__rt_ob_handler_fatal` shares; the trace
 reuses the uncaught-exception frame walker, so frames only appear in modules that publish frame
 readers. Differences from php: a runtime builtin has no frame of its own (php's `#0` is the
 builtin call, elephc's `#0` is the innermost user frame), the location can be an earlier call
@@ -1701,7 +1702,14 @@ the allocator hot paths, heap-debug output and GC statistics never see foreign b
   (an FFI `CData`) stays charged until it is freed.
 
 Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
-`pg_lo_read`, and the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`). Other
+`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), and the
+highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
+`php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
+links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
+scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and
+the snapshot before it is built, kept until the runtime releases it. A charge refused inside a
+library boundary answers a null scan with the refused size, and `__rt_highlight` leaves through
+`__rt_heap_allocation_failed` with it, as a heap allocation over the limit does. Other
 bridges are not charged; the URI prelude compensates for its own bridge by charging the retained
 path footprint in hidden PHP arrays (see `docs/php/uri.md`).
 

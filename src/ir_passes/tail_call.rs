@@ -7,6 +7,8 @@
 //! Key details:
 //! - Only proven scalar frames and exact argument/return representations qualify.
 //! - Mutual components retain every public ABI entry, cloning each body once per entry.
+//! - A loop has one frame where recursion has many, so a component that can raise a Throwable
+//!   stays recursive in programs that can read its stack trace.
 //! - The transformation runs once; subsequent scalar passes optimize the resulting loops.
 
 use std::collections::HashMap;
@@ -47,6 +49,7 @@ pub(super) fn eliminate_tail_recursion(module: &mut Module) -> bool {
     let edges: Vec<Vec<_>> = sites.iter().map(|sites| sites.iter().map(|site| site.callee).collect()).collect();
     let components = recursive_components(&edges);
     if components.is_empty() { return false; }
+    let keep_raising_frames = module.reads_throwable_traces();
     let snapshots = module.functions.clone();
     let mut changed = false;
     for component in components {
@@ -54,6 +57,16 @@ pub(super) fn eliminate_tail_recursion(module: &mut Module) -> bool {
             && (component.len() > MAX_COMPONENT_FUNCTIONS
                 || component.iter().map(|&i| snapshots[i].instructions.len()).sum::<usize>()
                     > MAX_COMPONENT_INSTRUCTIONS)
+        {
+            continue;
+        }
+        // The tail calls stay inside the component, so only the other instructions can raise.
+        if keep_raising_frames
+            && component.iter().any(|&index| {
+                snapshots[index].can_raise_throwable_except(|id| {
+                    sites[index].iter().any(|site| site.call == id && component.contains(&site.callee))
+                })
+            })
         {
             continue;
         }

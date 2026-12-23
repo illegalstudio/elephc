@@ -369,6 +369,13 @@ impl FileReadRange {
     }
 }
 
+/// elephc-phar entry points a run-time `phar://` read goes through, with their runtime slots:
+/// the reader, and the `url_stat` an include-style open asks about a candidate that did not read.
+const PHAR_READ_ENTRIES: &[(&str, &str)] = &[
+    ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
+    ("elephc_phar_url_stat", "_elephc_phar_url_stat_fn"),
+];
+
 /// libz entry points the run-time stream layer decodes `compress.zlib://` and `zlib.inflate`
 /// through, with their runtime slots.
 const ZLIB_DECODER_ENTRIES: &[(&str, &str)] = &[
@@ -386,11 +393,22 @@ const BZ2_DECODER_ENTRIES: &[(&str, &str)] = &[
 ];
 
 /// Publishes the phar bridge and the decoder entry points into the runtime slots a dynamic
-/// path reads through (`phar://`, `compress.*://`, `php://filter`).
-pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
-    let mut entries = vec![("elephc_phar_extract_url", "_elephc_phar_extract_url_fn")];
-    entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
-    entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+/// path reads through (`phar://`, `compress.*://`, `php://filter`), the ones this compilation
+/// links. A direct call with such a path links all three through its requirements; a dynamic
+/// callable wrapper is lowered whether or not the program links them, and an unpublished slot
+/// makes that read fail closed.
+pub(in crate::codegen::lower_inst::builtins) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
+    let linked = crate::codegen::linked_stream_readers();
+    let mut entries = Vec::new();
+    if linked.phar {
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
+    }
+    if linked.zlib {
+        entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
+    }
+    if linked.bz2 {
+        entries.extend_from_slice(BZ2_DECODER_ENTRIES);
+    }
     publish_phar_bridge_entries(ctx, &entries);
 }
 
@@ -398,7 +416,14 @@ pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'
 /// builtin's link requirements (`literal_stream_url_needs`) link the same libraries, and the
 /// program prologue publishes the TLS bridge whenever a requirement links it.
 pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url: &str) {
-    let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
+    publish_stream_url_needs(ctx, crate::builtins::stream_urls::literal_stream_url_needs(url));
+}
+
+/// Publishes the decoder and phar entry points `needs` names into their runtime slots.
+pub(in crate::codegen::lower_inst::builtins) fn publish_stream_url_needs(
+    ctx: &mut FunctionContext<'_>,
+    needs: crate::builtins::stream_urls::LiteralStreamUrlNeeds,
+) {
     let mut entries = Vec::new();
     if needs.zlib {
         entries.extend_from_slice(ZLIB_DECODER_ENTRIES);
@@ -407,7 +432,7 @@ pub(super) fn publish_literal_stream_decoders(ctx: &mut FunctionContext<'_>, url
         entries.extend_from_slice(BZ2_DECODER_ENTRIES);
     }
     if needs.phar {
-        entries.push(("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"));
+        entries.extend_from_slice(PHAR_READ_ENTRIES);
     }
     publish_phar_bridge_entries(ctx, &entries);
 }
@@ -491,6 +516,18 @@ pub(super) fn publish_phar_list_entries_function_pointer(ctx: &mut FunctionConte
         "elephc_phar_list_entries",
         "_elephc_phar_list_entries_fn",
     )];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the `Phar::offsetExists()` entry lookup bridge.
+pub(super) fn publish_phar_has_entry_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_has_entry", "_elephc_phar_has_entry_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the bridge behind the `Phar`/`PharData` ArrayAccess methods and `delete()`.
+pub(super) fn publish_phar_entry_op_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_entry_op", "_elephc_phar_entry_op_fn")];
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 

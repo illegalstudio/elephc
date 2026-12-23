@@ -105,6 +105,15 @@ impl PassOrigin {
 }
 
 impl Instruction {
+    /// Reports a native-factory constructorless allocation, which may allocate abstract classes.
+    ///
+    /// `Bool(true)` marks an unrestricted native factory; a class-name `Data` immediate marks one
+    /// restricted to that class tree (see `Module::constructorless_required_parent`).
+    pub fn is_native_factory_allocation(&self) -> bool {
+        self.op == Op::DynamicObjectNewWithoutConstructorMixed
+            && matches!(self.immediate, Some(Immediate::Bool(true) | Immediate::Data(_)))
+    }
+
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,
@@ -155,6 +164,30 @@ impl Instruction {
         )
     }
 
+    /// Returns whether this runtime call's result may be a view of one of its operands.
+    ///
+    /// Only then must an owned operand outlive the call and be released with its result. Every
+    /// other result contract lets call lowering release owned operands right after the call, so
+    /// releasing them again with the result would free a block another string may have reused.
+    pub fn runtime_result_may_alias_operands(&self) -> bool {
+        let ownership = match &self.immediate {
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(target)
+                | RuntimeCallTarget::ProfiledFunction { target, .. },
+            )) => target.result_ownership(),
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => {
+                target.result_ownership()
+            }
+            _ => return false,
+        };
+        self.op == Op::RuntimeCall
+            && matches!(
+                ownership,
+                crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments
+                    | crate::builtins::semantics::BuiltinResultOwnership::Aliases(_)
+            )
+    }
+
     /// Returns whether ordinary string cleanup must skip this producer.
     ///
     /// Scratch values and borrowed views do not carry an owned string reference here. Producers
@@ -186,7 +219,9 @@ impl Instruction {
                 Some(Immediate::RuntimeCall(
                     RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
                 )) => true,
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExecutablePath)) => true,
+                Some(Immediate::RuntimeCall(
+                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,
+                )) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
@@ -1545,10 +1580,13 @@ pub enum Op {
     /// result, i.e. the representation the caller will dereference the transferred cell with.
     ///
     /// This is deliberately a distinct opcode from `LoadPropRefCell` rather than a flag on it:
-    /// an ordinary `$x = &$obj->prop` alias produces a bare `Pointer` with no payload claim and
+    /// an `$x = &$obj->prop` alias of a typed receiver produces a bare `Pointer` with no payload claim and
     /// must never be guarded against a property type, while this form carries exactly that claim
     /// and must be. A receiver whose class is only known at run time raises a catchable `Error`
     /// when the matched class stores an incompatible payload, so the effects below admit a throw.
+    ///
+    /// An alias `$x = &$obj->prop` through a BOXED receiver uses it too: the alias local is typed
+    /// with one payload while the runtime class decides the cell, which is such a claim.
     LoadPropRefCellChecked,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///
@@ -2098,8 +2136,11 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
-            | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
+            // A float-form string raises the precision deprecation, whose handler is PHP code.
+            EnumBackingStringToInt | EnumBackingMixedToInt | ReturnBoundaryMixedToInt => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW | E::MAY_WARN
+            }
+            PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
             | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
@@ -2166,6 +2207,17 @@ impl Op {
             effects | Effects::REFCOUNT_OP | Effects::WRITES_HEAP
         } else {
             effects
+        }
+    }
+
+    /// Returns the exact effects of a `cast` of `operand` to a PHP string.
+    ///
+    /// An object converts through its `__toString()`, which is arbitrary PHP code: it can throw,
+    /// print, and write any state.
+    pub fn string_cast_effects(operand: &PhpType) -> Effects {
+        match operand.codegen_repr() {
+            PhpType::Object(_) => Effects::all(),
+            _ => Self::Cast.default_effects(),
         }
     }
 

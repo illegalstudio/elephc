@@ -147,16 +147,20 @@ fn emit_push_default_handler_triple(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Pushes the handler triple for a callable descriptor held in the integer
-/// result register: name from the descriptor's php_name (or
-/// "Closure::__invoke"), a retain, and the descriptor-invoker stub.
+/// result register: name from the descriptor's php_name (a method-backed
+/// first-class callable keeps PHP's `Class::method`; real closures, adapters
+/// and unnamed descriptors report "Closure::__invoke"), a retain, and the
+/// descriptor-invoker stub.
 fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
     let closure_name = ctx.next_label("ob_start_closure_name");
     let name_ready = ctx.next_label("ob_start_name_ready");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x4, [x0]");                            // load the descriptor kind
-            ctx.emitter.instruction("cmp x4, #4");                              // closure/first-class/adapter kinds (1..3)?
-            ctx.emitter.instruction(&format!("b.lo {}", closure_name));         // closure-shaped handlers report Closure::__invoke like PHP
+            ctx.emitter.instruction("ldr x4, [x0]");                            // load the descriptor kind word
+            ctx.emitter.instruction("cmp x4, #1");                              // is the handler a real closure?
+            ctx.emitter.instruction(&format!("b.eq {}", closure_name));         // real closures report Closure::__invoke
+            ctx.emitter.instruction("cmp x4, #3");                              // is the handler an internal callback adapter?
+            ctx.emitter.instruction(&format!("b.eq {}", closure_name));         // adapters report Closure::__invoke too
             ctx.emitter.instruction("ldr x4, [x0, #16]");                       // load the descriptor's PHP name pointer
             ctx.emitter.instruction("ldr x5, [x0, #24]");                       // load the descriptor's PHP name length
             ctx.emitter.instruction(&format!("cbnz x4, {}", name_ready));       // a named callable keeps its PHP name
@@ -170,9 +174,11 @@ fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
             abi::emit_push_reg_pair(ctx.emitter, "x4", "x0");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov r8, QWORD PTR [rax]");                 // load the descriptor kind
-            ctx.emitter.instruction("cmp r8, 4");                               // closure/first-class/adapter kinds (1..3)?
-            ctx.emitter.instruction(&format!("jb {}", closure_name));           // closure-shaped handlers report Closure::__invoke like PHP
+            ctx.emitter.instruction("mov r8, QWORD PTR [rax]");                 // load the descriptor kind word
+            ctx.emitter.instruction("cmp r8, 1");                               // is the handler a real closure?
+            ctx.emitter.instruction(&format!("je {}", closure_name));           // real closures report Closure::__invoke
+            ctx.emitter.instruction("cmp r8, 3");                               // is the handler an internal callback adapter?
+            ctx.emitter.instruction(&format!("je {}", closure_name));           // adapters report Closure::__invoke too
             ctx.emitter.instruction("mov r8, QWORD PTR [rax + 16]");            // load the descriptor's PHP name pointer
             ctx.emitter.instruction("mov r9, QWORD PTR [rax + 24]");            // load the descriptor's PHP name length
             ctx.emitter.instruction("test r8, r8");                             // does the descriptor carry a PHP name?

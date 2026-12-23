@@ -90,7 +90,7 @@ pub(super) fn query() -> Vec<Stmt> {
 /// Runs user filter creation before stream stat, retaining its temporary stream for later bytes.
 pub(super) fn prepare_method() -> MethodBuilder {
     let mut body = Vec::new();
-    for name in ["string.toupper", "string.tolower", "string.rot13", "string.strip_tags", "dechunk",
+    for name in ["string.toupper", "string.tolower", "string.rot13", "dechunk",
         "convert.base64-encode", "convert.base64-decode", "convert.quoted-printable-encode",
         "convert.quoted-printable-decode", "bzip2.decompress", "zlib.inflate", "zlib.deflate"] {
         body.push(s_if(eq(e_var("name"), e_str(name)), vec![s_return(e_ternary(e_var("write"), e_array(vec![e_var("name")]), e_var("name")))], vec![], None));

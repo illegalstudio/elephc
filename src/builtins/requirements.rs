@@ -83,10 +83,32 @@ pub fn file_get_contents_requirements(
     }
 }
 
+/// Resolves the libraries `parse_ini_file()` may read through. php opens the name as an include,
+/// which refuses every URL wrapper (`allow_url_include=0`), so only a `compress.*://` or
+/// `php://filter` name needs a decoder, and the phar bridge serves a `phar://` name or any
+/// relative one an `include_path` `phar://` entry can reach: a literal links what it can reach,
+/// any other name all three.
+pub fn parse_ini_file_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    match first_path_kind(input) {
+        Some(ExprKind::StringLiteral(url)) => {
+            needs_requirements(crate::builtins::stream_urls::literal_include_url_needs(url))
+        }
+        _ => vec![
+            BuiltinRequirement::Bridge("elephc_phar"),
+            BuiltinRequirement::SystemLibrary("z"),
+            BuiltinRequirement::SystemLibrary("bz2"),
+        ],
+    }
+}
+
 /// Resolves the decoder libraries and bridges a literal `compress.*://` or `php://filter` URL
 /// reads through, its inner resource included.
 fn stream_decoder_requirements(url: &str) -> Vec<BuiltinRequirement> {
-    let needs = crate::builtins::stream_urls::literal_stream_url_needs(url);
+    needs_requirements(crate::builtins::stream_urls::literal_stream_url_needs(url))
+}
+
+/// Maps what a literal stream URL reads through to the libraries and bridges it links.
+fn needs_requirements(needs: crate::builtins::stream_urls::LiteralStreamUrlNeeds) -> Vec<BuiltinRequirement> {
     let mut requirements = Vec::new();
     if needs.zlib {
         requirements.push(BuiltinRequirement::SystemLibrary("z"));

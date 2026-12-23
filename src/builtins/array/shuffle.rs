@@ -28,6 +28,7 @@ builtin! {
 /// pre-validated by the registry. Returns `Ok(PhpType::Bool)` on success.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    let ty = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty, true);
     if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
         return Err(CompileError::new(cx.span, &format!("{}() argument must be array", cx.name)));
     }

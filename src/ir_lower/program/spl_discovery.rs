@@ -63,6 +63,14 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
             }
         }
     }
+    // Any Throwable can be converted to a string through a boxed value, an interface or a runtime
+    // table (`_class_tostring_ptrs`), and the runtime raises its own errors without an `ObjectNew`,
+    // so no instruction can say which program needs the two `__toString` bodies.
+    for class_name in ["Error", "Exception"] {
+        push_supported_builtin_spl_method_for_receiver(
+            &mut methods, module, class_name, &php_method_key("__toString"),
+        );
+    }
     // Opaque eval can reach native methods without enabling optional providers. Regex iterator
     // bodies introduce preg_* calls, so only an already enabled regex surface may demand them
     // implicitly. Ordinary EIR references below still lower explicit iterator use as before.
@@ -143,8 +151,14 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                     }
                 }
                 Op::DynamicObjectNewWithoutConstructorMixed => {
+                    let required_parent = module.constructorless_required_parent(inst);
                     for class_name in module.class_infos.keys() {
                         if !is_dynamic_new_mixed_metadata_candidate(class_name) {
+                            continue;
+                        }
+                        if required_parent
+                            .is_some_and(|parent| !class_is_same_or_descendant(module, class_name, parent))
+                        {
                             continue;
                         }
                         push_builtin_spl_metadata_methods(&mut methods, module, class_name);
@@ -274,6 +288,7 @@ pub(super) fn supported_dynamic_new_builtin_class_name(class_name: &str) -> bool
             | "outofrangeexception"
             | "overflowexception"
             | "rangeexception"
+            | "recursivearrayiterator"
             | "recursivecallbackfilteriterator"
             | "runtimeexception"
             | "spldoublylinkedlist"
@@ -379,6 +394,27 @@ pub(super) fn push_supported_builtin_spl_method_for_receiver(
             .get(name)
             .and_then(|class_info| class_info.parent.as_deref());
     }
+}
+
+/// Reports whether `class_name` is `ancestor` or one of its descendants in the module.
+fn class_is_same_or_descendant(module: &Module, class_name: &str, ancestor: &str) -> bool {
+    let ancestor_key = crate::names::php_symbol_key(ancestor.trim_start_matches('\\'));
+    let mut visited = std::collections::HashSet::new();
+    let mut current = Some(class_name.trim_start_matches('\\'));
+    while let Some(name) = current {
+        if !visited.insert(name) {
+            return false;
+        }
+        if crate::names::php_symbol_key(name) == ancestor_key {
+            return true;
+        }
+        current = module
+            .class_infos
+            .get(name)
+            .and_then(|info| info.parent.as_deref())
+            .map(|parent| parent.trim_start_matches('\\'));
+    }
+    false
 }
 
 /// Returns the class-name immediate attached to an instruction.

@@ -224,12 +224,14 @@ pub enum RuntimeFnId {
     TraitExists,
     ElephcPharBzip2Archive,
     ElephcPharDecompressArchive,
+    ElephcPharEntryOp,
     ElephcPharGetFileMetadata,
     ElephcPharGetMetadata,
     ElephcPharGetSignatureHash,
     ElephcPharGetSignatureType,
     ElephcPharGetStub,
     ElephcPharGzipArchive,
+    ElephcPharHasEntry,
     ElephcPharListEntries,
     ElephcPharSetCompression,
     ElephcPharSetFileMetadata,
@@ -506,6 +508,10 @@ pub enum RuntimeFnId {
     ElephcAssertionsEnabled,
     ElephcIniAssertGet,
     ElephcIniAssertSet,
+    /// `__elephc_ini_highlight_get()`: a copy of a `highlight.*` directive's live text.
+    ElephcIniHighlightGet,
+    /// `__elephc_ini_highlight_set()`: stores a `highlight.*` text, answering the one it replaced.
+    ElephcIniHighlightSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -1005,6 +1011,17 @@ pub enum RuntimeFnId {
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
+    /// `parse_ini_file()`: opens a file as php's include does and parses it like
+    /// `parse_ini_string()`, boxing the array or `false`.
+    ParseIniFile,
+    /// `highlight_string()`: writes or returns the source coloured as `zend_highlight()` does.
+    HighlightString,
+    /// `highlight_file()`: reads a file as php's include does and highlights it.
+    HighlightFile,
+    /// `show_source()`: `highlight_file()` under its alias, which its diagnostics name.
+    ShowSource,
+    /// `php_strip_whitespace()`: the file's source without comments and with folded whitespace.
+    PhpStripWhitespace,
     /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
     /// array it builds, or `false`.
     ParseIniString,
@@ -1562,10 +1579,30 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
-            // `parse_ini_string()` boxes its `array|false`, and its wrapper binds its three
-            // arguments itself, left to right and by the caller's `strict_types`, as
-            // `set_time_limit()`'s does below.
-            RuntimeFnId::ParseIniString => {
+            // The highlighters answer `true`, their text or `false` by the run-time `$return`, so
+            // a wrapper boxes the answer. Their wrappers, and `php_strip_whitespace()`'s, bind the
+            // arguments themselves, left to right and by the caller's `strict_types`, as
+            // `parse_ini_string()`'s do below: a `string` or `bool` slot would let the invoker
+            // cast what php refuses (an array, an object) before the lowering could throw.
+            RuntimeFnId::HighlightString | RuntimeFnId::HighlightFile | RuntimeFnId::ShowSource => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
+            RuntimeFnId::PhpStripWhitespace => {
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
+            // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
+            // wrappers bind the three arguments themselves, left to right and by the caller's
+            // `strict_types`, as `set_time_limit()`'s does below.
+            RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile => {
                 sig.return_type = PhpType::Mixed;
                 for index in [0, 1, 2] {
                     set_callable_param_type(sig, index, PhpType::Mixed);
@@ -1613,7 +1650,16 @@ impl RuntimeFnId {
     /// like PHP, while a callback an internal function such as `array_map()` invokes stays
     /// coercive, because those runtimes pass a weak scope.
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
-        matches!(self, RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString)
+        matches!(
+            self,
+            RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
+        )
     }
 
     /// Returns whether this target's lowering binds every argument itself, left to right by
@@ -1626,7 +1672,15 @@ impl RuntimeFnId {
     /// from a boxed value, so an object argument reaches it boxed even when its class is known
     /// statically.
     pub const fn binds_arguments_at_runtime(self) -> bool {
-        matches!(self, RuntimeFnId::ParseIniString)
+        matches!(
+            self,
+            RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
+        )
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -2047,6 +2101,21 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_HEAP.bits(),
             ),
+            // The highlight directive reader copies the runtime's text of one directive.
+            RuntimeFnId::ElephcIniHighlightGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The writer stores an owned copy of the new text and frees the old one; php-src
+            // registers the directives with no handler, so it never warns.
+            RuntimeFnId::ElephcIniHighlightSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
             // The writer replaces that text and the parsed value, and warns: the assert.*
             // deprecations, the refused zend.assertions change and its quantity diagnostic.
             // A user error handler may throw from those warnings.
@@ -2389,9 +2458,20 @@ impl RuntimeFnId {
             // The fallback notice can run a user error handler that writes globals, and so can
             // the "Invalid quantity" warning of `ini_parse_quantity()` and the syntax error and
             // "Array to string conversion" warnings of `parse_ini_string()`.
+            // `parse_ini_file()` also reads a file, which the process-state bits cover as they
+            // do `file_get_contents()`'s: an include-style open never reaches the network, and
+            // `BLOCKING_IO` is the monitored wait of the network and database operations.
+            // The highlighters write output, through output callbacks that may throw, read a
+            // file the same way, and warn; `highlight_string()` moves `error_reporting` while
+            // it runs.
             RuntimeFnId::Tempnam
             | RuntimeFnId::IniParseQuantity
-            | RuntimeFnId::ParseIniString => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2579,6 +2659,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => MonitoringPolicy::GenericTiming,
+            // The tokenizer bridge only scans the source in memory.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -2618,12 +2703,14 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharArchiveError
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
+            | RuntimeFnId::ElephcPharEntryOp
             | RuntimeFnId::ElephcPharGetFileMetadata
             | RuntimeFnId::ElephcPharGetMetadata
             | RuntimeFnId::ElephcPharGetSignatureHash
             | RuntimeFnId::ElephcPharGetSignatureType
             | RuntimeFnId::ElephcPharGetStub
             | RuntimeFnId::ElephcPharGzipArchive
+            | RuntimeFnId::ElephcPharHasEntry
             | RuntimeFnId::ElephcPharListEntries
             | RuntimeFnId::ElephcPharSetCompression
             | RuntimeFnId::ElephcPharSetFileMetadata
@@ -2794,14 +2881,22 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
+            // The highlighters scan the source with the tokenizer bridge, whose two exports a
+            // call site publishes into the runtime's scan slots.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => &[BuiltinRequirement::Bridge("elephc_tokenizer")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharEntryOp => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureType => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGzipArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharHasEntry => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharListEntries => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetCompression => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3056,7 +3151,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCfgVar
                 | RuntimeFnId::GetIncludePath
                 | RuntimeFnId::IniParseQuantity
+                | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::ParseIniString
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3139,9 +3239,16 @@ impl RuntimeFnId {
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
-            // rules (`set_time_limit()`'s `int`, `parse_ini_string()`'s `string`, `bool` and
-            // `int`), so a dynamically selected source of any type fits.
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString => true,
+            // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
+            // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
+            // highlighters), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
@@ -3236,6 +3343,8 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::ElephcPharArchiveError
                 | RuntimeFnId::ElephcPharListEntries
+                | RuntimeFnId::ElephcPharHasEntry
+                | RuntimeFnId::ElephcPharEntryOp
                 | RuntimeFnId::ElephcPharGetMetadata
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
@@ -3746,8 +3855,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorGetLast
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
-                // `parse_ini_string()` boxes a newly built hash of persisted values, or `false`.
+                // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
+                // values, or `false`.
                 | RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
                 // The ini configuration functions box a copy of a runtime or data string, or
                 // `false`, and never hand back an argument.
                 | RuntimeFnId::GetCfgVar
@@ -3764,6 +3875,14 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcIniAssertGet
                 | RuntimeFnId::ElephcIniAssertSet
                 | RuntimeFnId::AssertOptions
+                // The highlight directive accessors answer a copy of the runtime's text, and the
+                // highlighters a boolean, a copy of their internal output buffer or a box of it.
+                | RuntimeFnId::ElephcIniHighlightGet
+                | RuntimeFnId::ElephcIniHighlightSet
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -3957,6 +4076,18 @@ impl RuntimeFnId {
                 // 70 KB subject on every call.
                 | RuntimeFnId::Md5
                 | RuntimeFnId::Sha1
+                // The formatters write into concat storage, and the literal `"%s"` shortcut
+                // copies its string operand, so no result aliases the format or a value. The
+                // default `MayAliasArguments` bucket suppressed the release of owned operands:
+                // `sprintf($formats[$i], $f)` leaked its format on every call, which
+                // `var_export()` of a float did once per probed precision.
+                | RuntimeFnId::Sprintf
+                | RuntimeFnId::Vsprintf
+                // Both write the formatted date into concat storage and only read the format.
+                // `date()` persists its format operand, so the default bucket leaked that copy
+                // on every call, including through `DateTime::format()` and `__debugInfo()`.
+                | RuntimeFnId::Date
+                | RuntimeFnId::Gmdate
         ) {
             BuiltinResultOwnership::Independent
         } else {
@@ -4087,6 +4218,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetSignatureType => "__elephc_phar_get_signature_type",
             RuntimeFnId::ElephcPharGetStub => "__elephc_phar_get_stub",
             RuntimeFnId::ElephcPharGzipArchive => "__elephc_phar_gzip_archive",
+            RuntimeFnId::ElephcPharEntryOp => "__elephc_phar_entry_op",
+            RuntimeFnId::ElephcPharHasEntry => "__elephc_phar_has_entry",
             RuntimeFnId::ElephcPharListEntries => "__elephc_phar_list_entries",
             RuntimeFnId::ElephcPharSetCompression => "__elephc_phar_set_compression",
             RuntimeFnId::ElephcPharSetFileMetadata => "__elephc_phar_set_file_metadata",
@@ -4357,6 +4490,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcAssertionsEnabled => "__elephc_assertions_enabled",
             RuntimeFnId::ElephcIniAssertGet => "__elephc_ini_assert_get",
             RuntimeFnId::ElephcIniAssertSet => "__elephc_ini_assert_set",
+            RuntimeFnId::ElephcIniHighlightGet => "__elephc_ini_highlight_get",
+            RuntimeFnId::ElephcIniHighlightSet => "__elephc_ini_highlight_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4713,6 +4848,11 @@ impl RuntimeFnId {
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
+            RuntimeFnId::ParseIniFile => "parse_ini_file",
+            RuntimeFnId::HighlightString => "highlight_string",
+            RuntimeFnId::HighlightFile => "highlight_file",
+            RuntimeFnId::ShowSource => "show_source",
+            RuntimeFnId::PhpStripWhitespace => "php_strip_whitespace",
             RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
@@ -4848,7 +4988,15 @@ mod tests {
         ] {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
-        for target in [RuntimeFnId::StrRepeat, RuntimeFnId::StrReplace, RuntimeFnId::Fread] {
+        for target in [
+            RuntimeFnId::StrRepeat,
+            RuntimeFnId::StrReplace,
+            RuntimeFnId::Fread,
+            RuntimeFnId::Sprintf,
+            RuntimeFnId::Vsprintf,
+            RuntimeFnId::Date,
+            RuntimeFnId::Gmdate,
+        ] {
             assert_eq!(
                 target.result_ownership(),
                 BuiltinResultOwnership::Independent

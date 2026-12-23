@@ -7916,7 +7916,7 @@ echo $call_wrappers[10] . ":";
 $call_transports = call_user_func_array("stream_get_transports", []);
 echo $call_transports[11] . ":";
 $call_filters = call_user_func_array("stream_get_filters", []);
-echo $call_filters[13] . ":";
+echo $call_filters[12] . ":";
 $tmp = tmpfile();
 echo stream_is_local("php://memory") ? "local" : "bad"; echo ":";
 echo stream_supports_lock($tmp) ? "lock" : "bad"; echo ":";
@@ -7928,7 +7928,7 @@ echo function_exists("stream_is_local"); echo function_exists("stream_supports_l
     );
     assert_eq!(
         out,
-        "11:file:https:12:tcp:tlsv1.0:14:string.rot13:glob:tlsv1.3:bzip2.decompress:local:lock:calllocal:calllock:11111"
+        "11:file:https:12:tcp:tlsv1.0:13:string.rot13:glob:tlsv1.3:bzip2.decompress:local:lock:calllocal:calllock:11111"
     );
 }
 
@@ -16386,6 +16386,33 @@ class EvalTraitMissingConcrete {
         err.contains("Fatal error: eval() runtime failed"),
         "stderr did not contain eval runtime fatal diagnostic: {err}"
     );
+}
+
+/// Verifies an eval-declared class lists its own properties before the trait-imported ones,
+/// and an eval-declared trait using another trait lists its own before the nested trait's.
+#[test]
+fn test_eval_declared_trait_imported_properties_follow_own_declarations() {
+    let out = compile_and_run_capture(
+        r#"<?php
+eval('trait EvalOrderInner { public $i1 = 5; }
+trait EvalOrderTrait { use EvalOrderInner; public $t1 = 1; public $t2 = 2; }
+class EvalOrderBox {
+    use EvalOrderTrait;
+    public $d1 = 3;
+    public $t2 = 2;
+    public $d2 = 4;
+}
+echo implode(",", array_keys(get_class_vars("EvalOrderBox"))), "\n";
+foreach (get_object_vars(new EvalOrderBox()) as $k => $v) { echo $k, "=", $v, ","; }
+echo "\n";');
+"#,
+    );
+    assert!(
+        out.success,
+        "program failed: stdout={:?} stderr={}",
+        out.stdout, out.stderr
+    );
+    assert_eq!(out.stdout, "d1,t2,d2,t1,i1\nd1=3,t2=2,d2=4,t1=1,i1=5,\n");
 }
 
 /// Verifies eval-declared trait property conflicts follow PHP compatibility rules.
@@ -30276,8 +30303,7 @@ try {
 ///
 /// The failure MODE still differs and is a pre-existing divergence, not one this change
 /// introduced: reference PHP reports a recoverable parse error and continues, while elephc treats
-/// an unparseable eval fragment as fatal (the same `Fatal error: eval() runtime failed` every
-/// other invalid-fragment test in this file asserts). Only WHICH fragments are invalid moved here.
+/// an unparseable eval fragment as fatal. Only WHICH fragments are invalid moved here.
 ///
 /// The scalar case is the positive half and is verified separately: `eval('eval("echo $v + 1;");')`
 /// with `$v = 41` prints `42` in both, so interpolation reaches nested fragments correctly.
@@ -30295,7 +30321,7 @@ try {
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
+        err.contains("Parse error: eval() fragment is invalid"),
         "an interpolated Exception makes the inner fragment unparseable, as it does in reference \
          PHP; stderr was: {err}"
     );

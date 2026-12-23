@@ -19,6 +19,7 @@ use crate::span::Span;
 use super::{ExternAbiType, FunctionSig, PhpType, ScalarWidth};
 
 mod abstract_setters;
+mod destructor_entries;
 mod narrowed_slots;
 
 /// Compile-time attribute argument value. Captures the subset of PHP

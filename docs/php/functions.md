@@ -911,6 +911,11 @@ Both the compile-time rejection and the run-time `Error` are compiler subset lim
 PHP restrictions on reference returns: PHP's references are untyped and have no equivalent
 condition.
 
+`$x = &$this->prop` inside a closure is decided the same way, because `Closure::bind` can
+replace `$this`: the alias uses the storage of the class the closure is written in, and
+rebinding the closure to a class whose slot differs raises that same `Error` when the
+reference is taken.
+
 Runtime-selected callable reference arguments must also match the selected parameter's
 physical storage. Fresh local arguments use boxed storage so an untyped reference can change
 their value type. A selected inline `?int` reference parameter cannot alias that box and raises
@@ -961,7 +966,26 @@ echo join_with("-", "a", "b", "c"); // a-b-c
 A type hint on the variadic constrains its elements: `function sum(int ...$nums)`
 collects integers into `$nums`, and every argument passed to the variadic is checked
 against the declared element type, so passing an argument of the wrong type is
-rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
+rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
+keeps its own type:
+
+```php
+<?php
+function describe(...$values) {
+    foreach ($values as $value) {
+        echo gettype($value), " ";
+    }
+}
+describe("two", 1.5, null); // string double NULL
+```
+
+A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
+variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`
+called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
+check follows the `strict_types` mode of the file that declares the closure, not the caller's.
+
+Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
+collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
 
 ## Argument introspection
 
@@ -1045,6 +1069,28 @@ show(...$args);                   // 10:20:0
 
 $args = ["b" => 20];
 show(...$args, a: 10);            // 10:20:0
+```
+
+Functions, methods, static methods and constructors (`new C(...$args)`,
+`new static(...$args)`) with fixed by-value parameters share this mapping when
+`$args` is a declared `array` whose elements are only known at run time: each
+element is converted or checked against its own parameter, omitted optional
+parameters take their defaults, surplus positional elements are ignored, and an
+array that is too short throws `ArgumentCountError`. When an override runs, that
+error names the method of the receiver's declared class, where PHP names the
+override.
+
+```php
+<?php
+class Point {
+    public function __construct(public int $x, public int $y = 0) {}
+}
+
+function point(array $args): Point {
+    return new Point(...$args);
+}
+
+echo point(["y" => 2, "x" => "1"])->x;    // 1
 ```
 
 The same mapping applies when the call TARGET is only known at run time — a class

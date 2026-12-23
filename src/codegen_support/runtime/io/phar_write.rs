@@ -23,7 +23,8 @@
 //!   assembly writer when the bridge is not linked.
 //! - Runtime-built `file_put_contents()` and write-mode `fopen()` URLs use a
 //!   separate bridge entry that receives the complete `phar://archive/entry`
-//!   string and performs the split in Rust.
+//!   string and performs the split in Rust. Without that bridge such an open fails,
+//!   as its `fclose()` could not write the archive.
 //! - Current limits: stored ZIP writes only, no explicit compression-control
 //!   APIs, and no private-key signing variants.
 
@@ -95,25 +96,10 @@ pub fn emit_phar_write(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #16");                                     // release the bridge call frame
     emitter.instruction("ret");                                                 // return the synthetic descriptor or failure sentinel
     emitter.label("__rt_phar_write_open_url_asm");
-    emitter.instruction("sub sp, sp, #16");                                     // allocate a 16-byte frame for the persist call
-    emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address
-    emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
-    emitter.instruction("mov x2, x1");                                          // str_persist arg length = URL length
-    emitter.instruction("mov x1, x0");                                          // str_persist arg pointer = URL pointer
-    emitter.instruction("bl __rt_str_persist");                                 // copy the runtime-built URL into persistent heap storage
-    abi::emit_symbol_address(emitter, "x9", "_phar_write_url_ptr");
-    emitter.instruction("str x1, [x9]");                                        // record the persistent phar:// URL pointer for finalize
-    abi::emit_symbol_address(emitter, "x9", "_phar_write_url_len");
-    emitter.instruction("str x2, [x9]");                                        // record the persistent phar:// URL length for finalize
-    abi::emit_symbol_address(emitter, "x9", "_phar_write_len");
-    emitter.instruction("str xzr, [x9]");                                       // dynamic stream payload starts at buffer offset zero
-    abi::emit_symbol_address(emitter, "x9", "_phar_write_tpl_len");
-    emitter.instruction("str xzr, [x9]");                                       // no manifest template precedes a dynamic stream payload
-    emitter.instruction("mov w0, #0x5000");                                     // low half of the phar-write descriptor 0x50000000
-    emitter.instruction("lsl w0, w0, #16");                                     // form the phar-write synthetic descriptor
-    emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the synthetic stream descriptor
+    // -- refuse the open without the URL bridge --
+    // fclose() could never write this stream, as finalize needs the URL writer bridge.
+    emitter.instruction("mov x0, #-1");                                         // report the failure sentinel: fopen() returns false
+    emitter.instruction("ret");                                                 // return to the fopen caller
     emitter.blank();
     emitter.comment("--- runtime: phar_write append ---");
     emitter.label_global("__rt_phar_write_append");
@@ -383,17 +369,9 @@ fn emit_phar_write_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the synthetic descriptor or failure sentinel
     emitter.label("__rt_phar_write_open_url_asm_x86");
-    emitter.instruction("push rbp");                                            // align the stack and preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("mov rax, rdi");                                        // str_persist arg pointer = URL pointer
-    emitter.instruction("mov rdx, rsi");                                        // str_persist arg length = URL length
-    emitter.instruction("call __rt_str_persist");                               // copy the runtime-built URL into persistent heap storage
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_phar_write_url_ptr", 0);    // record the persistent phar:// URL pointer for finalize
-    abi::emit_store_reg_to_symbol(emitter, "rdx", "_phar_write_url_len", 0);    // record the persistent phar:// URL length for finalize
-    abi::emit_store_imm_to_symbol(emitter, "_phar_write_len", 0, 0);            // dynamic stream payload starts at buffer offset zero
-    abi::emit_store_imm_to_symbol(emitter, "_phar_write_tpl_len", 0, 0);        // no manifest template precedes a dynamic stream payload
-    emitter.instruction("mov eax, 0x50000000");                                 // return the phar-write synthetic descriptor
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    // -- refuse the open without the URL bridge --
+    // fclose() could never write this stream, as finalize needs the URL writer bridge.
+    emitter.instruction("mov rax, -1");                                         // report the failure sentinel: fopen() returns false
     emitter.instruction("ret");                                                 // return to the fopen caller
     emitter.blank();
     emitter.comment("--- runtime: phar_write append ---");

@@ -589,6 +589,33 @@ echo $anon;
     assert_eq!(out, "[fcc]|wrap|Closure::__invoke");
 }
 
+/// Verifies a method-backed first-class or `Closure::fromCallable()` handler reports the
+/// wrapped `Class::method`, as PHP names a fake closure with a scope (issue #2431).
+#[test]
+fn test_ob_status_names_method_backed_closure_handlers() {
+    let out = compile_and_run(
+        r#"<?php
+class Inv { function __invoke($s) { return strtoupper($s); } }
+class C { function m($s) { return $s; } static function s($s) { return $s; } }
+ob_start(Closure::fromCallable(new Inv));
+echo "a\n";
+$st = ob_get_status();
+ob_end_flush();
+echo $st['name'], "\n";
+foreach ([(new Inv)(...), Closure::fromCallable([new C, 'm']), (new C)->m(...), C::s(...)] as $h) {
+    ob_start($h);
+    $names = ob_list_handlers();
+    ob_end_clean();
+    echo $names[0], "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "A\nInv::__invoke\nInv::__invoke\nC::m\nC::m\nC::s\n"
+    );
+}
+
 /// Verifies a handler returning false passes the raw contents through, and a
 /// handler returning a non-string is cast to a string like PHP.
 #[test]
@@ -650,6 +677,32 @@ ob_end_flush();
 "#,
     );
     assert_eq!(out, "{123456:1}{78:8}");
+}
+
+/// `ob_start()` inside a running output handler is php's located fatal: the open buffers are
+/// dropped unflushed, the report names `ob_start()` with the call's location, the shutdown
+/// functions run with no buffer open, and the exit status is 255. php's trace also lists the
+/// `ob_start()` frame and the handler's `[internal function]` frame, which elephc's traces never
+/// list; a program that neither throws nor reads a backtrace lists no frame.
+#[test]
+fn test_ob_start_inside_a_handler_is_a_located_fatal() {
+    let output = compile_and_run_capture_merged(
+        r#"<?php
+echo __DIR__, "\n";
+register_shutdown_function(function () { echo "[shutdown ", ob_get_level(), "]\n"; });
+echo "before\n";
+ob_start(function ($b) { ob_start(); return $b; });
+echo "abc";
+ob_end_flush();
+echo "end\n";
+"#,
+    );
+    assert_eq!(output.status.code(), Some(255), "{}", output.stdout);
+    let (dir, rest) = output.stdout.split_once('\n').expect("the fixture prints its directory first");
+    assert_eq!(
+        rest.replace(dir, "D"),
+        "before\n\nFatal error: ob_start(): Cannot use output buffering in output buffering display handlers in D/test.php on line 5\nStack trace:\n#0 {main}\n[shutdown 0]\n"
+    );
 }
 
 /// Verifies chunked default-handler buffers auto-flush raw output at the

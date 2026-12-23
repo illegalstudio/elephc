@@ -59,6 +59,26 @@ fn emit_assertion_startup_data(out: &mut String) {
     out.push_str(".p2align 3\n");
 }
 
+/// Emits the startup colours of the highlight directives, which `highlight_*()` and
+/// `ini_get()` read until the program sets one: `_highlight_startup_texts` holds a pointer and
+/// a length per directive, in `HIGHLIGHT_DIRECTIVES` order. They come from `--ini` /
+/// `elephc.toml`, so they live in the program's data and not in the shared runtime object.
+fn emit_highlight_startup_data(out: &mut String) {
+    let texts = crate::codegen_support::startup_highlight_texts();
+    out.push_str(".p2align 3\n.globl _highlight_startup_texts\n_highlight_startup_texts:\n");
+    for (index, text) in texts.iter().enumerate() {
+        out.push_str(&format!("    .quad _highlight_startup_text_{index}\n    .quad {}\n", text.len()));
+    }
+    for (index, text) in texts.iter().enumerate() {
+        out.push_str(&format!(
+            "_highlight_startup_text_{index}:\n    .ascii \"{}\"\n",
+            escaped_bytes(text.as_bytes())
+        ));
+    }
+    // The words that follow in the program's data need their alignment back.
+    out.push_str(".p2align 3\n");
+}
+
 /// Emits the per-class "native SimpleXML storage" flag used by the user stream-wrapper
 /// dispatch: php-src assigns the stream context resource before calling `stream_open`, and a
 /// SimpleXML object rejects that write with its initialization Error.
@@ -80,6 +100,29 @@ fn emit_class_native_xml_table(
         }
         None => out.push_str("    .byte 0\n"),
     }
+}
+
+/// Returns whether `class_name` is `ArrayObject` or one of its subclasses.
+fn class_descends_from_array_object(class_name: &str, classes: &HashMap<String, ClassInfo>) -> bool {
+    let mut current = Some(class_name.to_string());
+    let mut steps = 0usize;
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case("ArrayObject") {
+            return true;
+        }
+        steps += 1;
+        if steps > classes.len() {
+            return false;
+        }
+        current = classes.get(&name).and_then(|info| info.parent.clone());
+    }
+    false
+}
+
+/// Returns whether a hidden declared property is still persisted by `serialize()`.
+fn class_property_is_serialized_hidden(class_name: &str, property: &str) -> bool {
+    elephc_builtin_contract::lookup_class(class_name)
+        .is_some_and(|class| class.hidden_property_is_serialized(property))
 }
 
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
@@ -342,6 +385,7 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".globl _throwable_interface_id\n_throwable_interface_id:\n");
     out.push_str(&format!("    .quad {}\n", throwable_interface_id));
     emit_assertion_startup_data(&mut out);
+    emit_highlight_startup_data(&mut out);
 
     out.push_str(".globl _interface_count\n_interface_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_interfaces.len()));
@@ -656,7 +700,8 @@ pub(crate) fn emit_runtime_data_user(
     // __destruct before its storage is freed. Each entry resolves through the
     // implementing class so an inherited destructor dispatches to the ancestor's
     // emitted method symbol; `0` means the class and its ancestors declare no
-    // __destruct, so no destructor call is made.
+    // __destruct, so no destructor call is made. A destructor returning an owned
+    // value is reached through its discard adapter, which releases that result.
     out.push_str(".globl _class_destruct_count\n_class_destruct_count:\n");
     out.push_str(&format!(
         "    .quad {}\n",
@@ -670,11 +715,10 @@ pub(crate) fn emit_runtime_data_user(
                 Some(_) if all_class_id_by_name.get("Fiber") == Some(&class_id)
                     || all_class_id_by_name.get("Generator") == Some(&class_id) =>
                     "__rt_coroutine_force_close".to_string(),
-                Some(class_info) => source_instance_method_entry(
-                    class_info,
-                    &destruct_key,
-                    classes,
-                )?,
+                Some(class_info) => match class_info.destructor_discard_adapter(classes) {
+                    Some(adapter) => crate::names::function_symbol(&adapter),
+                    None => source_instance_method_entry(class_info, &destruct_key, classes)?,
+                },
                 None => "0".to_string(),
             };
             out.push_str(&format!("    .quad {}\n", entry));
@@ -894,8 +938,16 @@ pub(crate) fn emit_runtime_data_user(
                     }) || (legacy_gmp && method == "unserialize");
                     if !active { out.push_str("    .quad 0\n"); continue; }
                 }
+                // ArrayObject validates restored state in a hook no subclass can replace, as
+                // PHP's `ArrayObject::__unserialize()` does; a subclass `__wakeup()` never runs.
+                let array_object_family = table == "_class_wakeup_ptrs"
+                    && class_name_by_id
+                        .get(&class_id)
+                        .is_some_and(|name| class_descends_from_array_object(name, classes));
                 let method = if legacy_gmp && method == "unserialize" {
                     "__elephc_legacy_unserialize"
+                } else if array_object_family {
+                    crate::names::ARRAY_OBJECT_RESTORE_HOOK
                 } else {
                     method
                 };
@@ -1671,7 +1723,8 @@ pub(crate) fn emit_runtime_data_user(
         // Serialize property-info table: one row per PHP-visible declared property in
         // declaration order, including PHP-mangled private keys. Compiler storage
         // (GMP's `__elephc_num`) is excluded, matching `get_object_vars()`, object casts,
-        // JSON, and PHP's serialized property table. The cast walker separately hides
+        // JSON, and PHP's serialized property table, unless the contract persists it
+        // (ArrayObject's iterator class). The cast walker separately hides
         // Reflection's compiler-owned private rows by checking each row's declaring class.
         // __rt_serialize_object / __rt_unserialize_object walk this by class id.
         let serialized_props: Vec<(usize, &String, &PhpType)> = class_info
@@ -1684,7 +1737,8 @@ pub(crate) fn emit_runtime_data_user(
                     .get(prop_name)
                     .map(String::as_str)
                     .unwrap_or(class_name);
-                ((!class_property_is_hidden(declaring_class, prop_name))
+                ((!class_property_is_hidden(declaring_class, prop_name)
+                    || class_property_is_serialized_hidden(declaring_class, prop_name))
                     && !is_uri_opaque_handle(class_name, prop_name))
                     .then_some((prop_index, prop_name, prop_ty))
             })
@@ -3801,10 +3855,12 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
             .static_methods
             .keys()
             .filter(|method_name| {
-                class_info
-                    .static_method_visibilities
-                    .get(*method_name)
-                    .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+                // php refuses an abstract method as a callable, so it gets no table entry.
+                !class_info.abstract_static_methods.contains(*method_name)
+                    && class_info
+                        .static_method_visibilities
+                        .get(*method_name)
+                        .is_some_and(|visibility| matches!(visibility, Visibility::Public))
             })
             .collect();
         public_static_methods.sort();
@@ -4193,7 +4249,8 @@ fn source_instance_vtable_entry(
 /// The adapter is the EIR function `crate::ir_lower::function::lower_narrowed_vtable_adapters`
 /// built for the implementing class; an abstract implementation leaves the slot null, exactly
 /// like the method's own slot. `source_abi` selects the source-visible vtable's entry, which
-/// differs only when the retired signature carries generated `func_args` slots.
+/// differs only when the retired signature carries generated `func_args` slots and is not a
+/// source variadic.
 fn narrowed_vtable_entry(
     class_info: &ClassInfo,
     slot_key: &str,
@@ -4205,7 +4262,11 @@ fn narrowed_vtable_entry(
     let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
         return Some("0".to_string());
     };
-    let source_abi = source_abi && source_method_adapters::uses_physical_func_args_abi(caller);
+    // A source variadic keeps its physical adapter, as `source_vtable_entry_symbol` keeps its
+    // physical entry: every vtable caller of it already passes the generated slots.
+    let source_abi = source_abi
+        && source_method_adapters::uses_physical_func_args_abi(caller)
+        && source_method_adapters::source_visible_signature(caller).is_ok();
     let adapter = crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi);
     Some(crate::names::function_symbol(&adapter))
 }

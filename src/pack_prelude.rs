@@ -309,6 +309,117 @@ fn quad_big_endian_case() -> Vec<Stmt> {
     ]
 }
 
+/// Returns whether `$name` equals one of the given single-character format codes.
+fn code_in(name: &str, codes: &str) -> Expr {
+    e_call("str_contains", vec![e_str(codes), e_var(name)])
+}
+
+/// Builds php-src's first pass over the format.
+///
+/// php-src parses every code and its count before encoding anything. This pass emits the
+/// `'*' ignored` warnings, raises every unknown-code and missing-argument ValueError, and
+/// reports `arguments unused`, so all of them precede the encoding diagnostics (`illegal hex
+/// digit`, `outside of string`, ...) and a failing later code suppresses earlier encoding.
+fn validation_pass() -> Vec<Stmt> {
+    let at_format_digit = e_binop(
+        e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")),
+        BinOp::And,
+        e_binop(
+            e_binop(e_index(e_var("format"), e_var("validate")), BinOp::GtEq, e_str("0")),
+            BinOp::And,
+            e_binop(e_index(e_var("format"), e_var("validate")), BinOp::LtEq, e_str("9")),
+        ),
+    );
+    let value_error = |suffix: &str| {
+        s_throw(e_new_fq("ValueError", vec![concat(
+            e_str("Type "),
+            concat(e_var("validate_code"), e_str(suffix)),
+        )]))
+    };
+    let consumed = e_binop(e_var("validate_index"), BinOp::Add, e_var("validate_repeat"));
+    vec![
+        s_assign("validate", e_int(0)),
+        s_assign("validate_index", e_int(0)),
+        s_assign("validate_values", e_call("count", vec![e_var("values")])),
+        s_while(e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")), vec![
+            s_assign("validate_code", e_index(e_var("format"), e_var("validate"))),
+            s_expr(e_post_inc("validate")),
+            s_assign("validate_star", e_bool(false)),
+            s_assign("validate_repeat", e_int(1)),
+            s_if(
+                e_binop(
+                    e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")),
+                    BinOp::And,
+                    e_binop(e_index(e_var("format"), e_var("validate")), BinOp::StrictEq, e_str("*")),
+                ),
+                vec![s_assign("validate_star", e_bool(true)), s_expr(e_post_inc("validate"))],
+                vec![],
+                Some(vec![s_if(at_format_digit.clone(), vec![
+                    s_assign("validate_repeat", e_int(0)),
+                    s_while(at_format_digit, vec![
+                        s_assign("validate_repeat", e_binop(
+                            e_binop(e_var("validate_repeat"), BinOp::Mul, e_int(10)),
+                            BinOp::Add,
+                            e_binop(e_call("ord", vec![e_index(e_var("format"), e_var("validate"))]), BinOp::Sub, e_int(48)),
+                        )),
+                        s_expr(e_post_inc("validate")),
+                    ]),
+                ], vec![], None)]),
+            ),
+            s_if(
+                code_in("validate_code", "xX@"),
+                vec![s_if(e_var("validate_star"), vec![pack_warning_expr(concat(
+                    e_str("pack(): Type "),
+                    concat(e_var("validate_code"), e_str(": '*' ignored")),
+                ))], vec![], None)],
+                vec![(
+                    code_in("validate_code", "aAZhH"),
+                    vec![
+                        s_if(
+                            e_binop(e_var("validate_index"), BinOp::GtEq, e_var("validate_values")),
+                            vec![value_error(": not enough arguments")],
+                            vec![],
+                            None,
+                        ),
+                        s_expr(e_post_inc("validate_index")),
+                    ],
+                ), (
+                    code_in("validate_code", "qQJPcCsSiIlLnNvVfgGdeE"),
+                    vec![
+                        s_if(e_var("validate_star"), vec![s_assign(
+                            "validate_repeat",
+                            e_binop(e_var("validate_values"), BinOp::Sub, e_var("validate_index")),
+                        )], vec![], None),
+                        s_if(
+                            e_binop(consumed.clone(), BinOp::Gt, e_var("validate_values")),
+                            vec![value_error(": too few arguments")],
+                            vec![],
+                            None,
+                        ),
+                        s_assign("validate_index", consumed),
+                    ],
+                )],
+                Some(vec![value_error(": unknown format code")]),
+            ),
+        ]),
+        s_if(
+            e_binop(e_var("validate_values"), BinOp::Gt, e_var("validate_index")),
+            vec![pack_warning_expr(concat(
+                e_str("pack(): "),
+                concat(
+                    e_cast(
+                        CastType::String,
+                        e_binop(e_var("validate_values"), BinOp::Sub, e_var("validate_index")),
+                    ),
+                    e_str(" arguments unused"),
+                ),
+            ))],
+            vec![],
+            None,
+        ),
+    ]
+}
+
 /// Builds the `pack()` function declaration.
 fn pack_function() -> Stmt {
     let digit_condition = e_binop(
@@ -320,58 +431,12 @@ fn pack_function() -> Stmt {
             e_binop(e_index(e_var("format"), e_var("i")), BinOp::LtEq, e_str("9")),
         ),
     );
-    let body = vec![
+    let mut body = vec![
         s_assign("out", e_str("")),
-        // php-src rejects a `*` that follows an explicit count before executing any code
-        // from the format, so `pack("X3*")` raises without the X warning first.
-        s_assign("validate", e_int(0)),
         s_assign("format_length", e_call("strlen", vec![e_var("format")])),
-        s_while(e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")), vec![
-            s_assign("validate_code", e_index(e_var("format"), e_var("validate"))),
-            s_expr(e_post_inc("validate")),
-            s_assign("validate_digits", e_bool(false)),
-            s_while(
-                e_binop(
-                    e_binop(e_var("validate"), BinOp::Lt, e_var("format_length")),
-                    BinOp::And,
-                    e_binop(
-                        e_binop(e_index(e_var("format"), e_var("validate")), BinOp::GtEq, e_str("0")),
-                        BinOp::And,
-                        e_binop(e_index(e_var("format"), e_var("validate")), BinOp::LtEq, e_str("9")),
-                    ),
-                ),
-                vec![
-                    s_assign("validate_digits", e_bool(true)),
-                    s_expr(e_post_inc("validate")),
-                ],
-            ),
-            // php-src's first pass sees `X3*`/`x3*`/`@3*` as a non-consuming code followed by
-            // an unknown `*` code. A consuming code such as `C3*` instead reports its own
-            // "too few arguments" at the code, so leave that case to the encode pass.
-            s_if(
-                e_binop(
-                    e_binop(e_var("validate_digits"), BinOp::And,
-                        e_binop(e_var("validate"), BinOp::Lt, e_var("format_length"))),
-                    BinOp::And,
-                    e_binop(
-                        e_binop(e_index(e_var("format"), e_var("validate")), BinOp::StrictEq, e_str("*")),
-                        BinOp::And,
-                        e_binop(
-                            e_binop(
-                                e_binop(e_var("validate_code"), BinOp::StrictEq, e_str("x")),
-                                BinOp::Or,
-                                e_binop(e_var("validate_code"), BinOp::StrictEq, e_str("X")),
-                            ),
-                            BinOp::Or,
-                            e_binop(e_var("validate_code"), BinOp::StrictEq, e_str("@")),
-                        ),
-                    ),
-                ),
-                vec![s_throw(e_new_fq("ValueError", vec![e_str("Type *: unknown format code")]))],
-                vec![],
-                None,
-            ),
-        ]),
+    ];
+    body.extend(validation_pass());
+    body.extend([
         s_assign("chunks", e_array(vec![])),
         s_assign("index", e_int(0)),
         s_assign("length", e_call("strlen", vec![e_var("format")])),
@@ -426,10 +491,7 @@ fn pack_function() -> Stmt {
                 (vec![e_str("P")], integer_case(8, true)),
                 (vec![e_str("X")], {
                     let mut body = vec![
-                        s_if(e_var("star"), vec![
-                            pack_warning("pack(): Type X: '*' ignored"),
-                            s_assign("repeat", e_int(1)),
-                        ], vec![], None),
+                        s_if(e_var("star"), vec![s_assign("repeat", e_int(1))], vec![], None),
                     ];
                     body.extend(flush_chunks());
                     body.push(s_if(
@@ -449,13 +511,12 @@ fn pack_function() -> Stmt {
                     body
                 }),
                 (vec![e_str("x")], vec![
-                    s_if(e_var("star"), vec![pack_warning("pack(): Type x: '*' ignored")], vec![], None),
                     append(e_call("str_repeat", vec![e_str("\0"), e_ternary(e_var("star"), e_int(1), e_var("repeat"))])),
                     s_break(1),
                 ]),
                 (vec![e_str("@")], {
                     let mut body = vec![
-                        s_if(e_var("star"), vec![pack_warning("pack(): Type @: '*' ignored"), s_assign("repeat", e_int(1))], vec![], None),
+                        s_if(e_var("star"), vec![s_assign("repeat", e_int(1))], vec![], None),
                     ];
                     body.extend(flush_chunks());
                     body.extend([
@@ -478,30 +539,11 @@ fn pack_function() -> Stmt {
                     concat(e_var("code"), e_str(": unknown format code")))])),
             ])),
         ]),
-        s_if(
-            e_binop(e_call("count", vec![e_var("values")]), BinOp::Gt, e_var("index")),
-            vec![pack_warning_expr(concat(
-                e_str("pack(): "),
-                concat(
-                    e_cast(
-                        CastType::String,
-                        e_binop(
-                            e_call("count", vec![e_var("values")]),
-                            BinOp::Sub,
-                            e_var("index"),
-                        ),
-                    ),
-                    e_str(" arguments unused"),
-                ),
-            ))],
-            vec![],
-            None,
-        ),
         s_return(concat(
             e_var("out"),
             e_call("implode", vec![e_str(""), e_var("chunks")]),
         )),
-    ];
+    ]);
     function("pack")
         .param("format", TypeExpr::Str)
         .variadic("values", Some(t_mixed()))

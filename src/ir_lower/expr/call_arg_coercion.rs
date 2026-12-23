@@ -1678,7 +1678,7 @@ pub(super) fn unbox_array_param_storage(
 /// unboxed as a list VIEW and handed to `Op::ArrayToHash`, which reads the runtime heap kind:
 /// a hash is passed through as it is, a list is rebuilt. Either way the result owns one
 /// reference, taken over from the unbox.
-fn unbox_hash_param_storage(
+pub(super) fn unbox_hash_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     param_ty: PhpType,
@@ -1805,6 +1805,44 @@ pub(super) fn check_boxed_slot_object_param(
     crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
         ctx, value, &boundary, prefix, &suffix, false, span,
     );
+}
+
+/// Checks the boxed unpack slot bound to a parameter that is neither class-like nor a plain
+/// scalar at its turn among the in-order checks: a scalar union (`int|string`, `?int`), and for
+/// a `user_callee` an `iterable` or a `callable`. The slot keeps owning the value, also when the
+/// check throws.
+///
+/// A callee checks a `callable` again on entry, but only after the caller's other checks. An
+/// `iterable` is unboxed to a raw pointer below, so nothing after this could refuse a scalar.
+pub(super) fn check_boxed_slot_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    user_callee: bool,
+    span: Span,
+) {
+    if user_callee && sig.declared_params.get(index).copied().unwrap_or(false) {
+        let param_ty = sig.params[index].1.clone();
+        if let Some(boundary) = crate::types::object_boundary::iterable_param_boundary(&param_ty) {
+            let (prefix, suffix) = object_param_error_parts(ctx, sig, index, &param_ty, span);
+            crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
+                ctx, value, &boundary, prefix, &suffix, false, span,
+            );
+            return;
+        }
+        let callable = match &param_ty {
+            PhpType::DeclaredCallable => true,
+            PhpType::Union(members) => members.contains(&PhpType::DeclaredCallable),
+            _ => false,
+        };
+        if callable {
+            let (prefix, suffix) = param_error_text(ctx, sig, index, &param_ty, span);
+            super::guard_declared_callable_value(ctx, value, &param_ty, prefix, &suffix, span);
+            return;
+        }
+    }
+    guard_union_argument(ctx, sig, index, value, &Expr::new(ExprKind::Null, span));
 }
 
 /// Emits the `instanceof` test of [`guard_union_object_param`] and its refusal, leaving the
@@ -2469,19 +2507,15 @@ pub(super) fn coerce_operands_to_params_with_checks(
         let Some((_, param_ty)) = sig.params.get(index) else {
             continue;
         };
+        let already_checked = sources.and_then(|sources| sources.get(index))
+            .is_some_and(|source| matches!(source, GuardSource::Checked));
+        if !already_checked {
+            let lowered = lowered_value_from_id(ctx, operands[index]);
+            operands[index] = guard_union_argument(
+                ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
+            ).value;
+        }
         let value = operands[index];
-        let guarded = guard_union_argument(
-            ctx,
-            sig,
-            index,
-            LoweredValue {
-                value,
-                ir_type: ctx.builder.value_type(value),
-            },
-            &Expr::new(ExprKind::Null, guard_span),
-        );
-        operands[index] = guarded.value;
-        let value = guarded.value;
         if let Some(check) = object_checks.iter().find(|check| check.index == index
             && (!check.callable || check_callables))
         {

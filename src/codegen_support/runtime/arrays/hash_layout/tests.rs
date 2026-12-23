@@ -55,6 +55,7 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         "__rt_reference_cell_release", "__rt_reference_cell_value_release",
         "__rt_tagged_reference_assignment_error_new",
         "__rt_cleanup_preserve_exception", "__rt_mixed_unbox", "__rt_reference_replace",
+        "__rt_heap_kind",
     ] {
         emitter.label_global(symbol);
         emitter.instruction(if target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject reference paths outside this growth fixture

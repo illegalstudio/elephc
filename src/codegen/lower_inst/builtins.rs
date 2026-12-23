@@ -85,6 +85,7 @@ pub(crate) mod spl;
 pub(crate) mod system;
 pub(crate) mod ini_config;
 pub(crate) mod parse_ini;
+pub(crate) mod highlight;
 pub(crate) mod time_limit;
 pub(crate) mod assert;
 pub(crate) mod strings;

@@ -193,6 +193,64 @@ echo $saved[0] . "|" . $saved[1];
     assert_eq!(out, "5|6");
 }
 
+/// Regression for #2225: `array_intersect_key()` and `array_diff_key()` keep shared reference
+/// elements as references in the result, so writes on either side stay visible, under heap-debug.
+#[test]
+fn test_key_set_results_keep_shared_reference_elements() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = ["a" => 1, "b" => 2, "s" => "str" . str_repeat("1", 1)];
+$x =& $a["a"];
+$s =& $a["s"];
+$r = array_intersect_key($a, ["a" => 0, "s" => 0]);
+$x = 5;
+echo $r["a"], "\n";
+$r["a"] = 99;
+echo $x, ",", $a["a"], "\n";
+$d = array_diff_key($a, ["b" => 0]);
+unset($r);
+echo $d["a"], $d["s"], "\n";
+$s = "changed";
+echo $d["s"], "\n";
+unset($d);
+echo $x, $s, "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "5\n99,99\n99str1\nchanged\n99changed\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Regression for #2225: an element whose reference set has no other member is copied by value
+/// into a key-set result, as in PHP, so writes to the result leave the source untouched.
+#[test]
+fn test_key_set_results_copy_unaliased_reference_elements() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f(): void {
+    $a = ["a" => 1, "b" => "x" . str_repeat("y", 2), "c" => 3];
+    $x =& $a["b"];
+    unset($x);
+    $r = array_intersect_key($a, ["b" => 0, "c" => 0]);
+    $r["b"] = "changed";
+    echo $a["b"], ",", $r["b"], "|";
+    $d = array_diff_key($a, ["a" => 0]);
+    $d["b"] = "d";
+    echo $a["b"], ",", $d["b"], "|";
+    $y =& $a["c"];
+    $d2 = array_diff_key($a, ["a" => 0]);
+    unset($a);
+    $y = 42;
+    echo $d2["c"], "\n";
+}
+for ($i = 0; $i < 3; $i++) { f(); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "xyy,changed|xyy,d|42\n".repeat(3));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies a literal `array_intersect()` preserves the first array's sparse keys at compile
 /// time instead of renumbering the surviving values.
 #[test]

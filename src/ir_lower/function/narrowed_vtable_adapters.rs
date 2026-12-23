@@ -13,7 +13,8 @@
 //!   inherits the retired slot without redeclaring the method still runs its own body.
 //! - Forwarding only the passed arguments keeps `func_num_args()` equal to the caller's count.
 //! - A retired signature carrying generated `func_args` slots also gets a source-ABI adapter,
-//!   published in the source-visible vtable, whose caller passes no generated slots.
+//!   published in the source-visible vtable, whose caller passes no generated slots. A source
+//!   variadic is the exception: its physical adapter fills both vtables.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +33,8 @@ pub(crate) fn lower_narrowed_vtable_adapters(module: &mut Module) {
             if !crate::codegen_support::source_method_adapters::uses_physical_func_args_abi(caller) {
                 continue;
             }
-            // Variadic signatures never retire a slot, so the projection cannot fail here.
+            // A source variadic (a return-shape override can retire one) has no source
+            // projection: `narrowed_vtable_entry` publishes its physical adapter instead.
             let Ok(source) =
                 crate::codegen_support::source_method_adapters::source_visible_signature(caller)
             else { continue; };

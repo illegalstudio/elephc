@@ -1122,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "elephc-builtin-contract",
  "elephc-chopper",
+ "elephc-memory-contract",
 ]
 
 [[package]]

@@ -81,7 +81,7 @@ pub(crate) use crate::codegen_support::{
 };
 pub(crate) use crate::codegen_support::{
     autoload_rule_count, compile_php_version, declared_class_names,
-    declared_interface_names, declared_trait_names, linked_extensions,
+    declared_interface_names, declared_trait_names, linked_extensions, linked_stream_readers,
     emit_array_value_type_stamp, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
@@ -96,8 +96,8 @@ pub use crate::codegen_support::{
 };
 pub use crate::codegen_support::{
     prepare_declared_name_order, set_autoload_rule_count, set_compile_profile,
-    set_compile_target, set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
-    set_opcache_manifest_len,
+    set_compile_target, set_ini_overrides, set_linked_extensions, set_linked_stream_readers,
+    set_opcache_api_restricted, set_opcache_manifest_len, LinkedStreamReaders,
 };
 
 use std::collections::{HashMap, HashSet};

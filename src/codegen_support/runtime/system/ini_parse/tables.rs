@@ -345,6 +345,7 @@ pub(crate) fn emit_ini_parse_data() -> String {
     push_array(&mut out, R1_TABLE, ".byte", &YYR1);
     push_array(&mut out, R2_TABLE, ".byte", &YYR2);
     out.push_str(".p2align 3\n");
+    out.push_str(&super::file::emit_file_data());
     out
 }
 
