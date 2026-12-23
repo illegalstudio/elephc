@@ -21,6 +21,7 @@ use crate::types::PhpType;
 pub struct Builder<'f> {
     func: &'f mut Function,
     current: Option<BlockId>,
+    assignments: super::AssignmentTracker,
 }
 
 impl<'f> Builder<'f> {
@@ -29,7 +30,39 @@ impl<'f> Builder<'f> {
         Self {
             func,
             current: None,
+            assignments: super::AssignmentTracker::default(),
         }
+    }
+
+    /// Borrows the assigned-local flags and value loads of this lowering.
+    pub(crate) fn assignments(&self) -> &super::AssignmentTracker {
+        &self.assignments
+    }
+
+    /// Mutably borrows the assigned-local flags and value loads of this lowering.
+    pub(crate) fn assignments_mut(&mut self) -> &mut super::AssignmentTracker {
+        &mut self.assignments
+    }
+
+    /// Writes the hidden flags of the tracked locals `inst` assigned or unset.
+    fn update_assignment_flags(&mut self, inst: InstId) {
+        for (flag, assigned) in self.assignments.flag_updates(self.func, inst) {
+            self.store_assigned_flag(flag, assigned);
+        }
+    }
+
+    /// Marks a tracked local as unassigned when its binding ends without a slot instruction.
+    pub(crate) fn clear_assigned_flag(&mut self, name: &str) {
+        if let Some(flag) = self.assignments.flag(name) {
+            self.store_assigned_flag(flag, false);
+        }
+    }
+
+    /// Stores one hidden flag.
+    fn store_assigned_flag(&mut self, flag: LocalSlotId, assigned: bool) {
+        let state = self.emit_const_bool(assigned);
+        self.emit(Op::StoreLocal, vec![state], Some(Immediate::LocalSlot(flag)),
+            IrType::Void, PhpType::Void, Ownership::NonHeap);
     }
 
     /// Borrows the function being built.
@@ -596,6 +629,8 @@ impl<'f> Builder<'f> {
             span,
         ));
         self.func.blocks[block_index].instructions.push(inst_id);
+        self.assignments.forget(inst_id);
+        self.update_assignment_flags(inst_id);
         result
     }
 

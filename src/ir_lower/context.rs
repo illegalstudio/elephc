@@ -756,10 +756,15 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Ordinals keep an unset/rebound variable independent from its old storage.
     /// This map fixes storage only; fast arithmetic needs its own numeric-domain proof.
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
-    /// `load_local` instructions that read a frame local's PHP value, as opposed to the loads
-    /// that fetch its storage for a write. `unassigned_reads` checks them for paths that have
-    /// not assigned the local. Ids left by a discarded lowering are revalidated there.
-    pub(crate) local_value_loads: HashSet<crate::ir::InstId>,
+    /// Value reads by name and position of the load behind each, for `unassigned_reads`. Ids
+    /// left by a discarded lowering are revalidated there.
+    pub(crate) local_value_reads: HashMap<crate::ir::InstId, (String, Span)>,
+    /// Reads that `$local ?? default` answers from the flag without boxing the local.
+    pub(crate) unboxed_guard_reads: HashSet<(String, Span)>,
+    /// Values handed to a consumer that needs the type the checker saw, not a boxed one.
+    pub(crate) raw_value_sinks: Vec<ValueId>,
+    /// Value reads that may precede any assignment and therefore test the local's hidden flag.
+    pub(crate) guarded_value_reads: HashSet<(String, Span)>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -981,7 +986,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
-            local_value_loads: HashSet::new(),
+            local_value_reads: HashMap::new(),
+            unboxed_guard_reads: HashSet::new(),
+            raw_value_sinks: Vec::new(),
+            guarded_value_reads: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -1914,19 +1922,47 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && !self.is_ref_bound_local(name)
     }
 
-    /// Records the load behind a by-value read of a plain frame local.
-    pub(crate) fn record_local_value_load(&mut self, name: &str, value: ValueId) {
-        if !self.local_is_plain_frame_slot(name)
-            || crate::names::is_generated_local_name(name)
-            || self.eval_barrier_active
+    /// Records the load behind a by-value read of a local.
+    ///
+    /// Only a frame local can be guarded: a global, a static or an eval-visible local may be
+    /// assigned where this function's lowering cannot see it. A local bound to a reference cell
+    /// qualifies, because taking the reference counts as assigning it: what remains unassigned
+    /// is a path that skipped the binding, where the slot holds no cell at all.
+    pub(crate) fn record_local_value_read(&mut self, name: &str, value: ValueId, span: Span) {
+        let Some(crate::ir::ValueDef::Instruction { inst, .. }) =
+            self.builder.function().value(value).map(|value| value.def) else { return };
+        self.builder.assignments_mut().mark_value_load(inst);
+        if self.local_can_be_unassigned(name)
+            && !crate::names::is_generated_local_name(name)
+            && !self.eval_barrier_active
         {
-            return;
+            self.local_value_reads.insert(inst, (name.to_string(), span));
+        } else {
+            self.local_value_reads.remove(&inst);
         }
-        if let Some(crate::ir::ValueDef::Instruction { inst, .. }) =
-            self.builder.function().value(value).map(|value| value.def)
+    }
+
+    /// Marks a value whose consumer relies on the type the checker accepted: a closure body reads
+    /// a by-value capture at that type, `yield from` and `::class` never accept `mixed`.
+    pub(crate) fn require_raw_value(&mut self, value: ValueId) {
+        self.raw_value_sinks.push(value);
+    }
+
+    /// Returns whether every assignment of a local happens in this function's own code.
+    fn local_can_be_unassigned(&self, name: &str) -> bool {
+        self.local_kinds.get(name).copied() == Some(LocalKind::PhpLocal)
+            && self.local_slots.contains_key(name)
+            && !self.local_uses_global_storage(name)
+    }
+
+    /// Returns the hidden flag a value read must test before it can trust the local's slot.
+    pub(crate) fn guarded_read_flag(&self, name: &str, span: Span) -> Option<LocalSlotId> {
+        if !self.local_can_be_unassigned(name)
+            || !self.guarded_value_reads.contains(&(name.to_string(), span))
         {
-            self.local_value_loads.insert(inst);
+            return None;
         }
+        self.builder.assignments().flag(name)
     }
 
     /// Records that a local currently aliases by-reference storage.
@@ -3885,6 +3921,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if !self.is_ref_bound_local(name) {
             if abandons_binding {
                 self.release_and_abandon_local_binding(name, span);
+                // Abandoning a scalar slot may emit nothing that names it.
+                self.builder.clear_assigned_flag(name);
                 return null;
             }
             let kind = self

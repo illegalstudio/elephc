@@ -1,52 +1,249 @@
 //! Purpose:
-//! Finds locals whose PHP value is read on a path that never assigned them.
+//! Makes a local read `null` on a path that never assigned it.
 //!
 //! Called from:
-//! - `numeric_storage::lower_body` after the first lowering of a body.
+//! - `numeric_storage::lower_body` for the first lowering of a body and before each replay.
+//! - `expr::local_values` through the reads this module selects.
 //!
 //! Key details:
-//! - PHP reads such a local as `null`. A concrete slot is zeroed by the prologue, and zero is a
-//!   real value of its type (`""` may be a null pointer, `0.0`, `false`), so only boxed storage
-//!   can answer. The caller replays the body with these locals `Mixed` from their first store.
-//! - An unassigned scalar reads as zero, which arithmetic, comparison and truthiness cannot tell
-//!   from `null`. Boxing one costs an allocation per store, so it needs a use that can.
+//! - A concrete slot is zeroed by the prologue, and zero is a real value of its type (`""` may be
+//!   a null pointer, `0.0`, `false`). The slot must keep its type all the same: by-reference
+//!   callees, aliases and copies were checked against it. So a hidden flag per local records
+//!   whether it is assigned (`crate::ir::AssignmentTracker`), and only the reads that may come
+//!   first test it.
 //! - Definite assignment is computed on the lowered CFG. The facts lowering tracks as it goes
 //!   describe the path lowered last, not every path into a loop exit or a skipped `&&` operand.
 //! - A handler is entered from any point of its body, so it receives the state at its push.
+//! - A read copied into a local whose address escapes, or handed to a consumer that relies on the
+//!   checker's type, stays raw: a boxed value would widen that storage under it.
+//! - An unassigned scalar reads as zero, which arithmetic, comparison and truthiness cannot tell
+//!   from `null`, so a scalar read is guarded only for a use that can.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ir::{BlockId, Function, Immediate, InstId, Instruction, LocalKind, LocalSlotId, Op,
-    RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
+    SlotEffect, Terminator, ValueDef, ValueId};
+use crate::parser::ast::Stmt;
+use crate::span::Span;
 use crate::types::PhpType;
-use super::context::LoweringContext;
+use super::context::{LoweringContext, LoweringSnapshot};
 
-/// Returns the storage epochs, by name, that a value read may observe before any assignment.
+/// Storage type of each local whose address escapes, by name and binding ordinal.
+type ExposedStorage = HashMap<(String, usize), PhpType>;
+
+/// Lowers a body, then again with its possibly unassigned reads guarded when it has any.
 ///
-/// Loads that already yield `null` from boxed or tagged storage are left out. A store on another
-/// path may have boxed the slot while this load still unboxes to the type its own path stored, so
-/// the loaded type counts as well as the storage.
-pub(super) fn bindings(
-    ctx: &LoweringContext<'_, '_>,
-    assigned_on_entry: &HashSet<LocalSlotId>,
-) -> HashMap<String, HashSet<usize>> {
+/// If guarding still changed the type of a slot whose address escapes, the body is lowered as it
+/// was without guards.
+pub(super) fn lower_guarded(
+    ctx: &mut LoweringContext<'_, '_>, body: &[Stmt], checkpoint: &LoweringSnapshot,
+) {
+    ctx.guarded_value_reads.clear();
+    ctx.local_value_reads.clear();
+    ctx.raw_value_sinks.clear();
+    ctx.unboxed_guard_reads.clear();
+    begin_lowering(ctx);
+    let assigned_on_entry = ctx.initialized_slots_snapshot();
+    super::numeric_storage::lower_stmts(ctx, body);
+    let guarded = guarded_reads(ctx, &assigned_on_entry);
+    if guarded.is_empty() {
+        return;
+    }
+    let raw = exposed_storage(ctx);
+    ctx.guarded_value_reads = guarded;
+    ctx.restore(checkpoint.clone());
+    begin_lowering(ctx);
+    super::numeric_storage::lower_stmts(ctx, body);
+    let kept = exposed_storage(ctx);
+    if raw.iter().any(|(binding, ty)| kept.get(binding).is_some_and(|kept| kept != ty)) {
+        ctx.guarded_value_reads.clear();
+        ctx.restore(checkpoint.clone());
+        begin_lowering(ctx);
+        super::numeric_storage::lower_stmts(ctx, body);
+    }
+}
+
+/// Declares and clears one flag per guarded local at the start of a lowering.
+pub(super) fn begin_lowering(ctx: &mut LoweringContext<'_, '_>) {
+    let mut names: Vec<String> = ctx.guarded_value_reads.iter().map(|(name, _)| name.clone()).collect();
+    names.sort();
+    names.dedup();
+    ctx.builder.assignments_mut().begin(HashMap::new());
+    let mut flags = HashMap::new();
+    for name in names {
+        let flag = ctx.declare_hidden_temp(PhpType::Bool);
+        let clear = super::stmt::emit_const_bool(ctx, false, None);
+        ctx.store_local(&flag, clear, PhpType::Bool, None);
+        flags.insert(name, ctx.local_slots[&flag]);
+    }
+    ctx.builder.assignments_mut().begin(flags);
+}
+
+/// Returns the value reads that some path reaches before the local is assigned.
+fn guarded_reads(
+    ctx: &LoweringContext<'_, '_>, assigned_on_entry: &HashSet<LocalSlotId>,
+) -> HashSet<(String, Span)> {
     let function = ctx.builder.function();
-    let mut loads: HashSet<InstId> = ctx.local_value_loads.iter().copied()
-        .filter(|id| loses_null(function, *id)
+    let mut loads: HashSet<InstId> = ctx.local_value_reads.keys().copied()
+        .filter(|id| ctx.builder.assignments().is_value_load(*id)
+            && loses_null(function, *id)
             && loaded_slot(function, *id).is_some_and(|slot| !assigned_on_entry.contains(&slot)))
         .collect();
-    let mut bindings: HashMap<String, HashSet<usize>> = HashMap::new();
     if loads.is_empty() {
-        return bindings;
+        return HashSet::new();
     }
-    retain_null_observing_scalars(function, &mut loads);
+    let returns_null = !lacks_null(&ctx.return_php_type);
+    retain_null_observing_scalars(function, &mut loads, returns_null);
     let candidates = loads.iter().filter_map(|id| loaded_slot(function, *id)).collect();
-    for slot in read_before_assignment(function, &candidates, &loads) {
-        if let Some((name, ordinal)) = super::numeric_storage::binding(ctx, slot) {
-            bindings.entry(name).or_default().insert(ordinal);
+    let copied = loads_kept_raw(ctx);
+    loads_before_assignment(ctx, &candidates, &loads).into_iter()
+        .filter_map(|id| Some((id, ctx.local_value_reads.get(&id)?)))
+        .filter(|(id, read)| !copied.contains(id) || ctx.unboxed_guard_reads.contains(read))
+        .map(|(_, read)| read.clone()).collect()
+}
+
+/// Returns the frame slots of PHP locals that a reference, a call or an iterator can address,
+/// whether it takes the local itself or one of its elements.
+fn exposed_slots(ctx: &LoweringContext<'_, '_>) -> HashSet<LocalSlotId> {
+    let function = ctx.builder.function();
+    let tracker = ctx.builder.assignments();
+    let mut exposed = HashSet::new();
+    for id in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let Some(inst) = function.instruction(*id) else { continue };
+        if inst.op != Op::StoreLocal {
+            exposed.extend(tracker.slot_effects(function, *id).into_iter().filter_map(|effect| match effect {
+                SlotEffect::Assigns(slot) => Some(slot),
+                SlotEffect::Unsets(_) => None,
+            }));
+        }
+        match inst.op {
+            Op::AcquireRefCell | Op::BindRefCellPtr => exposed.extend(inst.operands.iter()
+                .filter_map(|operand| tracker.exposed_slot(function, *operand))),
+            _ => {}
         }
     }
-    bindings
+    exposed.extend(element_reference_sources(function).into_iter()
+        .filter_map(|array| copied_slot(function, array)));
+    exposed.retain(|slot| function.locals.get(slot.as_raw() as usize)
+        .is_some_and(|local| local.kind == LocalKind::PhpLocal));
+    exposed
+}
+
+/// Returns the containers whose elements are addressed, by `&$a[0]` or a by-reference `foreach`.
+fn element_reference_sources(function: &Function) -> Vec<ValueId> {
+    let mut sources = Vec::new();
+    for id in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let Some(inst) = function.instruction(*id) else { continue };
+        let Some(first) = inst.operands.first() else { continue };
+        match inst.op {
+            Op::ArrayElemAddr | Op::LoadArrayElemRefCell | Op::LoadArrayElemRefCellExisting =>
+                sources.push(*first),
+            Op::IterCurrentValueRef => sources.extend(defining_instruction(function, *first)
+                .and_then(|start| start.operands.first()).copied()),
+            _ => {}
+        }
+    }
+    sources
+}
+
+/// Returns the current storage type of every exposed local.
+fn exposed_storage(ctx: &LoweringContext<'_, '_>) -> ExposedStorage {
+    exposed_slots(ctx).into_iter().filter_map(|slot| {
+        let binding = super::numeric_storage::binding(ctx, slot)?;
+        Some((binding, ctx.builder.local_php_type(slot).codegen_repr()))
+    }).collect()
+}
+
+/// Storage a value can be copied into: a frame slot, or a container still being built.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Destination {
+    Slot(LocalSlotId),
+    Container(ValueId),
+}
+
+/// Returns the loads whose value reaches an exposed slot or a raw sink unchanged, through any
+/// number of other slots and as an element of any container.
+///
+/// Boxing one of them would change the slot's type, the element type of the array it holds, or
+/// the operand type a consumer relies on.
+fn loads_kept_raw(ctx: &LoweringContext<'_, '_>) -> HashSet<InstId> {
+    let function = ctx.builder.function();
+    let mut stores: HashMap<Destination, Vec<ValueId>> = HashMap::new();
+    for id in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let Some(inst) = function.instruction(*id) else { continue };
+        match (inst.op, &inst.immediate) {
+            (Op::StoreLocal, Some(Immediate::LocalSlot(slot))) =>
+                stores.entry(Destination::Slot(*slot)).or_default().extend(inst.operands.first()),
+            (Op::ArrayPush | Op::ArrayPushReserved | Op::ArraySet | Op::ArraySetMixedKey | Op::HashSet
+                | Op::HashSetValue | Op::HashAppend | Op::MixedArrayAppend, _) =>
+            {
+                let Some((container, written)) = inst.operands.split_first() else { continue };
+                stores.entry(destination(function, *container)).or_default().extend(written);
+            }
+            _ => {}
+        }
+    }
+    let mut loads = HashSet::new();
+    let mut pending: Vec<Destination> =
+        exposed_slots(ctx).into_iter().map(Destination::Slot).collect();
+    for value in ctx.raw_value_sinks.iter().copied().chain(element_reference_sources(function)) {
+        let origin = copy_origin(function, value);
+        if let Some(ValueDef::Instruction { inst, .. }) = function.value(origin).map(|value| value.def) {
+            loads.insert(inst);
+            pending.push(destination(function, origin));
+        }
+    }
+    let mut seen: HashSet<Destination> = pending.iter().copied().collect();
+    while let Some(target) = pending.pop() {
+        for value in stores.get(&target).into_iter().flatten() {
+            let origin = copy_origin(function, *value);
+            if let Some(ValueDef::Instruction { inst, .. }) = function.value(origin).map(|value| value.def) {
+                loads.insert(inst);
+            }
+            let source = destination(function, origin);
+            if seen.insert(source) {
+                pending.push(source);
+            }
+        }
+    }
+    loads
+}
+
+/// Returns the slot a value was loaded from, or the value itself when it was built in place.
+fn destination(function: &Function, value: ValueId) -> Destination {
+    let origin = copy_origin(function, value);
+    copied_slot(function, origin).map_or(Destination::Container(origin), Destination::Slot)
+}
+
+/// Returns the slot whose loaded value `value` still is.
+fn copied_slot(function: &Function, value: ValueId) -> Option<LocalSlotId> {
+    match function.value(copy_origin(function, value))?.def {
+        ValueDef::Instruction { inst, .. } => loaded_slot(function, inst),
+        _ => None,
+    }
+}
+
+/// Returns the instruction that defines a value.
+fn defining_instruction(function: &Function, value: ValueId) -> Option<&Instruction> {
+    match function.value(value)?.def {
+        ValueDef::Instruction { inst, .. } => function.instruction(inst),
+        _ => None,
+    }
+}
+
+/// Follows ownership, boxing and conversion wrappers back to the value they pass on.
+fn copy_origin(function: &Function, mut value: ValueId) -> ValueId {
+    while let Some(inst) = defining_instruction(function, value) {
+        let passes_on = matches!(inst.op, Op::Acquire | Op::EnsureOwned | Op::Move | Op::Borrow
+            | Op::MixedClone | Op::MixedBox | Op::MixedUnbox | Op::Cast | Op::StrPersist
+            | Op::ArrayEnsureUnique | Op::HashEnsureUnique | Op::ArrayToMixed | Op::HashToMixed
+            | Op::ArrayToHash);
+        match inst.operands.first() {
+            Some(source) if passes_on => value = *source,
+            _ => break,
+        }
+    }
+    value
 }
 
 /// Returns whether storage of this PHP type has no representation for `null`.
@@ -66,10 +263,8 @@ fn loses_null(function: &Function, id: InstId) -> bool {
 
 /// Drops the scalar loads whose every use treats zero and `null` alike.
 ///
-/// A use that only shows the difference in its output (printing, storing, returning) counts
-/// unless the slot is assigned inside a loop: boxing every iteration to cover a loop that never
-/// ran would slow each one that did. A direct test for `null` always counts.
-fn retain_null_observing_scalars(function: &Function, loads: &mut HashSet<InstId>) {
+/// `returns_null` says whether the function's return storage can carry a `null`.
+fn retain_null_observing_scalars(function: &Function, loads: &mut HashSet<InstId>, returns_null: bool) {
     let scalar = |id: &InstId| function.instruction(*id).is_some_and(|inst|
         matches!(inst.result_php_type.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool));
     let values: HashMap<ValueId, InstId> = loads.iter().filter(|id| scalar(id))
@@ -77,76 +272,55 @@ fn retain_null_observing_scalars(function: &Function, loads: &mut HashSet<InstId
     if values.is_empty() {
         return;
     }
-    let looped = super::numeric_storage::slots_stored_in_cycles(function);
-    let mut observing = HashSet::new();
+    let mut observing: HashSet<InstId> = HashSet::new();
     for block in &function.blocks {
         for inst in block.instructions.iter().filter_map(|id| function.instruction(*id)) {
-            let observation = null_observation(inst);
-            for id in inst.operands.iter().filter_map(|operand| values.get(operand)) {
-                let in_loop = loaded_slot(function, *id).is_some_and(|slot| looped.contains(&slot));
-                if observation == NullObservation::Tested
-                    || (observation == NullObservation::Shown && !in_loop)
-                {
-                    observing.insert(*id);
-                }
+            if observes_null(inst) {
+                observing.extend(inst.operands.iter().filter_map(|operand| values.get(operand)));
             }
         }
-        if let Some(Terminator::Return { value: Some(value) }) = &block.terminator {
-            if let Some(id) = values.get(value) {
-                if loaded_slot(function, *id).is_some_and(|slot| !looped.contains(&slot)) {
-                    observing.insert(*id);
-                }
-            }
+        if let (true, Some(Terminator::Return { value: Some(value) })) = (returns_null, &block.terminator) {
+            observing.extend(values.get(value));
         }
     }
     loads.retain(|id| !scalar(id) || observing.contains(id));
 }
 
-/// How an instruction's result depends on an operand being `null` rather than zero.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NullObservation {
-    /// Zero and `null` give the same result.
-    None,
-    /// The value is printed, stored or passed on, so `null` would be visible later.
-    Shown,
-    /// The instruction asks for the value's type or presence.
-    Tested,
+/// Returns whether an instruction can tell a `null` operand from zero.
+fn observes_null(inst: &Instruction) -> bool {
+    !matches!(inst.op, Op::IAdd | Op::ISub | Op::IMul | Op::IOverflows | Op::ICheckedAdd
+        | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedAddToInt | Op::ICheckedSubToInt
+        | Op::ICheckedMulToInt | Op::ICheckedNumericChainToInt | Op::ICheckedPow | Op::IDiv
+        | Op::ISDiv | Op::ISMod | Op::IPow | Op::INeg | Op::IBitAnd | Op::IBitOr | Op::IBitXor
+        | Op::IBitNot | Op::IShl | Op::IShrA | Op::FAdd | Op::FSub | Op::FMul | Op::FDiv
+        | Op::FPow | Op::FNeg | Op::MixedNumericBinop | Op::ICmp | Op::FCmp | Op::IsTruthy
+        | Op::IToF | Op::FToI)
 }
 
-/// Classifies one instruction; an unlisted operation is taken to show the value.
-fn null_observation(inst: &Instruction) -> NullObservation {
-    match inst.op {
-        Op::IsNull | Op::TypePredicate | Op::LanguageConstructCall | Op::StrictEq
-        | Op::StrictNotEq | Op::MixedBox => NullObservation::Tested,
-        Op::RuntimeCall if matches!(inst.immediate, Some(Immediate::RuntimeCall(
-            RuntimeCallTarget::Function(RuntimeFnId::Gettype | RuntimeFnId::VarDump)))) =>
-            NullObservation::Tested,
-        Op::IAdd | Op::ISub | Op::IMul | Op::IOverflows | Op::ICheckedAdd | Op::ICheckedSub
-        | Op::ICheckedMul | Op::ICheckedAddToInt | Op::ICheckedSubToInt | Op::ICheckedMulToInt
-        | Op::ICheckedNumericChainToInt | Op::ICheckedPow | Op::IDiv | Op::ISDiv | Op::ISMod
-        | Op::IPow | Op::INeg | Op::IBitAnd | Op::IBitOr | Op::IBitXor | Op::IBitNot | Op::IShl
-        | Op::IShrA | Op::FAdd | Op::FSub | Op::FMul | Op::FDiv | Op::FPow | Op::FNeg
-        | Op::MixedNumericBinop | Op::ICmp | Op::FCmp | Op::IsTruthy | Op::IToF | Op::FToI =>
-            NullObservation::None,
-        _ => NullObservation::Shown,
-    }
-}
-
-/// Returns the slot a `load_local` reads, or `None` for any other instruction.
+/// Returns the slot a direct or reference-cell load reads, or `None` for any other instruction.
 fn loaded_slot(function: &Function, id: InstId) -> Option<LocalSlotId> {
     let inst = function.instruction(id)?;
     match (inst.op, &inst.immediate) {
-        (Op::LoadLocal, Some(Immediate::LocalSlot(slot))) => Some(*slot),
+        (Op::LoadLocal | Op::LoadRefCell | Op::LoadRefCellValue, Some(Immediate::LocalSlot(slot))) => Some(*slot),
         _ => None,
     }
 }
 
-/// Returns the candidate slots some recorded load reaches without an assignment on every path.
-fn read_before_assignment(
-    function: &Function,
+/// Returns the recorded loads some path reaches without assigning their slot.
+fn loads_before_assignment(
+    ctx: &LoweringContext<'_, '_>,
     candidates: &HashSet<LocalSlotId>,
     loads: &HashSet<InstId>,
-) -> HashSet<LocalSlotId> {
+) -> HashSet<InstId> {
+    let function = ctx.builder.function();
+    let transfer = |inst: InstId, state: &mut HashSet<LocalSlotId>| {
+        for effect in ctx.builder.assignments().slot_effects(function, inst) {
+            match effect {
+                SlotEffect::Assigns(slot) => state.extend(candidates.get(&slot)),
+                SlotEffect::Unsets(slot) => { state.remove(&slot); }
+            }
+        }
+    };
     // `None` is an unvisited block; a visited one holds the slots assigned on every edge so far.
     let mut inputs: Vec<Option<HashSet<LocalSlotId>>> = vec![None; function.blocks.len()];
     inputs[function.entry.as_raw() as usize] = Some(HashSet::new());
@@ -158,7 +332,7 @@ fn read_before_assignment(
             if let Some(handler) = pushed_handler(function, inst) {
                 meet(&mut inputs, &mut worklist, handler, &state);
             }
-            transfer(function, inst, candidates, &mut state);
+            transfer(inst, &mut state);
         }
         for successor in block.terminator.as_ref().map(crate::ir_passes::successors).unwrap_or_default() {
             meet(&mut inputs, &mut worklist, successor, &state);
@@ -168,11 +342,12 @@ fn read_before_assignment(
     for block in &function.blocks {
         let Some(mut state) = inputs[block.id.as_raw() as usize].clone() else { continue };
         for &inst in &block.instructions {
-            if loads.contains(&inst) {
-                unassigned.extend(loaded_slot(function, inst)
-                    .filter(|slot| candidates.contains(slot) && !state.contains(slot)));
+            if loads.contains(&inst)
+                && loaded_slot(function, inst).is_some_and(|slot| !state.contains(&slot))
+            {
+                unassigned.insert(inst);
             }
-            transfer(function, inst, candidates, &mut state);
+            transfer(inst, &mut state);
         }
     }
     unassigned
@@ -210,32 +385,5 @@ fn pushed_handler(function: &Function, id: InstId) -> Option<BlockId> {
             u32::try_from(*token).ok().map(BlockId::from_raw)
         }
         _ => None,
-    }
-}
-
-/// Applies one instruction to the assigned set.
-///
-/// Every operation that names a slot without only reading or releasing it is taken as an
-/// assignment, including the ones that bind the slot to a reference cell.
-fn transfer(
-    function: &Function,
-    id: InstId,
-    candidates: &HashSet<LocalSlotId>,
-    state: &mut HashSet<LocalSlotId>,
-) {
-    let Some(inst) = function.instruction(id) else { return };
-    match (inst.op, &inst.immediate) {
-        (Op::LoadLocal | Op::ReleaseLocalSlot, _) => {}
-        (Op::UnsetLocal, Some(Immediate::LocalSlot(slot))) => {
-            state.remove(slot);
-        }
-        (_, Some(Immediate::LocalSlot(slot))) => {
-            state.extend(candidates.get(slot));
-        }
-        (_, Some(Immediate::LocalSlotPair { first, second })) => {
-            state.extend(candidates.get(first));
-            state.extend(candidates.get(second));
-        }
-        _ => {}
     }
 }

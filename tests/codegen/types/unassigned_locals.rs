@@ -9,7 +9,9 @@
 //!   whatever storage the assigned value would use.
 //! - A genuine `""`, `[]`, `0.0` or `false` must stay set. `str_repeat("x", 0)` matters because
 //!   its empty string is a null pointer at run time.
-//! - Heap-debug runs cover the owners the boxed storage adds.
+//! - A by-reference callee writes through the local's slot, so the slot must keep the type the
+//!   parameter was checked against.
+//! - Heap-debug runs cover the owners the null-aware reads add.
 
 use super::*;
 
@@ -154,7 +156,7 @@ echo "|", isset($top) ? "set" : "unset", gettype($top);
     assert_eq!(out, "unsetset|setv|noneg|unsetNULL|setstring");
 }
 
-/// Boxed storage must not disturb containers created by a first write inside a loop.
+/// Null-aware reads must not disturb containers created by a first write inside a loop.
 #[test]
 fn test_loop_created_containers_read_after_the_loop() {
     let out = compile_and_run(
@@ -179,7 +181,7 @@ echo built(2), built(0), "|", edited(2), edited(1);
     );
 }
 
-/// Boxing a conditionally assigned local neither leaks nor over-releases its value.
+/// Reading a conditionally assigned local neither leaks nor over-releases its value.
 #[test]
 fn test_unassigned_local_storage_is_heap_balanced() {
     let output = compile_and_run_with_heap_debug(
@@ -198,6 +200,70 @@ for ($i = 0; $i < 4; $i++) { echo text($i), items($i), object($i), caught($i), "
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "none-1-1t0,s1!3-1t1,s2!31e2,s3!31e3,");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Null-aware reads release what they box, for every consumer, including a top-level local whose
+/// slot `unset()` widens and whose later read must see `null` again.
+#[test]
+fn test_unassigned_local_reads_release_their_boxes() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function b(int $a): string { return str_repeat("AB", 16 + $a); }
+function each(int $a): string {
+    for ($i = 0; $i < $a; $i++) { $t = b($a); }
+    if ($a > 0) { print $t; echo $t[2], strlen($t), ord($t[3]), $t . "x", $t === null ? "n" : "v"; return $t[1]; }
+    return isset($t) ? "set" : "unset";
+}
+echo each(0), "|", each(1), "|";
+for ($i = 0; $i < $argc; $i++) { $t = b($i); }
+echo $t[1], strlen($t), isset($t[500]) ? "yes" : "no", "|";
+print $t;
+unset($t, $i);
+if ($argc > 5) { $t = "again"; }
+echo "|", isset($t) ? "set" : "unset", gettype($t ?? null);
+unset($t);
+"#,
+    );
+    let (long, short) = ("AB".repeat(17), "AB".repeat(16));
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        format!("unset|{long}A3466{long}xvB|B32no|{short}|unsetNULL"),
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Consumers that rely on the checked type keep it: a closure body, `yield from`, `::class` and
+/// an alias of a local bound by a condition operand.
+#[test]
+fn test_unassigned_local_keeps_checked_type_for_typed_consumers() {
+    let out = compile_and_run(
+        r#"<?php
+class O { }
+function add(string &$s): void { $s .= "!"; }
+function captured(int $a): string {
+    for ($i = 0; $i < $a; $i++) { $t = "c" . $i; }
+    if ($a > 0) { $f = function () use ($t) { return $t . strlen($t); }; return $f() . $t; }
+    return "none";
+}
+function delegated(int $a): string {
+    for ($i = 0; $i < $a; $i++) { $t = [$i, 7]; }
+    $o = "";
+    if ($a > 0) { foreach ((function () use ($t) { yield from $t; })() as $v) { $o .= $v; } }
+    return $o;
+}
+function named(int $a): string {
+    for ($i = 0; $i < $a; $i++) { $t = new O; }
+    return $a > 0 ? $t::class : "none";
+}
+function aliased(int $a): int {
+    if ($a > 0 && ($t = $a & 7)) { $x = &$t; $x++; return $t; }
+    return -1;
+}
+foreach ([0, 2] as $a) { echo captured($a), "|", delegated($a), "|", named($a), "|", aliased($a), ","; }
+"#,
+    );
+    assert_eq!(out, "none||none|-1,c12c1|17|O|3,");
 }
 
 /// An inferred return or property type keeps the `null` of a skipped operand instead of
@@ -221,6 +287,97 @@ fn test_skipped_operand_binding_escapes_as_null() {
         expected.push_str(&format!("NULL{ty}NULL{ty}|"));
     }
     assert_eq!(compile_and_run(&source), expected);
+}
+
+/// By-reference callees write to a conditionally assigned local of every type, which still reads
+/// as null on the path that skipped both the assignment and the call.
+#[test]
+fn test_unassigned_local_passed_by_reference_keeps_callee_writes() {
+    let mut source = String::from("<?php class O { public int $p = 1; }\n");
+    let mut expected = String::new();
+    for (index, (ty, value, write, shown)) in [
+        ("string", "'x' . $a", "$v .= '!'", "\"x1!\""),
+        ("int", "$a & 7", "$v++", "2"),
+        ("float", "$a * 1.5", "$v *= 2", "3"),
+        ("bool", "$a > 0", "$v = !$v", "false"),
+        ("array", "[$a]", "$v[] = 9", "[1,9]"),
+        ("O", "new O", "$v->p = 7", "{\"p\":7}"),
+    ].iter().enumerate() {
+        source.push_str(&format!(
+            "function g{index}({ty} &$v): void {{ {write}; }}\n\
+             class C{index} {{ public function __construct({ty} &$v) {{ {write}; }}\n\
+               public static function st({ty} &$v): void {{ {write}; }} }}\n\
+             class M{index} {{ public function m({ty} &$v): void {{ {write}; }} }}\n",
+        ));
+        for (form, call) in [
+            format!("g{index}($t);"),
+            format!("(new M{index})->m($t);"),
+            format!("C{index}::st($t);"),
+            format!("new C{index}($t);"),
+            format!("g{index}(v: $t);"),
+            format!("$v = &$t; {write}; unset($v);"),
+        ].iter().enumerate() {
+            source.push_str(&format!(
+                "function f{index}_{form}(int $a): string {{ if ($a > 0) {{ $t = {value}; {call} }} \
+                 return isset($t) ? json_encode($t) : 'unset'; }}\n\
+                 echo f{index}_{form}(0), ' ', f{index}_{form}(1), PHP_EOL;\n",
+            ));
+            expected.push_str(&format!("unset {shown}\n"));
+        }
+    }
+    let output = compile_and_run_with_heap_debug(&source);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, expected);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Closures, callables, builtins, `foreach` and copies reach a conditionally assigned local by
+/// reference without losing a write.
+#[test]
+fn test_unassigned_local_reached_by_other_references_keeps_writes() {
+    let out = compile_and_run(
+        r#"<?php
+function add(string &$s): void { $s .= "!"; }
+function captured(int $a): string {
+    if ($a > 0) { $t = "c"; $f = function () use (&$t): void { $t .= "+"; }; $f(); $f(); }
+    return $t ?? "none";
+}
+function called(int $a): string {
+    if ($a > 0) { $t = "d"; $n = "add"; $n($t); $h = add(...); $h($t); }
+    return $t ?? "none";
+}
+function sorted(int $a): string {
+    if ($a > 0) { $t = [3, 1, 2]; sort($t); foreach ($t as &$v) { $v *= 2; } unset($v); }
+    return isset($t) ? implode(",", $t) : "none";
+}
+function copied(int $a): string {
+    if ($a > 0) { $t = "k"; $u = $t; add($u); $w = $u; add($w); return $t . $w; }
+    return isset($t) ? "set" : "none";
+}
+function element(int $a): string {
+    if ($a < 1) { return "none"; }
+    if ($a > 0) { $t = "e"; }
+    $l = [$t ?? "z"];
+    add($l[0]);
+    return $l[0];
+}
+function appended(int $a): string {
+    if ($a > 1) { $s = "a"; }
+    $s = ($s ?? "") . "b"; $s .= "c"; add($s);
+    return $s;
+}
+foreach ([0, 1, 2] as $a) {
+    echo captured($a), "|", called($a), "|", sorted($a), "|", copied($a), "|";
+    echo element($a), "|", appended($a), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "none|none|none|none|none|bc!\n\
+         c++|d!!|2,4,6|kk!!|e!|bc!\n\
+         c++|d!!|2,4,6|kk!!|e!|abc!\n",
+    );
 }
 
 /// A scalar assigned in a loop stays unboxed when nothing after the loop can observe `null`.

@@ -329,15 +329,17 @@ an integer is never identical to a float, integers compare exactly and floats
 use IEEE equality. Unknown tags, calls, references
 and escaping pointers keep ordinary heap-backed operations.
 
-The same replay boxes a local that is read where some path has not assigned it.
-`src/ir_lower/unassigned_reads.rs` computes definite assignment on the first
-lowering's CFG, entering each handler with the state at its
-`try_push_handler`, and names the locals whose value loads can be reached
-unassigned. Zeroed concrete storage is a real value (`""` may be a null
-pointer), while a zeroed Mixed slot already reads as `null` on every target.
-Scalars are boxed only for a use that can tell `null` from zero, and for a
-scalar assigned inside a loop only for a direct null or type test, so ordinary
-loop results keep register storage.
+The same function handles a local that is read where some path has not assigned
+it. Zeroed concrete storage is a real value (`""` may be a null pointer), but the
+slot must keep its type: by-reference callees, aliases and copies were checked
+against it. `src/ir_lower/unassigned_reads.rs` computes definite assignment on the
+first lowering's CFG, entering each handler with the state at its
+`try_push_handler`, and names the reads that can come first. The body is lowered
+again with a hidden boolean flag per local, which the builder updates whenever an
+instruction assigns or unsets the slot, or hands its address to a call
+(`src/ir/assignment.rs`). Only the named reads test the flag and yield a boxed
+value or `null`. A scalar read is guarded only for a use that can tell `null` from
+zero, and a read copied into storage whose address escapes stays raw.
 
 `examples/constant-rematerialization/main.php` demonstrates bounded sample
 accumulation with immediate masks, scaling, increments, and a fixed loop bound.
