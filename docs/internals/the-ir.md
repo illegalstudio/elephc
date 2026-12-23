@@ -1276,14 +1276,30 @@ observable order:
 5. Avoid temp preevaluation for ref-like and mutating parameters.
 
 An unpacked source whose storage is `mixed` (a parameter or result declared
-`array`) has keys known only at run time. For every by-value signature without a
-declared variadic, `dynamic_spreads::lower_user_call_args` walks it with the
+`array`) has keys known only at run time. For every by-value signature,
+`dynamic_spreads::lower_user_call_args` walks it with the
 ordinary iterator and binds each entry by position or name, fills omitted
 defaults and then checks the parameters in order. Functions, methods, static
 methods, constructors and closures all enter through it. `new static(...)` with
 such a source, or with named arguments, uses fixed-class branches or the runtime argument container of
 `DynamicObjectNewMixed`, because `DynamicObjectNew` takes positional operands
 only.
+
+A declared variadic receives what is left: surplus values and unknown names go
+into one boxed array, which is a hash as soon as it holds a name.
+`variadic_unpack_tail` then checks and converts each entry to the declared
+element type, following the method the receiver's run-time class selects. The
+checker gives such a variadic boxed storage when a call can hand it a
+run-time-shaped array (`callables::unpacked_variadics`): the named function,
+every method of that name, or the callables that string literals spell when the
+callee is itself a string. The callee reads the container through its runtime
+heap kind, so one operand type carries both the list and the hash. An
+implementation that also takes the hidden argument count is reached through an
+EIR interface adapter
+(`source_method_adapters::has_promoted_variadic_transport`), because the
+interface's caller does not pass one. When a direct call hands the variadic a
+name, its storage is marked `iterable` and the callee boxes it on entry into an
+ordinary PHP `array` value (`signatures::variadic_body_type`).
 
 #### Runtime scalar parameter checks
 

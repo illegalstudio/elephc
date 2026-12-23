@@ -695,6 +695,7 @@ impl Checker {
                 // The callee is only known at runtime, but PHP rejects
                 // unpacking after named arguments while compiling the call.
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
+                self.record_unpack_into_unnamed_callee(args, env);
                 self.record_unresolved_callee_argument_aliases(args);
                 for arg in args {
                     self.infer_descriptor_call_arg_type(arg, env)?;
@@ -899,6 +900,7 @@ impl Checker {
                 _ => "callable expression".to_string(),
             };
             self.require_valid_unresolved_call_argument_order(args, &callee_desc)?;
+            self.record_unpack_into_unnamed_callee(args, env);
             self.record_unresolved_callee_argument_aliases(args);
             for arg in args {
                 self.infer_descriptor_call_arg_type(arg, env)?;

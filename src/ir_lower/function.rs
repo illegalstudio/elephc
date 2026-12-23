@@ -2238,6 +2238,16 @@ fn lower_body_into_function(
         if name == "this" {
             continue;
         }
+        let is_variadic = ctx.builder.function().params.get(index)
+            .is_some_and(|parameter| parameter.variadic);
+        if is_variadic {
+            let by_ref = by_ref_params.get(index).copied().unwrap_or(false);
+            let body_ty = crate::types::signatures::variadic_body_type(php_type, by_ref);
+            if body_ty != *php_type {
+                ctx.box_variadic_param(name, &body_ty, None);
+                continue;
+            }
+        }
         if !FunctionSig::parameter_needs_owned_shadow(
             php_type, by_ref_params.get(index).copied().unwrap_or(false),
         ) {

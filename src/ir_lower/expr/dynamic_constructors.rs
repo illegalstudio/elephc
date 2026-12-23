@@ -309,7 +309,10 @@ fn dynamic_new_class_is_planning_candidate(
         // receives a runtime-typed positional argument is constructed through the fixed-class
         // branch too (`__construct(string $s, ...$rest)` refuses `new $c($null)`). A hidden
         // collector (eval, backtraces) is not a declared variadic and keeps the generic path.
-        return !crate::func_args::sig_collects_surplus_args(sig)
+        // A run-time unpack is bound there as well: the generic path does not convert what the
+        // variadic collects.
+        return dynamic_spreads::binds_unpack_into_variadic(ctx, sig, args)
+            || !crate::func_args::sig_collects_surplus_args(sig)
             && !crate::func_args::sig_has_hidden_argc_param(sig)
             && !crate::types::call_args::has_named_args(args)
             && !args.iter().any(is_spread_arg)

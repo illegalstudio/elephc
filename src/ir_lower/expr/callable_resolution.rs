@@ -655,6 +655,17 @@ pub(super) fn lower_static_callable_call(
             ctx.scalar_guards_unrecorded = false;
             Some(call)
         }
+        // The descriptor call collects a variadic's arguments itself: handing it operands that
+        // are already collected would nest them, so such a method is called directly.
+        StaticCallableBinding::StaticMethodDescriptor { receiver, method }
+            if static_method_implementation_signature(ctx, &receiver, &method)
+                .is_some_and(collects_by_value_arguments) =>
+        {
+            ctx.scalar_guards_unrecorded = true;
+            let call = lower_static_method_call(ctx, &receiver, &method, callback_args, expr);
+            ctx.scalar_guards_unrecorded = false;
+            Some(call)
+        }
         StaticCallableBinding::StaticMethodDescriptor { receiver, method } => {
             Some(lower_static_method_descriptor_call(
                 ctx,
@@ -678,6 +689,13 @@ pub(super) fn lower_static_callable_call(
         }
         StaticCallableBinding::InstanceMethod { .. } => None,
     }
+}
+
+/// Returns whether `sig` declares a variadic and takes no parameter by reference.
+fn collects_by_value_arguments(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(sig)
+        && !sig.ref_params.iter().any(|by_ref| *by_ref)
 }
 
 /// Keeps invalid positional mbstring callable arities on the boxed runtime diagnostic path.

@@ -1060,9 +1060,32 @@ show(...$args, a: 10);            // 10:20:0
 
 The mapping is the same for functions, methods, static methods, constructors
 (`new static(...$args)` included) and closures, also when the array's keys are only
-known at run time because it is declared `array`. One form is not supported yet: when
-such an array has to fill a regular parameter of a callee that declares a variadic
-(`f(...$args)` with `function f($a, ...$rest)`), compilation fails.
+known at run time because it is declared `array`. When the callee declares a variadic,
+the array fills the regular parameters first. The variadic collects the remaining values,
+and the names that match no parameter under their string key:
+
+```php
+<?php
+function total(string $label, int ...$values) {
+    echo $label, ": ", json_encode($values), "\n";
+}
+
+function row(): array { return ["sum", 1, "2"]; }
+function named(): array { return ["label" => "sum", "extra" => 3]; }
+
+total(...row());                  // sum: [1,2]
+total(...named());                // sum: {"extra":3}
+```
+
+Known limitations of a variadic filled by unpacking an array whose keys are only known at run
+time:
+
+- When it received names, `sort()`, `array_map()`, `array_slice()`, `array_shift()`,
+  `array_reverse()` and `call_user_func_array()` on it can crash, and `array_merge()` and
+  `[...$rest]` return wrong values. Reading it, iterating it and forwarding it (`g(...$rest)`)
+  work.
+- `array_unique()`, `array_replace()`, `array_flip()`, `array_pad()` and an `array_merge()` with a
+  list of another element type are refused at compile time, as for any `mixed` list.
 
 The same mapping applies when the call TARGET is only known at run time — a class
 name in a variable, a method name in a variable, or a static call through a

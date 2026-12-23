@@ -1544,7 +1544,12 @@ fn callee_stores_a_refcounted_local(callee: &Function) -> bool {
 /// cannot currently be transplanted safely into a host loop; see the gate in `is_eligible_callee`.
 fn callee_has_by_value_container_param(callee: &Function) -> bool {
     callee.params.iter().any(|param| {
-        crate::types::FunctionSig::parameter_needs_owned_shadow(&param.php_type, param.by_ref)
+        let body_ty = if param.variadic {
+            crate::types::signatures::variadic_body_type(&param.php_type, param.by_ref)
+        } else {
+            param.php_type.clone()
+        };
+        crate::types::FunctionSig::parameter_needs_owned_shadow(&body_ty, param.by_ref)
     })
 }
 

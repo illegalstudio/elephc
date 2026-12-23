@@ -66,7 +66,12 @@ impl Checker {
         }
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
-            local_env.insert(pname.clone(), pty.clone());
+            let body_ty = if decl.variadic.as_ref() == Some(pname) {
+                crate::types::signatures::variadic_body_type(pty, decl.variadic_by_ref)
+            } else {
+                pty.clone()
+            };
+            local_env.insert(pname.clone(), body_ty);
         }
         // Seed the request superglobals so a function body can read/write
         // `$_SERVER`/`$_GET`/`$_POST` without a `global` declaration. `or_insert`

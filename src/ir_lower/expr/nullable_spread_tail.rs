@@ -171,6 +171,20 @@ fn refuse_unaccepted(
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(refused);
+    throw_refused_element(ctx, callee, declared, element, position, span);
+    ctx.builder.position_at_end(ok);
+}
+
+/// Throws PHP's `TypeError` for the variadic argument in `element`, whose 1-based number is only
+/// known at run time and held in `position`.
+pub(super) fn throw_refused_element(
+    ctx: &mut LoweringContext<'_, '_>,
+    callee: &str,
+    declared: &PhpType,
+    element: &str,
+    position: &str,
+    span: Span,
+) {
     let label = guard_callee_label(ctx, callee);
     let prefix = Expr::binop(
         Expr::binop(
@@ -187,5 +201,4 @@ fn refuse_unaccepted(
     crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
         ctx, value, prefix, &format!(" given, called in {file} on line {line}"), false, span,
     );
-    ctx.builder.position_at_end(ok);
 }

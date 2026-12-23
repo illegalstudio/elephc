@@ -24,6 +24,21 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        // Before the callee's signature is read: an unpack may need its variadic boxed.
+        match &expr.kind {
+            ExprKind::MethodCall { method, args, .. }
+            | ExprKind::NullsafeMethodCall { method, args, .. }
+            | ExprKind::StaticMethodCall { method, args, .. } => {
+                self.promote_unpacked_method_variadics(method, args, env);
+            }
+            ExprKind::NewObject { args, .. }
+            | ExprKind::NewScopedObject { args, .. }
+            | ExprKind::NewDynamic { args, .. }
+            | ExprKind::NewDynamicObject { args, .. } => {
+                self.promote_unpacked_method_variadics("__construct", args, env);
+            }
+            _ => {}
+        }
         match &expr.kind {
             ExprKind::FunctionCall { name, args } => {
                 let name = name.as_str().to_string();

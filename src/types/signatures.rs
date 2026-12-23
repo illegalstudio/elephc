@@ -156,16 +156,19 @@ impl FunctionSig {
     /// surface types the representation decides. `iterable` keeps its own runtime shape (a raw heap
     /// pointer dispatched on the heap-kind tag), so an `iterable` parameter is NOT privatized and
     /// the callee can still hand its argument's payload straight back. The caller must keep its
-    /// pass-through alias guard for those, or it frees a value the result still points at.
+    /// pass-through alias guard for those, or it frees a value the result still points at. A
+    /// variadic stored as `iterable` is boxed on entry instead ([`variadic_body_type`]).
     ///
     /// Deliberately a pure function of the signature, so the callee (which privatizes) and the
     /// caller (which must then release its owning-temporary argument instead of suppressing it)
     /// can never disagree.
     pub fn param_is_callee_owned(&self, index: usize) -> bool {
-        self.params.get(index).is_some_and(|(_, php_type)| {
-            Self::parameter_needs_owned_shadow(
-                php_type, self.ref_params.get(index).copied().unwrap_or(false),
-            )
+        self.params.get(index).is_some_and(|(name, php_type)| {
+            let by_ref = self.ref_params.get(index).copied().unwrap_or(false);
+            if self.variadic.as_ref() == Some(name) {
+                return Self::parameter_needs_owned_shadow(&variadic_body_type(php_type, by_ref), by_ref);
+            }
+            Self::parameter_needs_owned_shadow(php_type, by_ref)
         })
     }
 
@@ -275,12 +278,25 @@ pub(crate) fn callable_wrapper_sig(sig: &FunctionSig) -> FunctionSig {
 /// hash entries when that is what the block holds (`__rt_decref_array`).
 ///
 /// `array<mixed>` rather than the `iterable` marker a direct unknown-named call installs: that
-/// marker has its own runtime shape, and a variadic body is ordinary PHP that may still call
-/// `count($rest)` or index it, neither of which accepts `iterable`. Both shapes iterate the same
-/// way, and `array<mixed>` is also what `callable_wrapper_sig` already publishes to callers, so
-/// the promoted callee and its descriptor agree by construction.
+/// marker makes the body see a boxed PHP `array` ([`variadic_body_type`]), which several builtins
+/// (`asort()`, `array_unique()`) do not accept. Both shapes hold the same raw pointer, and
+/// `array<mixed>` is also what `callable_wrapper_sig` already publishes to callers, so the
+/// promoted callee and its descriptor agree by construction.
 pub(crate) fn descriptor_variadic_container() -> PhpType {
     PhpType::Array(Box::new(PhpType::Mixed))
+}
+
+/// Returns the type a callee's body sees for its variadic, collected in `storage`.
+///
+/// The `iterable` marker says a direct call hands the variadic names, so it holds a hash there
+/// and a list elsewhere. The body reads it as a PHP `array` value, which every operation
+/// dispatches on: the callee boxes the raw pointer on entry
+/// (`LoweringContext::box_variadic_param`) and the checker types the body with this same rule.
+pub(crate) fn variadic_body_type(storage: &PhpType, by_ref: bool) -> PhpType {
+    if !by_ref && *storage == PhpType::Iterable {
+        return PhpType::php_array();
+    }
+    storage.clone()
 }
 
 /// Returns the storage a by-value variadic declared with element type `element` collects into.

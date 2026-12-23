@@ -482,6 +482,14 @@ pub(crate) struct Checker {
     /// flight, so the driver repeats the idempotent variadic-container promotion after all free
     /// functions have signatures.
     pub eval_native_callables_reachable: bool,
+    /// Functions that unpacked a run-time array into their own variadic while their body was
+    /// being resolved; the driver promotes the container once every function has a signature.
+    pub(crate) pending_unpacked_variadics: std::collections::BTreeSet<String>,
+    /// String literals that spell a declared function or a `Class::method`.
+    pub(crate) callable_name_literals: std::collections::BTreeSet<String>,
+    /// Whether a run-time array was unpacked into a callee held in a string or boxed value, so
+    /// the variadic of every callable in `callable_name_literals` may have to hold its values.
+    pub(crate) unpacks_into_unnamed_callee: bool,
     /// Types recorded for `return <expr>;` statements at the moment each one was checked,
     /// keyed by the statement node's address in the AST plus its span.
     ///

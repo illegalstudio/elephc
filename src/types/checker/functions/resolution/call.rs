@@ -275,6 +275,7 @@ impl Checker {
             }
         }
 
+        self.promote_unpacked_function_variadic(name, args, caller_env)?;
         if let Some(mut sig) = self.functions.get(name).cloned() {
             if let Some(reason) = sig.deprecation.as_deref() {
                 let message = if reason.is_empty() {
@@ -392,6 +393,9 @@ impl Checker {
             .get(name)
             .cloned()
             .ok_or_else(|| self.unresolved_function_call_error(name, span))?;
+        let unpacks_into_variadic = decl.variadic.is_some()
+            && !decl.variadic_by_ref
+            && self.unpacks_runtime_shaped_array(args, caller_env);
         let normalization_sig = FunctionSig {
             params: decl
                 .params
@@ -943,6 +947,10 @@ impl Checker {
         if let Some(ref vp) = decl.variadic {
             if decl.variadic_by_ref {
                 param_types.push((vp.clone(), PhpType::Array(Box::new(PhpType::Mixed))));
+            } else if unpacks_into_variadic {
+                // The run-time binder checks each value against the declared element type.
+                let storage = crate::types::signatures::descriptor_variadic_container();
+                param_types.push((vp.clone(), storage));
             } else if let Some(declared) = &decl.variadic_type {
                 // A declared element type (`int ...$xs`) constrains every collected argument;
                 // it takes precedence over inference so call validation enforces the hint.

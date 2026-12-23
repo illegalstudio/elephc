@@ -180,7 +180,8 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
     prefix && optional_tail
 }
 
-/// Requires an EIR unpack/rebox boundary for a by-value typed collector promoted to Mixed.
+/// Requires an EIR unpack/rebox boundary for a by-value typed collector promoted to Mixed, and
+/// for one whose implementation also takes the actual argument count the caller does not pass.
 /// Unchanged collectors retain their direct ABI; reference collectors cannot be rebuilt.
 fn has_promoted_variadic_transport(
     caller: &FunctionSig, physical: &FunctionSig, source: &[usize], target: &[usize],
@@ -191,7 +192,9 @@ fn has_promoted_variadic_transport(
         && !caller.ref_params.get(source).copied().unwrap_or(false)
         && !physical.ref_params.get(target).copied().unwrap_or(false)
         && matches!(&caller.params[source].1, PhpType::Array(element)
-            if element.codegen_repr() != PhpType::Mixed)
+            if element.codegen_repr() != PhpType::Mixed
+                || crate::func_args::sig_has_hidden_argc_param(physical)
+                    && !crate::func_args::sig_has_hidden_argc_param(caller))
         && matches!(&physical.params[target].1, PhpType::Array(element)
             if element.codegen_repr() == PhpType::Mixed)
 }

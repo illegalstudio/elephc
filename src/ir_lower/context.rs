@@ -1749,6 +1749,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.store_local(name, value, php_type.clone(), span);
     }
 
+    /// Rebinds a variadic collected in `iterable` storage to an owned PHP `array` value.
+    ///
+    /// The box records whether the borrowed container is a list or a hash and retains it, so the
+    /// body's first write splits it from the caller's storage as for any `array` parameter.
+    pub(crate) fn box_variadic_param(&mut self, name: &str, body_ty: &PhpType, span: Option<Span>) {
+        let borrowed = self.load_local(name, span);
+        let boxed = self.emit_owned_value(
+            Op::MixedBox, vec![borrowed.value], None, PhpType::Mixed,
+            Op::MixedBox.default_effects(), span,
+        );
+        let shadow = self.builder.add_local(
+            Some(format!("{}#cow", name)),
+            value_ir_type(body_ty),
+            body_ty.clone(),
+            LocalKind::PhpLocal,
+        );
+        self.local_slots.insert(name.to_string(), shadow);
+        self.local_kinds.insert(name.to_string(), LocalKind::PhpLocal);
+        self.local_types.insert(name.to_string(), body_ty.clone());
+        self.store_local(name, boxed, body_ty.clone(), span);
+    }
+
     /// Marks a local slot as initialized by caller or synthetic setup.
     pub(crate) fn mark_local_initialized(&mut self, name: &str) {
         if let Some(slot) = self.local_slots.get(name) {

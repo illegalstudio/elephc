@@ -30,7 +30,10 @@ impl Checker {
             ExprKind::BoolLiteral(false) => Ok(PhpType::False),
             ExprKind::BoolLiteral(true) => Ok(PhpType::Bool),
             ExprKind::Null => Ok(PhpType::Void),
-            ExprKind::StringLiteral(_) => Ok(PhpType::Str),
+            ExprKind::StringLiteral(value) => {
+                self.record_callable_name_literal(value);
+                Ok(PhpType::Str)
+            }
             ExprKind::IntLiteral(_) => Ok(PhpType::Int),
             ExprKind::FloatLiteral(_) => Ok(PhpType::Float),
             // `$GLOBALS` is the program's global symbol table projected as an array. It is

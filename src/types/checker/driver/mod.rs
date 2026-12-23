@@ -632,6 +632,9 @@ fn check_types_pass(
     let (_, initial_top_level_errors) = checker.check_top_level_program(program);
 
     checker.resolve_unchecked_functions(&mut errors);
+    if let Err(error) = checker.promote_pending_unpacked_variadics() {
+        errors.extend(error.flatten());
+    }
     if checker.eval_native_callables_reachable {
         if let Err(error) = checker.promote_eval_native_variadic_containers() {
             errors.extend(error.flatten());
