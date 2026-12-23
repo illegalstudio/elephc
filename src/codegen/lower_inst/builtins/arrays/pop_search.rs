@@ -275,14 +275,17 @@ pub(super) fn lower_array_search_scalar(
 }
 
 /// Lowers string indexed-array search and boxes the PHP `int|false` result.
+///
+/// `equality_label` is the string comparison helper: `__rt_str_eq` or `__rt_str_loose_eq`.
 pub(super) fn lower_array_search_string(
     ctx: &mut FunctionContext<'_>,
     needle: ValueId,
     array: ValueId,
+    equality_label: &str,
 ) -> Result<()> {
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_array_search_string_aarch64(ctx, needle, array),
-        Arch::X86_64 => lower_array_search_string_x86_64(ctx, needle, array),
+        Arch::AArch64 => lower_array_search_string_aarch64(ctx, needle, array, equality_label),
+        Arch::X86_64 => lower_array_search_string_x86_64(ctx, needle, array, equality_label),
     }
 }
 
@@ -291,6 +294,7 @@ pub(super) fn lower_array_search_string_aarch64(
     ctx: &mut FunctionContext<'_>,
     needle: ValueId,
     array: ValueId,
+    equality_label: &str,
 ) -> Result<()> {
     let loop_label = ctx.next_label("array_search_str_loop");
     let found_label = ctx.next_label("array_search_str_found");
@@ -311,7 +315,7 @@ pub(super) fn lower_array_search_string_aarch64(
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     ctx.load_string_value_to_regs(needle, "x3", "x4")?;
-    abi::emit_call_label(ctx.emitter, "__rt_str_eq");
+    abi::emit_call_label(ctx.emitter, equality_label);
     abi::emit_pop_reg(ctx.emitter, "x12");
     abi::emit_pop_reg_pair(ctx.emitter, "x9", "x10");
     ctx.emitter
@@ -335,6 +339,7 @@ pub(super) fn lower_array_search_string_x86_64(
     ctx: &mut FunctionContext<'_>,
     needle: ValueId,
     array: ValueId,
+    equality_label: &str,
 ) -> Result<()> {
     let loop_label = ctx.next_label("array_search_str_loop");
     let found_label = ctx.next_label("array_search_str_found");
@@ -356,7 +361,7 @@ pub(super) fn lower_array_search_string_x86_64(
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     ctx.load_string_value_to_regs(needle, "rdx", "rcx")?;
-    abi::emit_call_label(ctx.emitter, "__rt_str_eq");
+    abi::emit_call_label(ctx.emitter, equality_label);
     abi::emit_pop_reg(ctx.emitter, "r13");
     abi::emit_pop_reg_pair(ctx.emitter, "r11", "r12");
     ctx.emitter.instruction("test rax, rax");                                   // check whether the current string element matched the needle

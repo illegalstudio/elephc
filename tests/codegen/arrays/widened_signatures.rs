@@ -129,8 +129,7 @@ fn test_array_search_strict_named() {
 
 /// Verifies strict search rejects a cross-type match the loose form still finds.
 ///
-/// `array_search(true, [1, 0], true)` is `false` under `===` while the loose form returns `0`,
-/// which is the only case where the two modes diverge for a supported element layout.
+/// `array_search(true, [1, 0], true)` is `false` under `===` while the loose form returns `0`.
 #[test]
 fn test_array_search_strict_cross_type() {
     let out = compile_and_run(
@@ -164,6 +163,98 @@ fn test_array_search_strict_string_haystack() {
         r#"<?php $s = ["x", "y", "z"]; echo var_export(array_search("y", $s, true), true), ":", var_export(array_search("q", $s, true), true);"#,
     );
     assert_eq!(out, "1:false");
+}
+
+/// Verifies loose search compares numeric strings by value, for omitted, literal and runtime flags.
+///
+/// Issue #1600: the string scan compared bytes in both modes, so `"1e1"` never found `"10"`.
+#[test]
+fn test_array_search_loose_numeric_strings() {
+    let out = compile_and_run(
+        r#"<?php
+$list = ["x", "10"];
+$map = ["a" => "x", "k" => "1"];
+$strict = $argc > 0;
+echo json_encode([
+    array_search("1e1", $list), array_search("1e1", $list, !$strict),
+    array_search("1e1", $list, $strict), array_search("10", $list, $strict),
+    array_search("1.0", $map), array_search("1.0", $map, !$strict),
+    array_search("1.0", $map, $strict), array_search("1", $map, $strict),
+    array_search("1x", $map), array_search("X", $list),
+]);"#,
+    );
+    assert_eq!(out, r#"[1,1,false,1,"k","k",false,"k",false,false]"#);
+}
+
+/// Verifies loose int/bool search compares truthiness and returns the first matching key.
+///
+/// Issue #1600: the raw integer comparison only matched when the int side was 0 or 1.
+#[test]
+fn test_array_search_loose_int_and_bool() {
+    let out = compile_and_run(
+        r#"<?php
+$bools = [false, true];
+$ints = [0, 5];
+$sparse = [5 => 0, 9 => 7, 20 => 3];
+unset($sparse[5]);
+$strict = $argc > 0;
+echo json_encode([
+    array_search(2, $bools), array_search(0, $bools), array_search(2, $bools, $strict),
+    array_search(true, $ints), array_search(false, $ints), array_search(true, $ints, $strict),
+    array_search(2, ["k" => true]), array_search(true, ["a" => 0, "b" => 7]),
+    array_search(2, ["k" => true], $strict), array_search(true, $sparse),
+]);"#,
+    );
+    assert_eq!(out, r#"[1,0,false,1,0,false,"k","b",false,9]"#);
+}
+
+/// Verifies loose search between strings and ints or bools, which had no lowering before.
+#[test]
+fn test_array_search_loose_string_against_int_and_bool() {
+    let out = compile_and_run(
+        r#"<?php
+$strict = $argc > 0;
+echo json_encode([
+    array_search("2", [1, 2]), array_search("abc", [0]), array_search("2", [1, 2], $strict),
+    array_search(1, ["a", "1.0"]), array_search(1, ["x" => "1"]), array_search(1, ["1"], $strict),
+    array_search(true, ["0", "a"]), array_search("0", ["k" => false]),
+]);"#,
+    );
+    assert_eq!(out, r#"[1,false,false,1,"x",false,1,"k"]"#);
+}
+
+/// Verifies an untyped `$strict` parameter is converted to bool instead of read as a cell pointer.
+#[test]
+fn test_array_search_untyped_strict_flag() {
+    let out = compile_and_run(
+        r#"<?php
+function find($needle, $items, $strict) { return array_search($needle, $items, $strict); }
+function findTyped($strict) {
+    return [array_search("1e1", ["10"], $strict), array_search(true, [0, 5], $strict)];
+}
+echo json_encode([
+    find("1", [1, "x"], false), find("1", [1, "x"], true), find("1", [1, "x"], 0),
+    findTyped(false), findTyped(true),
+]);"#,
+    );
+    assert_eq!(out, "[0,false,0,[0,1],[false,false]]");
+}
+
+/// Verifies callable and named-argument forms of `array_search()` share the loose comparison.
+#[test]
+fn test_array_search_loose_callable_and_named() {
+    let out = compile_and_run(
+        r#"<?php
+$h = ["10"];
+$f = array_search(...);
+echo json_encode([
+    call_user_func('array_search', "1e1", $h), call_user_func('array_search', "1e1", $h, true),
+    $f("1e1", $h), $f("1e1", $h, true), $f(true, [0, 5]),
+    array_search(haystack: $h, needle: "1e1"),
+    array_search(strict: true, haystack: $h, needle: "1e1"),
+]);"#,
+    );
+    assert_eq!(out, "[0,false,0,false,1,0,false]");
 }
 
 /// Verifies `array_reverse($array, true)` keeps the source integer keys in reversed order.
