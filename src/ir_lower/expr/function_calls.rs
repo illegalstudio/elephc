@@ -120,6 +120,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = exact_array_builtins::lower_in_place_call(ctx, canonical, args, expr) {
+        return value;
+    }
     // A mutating builtin whose by-reference array argument is a property, static property, or
     // container element is rewritten to `$tmp = <place>; f($tmp, ...); <place> = $tmp;` before
     // any builtin fast path runs, so the rewritten call reaches the local-variable

@@ -679,7 +679,12 @@ fn emit_generator_function(
     let guard_name = crate::names::generator_parameter_guard_name(&function.name);
     let guard_symbol = module.closures.iter().find(|helper| helper.name == guard_name)
         .map(|helper| function_symbol(&helper.name));
-    emit_generator_constructor(emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref());
+    // The validator of a closure's scalar variadic returns the converted collector.
+    let converted = function.closure_variadic_element.as_ref()
+        .and_then(|_| function.params.iter().position(|param| param.variadic));
+    emit_generator_constructor(
+        emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref(), converted,
+    );
     emit_endfn_marker(emitter, &function.name);
     emit_generator_body(
         module,
@@ -765,13 +770,15 @@ fn gen_arg_frame_size(n: usize) -> usize {
 /// the Generator class id and `callback_label` as the coroutine entry wrapper),
 /// boxes each caller-visible parameter into the generator's `start_args` slots
 /// (so the values survive until the body lazily starts, owned by the generator),
-/// then returns the object.
+/// then returns the object. `converted` is the parameter whose value `parameter_guard` returns
+/// as an owned Mixed cell, which the generator takes over instead of boxing the argument.
 fn emit_generator_constructor(
     emitter: &mut Emitter,
     entry_label: &str,
     callback_label: &str,
     param_types: &[PhpType],
     parameter_guard: Option<&str>,
+    converted: Option<usize>,
 ) {
     use crate::codegen::runtime::{FIBER_START_ARGS_OFFSET, FIBER_START_ARG_COUNT_OFFSET};
     let target = emitter.target;
@@ -809,6 +816,9 @@ fn emit_generator_constructor(
 
     if let Some(guard) = parameter_guard {
         emit_generator_argument_call(emitter, guard, param_types);
+        if let Some(idx) = converted {
+            abi::store_at_offset(emitter, gen_reg, gen_param_slot(idx)); // replace the argument with the owned converted cell
+        }
     }
 
     // -- allocate the Generator coroutine object --
@@ -834,6 +844,7 @@ fn emit_generator_constructor(
         let slot = gen_param_slot(idx);
         let store_off = FIBER_START_ARGS_OFFSET as usize + idx * 8;
         match gen_param_kind(ty) {
+            _ if converted == Some(idx) => abi::load_at_offset(emitter, gen_reg, slot),
             GenParamKind::Mixed => {
                 abi::load_at_offset(emitter, gen_reg, slot);
                 match target.arch {

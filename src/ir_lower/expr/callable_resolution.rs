@@ -532,6 +532,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                exact_array_builtins::lower_in_place_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
             if let Some(sig) = sig.as_ref() {
                 // A callable reaching `array_unshift` binds its property receiver at argument
                 // position, exactly like the direct call.

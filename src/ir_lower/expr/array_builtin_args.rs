@@ -184,8 +184,17 @@ pub(super) fn lower_builtin_call_args(
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
     let def = crate::builtins::registry::lookup(&canonical);
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
+    // Chunks that keep their keys read them from the hash view below, not from the value list.
+    let keeps_chunk_keys = canonical == "array_chunk" && chunk_preserves_keys(args);
+    let chunks_hash_view = keeps_chunk_keys
+        && operands.first().is_some_and(|value| {
+            super::exact_array_builtins::boxes_exact_array(&ctx.builder.value_php_type(*value))
+        });
+    let keeps_keys = keeps_chunk_keys || canonical == "array_slice" && slice_preserves_keys(args);
     let mut operands = match lowering {
-        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole }) => {
+        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole })
+            if !chunks_hash_view =>
+        {
             lower_bare_array_values_operand(ctx, sig, args, operands, arg, sole)
         }
         Some(crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { arg }) => {
@@ -208,6 +217,19 @@ pub(super) fn lower_builtin_call_args(
     }
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
+    super::exact_array_builtins::view_operands_as_hashes(
+        ctx, &canonical, keeps_keys, &mut operands, span,
+    );
+    // The chunk runtimes read their size as a raw integer word.
+    if canonical == "array_chunk" {
+        if let Some(size) = operands.get_mut(1) {
+            let value = LoweredValue { value: *size, ir_type: ctx.builder.value_type(*size) };
+            if value.ir_type != IrType::I64 {
+                let value = root_evaluated_call_argument(ctx, value, span);
+                *size = coerce_to_int_at_span(ctx, value, Some(span)).value;
+            }
+        }
+    }
     operands
 }
 
@@ -473,7 +495,7 @@ fn lower_bare_array_values_operand(
 }
 
 /// Keeps the sole concrete container alternative of nullable physical storage.
-fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
+pub(super) fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
     let PhpType::Union(members) = ty else { return None; };
     let mut non_null = members.iter().filter(|member| !matches!(member, PhpType::Void | PhpType::Never));
     let payload = non_null.next()?;

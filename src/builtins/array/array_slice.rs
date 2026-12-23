@@ -76,6 +76,12 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             "array_slice() preserve_keys argument must be a literal bool in AOT mode",
         )
     })?;
+    // With `preserve_keys` the runtime reads an exact `array` through its hash view.
+    let ty = if preserve {
+        crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty, false)
+    } else {
+        ty
+    };
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         if preserve {
             return Err(CompileError::new(

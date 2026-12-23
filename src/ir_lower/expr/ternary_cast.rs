@@ -114,6 +114,12 @@ pub(super) fn lower_cast(ctx: &mut LoweringContext<'_, '_>, target: &CastType, i
         return lower_array_cast(ctx, inner, expr);
     }
     let value = lower_expr(ctx, inner);
+    if matches!((target, &inner.kind), (CastType::Int, ExprKind::Variable(name))
+        if ctx.implicit_int_local.as_ref() == Some(name))
+    {
+        return ctx.emit_value(Op::Cast, vec![value.value], Some(Immediate::ImplicitIntCast),
+            PhpType::Int, Op::Cast.default_effects(), Some(expr.span));
+    }
     lower_scalar_cast_value(ctx, target, value, expr)
 }
 

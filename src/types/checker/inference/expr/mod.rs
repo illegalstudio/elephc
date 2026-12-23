@@ -109,8 +109,11 @@ impl Checker {
             | ExprKind::NewScopedObject { .. }
             | ExprKind::Yield { .. }
             | ExprKind::YieldFrom(_)
-            | ExprKind::MagicConstant(_) =>
-                self.infer_call_or_object_expr_type(expr, env),
+            | ExprKind::MagicConstant(_) => {
+                let result = self.infer_call_or_object_expr_type(expr, env);
+                self.observe_callable_value_call(expr, env);
+                result
+            }
         }
     }
     /// Returns a variable type, allowing dynamic eval-created locals after an eval barrier.

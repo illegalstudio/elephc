@@ -327,6 +327,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::MixedBox => lower_mixed_box(ctx, &inst),
         Op::MixedClone => lower_mixed_clone(ctx, &inst),
         Op::MixedUnbox => lower_mixed_unbox(ctx, &inst),
+        Op::MixedTagOf => lower_mixed_tag_of(ctx, &inst),
         Op::InvokerRefArg => lower_invoker_ref_arg(ctx, &inst),
         Op::ArrayToMixed => arrays::lower_array_to_mixed(ctx, &inst),
         Op::ArrayToPointerWords => arrays::lower_array_to_pointer_words(ctx, &inst),

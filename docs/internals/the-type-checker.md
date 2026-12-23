@@ -719,6 +719,14 @@ Because that specialization is final, a `null` argument is excluded from it (`sp
 
 This information is then used when checking calls to that function.
 
+### Variadic collectors of closures
+
+A closure's by-value variadic collector is always stored as `array<mixed>`, the container a callable descriptor fills, and a call with string keys puts a hash behind that type. The builtin lowerings read `array<mixed>` as an indexed list, so `callables/keyed_closure_tail.rs` gives the body another view. The first whole-program walk records every closure with such a collector (`Checker::variadic_closures`) and whether any call through a callable value may pass string keys (`callable_value_may_receive_names`): a named argument, or an unpacked or `call_user_func_array()` container not proven to be a list. When both exist, the program is checked again with those collectors typed `PhpType::php_array()` in the body. The decision is not made per call, because a closure value escapes.
+
+Callers and descriptors still see `array<mixed>`; only the body changes. `CheckResult::keyed_variadic_closures` carries the choice to EIR lowering, where `LoweringContext::privatize_boxed_collector_param` boxes the argument on entry, taking the layout from the block's heap kind. If the second walk reports an error, candidates are tried one at a time and a closure the exact type would refuse keeps `array<mixed>`.
+
+A few builtin runtimes read only a list or only a hash. On an exact `array` in a local variable, `ir_lower/expr/exact_array_builtins.rs` gives them a hash view: `Op::ArrayToHash` reads the runtime heap kind and keeps the keys of either layout. `array_diff()`, `array_diff_key()`, `array_intersect()`, `array_intersect_key()`, and `array_chunk()` and `array_slice()` with `preserve_keys` read that view. `asort()`, `arsort()`, `uasort()`, `uksort()` and `shuffle()` change a private hash that then replaces the local's value. `array_splice()` tests the boxed layout (`Op::MixedTagOf`): a list keeps the in-place runtime, and a hash is rebuilt from `array_slice()` and `array_merge()`. The checker's side of the contract is `hash_view_of_exact_array()`.
+
 #### When no direct call site exists
 
 The `Int` fallback is only sound because a direct call site replaces it. A function reached
