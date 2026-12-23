@@ -368,3 +368,5 @@ mod property_receiver_arguments;
 mod consuming_reference_cow;
 #[path = "runtime_gc/magic_call_argument_owners.rs"]
 mod magic_call_argument_owners;
+#[path = "runtime_gc/formatter_argument_owners.rs"]
+mod formatter_argument_owners;
