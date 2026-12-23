@@ -17,6 +17,7 @@ mod declared_callable_values;
 mod scope_method_callables;
 mod closure_array_returns;
 mod closure_call_returns;
+mod closure_element_returns;
 mod closure_binding_scopes;
 mod closures;
 mod dynamic_first_class;

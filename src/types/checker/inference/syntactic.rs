@@ -596,7 +596,7 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
 }
 
 /// Returns the scalar type of a predefined constant from the shared catalog, if it has one.
-fn predefined_scalar_constant_type(name: &str) -> Option<PhpType> {
+pub(crate) fn predefined_scalar_constant_type(name: &str) -> Option<PhpType> {
     let constant = elephc_builtin_contract::lookup_constant(name)?;
     if !crate::types::predefined_constants::is_registered_constant(name) {
         return None;

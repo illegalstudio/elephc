@@ -33,6 +33,7 @@ use crate::types::{
 mod builtin_wrappers;
 pub(in crate::ir_lower) use builtin_wrappers::lower_builtin_callable_body;
 mod closure_defaults;
+mod closure_return_types;
 pub(crate) use crate::types::deferred_defaults::contains_deferred_error;
 mod object_comparisons;
 pub(super) use object_comparisons::lower_object_comparison_dispatch;
@@ -2911,6 +2912,8 @@ fn join_closure_return_arms(left: PhpType, right: PhpType) -> PhpType {
 /// variables and scoped constants resolves its element/value slots the same way (see
 /// `direct_closure_return_array_type`). A call resolves through the same metadata ordinary
 /// call lowering uses, and a call whose callee is only known at runtime is boxed `Mixed`.
+/// Element reads, constants, updates and operators resolve in `closure_return_types`, which
+/// boxes whatever it cannot name instead of defaulting to an integer.
 fn direct_closure_return_expr_type(
     expr: &crate::parser::ast::Expr,
     captures: &[(String, PhpType, bool)],
@@ -3067,6 +3070,7 @@ fn direct_closure_return_expr_type(
                 return direct_closure_return_expr_type(&value, captures, params, ctx);
             }
         }
+        return PhpType::Mixed;
     }
     if let ExprKind::Variable(name) = &expr.kind {
         if let Some((_, php_type, _)) = captures
@@ -3086,52 +3090,7 @@ fn direct_closure_return_expr_type(
             return plan.result_type(op);
         }
     }
-    if let ExprKind::PropertyAccess { object, property } = &expr.kind {
-        let receiver_name = match &object.kind {
-            ExprKind::Variable(name) => Some(name.as_str()),
-            ExprKind::This => Some("this"),
-            _ => None,
-        };
-        if let Some(receiver_name) = receiver_name {
-            let receiver_ty = captures
-                .iter()
-                .find(|(capture_name, _, _)| capture_name == receiver_name)
-                .map(|(_, ty, _)| ty)
-                .or_else(|| {
-                    params
-                        .iter()
-                        .find(|(param_name, _)| param_name == receiver_name)
-                        .map(|(_, ty)| ty)
-                });
-            match receiver_ty {
-                Some(PhpType::Object(class)) => {
-                    if let Some(info) = ctx.classes.get(class.trim_start_matches('\\')) {
-                        if let Some((_, ty)) =
-                            info.properties.iter().find(|(name, _)| name == property)
-                        {
-                            return ty.clone();
-                        }
-                    }
-                    if receiver_name == "this" {
-                        // A method-defined closure may later be rebound to an unrelated class.
-                        // Its signature keeps the enclosing `$this` type so ordinary known
-                        // properties remain precise, but a property absent from that class is
-                        // resolved against the eventual bound receiver and must stay boxed.
-                        return PhpType::Mixed;
-                    }
-                }
-                Some(receiver_ty) if receiver_ty.codegen_repr() == PhpType::Mixed => {
-                    // A runtime-shaped receiver makes the property runtime-shaped too. Falling
-                    // through to syntactic inference stamps an otherwise unknown property read
-                    // as `int`; a later scoped `Closure::bind` clone can then find a string slot
-                    // correctly but coerce that string through the stale integer signature.
-                    return PhpType::Mixed;
-                }
-                _ => {}
-            }
-        }
-    }
-    crate::types::checker::infer_expr_type_syntactic(expr)
+    closure_return_types::residual_expr_type(expr, captures, params, ctx)
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys

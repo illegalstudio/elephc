@@ -480,7 +480,7 @@ pub(super) fn scoped_constant_value_type_for_ir(
 /// The type recorded beside the value is `int` for every initializer that is not a literal, while
 /// a read lowers the initializer itself. Any other recorded type is exact: `STDIN` is an integer
 /// literal recorded as a resource.
-pub(super) fn global_constant_value_type_for_ir(
+pub(in crate::ir_lower) fn global_constant_value_type_for_ir(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
     span: crate::span::Span,
