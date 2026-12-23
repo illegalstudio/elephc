@@ -1254,7 +1254,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_load_inventory_head(",
             "pub fn append_id_cursor(",
             "crate::resource_kind::emit_compare_pgsql_object_range(",
-            "__rt_resource_id_mint",
+            'abi::emit_call_label(emitter, "__rt_resource_id_mint")',
         ),
     },
     "src/codegen_support/runtime/resource_ids.rs": {
@@ -2021,7 +2021,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("throwable_storage::emit_initialize(",),
     },
     "src/codegen_support/runtime/exceptions/destructor_throw.rs": {
-        "required": ("__rt_throwable_take_boxed", "emit_publish_chaining_active("),
+        "required": ('instruction("bl __rt_throwable_take_boxed")', 'instruction("call __rt_throwable_take_boxed")', "emit_publish_chaining_active("),
         "forbidden": (
             'instruction("bl __rt_mixed_unbox")',
             'instruction("call __rt_mixed_unbox")',
@@ -2069,6 +2069,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("owner_records::", "const ARRAY:", "const ARGS:", "const RESULT:"),
     },
     "src/codegen_support/runtime/exceptions/throw_current.rs": {
+        "function_sequences": (
+            ("emit_throw_current_for", "ACTIVE_EXCEPTION.emit_load(", 'instruction("bl __rt_throwable_capture_trace")'),
+            ("emit_throw_current_linux_x86_64", "ACTIVE_EXCEPTION.emit_load(", 'instruction("call __rt_throwable_capture_trace")'),
+        ),
         "required": (
             "emit_load_previous_handler(",
             "emit_load_surviving_activation(",
@@ -2550,8 +2554,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "LocalState::new(offset)",
             "state.emit_mark_borrowed(",
             "terminal_cleanup::emit_fixed_point_pass(",
-            "__elephc_eval_context_drain_owners_v1",
-            "__elephc_eval_context_has_owners_v1",
+            '.extern_symbol("__elephc_eval_context_drain_owners_v1")',
+            '.extern_symbol("__elephc_eval_context_has_owners_v1")',
         ),
         "forbidden": ("emit_static_symbol_value_cleanup(",),
     },
@@ -2633,7 +2637,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/system.rs": {
-        "required": ("__rt_exception_cleanup_frames",),
+        "required": ('instruction("bl __rt_exception_cleanup_frames")', 'instruction("call __rt_exception_cleanup_frames")'),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/runtime_introspection.rs": {
         "required": (
@@ -2666,7 +2670,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "runtime_opaque_owner::allocate(",
             "runtime_opaque_owner::publish(",
             "runtime_opaque_owner::reclaim(",
-            "__elephc_eval_context_drain_owners_v1",
+            'export_name = "__elephc_eval_context_drain_owners_v1"',
             "has_context_cell_owners",
             "resource_retirement::live_payloads(context)",
             "resource_retirement::has_live_cells(ctx)",
@@ -3690,9 +3694,22 @@ MIGRATED_SOURCE_CONTRACTS = {
             'instruction("xor r11d, r11d"', 'instruction("mov r11d, 1"',
         ),
     },
+    "crates/elephc-memoir/src/values/hash_payload.rs": {
+        "required": ("pub fn emit_acquire_for_insert(", "self.emit_clone_reference_for_insert("),
+        "function_sequences": (
+            ("emit_clone_reference_for_insert", "emit_clone_staged_reference(", "if self.reload_later",
+             "frame_owners::emit_store_runtime_slot("),
+            ("emit_acquire_for_insert", "ValueTag::REFERENCE_CELL", "branch_equal(emitter, &reference);",
+             "emit_classify_for_copy(", "self.emit_clone_reference_for_insert("),
+        ),
+    },
     "src/codegen_support/runtime/arrays/hash_slice.rs": {
-        "required": ("incref::emit_retain_staged_pointer(",),
-        "production_forbidden": ('instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
+        "function_sequences": (
+            ("emit_hash_slice", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+            ("emit_hash_slice_linux_x86_64", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+        ),
+        "required": ("incref::emit_retain_staged_pointer(", ".emit_acquire_for_insert("),
+        "production_forbidden": ("__rt_reference_cell_clone", 'instruction("bl __rt_incref"', 'instruction("call __rt_incref"'),
     },
     "src/codegen_support/runtime/arrays/mixed_cast_array.rs": {
         "required": (
@@ -3724,11 +3741,14 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/arrays/hash_spread.rs": {
+        "function_sequences": (
+            ("emit_hash_spread", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+            ("emit_hash_spread_linux_x86_64", "HashPayloadSlots {", ".emit_acquire_for_insert("),
+        ),
         "required": (
             "hash_layout::emit_load_header_field(",
             "hash_layout::emit_load_entry_field(",
-            "hash_payload::emit_classify_for_copy(",
-            "payload.emit_clone_reference_for_insert(emitter);",
+            ".emit_acquire_for_insert(",
         ),
         "production_forbidden": ("__rt_reference_cell_clone",),
         "forbidden": ("[x0, #8]", "[x10, #16]", "[r10 + 8]", "[rcx + 16]"),
@@ -4033,6 +4053,20 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/data/instanceof.rs": {
         "required": ("InstanceofTargetRow", "row.into_words()"),
+    },
+    "src/codegen_support/runtime/io/backtrace_variadic.rs": {
+        "required": ("variadic_projection::emit_resolve_value(",),
+        "forbidden": ("__rt_reference_cell_owner",),
+    },
+    "src/codegen_support/runtime/exceptions/throwable_trace.rs": {
+        "required": ("elephc_memoir::values::throwable_trace::emit_throwable_trace",),
+    },
+    "crates/elephc-memoir/src/values/throwable_trace.rs": {
+        "required": ("emit_trace_release(", "owned_payload::emit_owned_string("),
+        "function_sequences": (
+            ("emit_capture", "begin_capture(emitter);", "finish_capture(emitter);", "owned_payload::emit_owned_string("),
+            ("emit_to_string", "begin_capture(emitter);", "finish_capture(emitter);"),
+        ),
     },
     "src/codegen_support/runtime/io/include_open.rs": {
         "required": (
@@ -4382,8 +4416,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "values::mixed_transfer::emit_detach_owned_refcounted_payload(",
             "values::mixed_transfer::emit_discard_owned_box(",
-            "invoker_object_default_allocation_fail",
-            "invoker_object_default_constructor_fail",
+            'ctx.next_label("invoker_object_default_allocation_fail")',
+            'ctx.next_label("invoker_object_default_constructor_fail")',
         ),
         "forbidden": (
             'abi::emit_call_label(emitter, "__rt_mixed_unbox")',
@@ -4836,7 +4870,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "EvalResultWords::emit_take_stack_throwable(",
             "EvalResultWords::emit_take_addressed_throwable(",
-            "__elephc_eval_scope_release_native_snapshots_v1",
+            '.extern_symbol("__elephc_eval_scope_release_native_snapshots_v1")',
             "foreign_pending::emit_boxed_call(",
         ),
         "forbidden": ("EvalResultWords::ERROR", "__rt_throwable_take_boxed"),
@@ -5022,6 +5056,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("[x11, #24]", "[x11, #32]", "[r11 + 24]", "[r11 + 32]"),
     },
     "crates/elephc-memoir/src/exception_state.rs": {
+        "required_literals": ("bl __rt_throwable_append_previous", "call __rt_throwable_append_previous"),
         "required": (
             "pub const ACTIVE_EXCEPTION: StaticOwnerSlot",
             "pub const HANDLER_CHAIN: StaticRecordHead",
@@ -5270,10 +5305,20 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ('"_unser_active"',),
     },
     "src/codegen_support/runtime/fibers/api/arm64.rs": {
+        "function_sequences": (
+            ("emit_throw_state_error", "throwable_storage::emit_allocate(",
+             "throwable_storage::emit_default_code(", "throwable_storage::emit_empty_previous(",
+             "emit_throwable_creation_line_from_call_site(", "ACTIVE_EXCEPTION.emit_publish("),
+        ),
         "required": ("scoped_owners::emit_load_unserialize_state(",),
         "production_forbidden": ('"_unser_active"',),
     },
     "src/codegen_support/runtime/fibers/api/x86_64.rs": {
+        "function_sequences": (
+            ("emit_throw_state_error_x86_64", "throwable_storage::emit_allocate(",
+             "throwable_storage::emit_default_code(", "throwable_storage::emit_empty_previous(",
+             "emit_throwable_creation_line_from_call_site(", "ACTIVE_EXCEPTION.emit_publish("),
+        ),
         "required": ("scoped_owners::emit_load_unserialize_state(",),
         "production_forbidden": ("_unser_active",),
     },
@@ -5307,6 +5352,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/exceptions/uncaught_report.rs": {
+        "function_sequences": (
+            ("emit_report_uncaught_exception", "ACTIVE_EXCEPTION.emit_load(", 'instruction("bl __rt_throwable_capture_trace")'),
+            ("emit_report_uncaught_exception_x86_64", "ACTIVE_EXCEPTION.emit_load(", 'instruction("call __rt_throwable_capture_trace")'),
+        ),
         "required": ("builtin_diagnostic_frame::emit_branch_if_unavailable(",),
     },
     "src/codegen_support/runtime/system/preg_replace_callback.rs": {
@@ -5382,7 +5431,6 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/exceptions/chain.rs": {
         "required": (
-            "__rt_throwable_append_previous",
             "emit_native_chain_adoption(",
             "REPLACEMENT_OWNER_STORAGE.emit_selector_arguments(",
         ),
@@ -5471,8 +5519,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT",
             "HOSTED_OBJECT_INDEX_SUPPORT", "HOSTED_OBJECT_OWNERS_SUPPORT", "HOSTED_RETIREMENT_SUPPORT",
-            "ep_state_shutdown();",
         ),
+        "required_literals": ("ep_state_shutdown();",),
         "production_forbidden": ("free(ep_template)", 'include_str!("objects_index.c")'),
     },
     "src/phpext/prune.rs": {
@@ -5650,16 +5698,31 @@ class Token:
     """An identifier or punctuation token outside Rust comments and literals."""
     text: str
     line: int
+    start: int
+    end: int
 
 
 RUST_RAW_STRING_OPEN = re.compile(r'(?:br|cr|r)(#*)"')
 RUST_IDENTIFIER = re.compile(r'(?:r#)?([A-Za-z_][A-Za-z0-9_]*)')
 
 
-@lru_cache(maxsize=8)
+@dataclass(frozen=True)
+class RustSource:
+    """One lexical view for token, contract and assembly audits."""
+    tokens: tuple[Token, ...]
+    comments: tuple[tuple[int, int], ...]
+    literals: tuple[tuple[int, int], ...]
+
+
 def rust_tokens(source: str) -> tuple[Token, ...]:
-    """Skip nested comments, escaped/raw strings, chars and lifetime punctuation."""
-    tokens = []
+    """Read identifiers and punctuation outside comments and literals."""
+    return scan_rust(source).tokens
+
+
+@lru_cache(maxsize=8)
+def scan_rust(source: str) -> RustSource:
+    """Track nested comments, escaped/raw strings, chars and lifetime punctuation."""
+    tokens, comments, literals = [], [], []
     i = 0
     line = 1
     while i < len(source):
@@ -5671,6 +5734,7 @@ def rust_tokens(source: str) -> tuple[Token, ...]:
         if source.startswith("//", i):
             end = source.find("\n", i)
             i = len(source) if end < 0 else end
+            comments.append((start, i))
             continue
         if source.startswith("/*", i):
             depth = 1
@@ -5686,6 +5750,7 @@ def rust_tokens(source: str) -> tuple[Token, ...]:
                     i += 1
             if depth:
                 raise ValueError("unterminated Rust block comment")
+            comments.append((start, i))
             line += source[start:i].count("\n")
             continue
         raw = RUST_RAW_STRING_OPEN.match(source, i)
@@ -5695,6 +5760,7 @@ def rust_tokens(source: str) -> tuple[Token, ...]:
             if end < 0:
                 raise ValueError("unterminated Rust raw string")
             i = end + len(terminator)
+            literals.append((start, i))
             line += source[start:i].count("\n")
             continue
         prefix = 1 if source.startswith(('b"', 'c"'), i) else 0
@@ -5710,6 +5776,7 @@ def rust_tokens(source: str) -> tuple[Token, ...]:
                     i += 1
             else:
                 raise ValueError("unterminated Rust string")
+            literals.append((start, i))
             line += source[start:i].count("\n")
             continue
         char_start = i + 1 if source.startswith("b'", i) else i
@@ -5728,95 +5795,55 @@ def rust_tokens(source: str) -> tuple[Token, ...]:
             # A lifetime is punctuation followed by an identifier, not a character literal.
         ident = RUST_IDENTIFIER.match(source, i)
         if ident:
-            tokens.append(Token(ident.group(1), line))
+            tokens.append(Token(ident.group(1), line, start, ident.end()))
             i = ident.end()
             continue
         if source.startswith("::", i):
-            tokens.append(Token("::", line))
+            tokens.append(Token("::", line, start, i + 2))
             i += 2
         else:
-            tokens.append(Token(source[i], line))
+            tokens.append(Token(source[i], line, start, i + 1))
             i += 1
-    return tuple(tokens)
+    return RustSource(tuple(tokens), tuple(comments), tuple(literals))
 
 
 def rust_string_literals(source: str) -> list[tuple[str, int]]:
-    """Return Rust string bodies and absolute body offsets, excluding comments and chars."""
-    literals = []
-    i = 0
-    while i < len(source):
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            i = len(source) if end < 0 else end
-            continue
-        if source.startswith("/*", i):
-            depth = 1
-            i += 2
-            while depth and i < len(source):
-                if source.startswith("/*", i):
-                    depth += 1
-                    i += 2
-                elif source.startswith("*/", i):
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            if depth:
-                raise ValueError("unterminated Rust block comment")
-            continue
-        raw = RUST_RAW_STRING_OPEN.match(source, i)
-        if raw:
-            body_start = raw.end()
-            terminator = '"' + raw.group(1)
-            end = source.find(terminator, body_start)
-            if end < 0:
-                raise ValueError("unterminated Rust raw string")
-            literals.append((source[body_start:end], body_start))
-            i = end + len(terminator)
-            continue
-        prefix = 1 if source.startswith(('b"', 'c"'), i) else 0
-        if source[i + prefix:i + prefix + 1] == '"':
-            body_start = i + prefix + 1
-            i = body_start
-            while i < len(source):
-                if source[i] == "\\":
-                    i += 2
-                elif source[i] == '"':
-                    literals.append((source[body_start:i], body_start))
-                    i += 1
-                    break
-                else:
-                    i += 1
-            else:
-                raise ValueError("unterminated Rust string")
-            continue
-        char_start = i + 1 if source.startswith("b'", i) else i
-        if source[char_start:char_start + 1] == "'":
-            char_end = char_start + 2
-            if source[char_start + 1:char_start + 2] == "\\":
-                char_end = char_start + 3
-                if source[char_start + 2:char_start + 4] == "u{":
-                    close = source.find("}", char_start + 4)
-                    char_end = close + 1 if close >= 0 else len(source)
-                elif source[char_start + 2:char_start + 3] == "x":
-                    char_end = char_start + 5
-            if source[char_end:char_end + 1] == "'":
-                i = char_end + 1
-                continue
-        i += 1
-    return literals
+    """Read literal bodies and offsets, including raw strings and static concat! operands."""
+    parsed = scan_rust(source)
+    spans = parsed.literals
+    source = mask_ranges(source, parsed.comments)
+    result = []
+    previous_end = 0
+    joining = False
+    for start, end in spans:
+        opening = source.index('"', start, end) + 1
+        closing = source.rindex('"', opening, end)
+        body = source[opening:closing]
+        gap = source[previous_end:start]
+        if joining and gap.strip() == ",":
+            previous, offset = result.pop()
+            result.append((previous + body, offset))
+        else:
+            joining = re.search(r"\bconcat\s*!\s*[(\[{]\s*$", gap) is not None
+            result.append((body, opening))
+        previous_end = end
+    return result
 
 
 @lru_cache(maxsize=32)
 def without_cfg_test_items(source: str) -> str:
     """Blank cfg(test) items while preserving source line numbers for diagnostics."""
     tokens = rust_tokens(source)
-    lines = source.splitlines(keepends=True)
     ranges = []
-    marker = ["#", "[", "cfg", "(", "test", ")", "]"]
+    markers = (("#", "[", "cfg", "(", "test", ")", "]"), ("#", "[", "test", "]"))
     index = 0
-    while index + len(marker) <= len(tokens):
-        if [token.text for token in tokens[index:index + len(marker)]] != marker:
+    while index < len(tokens):
+        if tokens[index].text != "#":
+            index += 1
+            continue
+        marker = next((item for item in markers
+                       if tuple(t.text for t in tokens[index:index + len(item)]) == item), None)
+        if marker is None:
             index += 1
             continue
         cursor = index + len(marker)
@@ -5830,7 +5857,7 @@ def without_cfg_test_items(source: str) -> str:
         if cursor == len(tokens):
             break
         if tokens[cursor].text == ";":
-            ranges.append((tokens[index].line - 1, tokens[cursor].line - 1))
+            ranges.append((tokens[index].start, tokens[cursor].end))
             index = cursor + 1
             continue
         depth = 0
@@ -5842,12 +5869,20 @@ def without_cfg_test_items(source: str) -> str:
             end += 1
         if depth != 0:
             raise ValueError("unterminated cfg(test) item")
-        ranges.append((tokens[index].line - 1, tokens[end].line - 1))
+        ranges.append((tokens[index].start, tokens[end].end))
         index = end + 1
+    return mask_ranges(source, ranges)
+
+
+def mask_ranges(source: str, ranges: list[tuple[int, int]] | tuple[tuple[int, int], ...]) -> str:
+    """Blank exact character spans, retaining offsets and diagnostics."""
+    parts = []
+    cursor = 0
     for start, end in ranges:
-        for line in range(start, min(end + 1, len(lines))):
-            lines[line] = "\n" if lines[line].endswith("\n") else ""
-    return "".join(lines)
+        parts.append(source[cursor:start])
+        parts.append(re.sub(r"[^\n]", " ", source[start:end]))
+        cursor = end
+    return "".join(parts) + source[cursor:]
 
 
 def audit_source(location: str, source: str) -> list[Finding]:
@@ -5935,6 +5970,26 @@ def audit_hosted_c_allocators(location: str, source: str) -> list[Finding]:
     return findings
 
 
+def function_bodies(tokens: tuple[Token, ...], name: str):
+    """Find the bounds of named function bodies without counting braces inside literals."""
+    for index, token in enumerate(tokens[:-1]):
+        if token.text != "fn" or tokens[index + 1].text != name:
+            continue
+        depth = 0
+        for item in tokens[index + 2:]:
+            if item.text == ";" and not depth:
+                break
+            if item.text == "{":
+                if not depth:
+                    start = item.end
+                depth += 1
+            elif item.text == "}" and depth:
+                depth -= 1
+                if not depth:
+                    yield start, item.start
+                    break
+
+
 def audit_migrated_source_contract(
     location: str,
     source: str,
@@ -5942,38 +5997,59 @@ def audit_migrated_source_contract(
 ) -> list[Finding]:
     """Keep migrated consumers on Memoir APIs instead of restoring physical policy locally."""
     findings = []
-    production_source = without_cfg_test_items(source)
+    source = without_cfg_test_items(source)
+    parsed = scan_rust(source)
+    literals = parsed.literals
+    source = mask_ranges(source, parsed.comments)
+
+    def in_code(offset: int) -> bool:
+        return not any(start <= offset < end for start, end in literals)
+
+    def positions(fragment: str) -> list[int]:
+        """A delegation must start in Rust code, except for explicit literal contracts."""
+        return [match.start() for match in re.finditer(re.escape(fragment), source)
+                if fragment.startswith('"') or in_code(match.start())]
+
+    for function, *steps in contract.get("function_sequences", ()):
+        bodies = list(function_bodies(parsed.tokens, function))
+        if not bodies:
+            findings.append(Finding("memoir-delegation", location, f"missing function {function}"))
+        for start, end in bodies:
+            cursor = start
+            for step in steps:
+                match = next((pos for pos in positions(step) if cursor <= pos < end), None)
+                if match is None:
+                    findings.append(Finding("memoir-delegation", location,
+                                            f"{function} must delegate in order, missing {step}"))
+                    break
+                cursor = match + len(step)
+    for required in contract.get("required_literals", ()):
+        if not any(required in source[start:end] for start, end in literals):
+            findings.append(Finding("memoir-delegation", location, f"missing runtime literal {required}"))
     for required in contract.get("required", ()):
-        if required not in source:
+        if not positions(required):
             findings.append(Finding(
                 "memoir-delegation",
                 location,
                 f"migrated consumer must delegate through {required}",
             ))
-    for forbidden in contract.get("forbidden", ()):
+    for forbidden in (*contract.get("forbidden", ()), *contract.get("production_forbidden", ())):
         if forbidden in source:
             findings.append(Finding(
                 "consumer-policy",
                 location,
                 f"migrated consumer must not own physical memory policy {forbidden}",
             ))
-    for forbidden in contract.get("production_forbidden", ()):
-        if forbidden in production_source:
-            findings.append(Finding(
-                "consumer-policy",
-                location,
-                f"migrated consumer must not own physical memory policy {forbidden}",
-            ))
     for required in contract.get("required_regex", ()):
-        if re.search(required, source) is None:
+        if not any(in_code(match.start()) for match in re.finditer(required, source)):
             findings.append(Finding(
                 "memoir-delegation",
                 location,
                 f"migrated consumer must match Memoir delegation pattern {required}",
             ))
     for before, after in contract.get("required_before_each", ()):
-        before_positions = [match.start() for match in re.finditer(re.escape(before), production_source)]
-        after_positions = [match.start() for match in re.finditer(re.escape(after), production_source)]
+        before_positions = positions(before)
+        after_positions = positions(after)
         if (not after_positions or len(before_positions) != len(after_positions)
                 or any(first >= second for first, second in zip(before_positions, after_positions))
                 or any(second >= next_first for second, next_first in zip(after_positions, before_positions[1:]))):
@@ -6211,6 +6287,7 @@ RAW_HEAP_CALL_SYMBOLS = frozenset({
     "__rt_mixed_from_value",
     "__rt_concat_reserve",
     "__rt_concat_publish",
+    "__rt_strcopy",
 })
 RAW_ARRAY_OWNER_CALLS = re.compile(
     r"__rt_(?:heap_(?:alloc|free)\w*|(?:incref|decref)\w*|str_persist|reference_cell_clone\w*)"
@@ -6220,12 +6297,8 @@ NATIVE_ALLOCATOR = r"(?:malloc|calloc|realloc|reallocarray|aligned_alloc|posix_m
 NATIVE_CALL = re.compile(r"\b(?:bl|call|b|jmp)\s+_?" + NATIVE_ALLOCATOR + r"\b")
 NATIVE_EMITTER = re.compile(r"(?:bl_c|emit_call_label|emit_jump|extern_symbol|\.call)\s*\([^;]*$")
 RAW_MEMORY_TEMPLATE_CALL = re.compile(
-    r"[ \t]*(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
+    r"(?:(?:[\w.$]+):\s*)?(?:bl|call|b|jmp)[ \t]+(?P<symbol>__rt_\w+)\b"
 )
-PRIVATE_MEMORY_TEMPLATE_CALLS = frozenset({
-    "__rt_mixed_from_value", "__rt_concat_reserve", "__rt_concat_publish",
-    "__rt_heap_free_safe",
-})
 
 
 def audit_centralized_memory_access(
@@ -6238,8 +6311,13 @@ def audit_centralized_memory_access(
     source = without_cfg_test_items(source)
     symbols = centralized_symbols or LEGACY_CENTRALIZED_MEMORY_SYMBOLS
     array_runtime = location.startswith("src/codegen_support/runtime/arrays/")
+    # The SysV test module names heap labels in its stack alignment allowlist.
+    test_file = ("/tests/" in location or Path(location).name == "tests.rs"
+                 or location.endswith("_tests.rs")
+                 or location == "src/codegen_support/runtime/sysv_call_alignment.rs")
     try:
         literals = rust_string_literals(source)
+        source = mask_ranges(source, scan_rust(source).comments)
     except ValueError as error:
         return [Finding("rust-source", location, str(error))]
     for body, body_offset in literals:
@@ -6277,16 +6355,23 @@ def audit_centralized_memory_access(
             statement = source[statement_start:]
             if statement_end >= 0:
                 statement = source[statement_start:statement_end + 1]
+            direct = re.sub(r"\s+", "", statement)
             if owner_call:
                 # Inline assembly templates and direct call emitters bypass the buffer owner API.
                 inline_call = re.search(r"\b(?:bl|call|b|jmp)[ \t]+$", body[:match.start()])
-                if inline_call or any(primitive in statement for primitive in RAW_HEAP_EMITTERS):
+                # A standalone helper literal also covers an alias passed to an emitter later.
+                alias = symbol in RAW_HEAP_CALL_SYMBOLS and body == symbol
+                # Standalone test fixtures can compare expected assembly. An actual emitter
+                # invocation remains a boundary crossing regardless of the file name.
+                emitted = any(primitive in direct for primitive in RAW_HEAP_EMITTERS)
+                template = any(primitive in direct for primitive in (".instruction(", ".raw("))
+                if emitted or (inline_call and template) or (not test_file and (inline_call or alias)):
                     findings.append(Finding(
                         "raw-heap-call", f"{location}:{line_number}",
                         f"direct call to {symbol} must use a Memoir buffer or owner API",
                     ))
                 continue
-            if not any(primitive in statement for primitive in DIRECT_MEMORY_PRIMITIVES):
+            if not any(primitive in direct for primitive in DIRECT_MEMORY_PRIMITIVES):
                 continue
             findings.append(Finding(
                 "physical-memory-access",
@@ -6336,8 +6421,8 @@ def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
         Finding("raw-heap-call", f"{location}:{number}",
                 f"{symbol} in an assembly template must use a Memoir fragment")
         for number, line in enumerate(source.splitlines(), start=1)
-        if (match := RAW_MEMORY_TEMPLATE_CALL.match(line))
-        if (symbol := match.group("symbol")) in PRIVATE_MEMORY_TEMPLATE_CALLS
+        if (match := RAW_MEMORY_TEMPLATE_CALL.match(line.lstrip()))
+        if (symbol := match.group("symbol")) in RAW_HEAP_CALL_SYMBOLS
         or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol) is not None)
     ]
 
@@ -6776,8 +6861,7 @@ def audit_checkout(root: Path) -> list[Finding]:
         for path in sorted(source_root.rglob("*.rs")):
             location = path.relative_to(root).as_posix()
             source = path.read_text()
-            if "/tests/" not in location and not location.endswith("tests.rs"):
-                findings.extend(audit_centralized_memory_access(location, source, centralized_symbols))
+            findings.extend(audit_centralized_memory_access(location, source, centralized_symbols))
             findings.extend(audit_mutable_storage_declarations(location, source))
             findings.extend(audit_exception_abi_symbols(location, source))
             findings.extend(audit_protected_callback_geometry(location, source))
