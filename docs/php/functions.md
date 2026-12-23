@@ -1093,6 +1093,17 @@ function point(array $args): Point {
 echo point(["y" => 2, "x" => "1"])->x;    // 1
 ```
 
+Variadic builtins that take one value per argument, such as `var_dump()`,
+`debug_zval_dump()`, `sprintf()`, `printf()` and `fprintf()`, receive each unpacked
+element separately:
+
+```php
+<?php
+$row = ["Ada", 36];
+printf("%s is %d\n", ...$row);    // Ada is 36
+var_dump(...$row);                // string(3) "Ada", then int(36)
+```
+
 The same mapping applies when the call TARGET is only known at run time — a class
 name in a variable, a method name in a variable, or a static call through a
 variable class:
