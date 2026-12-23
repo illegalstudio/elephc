@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
-use crate::parser::ast::{Expr, ExprKind, StaticReceiver, TypeExpr};
+use crate::parser::ast::{Expr, ExprKind, StaticReceiver, TypeExpr, Visibility};
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::super::Checker;
@@ -1315,6 +1315,24 @@ impl Checker {
         } else {
             None
         };
+        // `static::m()` naming an instance method, from a method with `$this`, calls `m` on
+        // `$this`, looked up in the late-bound class, so it checks like `$this->m()`.
+        if matches!(receiver, StaticReceiver::Static)
+            && !self.current_method_is_static
+            && self.classes.get(class_name).is_some_and(|class_info| {
+                !class_info.static_methods.contains_key(&method_key)
+                    && class_info.methods.contains_key(&method_key)
+            })
+        {
+            let this = Box::new(Expr::new(ExprKind::This, expr.span));
+            let call = Expr::new(
+                ExprKind::MethodCall { object: this, method: method.to_string(), args: args.to_vec() },
+                expr.span,
+            );
+            let result = self.infer_type(&call, env)?;
+            let diverges = self.private_instance_redeclaration_diverges(class_name, &method_key);
+            return Ok(if diverges { PhpType::Mixed } else { result });
+        }
         let normalized_args: Vec<Expr>;
         let mut magic_return_ty = None;
         let mut magic_original_args = None;
@@ -1758,6 +1776,41 @@ impl Checker {
             }
         }
         Ok(PhpType::Int)
+    }
+
+    /// Returns true when `static::m()` for a private instance `m` of `scope` can run a subclass
+    /// redeclaration whose result is not provably the private method's type.
+    ///
+    /// Lowering dispatches such a call on the late-bound class and joins the arms' results, so
+    /// the caller must not record the private method's type alone.
+    fn private_instance_redeclaration_diverges(&mut self, scope: &str, method_key: &str) -> bool {
+        let Some(scope_info) = self.classes.get(scope) else { return false };
+        if scope_info.method_visibilities.get(method_key) != Some(&Visibility::Private) {
+            return false;
+        }
+        let Some(own) = scope_info.methods.get(method_key).cloned() else { return false };
+        self.class_and_descendants(scope).iter().any(|name| {
+            let Some(info) = self.classes.get(name) else { return false };
+            let (sig, owner, visibility) = if let Some(sig) = info.static_methods.get(method_key) {
+                (sig, info.static_method_impl_classes.get(method_key), info.static_method_visibilities.get(method_key))
+            } else if let Some(sig) = info.methods.get(method_key) {
+                (sig, info.method_impl_classes.get(method_key), info.method_visibilities.get(method_key))
+            } else {
+                return false;
+            };
+            if name == scope || owner.is_some_and(|owner| owner == scope) {
+                return false;
+            }
+            if visibility == Some(&Visibility::Private) {
+                // The call reaches the redeclaring class's magic method, or throws.
+                return info.methods.contains_key("__call") || info.static_methods.contains_key("__callstatic");
+            }
+            !own.declared_return
+                || !sig.declared_return
+                || sig.return_type != own.return_type
+                || info.late_static_method_returns.contains_key(method_key)
+                || info.late_static_static_method_returns.contains_key(method_key)
+        })
     }
 
     /// Returns preserved late-static return syntax for a static method.

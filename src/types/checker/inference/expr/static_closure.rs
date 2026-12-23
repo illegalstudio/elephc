@@ -9,7 +9,9 @@
 //! - Expression inference shares environments with statement checking, so variable and effect updates must stay synchronized.
 
 use crate::errors::CompileError;
-use crate::parser::ast::{CallableTarget, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind};
+use crate::parser::ast::{
+    CallableTarget, Expr, ExprKind, InstanceOfTarget, StaticReceiver, Stmt, StmtKind,
+};
 use crate::span::Span;
 
 /// Walk a static closure body and reject any reference to `$this`. PHP forbids
@@ -156,6 +158,8 @@ fn expr_uses_this(expr: &Expr) -> bool {
         ExprKind::FunctionCall { name, args } => {
             name.as_str().eq_ignore_ascii_case("isset") || args.iter().any(expr_uses_this)
         }
+        // `static::m()` calls an instance method `m` on `$this`.
+        ExprKind::StaticMethodCall { receiver: StaticReceiver::Static, .. } => true,
         ExprKind::ClosureCall { args, .. }
         | ExprKind::NewObject { args, .. }
         | ExprKind::NewScopedObject { args, .. }
