@@ -423,9 +423,10 @@ echo $browser["browser"], " on ", $browser["platform"], "\n";
 
 - The file is opened relative to the working directory of the running program, as PHP opens
   it relative to the working directory of the process. A `--web` server reads it once in its
-  master process, before the workers start. A library (`--emit cdylib`, `staticlib` or
-  `phpext`) reads it in `elephc_init()`, or at its first export call when the host skips
-  `elephc_init()`.
+  master process, before the workers start. A library (`--emit cdylib` or `staticlib`) reads it
+  in `elephc_init()`, or at its first export call when the host skips `elephc_init()`. A PHP
+  extension (`--emit phpext`) rejects an export that reaches `get_browser()`, like the other
+  builtins outside its audited set.
 - The lookup is PHP's: a section named exactly like the lowercased agent, else the first one
   equal to it case aside, else the wildcard section (`*` and `?`) with the most literal bytes,
   else `Default Browser Capability Settings`, else `false`. The answer holds

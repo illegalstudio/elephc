@@ -38,6 +38,8 @@ mod constants;
 mod classes;
 #[path = "phpext/class_constants.rs"]
 mod class_constants;
+#[path = "phpext/browscap.rs"]
+mod browscap;
 
 struct Project(PathBuf);
 
