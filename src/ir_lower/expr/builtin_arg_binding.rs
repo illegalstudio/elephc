@@ -15,6 +15,9 @@
 //! - A positional or named argument is checked only when the checker recorded it, so a value the
 //!   checker proved well typed costs nothing even when its storage is boxed. Unpacked elements
 //!   and calls through a callable value have no record and are decided from the value's type.
+//! - An `int` parameter in a `strict_types=1` file takes a float with an integral value unless the
+//!   argument is a `float` in PHP too: elephc stores the `int` results of `/` and `**` as floats,
+//!   and a valid call must never be refused.
 //! - Every owned operand is rooted before the first check: a check can throw, and in coercive
 //!   mode it can run a user error handler or a `__toString()`. That code can also replace the
 //!   place a borrowed operand was read from, so borrowed operands are pinned as well.
@@ -29,6 +32,9 @@ pub(crate) struct BuiltinArgBinding {
     depth: usize,
     /// Per parameter, the scalar PHP binds it to, or `None` when it is not checked.
     params: Vec<Option<PhpType>>,
+    /// Per parameter, whether a strict `int` refuses even an integral float: the argument is a
+    /// `float` in PHP too (see [`is_php_float`]), or the builtin refuses every float.
+    php_floats: Vec<bool>,
     /// The call has one argument, so no later one can change what the check reads.
     lone: bool,
 }
@@ -66,8 +72,10 @@ fn plan(
         (arg.span.is_from_source() && ctx.scalar_guard_arg_sites.contains(&arg.span))
             || ctx.pipe_guard_arg_span == Some(arg.span)
     };
+    let mut php_floats = Vec::new();
     let params = (0..crate::types::call_args::regular_param_count(sig))
         .map(|index| {
+            php_floats.push(false);
             let declared = bound_scalar_param(def, index)?;
             let named = args.iter().find_map(|arg| match &arg.kind {
                 ExprKind::NamedArg { name, value } if *name == sig.params[index].0 => {
@@ -77,6 +85,8 @@ fn plan(
             });
             let positional = args.get(index)
                 .filter(|arg| !matches!(arg.kind, ExprKind::NamedArg { .. }));
+            php_floats[index] = REFUSES_EVERY_FLOAT.contains(&canonical)
+                || named.or(positional).is_some_and(is_php_float);
             let checked = from_values || named.or(positional).is_some_and(recorded);
             checked.then_some(declared)
         })
@@ -85,8 +95,33 @@ fn plan(
         .then_some(BuiltinArgBinding {
             depth: ctx.expression_depth,
             params,
+            php_floats,
             lone: args.len() == 1 && !is_spread_arg(&args[0]),
         })
+}
+
+/// Builtins whose own lowering already refuses every float in a `strict_types=1` file
+/// (`emit_builtin_int_argument`); the shared check must not accept more than it does.
+const REFUSES_EVERY_FLOAT: &[&str] = &["assert_options", "set_time_limit"];
+
+/// Whether PHP is certain to hold a `float` for `arg`: a float literal, or a call to a builtin
+/// PHP declares `: float`.
+///
+/// Any other float may be the `int` PHP computes for an exact `/`, `**` or `pow()`: elephc types
+/// and tags those results as floats, and they keep the tag through variables, arrays and `mixed`.
+fn is_php_float(arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::FloatLiteral(_) => true,
+        ExprKind::Negate(inner) => is_php_float(inner),
+        ExprKind::FunctionCall { name, .. } => {
+            crate::builtins::registry::lookup(name.as_str().trim_start_matches('\\')).is_some_and(|def| {
+                def.name != "pow"
+                    && !def.spec.extension
+                    && matches!(def.spec.returns, crate::builtins::spec::TypeSpec::Float)
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Whether this is a coercive `strlen(mb_ereg_replace(...))`, which `strstr_len_sink` turns into
@@ -189,7 +224,8 @@ pub(super) fn finish(
         .map(|(index, value)| pending_param(ctx, index, *value))
         .collect::<Vec<_>>();
     let runs_user_code = may_run_user_code(ctx);
-    ctx.builtin_arg_binding = previous;
+    let php_floats = std::mem::replace(&mut ctx.builtin_arg_binding, previous)
+        .map_or_else(Vec::new, |binding| binding.php_floats);
     let (Some(sig), Some(last)) = (sig, pending.iter().rposition(Option::is_some)) else {
         return operands;
     };
@@ -209,7 +245,9 @@ pub(super) fn finish(
     let name = crate::builtins::registry::lookup(canonical).map_or(canonical, |def| def.name);
     for (index, declared) in pending.into_iter().enumerate() {
         let Some(declared) = declared else { continue };
-        let bound = bind_operand(ctx, name, &sig.params[index].0, index, operands[index], &declared, span);
+        let bound = bind_operand(
+            ctx, name, &sig.params[index].0, index, operands[index], &declared, !php_floats[index], span,
+        );
         // A converted string must survive the checks still to run; after the last one the call
         // owns it like any other operand.
         operands[index] = if index < last {
@@ -222,6 +260,8 @@ pub(super) fn finish(
 }
 
 /// Checks one operand against its parameter type and returns the value PHP binds.
+/// `integral_float_binds` is the option of [`ScalarGuardEmit`].
+#[allow(clippy::too_many_arguments)]
 fn bind_operand(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,
@@ -229,6 +269,7 @@ fn bind_operand(
     index: usize,
     operand: crate::ir::ValueId,
     declared: &PhpType,
+    integral_float_binds: bool,
     span: Span,
 ) -> LoweredValue {
     let value = lowered_value_from_id(ctx, operand);
@@ -256,6 +297,7 @@ fn bind_operand(
         diagnostic_span: span,
         complete: false,
         dispatch_receiver: None,
+        integral_float_binds,
     });
     match converted {
         Some(converted) => converted,

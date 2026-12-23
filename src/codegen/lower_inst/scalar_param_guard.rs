@@ -23,6 +23,8 @@
 //!   value the instruction leaves is its own result.
 //! - A `c` mode flag marks a complete message (`Typed local $t expects int`, a declared scalar
 //!   local's refusal): the throw uses it as is, without the refused value's type name.
+//! - An `n` mode flag makes a strict `int` take a float with an integral value in the int range,
+//!   which may be the `int` PHP computes for `/` or `**`; any other float is still refused.
 //! - A builtin's argument (`ir_lower::expr::builtin_arg_binding`) carries PHP's null-argument
 //!   deprecation after the message suffix: in coercive mode `null` raises it and binds as zero
 //!   instead of being refused.
@@ -150,6 +152,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     // release operand.
     let flags: String = mode.chars().skip(1).collect();
     let complete = flags.contains('c');
+    let integral = flags.contains('n');
     let receiver_operand = crate::ir::scalar_param_guard_reads_receiver(&encoded);
     let releases: Vec<crate::ir::ValueId> = if flags.contains('r') {
         let end = inst.operands.len() - usize::from(receiver_operand);
@@ -168,6 +171,16 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
                 return store_if_result(ctx, inst);
             }
             return Ok(());
+        }
+        if integral && loaded == PhpType::Float {
+            let refuse = ctx.next_label("scalar_param_guard_static_refuse");
+            let done = ctx.next_label("scalar_param_guard_static_done");
+            emit_integral_float_to_int(ctx, &refuse);
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&refuse);
+            super::exceptions::emit_type_error(ctx, &refusal_message(&prefix, "float", &suffix, complete));
+            ctx.emitter.label(&done);
+            return store_if_result(ctx, inst);
         }
         if let (Some(message), PhpType::Void | PhpType::Never) = (null_binding, &loaded) {
             emit_deprecated_null(ctx, inst, message);
@@ -237,7 +250,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
         };
         // -- the method the call names (and every receiver class that selects it) --
         emit_refusal_check(
-            ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete, null_binding,
+            ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete, integral, null_binding,
         )?;
         for (group, label) in dispatch.iter().flat_map(|dispatch| &dispatch.groups).zip(&labels) {
             ctx.emitter.label(label);
@@ -253,7 +266,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             }
             emit_refusal_check(
                 ctx, &site_inst, value, rule, numeric, &done, &group.prefix, &suffix, &releases, complete,
-                null_binding,
+                integral, null_binding,
             )?;
         }
         Ok(())
@@ -277,11 +290,12 @@ fn emit_refusal_check(
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
+    integral: bool,
     null_binding: Option<&str>,
 ) -> Result<()> {
     match numeric {
         Some((target, strict)) => emit_numeric_cold_check(
-            ctx, inst, value, target, strict, done, prefix, suffix, releases, complete, null_binding,
+            ctx, inst, value, target, strict, done, prefix, suffix, releases, complete, integral, null_binding,
         ),
         None => emit_cold_check(
             ctx, inst, value, rule, done, prefix, suffix, releases, complete, null_binding,
@@ -1046,6 +1060,36 @@ fn emit_int_result_to_float(ctx: &mut FunctionContext<'_>) {
     }
 }
 
+/// Converts the float in the float result register to the int result register, or jumps to
+/// `refuse` when it is not exactly an int: a fractional part, NaN, an infinity or a value outside
+/// the int range.
+fn emit_integral_float_to_int(ctx: &mut FunctionContext<'_>, refuse: &str) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- the conversion saturates, so only an exact round trip below the maximum binds --
+            ctx.emitter.instruction("fcvtzs x0, d0");                           // convert toward zero, saturating outside the int range
+            ctx.emitter.instruction("scvtf d1, x0");                            // widen the integer back to compare it with the source
+            ctx.emitter.instruction("fcmp d1, d0");                             // did the conversion keep the exact value?
+            ctx.emitter.instruction("b.eq 1f");                                 // NaN compares unordered and is refused below
+            ctx.emitter.instruction(&format!("b {refuse}"));                    // a fractional or out-of-range float is refused
+            ctx.emitter.label("1");
+            ctx.emitter.instruction("mov x9, #0x7fffffffffffffff");             // 2^63 saturates here and rounds back to itself
+            ctx.emitter.instruction("cmp x0, x9");                              // is this the saturated maximum?
+            ctx.emitter.instruction("b.ne 1f");                                 // any other integer is the exact value
+            ctx.emitter.instruction(&format!("b {refuse}"));                    // 2^63 is outside the int range
+            ctx.emitter.label("1");
+        }
+        Arch::X86_64 => {
+            // -- an out-of-range conversion yields the minimum, which only -2^63 equals --
+            ctx.emitter.instruction("cvttsd2si rax, xmm0");                     // convert toward zero, or to the minimum outside the int range
+            ctx.emitter.instruction("cvtsi2sd xmm1, rax");                      // widen the integer back to compare it with the source
+            ctx.emitter.instruction("ucomisd xmm1, xmm0");                      // did the conversion keep the exact value?
+            ctx.emitter.instruction(&format!("jne {refuse}"));                  // a fractional or out-of-range float is refused
+            ctx.emitter.instruction(&format!("jp {refuse}"));                   // NaN compares unordered and is refused
+        }
+    }
+}
+
 /// Emits the inline numeric fast path: an int (or, for `float`, a float) payload is loaded
 /// straight from the cell into the result register; every other shape enters the cold path.
 fn emit_numeric_hot_check(
@@ -1130,6 +1174,7 @@ fn emit_numeric_cold_check(
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
+    integral: bool,
     null_binding: Option<&str>,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
@@ -1169,7 +1214,7 @@ fn emit_numeric_cold_check(
         super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
         super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
     }
-    if target == Numeric::Float || !strict {
+    if target == Numeric::Float || !strict || integral {
         super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
     }
     abi::emit_jump(ctx.emitter, &refuse);
@@ -1185,7 +1230,9 @@ fn emit_numeric_cold_check(
     // -- cold path: a float binds to float, or to int after PHP's precision rules --
     ctx.emitter.label(&float_label);
     super::mixed_narrowing::emit_float_bits_to_float_result(ctx, payload);
-    if target == Numeric::Int {
+    if target == Numeric::Int && integral {
+        emit_integral_float_to_int(ctx, &refuse);
+    } else if target == Numeric::Int {
         super::builtins::strings::emit_float_result_int_coercion_diagnostics(ctx, &refuse);
     }
     abi::emit_jump(ctx.emitter, &accepted);

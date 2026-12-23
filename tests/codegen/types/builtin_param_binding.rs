@@ -27,7 +27,7 @@ function check(mixed $v): void {
     try { echo sqrt($v), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     try { echo gettype(microtime($v)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 }
-foreach ([65, "65", 65.0, true, false, null, [1], new Name()] as $value) { check($value); }
+foreach ([65, "65", 65.5, true, false, null, [1], new Name()] as $value) { check($value); }
 function typed(string $s, float $f, bool $b, int $i, ?string $n): void {
     try { echo chr($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     try { echo chr($f), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
@@ -36,7 +36,7 @@ function typed(string $s, float $f, bool $b, int $i, ?string $n): void {
     try { echo strlen($n), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     echo sqrt($i), "\n";
 }
-typed("65", 65.0, true, 4, null);
+typed("65", 65.5, true, 4, null);
 typed("a", 1.5, false, 9, "abc");
 try { echo chr('65'), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 try { echo str_repeat("a", true), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
@@ -53,7 +53,7 @@ sqrt(): Argument #1 ($num) must be of type float, string given\n\
 microtime(): Argument #1 ($as_float) must be of type bool, string given\n\
 chr(): Argument #1 ($codepoint) must be of type int, float given\n\
 strtoupper(): Argument #1 ($string) must be of type string, float given\n\
-8.0622577482985\n\
+8.0932070281193\n\
 microtime(): Argument #1 ($as_float) must be of type bool, float given\n\
 chr(): Argument #1 ($codepoint) must be of type int, true given\n\
 strtoupper(): Argument #1 ($string) must be of type string, true given\n\
@@ -558,4 +558,59 @@ map_used(); map_unused(); map_after_call(); pipe_after_call($v);
 "#,
     );
     assert_eq!(out, "caught\ncaught\ncaught\ncaught\ncaught\ncaught\nucaught\nucaught\n");
+}
+
+/// elephc stores the `int` PHP computes for an exact `/`, `**` or `pow()` as a float, so a strict
+/// `int` parameter takes any float with an integral value in the int range, wherever the result
+/// was stored, and refuses every other float.
+#[test]
+fn test_strict_int_parameter_accepts_integral_division_and_power_results() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function id(mixed $x): mixed { return $x; }
+function half(int $n): int|float { return $n / 2; }
+function show(callable $call): void {
+    try { echo $call(), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$n = $argc * 10;
+$two = $argc * 2;
+show(fn() => str_repeat("-", $n / 2));
+show(fn() => chr(pow(2, $n - 4)) . chr($two ** 6));
+show(function () use ($n) { $x = $n / 2; return str_repeat("-", $x); });
+show(function () use ($n) { $n /= 2; return str_repeat("-", $n); });
+show(fn() => str_repeat("-", id($n / 2)));
+show(function () use ($n) { $a = [$n / 2, "k"]; return str_repeat("-", $a[0]); });
+show(function () use ($n) { $a = ["-", $n / 2]; return str_repeat(...$a); });
+show(fn() => str_repeat("-", half($n)) . str_repeat("+", max(3, $n / 2)));
+show(fn() => str_repeat("-", array_sum([$n / 2, 1])));
+show(fn() => dechex(-$n / 2));
+show(fn() => dechex($two ** 62));
+show(fn() => dechex($two ** 63));
+show(fn() => dechex($n / 3));
+show(fn() => dechex(id($n / 4)));
+show(fn() => dechex(id(NAN)));
+show(fn() => dechex(id(-INF)));
+"#,
+    );
+    let refused = "dechex(): Argument #1 ($num) must be of type int, float given\n".repeat(5);
+    assert_eq!(out, format!("-----\n@@\n-----\n-----\n-----\n-----\n-----\n-----+++++\n------\n\
+fffffffffffffffb\n4000000000000000\n{refused}"));
+}
+
+/// An argument that is a float in PHP too, a literal or a call to a builtin declared `: float`, is
+/// still refused by a strict `int` parameter.
+#[test]
+fn test_strict_int_parameter_refuses_certain_floats() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+$n = $argc * 10;
+try { echo chr(65.0); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo chr(-65.0); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo chr(floor($n / 3)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo chr(codepoint: round($n / 4)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "chr(): Argument #1 ($codepoint) must be of type int, float given\n".repeat(4));
 }
