@@ -340,3 +340,45 @@ callable obj obj: ~s6 ~b9 TypeError
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// A spread the compiler cannot expand may carry `$return` in any position, so the call binds it
+/// at run time: an array value spread, a value known only at run time and a string-keyed array
+/// that names `$return`. These calls used to be typed as echoing, so they printed the markup and
+/// answered `true`, and an object `$return` was never refused. Spreads of literal arrays, which
+/// the compiler expands, keep their static mode.
+#[test]
+fn test_highlight_runtime_spreads_bind_the_return_flag() {
+    let out = run(r##"file_put_contents(__DIR__ . "/g.php", "<?php 7;");
+function attempt(callable $call): void {
+    try { var_dump($call()); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+$a = ["<?php 1;", true];
+attempt(fn() => highlight_string(...$a));
+$b = $argc > 5 ? [] : ["<?php 2;", new stdClass];
+attempt(fn() => highlight_string(...$b));
+attempt(fn() => highlight_file(...[__DIR__ . "/g.php", true]));
+attempt(fn() => show_source(...[__DIR__ . "/g.php", "1"]));
+attempt(fn() => highlight_string(...["return" => true, "string" => "<?php 3;"]));
+$c = $argc > 5 ? [] : ["return" => 1, "string" => "<?php 4;"];
+attempt(fn() => highlight_string(...$c));
+attempt(fn() => highlight_string(return: true, string: "<?php 5;"));
+attempt(fn() => highlight_string("<?php 6;", ...[false]));
+$d = $argc > 5 ? [] : ["<?php 8;"];
+attempt(fn() => highlight_string(...$d));
+attempt(fn() => php_strip_whitespace(...[__DIR__ . "/g.php"]));
+"##);
+    assert_eq!(
+        out,
+        r##"string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 1</span><span style="color: #007700">;</span></code></pre>"
+TypeError: highlight_string(): Argument #2 ($return) must be of type bool, stdClass given
+string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 7</span><span style="color: #007700">;</span></code></pre>"
+string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 7</span><span style="color: #007700">;</span></code></pre>"
+string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 3</span><span style="color: #007700">;</span></code></pre>"
+string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 4</span><span style="color: #007700">;</span></code></pre>"
+string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 5</span><span style="color: #007700">;</span></code></pre>"
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 6</span><span style="color: #007700">;</span></code></pre>bool(true)
+<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 8</span><span style="color: #007700">;</span></code></pre>bool(true)
+string(8) "<?php 7;"
+"##
+    );
+}

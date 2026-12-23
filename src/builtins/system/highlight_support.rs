@@ -19,11 +19,16 @@ use crate::types::PhpType;
 /// Refuses a statically known array at the string parameter or at `bool $return`, then types
 /// the call: `Bool` for a literal `false`, `returned` for a literal `true` (`Str` when the
 /// builtin cannot fail, `Mixed` for a file builtin's `string|false`), `Mixed` otherwise.
+/// A spread the planner could not expand at compile time may carry `$return` whatever its
+/// position, so it makes the call `Mixed`: the lowering then binds the flag at run time.
 pub(super) fn check_highlight(cx: &mut BuiltinCheckCtx, returned: PhpType) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
     crate::types::checker::builtins::reject_hooked_arg_type(cx, 1, "bool", |_, ty| {
         !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
     })?;
+    if cx.args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        return Ok(PhpType::Mixed);
+    }
     Ok(match cx.args.get(1).map(|flag| &flag.kind) {
         Some(ExprKind::BoolLiteral(true)) => returned,
         Some(ExprKind::BoolLiteral(false)) | None => PhpType::Bool,
