@@ -127,6 +127,9 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
         return value;
     }
     if let ExprKind::ArrayAccess { array, index } = &value.kind {
+        if array_access_expr_probes_offset_exists(ctx, array) {
+            return lower_array_access_object_probe(ctx, array, index, value);
+        }
         return lower_array_access_with_missing_warning(ctx, array, index, value, false);
     }
     // A typed property with no default starts UNINITIALIZED, and an ordinary read of one is
