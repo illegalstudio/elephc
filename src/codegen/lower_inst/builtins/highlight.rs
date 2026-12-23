@@ -25,6 +25,7 @@
 //!   `$return` or the call throws, and the lowering frees it after the call.
 
 use crate::codegen::context::FunctionContext;
+use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, CodegenIrError, Result};
 use crate::codegen_support::runtime::{FLAG_BOX, FLAG_RETURN, KIND_FILE, KIND_SHOW, KIND_SOURCE, KIND_STRIP};
@@ -192,26 +193,36 @@ fn emit_flags_from_bool(ctx: &mut FunctionContext<'_>, reg: &str) {
 /// when the program links the bridge: a dynamic callable wrapper lowers the call whether or not
 /// it does, and an eval host's scan comes from Magician instead.
 fn publish_scanner(ctx: &mut FunctionContext<'_>) {
-    use crate::codegen_support::runtime::{HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN};
     if !crate::codegen::linked_stream_readers().tokenizer {
         return;
     }
-    match ctx.emitter.target.arch {
+    emit_scanner_publication(ctx.emitter);
+}
+
+/// Stores the addresses of the tokenizer bridge's `elephc_tokenizer_highlight_scan` and
+/// `elephc_tokenizer_highlight_release` exports into the runtime's two slots. The exports are
+/// named by their platform C symbols (`_`-prefixed on Apple targets), as the bridge archive
+/// defines them.
+fn emit_scanner_publication(emitter: &mut Emitter) {
+    use crate::codegen_support::runtime::{HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN};
+    let scan = emitter.target.extern_symbol("elephc_tokenizer_highlight_scan");
+    let release = emitter.target.extern_symbol("elephc_tokenizer_highlight_release");
+    match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_extern_symbol_address(ctx.emitter, "x9", "elephc_tokenizer_highlight_scan");
-            abi::emit_symbol_address(ctx.emitter, "x10", HIGHLIGHT_SCAN_FN);
-            ctx.emitter.instruction("str x9, [x10]");                           // publish the tokenizer's highlight scan
-            abi::emit_extern_symbol_address(ctx.emitter, "x9", "elephc_tokenizer_highlight_release");
-            abi::emit_symbol_address(ctx.emitter, "x10", HIGHLIGHT_RELEASE_FN);
-            ctx.emitter.instruction("str x9, [x10]");                           // publish the scan's release
+            abi::emit_extern_symbol_address(emitter, "x9", &scan);
+            abi::emit_symbol_address(emitter, "x10", HIGHLIGHT_SCAN_FN);
+            emitter.instruction("str x9, [x10]");                               // publish the tokenizer's highlight scan
+            abi::emit_extern_symbol_address(emitter, "x9", &release);
+            abi::emit_symbol_address(emitter, "x10", HIGHLIGHT_RELEASE_FN);
+            emitter.instruction("str x9, [x10]");                               // publish the scan's release
         }
         Arch::X86_64 => {
-            abi::emit_extern_symbol_address(ctx.emitter, "r9", "elephc_tokenizer_highlight_scan");
-            abi::emit_symbol_address(ctx.emitter, "r10", HIGHLIGHT_SCAN_FN);
-            ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // publish the tokenizer's highlight scan
-            abi::emit_extern_symbol_address(ctx.emitter, "r9", "elephc_tokenizer_highlight_release");
-            abi::emit_symbol_address(ctx.emitter, "r10", HIGHLIGHT_RELEASE_FN);
-            ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // publish the scan's release
+            abi::emit_extern_symbol_address(emitter, "r9", &scan);
+            abi::emit_symbol_address(emitter, "r10", HIGHLIGHT_SCAN_FN);
+            emitter.instruction("mov QWORD PTR [r10], r9");                     // publish the tokenizer's highlight scan
+            abi::emit_extern_symbol_address(emitter, "r9", &release);
+            abi::emit_symbol_address(emitter, "r10", HIGHLIGHT_RELEASE_FN);
+            emitter.instruction("mov QWORD PTR [r10], r9");                     // publish the scan's release
         }
     }
 }
@@ -241,4 +252,31 @@ pub(crate) fn lower_ini_highlight_set(ctx: &mut FunctionContext<'_>, inst: &Inst
     abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
     abi::emit_call_label(ctx.emitter, "__rt_ini_highlight_set");
     store_if_result(ctx, inst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The publication names the tokenizer bridge's exports by their platform C symbols on every
+    /// target: unprefixed names left every macOS program that lowers a highlight call through a
+    /// callable wrapper with undefined `elephc_tokenizer_highlight_*` references at link time.
+    #[test]
+    fn scanner_publication_uses_platform_c_symbols() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = crate::codegen_support::platform::Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_scanner_publication(&mut emitter);
+            let output = emitter.output();
+            for export in ["elephc_tokenizer_highlight_scan", "elephc_tokenizer_highlight_release"] {
+                let symbol = target.extern_symbol(export);
+                let references = output
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| word.ends_with(export))
+                    .collect::<Vec<_>>();
+                assert!(!references.is_empty(), "{name}: {export} is not published");
+                assert!(references.iter().all(|word| *word == symbol), "{name}: {references:?} is not {symbol}");
+            }
+        }
+    }
 }
