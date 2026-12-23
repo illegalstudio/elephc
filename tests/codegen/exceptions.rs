@@ -9,7 +9,8 @@
 
 use crate::support::*;
 
-/// An exception raised while eval storage retires can render a cleared caller frame safely.
+/// Cleanup must skip the retiring frame before reading its released argument storage.
+/// The live outer caller must still appear, so an empty backtrace cannot satisfy this test.
 #[test]
 fn test_eval_cleanup_exception_backtrace_handles_retired_argument_storage() {
     let out = compile_and_run_capture(
@@ -24,7 +25,11 @@ fn test_eval_cleanup_exception_backtrace_handles_retired_argument_storage() {
                 ]);
             ');
         }
-        retire_eval_storage();"#,
+        function active_eval_caller(): void {
+            retire_eval_storage();
+            echo "unreachable";
+        }
+        active_eval_caller();"#,
     );
     assert_eq!(out.status.code(), Some(255), "{}\n{}", out.stdout, out.stderr);
     assert!(
@@ -33,7 +38,12 @@ fn test_eval_cleanup_exception_backtrace_handles_retired_argument_storage() {
         out.stderr
     );
     assert!(
-        out.stderr.contains("retire_eval_storage()\n#1 {main}"),
+        out.stderr.contains("active_eval_caller()\n#1 {main}"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("retire_eval_storage()"),
         "{}",
         out.stderr
     );
