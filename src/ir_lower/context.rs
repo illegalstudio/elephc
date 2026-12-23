@@ -381,6 +381,7 @@ pub(crate) struct LoweringSnapshot {
     conditional_local_declarations: HashSet<String>,
     numeric_proof_sealed: bool,
     pointer_reference_bindings: usize,
+    typed_reference_bindings: usize,
 }
 
 /// Lengths of append-only intern pools captured for speculative rollback.
@@ -771,6 +772,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
+    /// Locals bound to a typed by-reference parameter, checked the same way
+    /// (`refuse_boxed_typed_reference_bindings`).
+    pub(crate) typed_reference_bindings: Vec<super::reference_storage::TypedReferenceBinding>,
     source_path: Option<String>,
     /// PHP-visible labels of closures lowered from this body, keyed by their EIR symbol name.
     closure_display_names: HashMap<String, String>,
@@ -978,6 +982,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
+            typed_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
             reflected_invoke_call_span: None,
@@ -1064,6 +1069,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: self.conditional_local_declarations.clone(),
             numeric_proof_sealed: self.numeric_proof_sealed,
             pointer_reference_bindings: self.pointer_reference_bindings.len(),
+            typed_reference_bindings: self.typed_reference_bindings.len(),
         }
     }
 
@@ -1158,6 +1164,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reference_call_context = snapshot.reference_call_context;
         crate::ir_lower::diagnostics::rollback_to(snapshot.refusals);
         self.pointer_reference_bindings.truncate(snapshot.pointer_reference_bindings);
+        self.typed_reference_bindings.truncate(snapshot.typed_reference_bindings);
         self.scoped_write_scopes = snapshot.scoped_write_scopes;
         self.taken_owned_temp_values = snapshot.taken_owned_temp_values;
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;

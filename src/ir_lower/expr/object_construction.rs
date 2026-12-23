@@ -628,6 +628,7 @@ pub(super) fn lower_new_dynamic_generic(
         intermediates = finish_call_argument_evaluation(ctx, &mut positional);
         roots = root_user_call_operands(ctx, &mut positional, None, &ReturnArgAlias::None,
             &PhpType::Mixed, expr.span);
+        ctx.record_late_bound_constructor_bindings(None, args, &positional);
         operands.extend(positional.iter().copied());
         None
     };
@@ -679,6 +680,9 @@ pub(super) fn lower_new_dynamic_object(
     }
     let mut operands = vec![class_name.value];
     operands.extend(lower_args(ctx, args));
+    ctx.record_late_bound_constructor_bindings(
+        Some(required_parent.as_str()), args, &operands[1..],
+    );
     publish_call_strictness(ctx, expr.span);
     let name = format!("{}|{}", fallback_class.as_str(), required_parent.as_str());
     let data = ctx.intern_class_name(&name);

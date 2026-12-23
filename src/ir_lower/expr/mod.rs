@@ -298,6 +298,7 @@ pub(crate) use enum_argument_guards::{
     reference_parameter_needs_entry_guard,
 };
 pub(crate) use property_access::class_extends_class;
+pub(crate) use reflection_new_instance::constructor_signature_for_class_name;
 pub(crate) use property_access::packed_receiver_class;
 pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{
