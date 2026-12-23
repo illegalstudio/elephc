@@ -184,3 +184,24 @@ try {
         output.stderr
     );
 }
+
+/// An untyped variadic whose argument is a call that always throws collects `mixed`, so the
+/// call compiles and the exception reaches the catch while the arguments are evaluated (#2838).
+/// The `D("1")` built before the throwing argument is released by the unwind.
+#[test]
+fn test_untyped_variadic_with_never_returning_argument_throws_at_the_call() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "d{$this->n}\n"; } }
+function boom() { throw new Exception("boom"); }
+function take(...$rest) { echo "body\n"; }
+function take2(...$rest) { echo "body\n"; }
+try { take(boom()); } catch (Exception $e) { echo "caught\n"; }
+try { take2(new D("1"), boom()); } catch (Exception $e) { echo "caught\n"; }
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "caught\nd1\ncaught\nend\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

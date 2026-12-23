@@ -87,3 +87,54 @@ echo f(90.5, 2), "|", f(2, 90.5);
     );
     assert_eq!(out, "90.5,2|2,90.5");
 }
+
+/// A `null` argument to an untyped variadic is collected as PHP null, first or after an int.
+#[test]
+fn test_untyped_variadic_collects_null_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function first(...$rest) { var_dump($rest); }
+function later(...$rest) { var_dump($rest); }
+first(null);
+later(1, null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(1) {\n  [0]=>\n  NULL\n}\narray(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  NULL\n}\n"
+    );
+}
+
+/// An untyped variadic joins the argument types of every collected argument and every call,
+/// so a string or float argument after an int is not stored in an `array<int>` slot.
+#[test]
+fn test_untyped_variadic_heterogeneous_arguments_infer_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+function same(...$rest) { echo implode(",", $rest), "|"; }
+function show(...$rest) { foreach ($rest as $v) { echo gettype($v), ":", $v, ";"; } echo "|"; }
+same(1, 2);
+same(3);
+show(1, "a");
+show(2.5);
+"#,
+    );
+    assert_eq!(out, "1,2|3|integer:1;string:a;|double:2.5;|");
+}
+
+/// An unpacked list joins its element type into an untyped variadic, in a later call and
+/// after other arguments of the first call.
+#[test]
+fn test_untyped_variadic_joins_unpacked_element_types() {
+    let out = compile_and_run(
+        r#"<?php
+function later(...$rest) { echo json_encode($rest), "|"; }
+function first(...$rest) { echo json_encode($rest), "|"; }
+$xs = ["a", "b"];
+later(1);
+later(...$xs);
+first(1, ...$xs);
+"#,
+    );
+    assert_eq!(out, "[1]|[\"a\",\"b\"]|[1,\"a\",\"b\"]|");
+}
