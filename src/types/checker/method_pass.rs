@@ -339,6 +339,7 @@ impl Checker {
             if self.promotable_view_denied.len() != view_denials_before_pass {
                 continue;
             }
+            self.type_untyped_abstract_returns();
             let stabilized = self.classes == classes_before_pass;
             let out_of_passes = method_passes_remaining == 0;
             if stabilized || out_of_passes {
@@ -564,17 +565,18 @@ impl Checker {
         };
         let method_key = php_symbol_key(&method.name);
         // An untyped override family whose members return in different shapes shares `mixed`.
-        let effective_return = if method.is_static || method.by_ref_return {
+        let effective_return = if method.by_ref_return {
             effective_return
         } else {
             let unified = self.unify_untyped_override_return(
                 &class.name,
                 &method_key,
+                method.is_static,
                 method.return_type.is_some(),
                 effective_return.clone(),
             );
             if unified != effective_return {
-                self.widen_untyped_override_family(&class.name, &method_key);
+                self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
             }
             unified
         };
