@@ -1,14 +1,15 @@
 //! Purpose:
 //! Emits `__rt_apply_socket_client_opts` and `__rt_apply_socket_server_opts`,
 //! which apply socket-wrapper context options (`tcp_nodelay`, `so_reuseport`,
-//! `ipv6_v6only`) to a freshly-created socket descriptor.
+//! `ipv6_v6only`) to a freshly-created socket descriptor. The server helper
+//! also enables `SO_REUSEADDR`, which PHP sets on every bound INET socket.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via
 //!   `crate::codegen_support::runtime::io`.
 //! - `__rt_stream_socket_client` (after connect succeeds) and
-//!   `__rt_stream_socket_server` (after bind/listen succeeds), plus the
-//!   IPv6 and Unix-domain variants.
+//!   `__rt_stream_socket_server` (IPv4 tcp:// and udp://, before bind). The
+//!   IPv6 server helper sets `SO_REUSEADDR` itself.
 //!
 //! Key details:
 //! - All option applications are best-effort: a setsockopt failure is
@@ -249,7 +250,9 @@ pub fn emit_apply_socket_client_opts(emitter: &mut Emitter) {
 }
 
 /// `__rt_apply_socket_server_opts(fd)` — best-effort apply of pre-bind socket
-/// options. Currently honors `socket.so_reuseport`.
+/// options. Always enables `SO_REUSEADDR`, as PHP does for TCP and UDP, so a
+/// restarted server can bind while old connections are in `TIME_WAIT`. Honors
+/// `socket.so_reuseport` and `socket.ipv6_v6only`.
 /// Input:  AArch64 x0 = fd
 ///         x86_64  rdi = fd
 pub fn emit_apply_socket_server_opts(emitter: &mut Emitter) {
@@ -267,6 +270,15 @@ pub fn emit_apply_socket_server_opts(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // advance runtime pointer or counter
     emitter.instruction("str x0, [sp, #0]");                                    // save fd
+
+    // -- setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &1, 4) --
+    emitter.instruction("mov w9, #1");                                          // option value = 1
+    emitter.instruction("str w9, [sp, #8]");                                    // stage the option value in the scratch slot
+    emitter.instruction(&format!("mov x1, #{}", plat.sol_socket()));            // SOL_SOCKET level (x0 still holds the fd)
+    emitter.instruction(&format!("mov x2, #{}", plat.so_reuseaddr()));          // SO_REUSEADDR option name
+    emitter.instruction("add x3, sp, #8");                                      // option value pointer
+    emitter.instruction("mov x4, #4");                                          // sizeof(int)
+    emitter.syscall(105);                                                       // setsockopt — best-effort, ignore failures
 
     // so_reuseport lookup.
     emitter.instruction("str xzr, [sp, #8]");                                   // out_int default = 0
@@ -387,6 +399,17 @@ fn emit_apply_socket_server_opts_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish runtime frame pointer
     emitter.instruction("sub rsp, 16");                                         // allocate runtime stack frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save fd
+
+    // -- setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &1, 4) --
+    emitter.instruction("mov DWORD PTR [rbp - 16], 1");                         // option value = 1 (rdi still holds the fd)
+    emitter.instruction("mov esi, 1");                                          // SOL_SOCKET
+    emitter.instruction("mov edx, 2");                                          // SO_REUSEADDR (Linux)
+    emitter.instruction("lea r10, [rbp - 16]");                                 // option value pointer
+    emitter.instruction("mov r8d, 4");                                          // sizeof(int)
+    emitter.instruction("mov eax, 54");                                         // Linux x86_64 syscall 54 = setsockopt
+    emitter.instruction("syscall");                                             // best-effort, ignore failures
+
+    // so_reuseport lookup.
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // out_int default
 
     abi::emit_symbol_address(emitter, "rdi", "_socket_key_str");                // load runtime data address
