@@ -476,7 +476,7 @@ echo strlen(box(null));      // 0, after "Deprecated: strlen(): Passing null to 
 ```
 
 - In coercive mode `null` raises that deprecation and binds as `0`, `0.0`, `""` or `false`; arrays, resources and objects throw `TypeError`, except a `Stringable` object bound to `string`; a string bound to `int` or `float` must be numeric as a whole; a lossy float bound to `int` raises the precision deprecation.
-- Under `strict_types=1` only the declared type is accepted, plus `int` for `float`: `chr("65")`, `strlen(42)` and a `null` argument throw. A builtin that another internal function calls back (`array_map('chr', ["65"])`) binds coercively, as in PHP.
+- Under `strict_types=1` only the declared type is accepted, plus `int` for `float`: `chr("65")`, `strlen(42)` and a `null` argument throw. A builtin called from an internal function's frame binds coercively, as in PHP: `array_map('chr', ["65"])`, `(new ReflectionFunction('chr'))->invoke("65")`, and `call_user_func()` or `call_user_func_array()` written unqualified inside a namespace (elsewhere PHP compiles them into a direct, strict call).
 - Every argument is evaluated first, then the parameters are bound left to right, and the first refused one throws. Positional, named and unpacked arguments follow the same rules, and so does a call through a callable value whose target is known at the call site (`$f = 'chr'; $f($v)`). A callable selected only when the program runs, and a builtin another builtin calls back, still cast their arguments without these checks.
 - Integer arithmetic (`chr($a + $b)`) binds as an `int`: an overflow to `float` is cast, where PHP throws.
 - Some mistakes are still reported at compile time, such as an array literal at a `string` parameter.

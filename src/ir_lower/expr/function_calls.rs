@@ -73,6 +73,17 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     } else {
         canonical
     };
+    // PHP compiles `call_user_func*()` into a direct call from the caller's own frame, except where
+    // the unqualified name could still resolve to a namespaced function at run time.
+    if name.function_fallback().is_some()
+        && matches!(canonical, "call_user_func" | "call_user_func_array")
+        && crate::source::current_strict_types()
+    {
+        let global = Name::from(canonical);
+        return super::forward_static_calls::lower_from_internal_frame(ctx, |ctx| {
+            lower_function_call_unviewed(ctx, &global, args, expr)
+        });
+    }
     // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
     // the caller's called class.
     let forwarded_args;

@@ -479,6 +479,20 @@ t();
     );
     assert_eq!(out, "AAA\nab-+ab-+ab4-+\n");
 }
+
+/// PHP calls the target of `ReflectionFunction::invoke*()`, `Closure::__invoke()` and
+/// `array_map()` from an internal frame, which binds coercively in a strict file; the arguments
+/// themselves still evaluate strictly. `call_user_func*()` is compiled into a direct, strict call.
+#[test]
+fn test_builtin_called_from_an_internal_frame_binds_coercively_in_a_strict_file() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function v(mixed $v): mixed { return $v; }
+function show(string $label, callable $call): void {
+    echo $label, ": ";
+    try { echo $call(), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
 show("invoke", function () { return (new ReflectionFunction("chr"))->invoke(v("65")); });
 show("literal", function () { return (new ReflectionFunction("chr"))->invoke("65"); });
 show("spread", function () { $a = ["65"]; return (new ReflectionFunction("chr"))->invoke(...$a); });
@@ -495,6 +509,22 @@ show("call_user_func_array", function () { return call_user_func_array("chr", [v
     assert_eq!(out, format!("invoke: A\nliteral: A\nspread: A\ninvokeArgs: A\nrefused: {refused}\n\
 nested: strlen(): Argument #1 ($string) must be of type string, int given\n__invoke: A\n\
 array_map: AB\ncall_user_func: {refused}\ncall_user_func_array: {refused}\n"));
+}
+
+/// An unqualified `call_user_func*()` in a namespace could name a namespaced function, so PHP
+/// runs the internal one, whose frame binds coercively. The qualified and imported spellings are
+/// compiled into a strict call.
+#[test]
+fn test_namespaced_call_user_func_binds_by_its_spelling() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+namespace App;
+use function call_user_func_array;
+use TypeError;
+function v(mixed $v): mixed { return $v; }
+function show(callable $call): void {
+    try { echo $call(), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 }
 show(function () { return call_user_func("chr", v("65")); });
 show(function () { return call_user_func("chr", strlen(v(5))); });
