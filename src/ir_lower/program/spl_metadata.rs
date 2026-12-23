@@ -88,6 +88,8 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
         "ArrayObject" => &[
             "__elephc_offset_index",
             "__elephc_fetch_for_write",
+            // Reached only through the unserialize restore table, to re-check the iterator class.
+            crate::names::ARRAY_OBJECT_RESTORE_HOOK,
             "getIterator",
             "count",
             "offsetExists",

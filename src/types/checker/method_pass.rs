@@ -563,6 +563,21 @@ impl Checker {
             inferred_return
         };
         let method_key = php_symbol_key(&method.name);
+        // An untyped override family whose members return in different shapes shares `mixed`.
+        let effective_return = if method.is_static || method.by_ref_return {
+            effective_return
+        } else {
+            let unified = self.unify_untyped_override_return(
+                &class.name,
+                &method_key,
+                method.return_type.is_some(),
+                effective_return.clone(),
+            );
+            if unified != effective_return {
+                self.widen_untyped_override_family(&class.name, &method_key);
+            }
+            unified
+        };
         // A subclass copies the method signature before body inference runs. Calls through
         // that subclass must use the implementing method's return ABI, or a boxed result can
         // be read as a scalar even though both names dispatch to the same body.
