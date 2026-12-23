@@ -163,17 +163,43 @@ impl Checker {
         }
     }
 
-    /// Collects return callable sigs for the surrounding analysis or metadata result.
+    /// Returns whether a returned expression hands no callable of its own to the caller: `null`,
+    /// an empty array, a `throw`, or a direct call of the function being walked, whose result is
+    /// one of the other returns.
+    fn return_yields_no_callable(&self, expr: &crate::parser::ast::Expr) -> bool {
+        use crate::names::php_symbol_key;
+        use crate::parser::ast::{ExprKind, StaticReceiver};
+        let is_current_method = |method: &str| self.current_method.as_deref()
+            .is_some_and(|current| php_symbol_key(current) == php_symbol_key(method));
+        match &expr.kind {
+            ExprKind::Null | ExprKind::Throw(_) => true,
+            ExprKind::ArrayLiteral(items) => items.is_empty(),
+            ExprKind::ArrayLiteralAssoc(entries) => entries.is_empty(),
+            ExprKind::FunctionCall { name, .. } => self.current_function.as_deref()
+                .is_some_and(|current| php_symbol_key(current) == php_symbol_key(name.as_str())),
+            ExprKind::MethodCall { object, method, .. } => {
+                matches!(object.kind, ExprKind::This) && is_current_method(method)
+            }
+            ExprKind::StaticMethodCall { receiver, method, .. } => {
+                matches!(receiver, StaticReceiver::Self_
+                    | StaticReceiver::Static) && is_current_method(method)
+            }
+            _ => false,
+        }
+    }
+
+    /// Collects the callable signature each `return` hands out, or `None` for one the checker
+    /// cannot resolve (a `mixed` or `callable` value), which makes the function's own unknown.
     pub(crate) fn collect_return_callable_sigs(
         &mut self,
         stmt: &Stmt,
         env: &TypeEnv,
-        returns: &mut Vec<FunctionSig>,
+        returns: &mut Vec<Option<FunctionSig>>,
     ) {
         match &stmt.kind {
             StmtKind::Return(Some(expr)) => {
-                if let Ok(Some(sig)) = self.resolve_expr_callable_sig(expr, env) {
-                    returns.push(sig);
+                if !self.return_yields_no_callable(expr) {
+                    returns.push(self.resolve_expr_callable_sig(expr, env).ok().flatten());
                 }
             }
             StmtKind::If {
@@ -233,6 +259,11 @@ impl Checker {
                     for s in body {
                         self.collect_return_callable_sigs(s, env, returns);
                     }
+                }
+            }
+            StmtKind::Synthetic(stmts) => {
+                for s in stmts {
+                    self.collect_return_callable_sigs(s, env, returns);
                 }
             }
             _ => {}
@@ -248,12 +279,12 @@ impl Checker {
         &mut self,
         stmt: &Stmt,
         env: &TypeEnv,
-        returns: &mut Vec<FunctionSig>,
+        returns: &mut Vec<Option<FunctionSig>>,
     ) {
         match &stmt.kind {
             StmtKind::Return(Some(expr)) => {
-                if let Ok(Some(sig)) = self.resolve_expr_callable_array_sig(expr, env) {
-                    returns.push(sig);
+                if !self.return_yields_no_callable(expr) {
+                    returns.push(self.resolve_expr_callable_array_sig(expr, env).ok().flatten());
                 }
             }
             StmtKind::If {
@@ -313,6 +344,11 @@ impl Checker {
                     for s in body {
                         self.collect_return_callable_array_sigs(s, env, returns);
                     }
+                }
+            }
+            StmtKind::Synthetic(stmts) => {
+                for s in stmts {
+                    self.collect_return_callable_array_sigs(s, env, returns);
                 }
             }
             _ => {}
