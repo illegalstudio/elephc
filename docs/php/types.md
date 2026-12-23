@@ -505,9 +505,11 @@ echo relay(fn(): int => 21);   // 42
 relay("time");                 // TypeError: twice(): Argument #1 ($f) must be of type Closure, string given
 ```
 
-A callable-name string literal or a callable array passed directly to a plain `Closure` parameter always throws in PHP, so it is a compile error.
+A callable-name string literal or a callable array passed directly to a plain `Closure` parameter always throws in PHP, so it is a compile error. A union that also names `array` (`Closure|array`) takes the callable array as an array.
 
-**Not covered yet.** A union of `Closure` with a scalar type (`Closure|string`) and a variadic `Closure ...$fs` parameter are not checked. A `mixed` value is still rejected at compile time at the `Closure` parameter of an interface method, and of a method that a subclass overrides when PHP selects the method at run time. Static properties of other types do not check a `mixed` value.
+A method call checks the parameter of the implementation PHP runs, so an implementation that widens an interface's `Closure` parameter to `callable` accepts a function name, and the `TypeError` names the class whose method refused the value.
+
+**Not covered yet.** A union of `Closure` with a scalar type (`Closure|string`) and a variadic `Closure ...$fs` parameter are not checked. A `mixed` value is still rejected at compile time at the `Closure` parameter of an interface method, and of a method that a subclass overrides when PHP selects the method at run time. Overriding a class method (not implementing an interface one) with a parameter stored differently, such as `Closure` widened to `callable` or `int` to `mixed`, hands the override an unreadable value when the call goes through the parent type. The callable invoker behind `call_user_func()` and `array_map()` does not check a callback's `Closure` parameter. Static properties of other types do not check a `mixed` value.
 
 ### Array and iterable boundaries
 

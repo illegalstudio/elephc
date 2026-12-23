@@ -460,3 +460,347 @@ echo walk($tree, 'leafOrBranch'), "\n";
 "#,
     );
 }
+
+/// A callable array satisfies `Closure|array` as an array at every parameter, property and return,
+/// instead of being refused as a name PHP cannot convert to a `Closure`.
+#[test]
+fn test_closure_or_array_boundaries_keep_a_callable_array() {
+    let out = compile_and_run(
+        r#"<?php
+class T { public static function hit(): int { return 1; } public function __construct(public Closure|array|null $p = null) {} public Closure|array $q; static Closure|array $s; function m(Closure|iterable $c) { return is_array($c) ? 'arr' : 'clo'; } static function sm(null|array|Closure $c) { return is_array($c) ? 'arr' : 'clo'; } }
+function r(bool $b): Closure|array { return $b ? [T::class, 'hit'] : fn() => 1; }
+function r2(): Closure|array { return [T::class, 'hit']; }
+function nm(int $a, Closure|array $cb): string { return is_array($cb) ? 'arr' : 'clo'; }
+$t = new T([T::class, 'hit']); echo is_array($t->p) ? 'arr' : 'clo', "\n";
+$t->q = [T::class, 'hit']; echo is_array($t->q) ? 'arr' : 'clo', "\n";
+T::$s = [T::class, 'hit']; echo is_array(T::$s) ? 'arr' : 'clo', "\n";
+echo $t->m([T::class, 'hit']), T::sm([$t, 'm']), "\n";
+echo is_array(r(true)) ? 'arr' : 'clo', is_array(r(false)) ? 'arr' : 'clo', is_array(r2()) ? 'arr' : 'clo', "\n";
+echo nm(cb: [T::class, 'hit'], a: 1), "\n";
+$f = function (Closure|array $cb): string { return is_array($cb) ? 'arr' : 'clo'; }; echo $f([T::class, 'hit']), $f(fn() => 1), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"arr
+arr
+arr
+arrarr
+arrcloarr
+arr
+arrclo
+"#,
+    );
+}
+
+/// PHP checks the implementation it runs: a `callable` parameter implementing `Closure` accepts a
+/// function name passed through the interface.
+#[test]
+fn test_interface_closure_parameter_widened_to_callable_takes_a_name() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function on(Closure $f); }
+class B implements I { function on(callable $f) { echo 'ok'; } }
+function go(I $a, callable $c) { $a->on($c); }
+go(new B, 'strlen'); go(new B, fn() => 1); echo "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"okok
+"#,
+    );
+}
+
+/// The refusal of a `Closure` parameter names the class whose method runs, for instance calls
+/// through an interface with narrower and wider implementations.
+#[test]
+fn test_interface_closure_parameters_check_the_selected_implementation() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function on(Closure $f); static function so(Closure $f); }
+class B implements I { function on(callable $f) { echo 'B', $f('abc'); } static function so(callable $f) { echo 'b', $f('ab'); } }
+class C implements I { function on(Closure $f) { echo 'C', $f('abc'); } static function so(Closure $f) { echo 'c', $f('ab'); } }
+class D extends C { function on(?Closure $f) { echo 'D', $f('abc'); } }
+function go(I $a, callable $c) { try { $a->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+foreach ([new B, new C, new D] as $o) { go($o, 'strlen'); go($o, strlen(...)); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"B3
+B3
+C::on(): Argument #1 ($f) must be of type Closure, string given
+C3
+D::on(): Argument #1 ($f) must be of type ?Closure, string given
+D3
+"#,
+    );
+}
+
+/// `?Closure` widened to `?callable` or `mixed` accepts the unconverted value.
+#[test]
+fn test_nullable_closure_parameters_widen_to_callable_or_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function on(?Closure $f); }
+class B implements I { function on(?callable $f) { echo 'B', $f ? $f('abc') : 'null'; } }
+class M implements I { function on(mixed $f) { echo 'M', gettype($f); } }
+class C implements I { function on(?Closure $f) { echo 'C', $f ? $f('abc') : 'null'; } }
+function go(I $a, ?callable $c) { try { $a->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+foreach ([new B, new M, new C] as $o) { go($o, 'strlen'); go($o, strlen(...)); go($o, null); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"B3
+B3
+Bnull
+Mstring
+Mobject
+MNULL
+C::on(): Argument #1 ($f) must be of type ?Closure, string given
+C3
+Cnull
+"#,
+    );
+}
+
+/// `$this->m()` on an abstract method and `static::m()` check the parameter of the class that runs.
+#[test]
+fn test_abstract_and_late_static_closure_parameters_follow_the_called_class() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class A { abstract function on(?Closure $f); static function make(callable $c) { static::so($c); } static function so(?Closure $f) { echo 'A', $f('abc'); } function via(callable $c) { $this->on($c); } }
+class B extends A { function on(?callable $f) { echo 'B', $f('abc'); } static function so(?callable $f) { echo 'Bs', $f('abc'); } }
+class C extends A { function on(?Closure $f) { echo 'C', $f('abc'); } }
+function t(callable $x) { try { $x(); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+t(fn() => (new B)->via('strlen')); t(fn() => (new C)->via('strlen')); t(fn() => B::make('strlen')); t(fn() => C::make('strlen')); t(fn() => A::make('strlen'));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"B3
+C::on(): Argument #1 ($f) must be of type ?Closure, string given
+Bs3
+A::so(): Argument #1 ($f) must be of type ?Closure, string given
+A::so(): Argument #1 ($f) must be of type ?Closure, string given
+"#,
+    );
+}
+
+/// Named, string-key-unpacked, nullsafe and `call_user_func()` calls reach a widened parameter
+/// declared by a class, a trait or a parent.
+#[test]
+fn test_widened_closure_parameter_binds_named_unpacked_and_nullsafe_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function on(int $n, Closure $f); }
+class B implements I { function on(int $n, callable $f) { echo 'B', $n, $f('abc'); } }
+trait T { function on(int $n, callable $f) { echo 'T', $n, $f('abc'); } }
+class C implements I { use T; }
+class P { function on(int $n, callable $f) { echo 'P', $n, $f('abc'); } } class Q extends P implements I {}
+function named(I $a, callable $c) { $a->on(f: $c, n: 2); echo "\n"; }
+function spreadk(I $a, callable $c) { $a->on(...['f' => $c, 'n' => 3]); echo "\n"; }
+function ns(?I $a, callable $c) { $a?->on(4, $c); echo "\n"; }
+function arrc(I $a, callable $c) { call_user_func([$a, 'on'], 5, $c); echo "\n"; }
+foreach ([new B, new C, new Q] as $o) { named($o, 'strlen'); spreadk($o, 'strlen'); ns($o, 'strlen'); ns(null, 'strlen'); arrc($o, 'strlen'); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"B23
+B33
+B43
+
+B53
+T23
+T33
+T43
+
+T53
+P23
+P33
+P43
+
+P53
+"#,
+    );
+}
+
+/// Inherited, overriding, trait, private and constructor parameters each report the method PHP
+/// runs; a private method ignores a wider method of the same name below it.
+#[test]
+fn test_closure_parameters_name_the_declaring_class_and_skip_private_methods() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class A { abstract function on(Closure $f); function go(callable $c) { try { $this->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; } }
+class B extends A { function on(Closure $f) { echo 'B', $f('abc'); } }
+class C extends B { }
+class D extends B { function on(Closure $g) { echo 'D', $g('abc'); } }
+trait T { abstract function on(Closure $f); function go(callable $c) { try { $this->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; } }
+class E { use T; function on(Closure $f) { echo 'E', $f('abc'); } }
+foreach ([new B, new C, new D, new E] as $o) { $o->go('strlen'); $o->go(strlen(...)); }
+class P { private function on(Closure $f) { echo 'P', $f('abc'); } function go(callable $c) { try { $this->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; } }
+class Q extends P { function on(mixed $f) { echo 'Q'; } } (new Q)->go('strlen'); (new Q)->go(strlen(...));
+class K { public $f; function __construct(Closure $f) { $this->f = $f; } } class L extends K { function __construct(callable $f) { echo 'L'; } }
+function mk(callable $c) { try { new K($c); echo 'K'; } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } new L($c); echo "\n"; } mk('strlen'); mk(strlen(...));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"B::on(): Argument #1 ($f) must be of type Closure, string given
+B3
+B::on(): Argument #1 ($f) must be of type Closure, string given
+B3
+D::on(): Argument #1 ($g) must be of type Closure, string given
+D3
+E::on(): Argument #1 ($f) must be of type Closure, string given
+E3
+P::on(): Argument #1 ($f) must be of type Closure, string given
+P3
+K::__construct(): Argument #1 ($f) must be of type Closure, string givenL
+KL
+"#,
+    );
+}
+
+/// A generator method checks its `Closure` parameter when it is called, by implementation.
+#[test]
+fn test_generator_closure_parameter_checks_the_selected_implementation() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function gen(Closure $f): iterable; }
+class B implements I { function gen(callable $f): iterable { yield $f('abc'); } }
+class C implements I { function gen(Closure $f): iterable { yield $f('abc'); } }
+function go(I $a, callable $c) { try { foreach ($a->gen($c) as $x) echo $x; } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+foreach ([new B, new C] as $o) { go($o, 'strlen'); go($o, strlen(...)); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"3
+3
+C::gen(): Argument #1 ($f) must be of type Closure, string given
+3
+"#,
+    );
+}
+
+/// A `?Foo` parameter overridden as `mixed` accepts any value for the overriding class.
+#[test]
+fn test_overridden_class_parameter_accepts_what_the_override_accepts() {
+    let out = compile_and_run(
+        r#"<?php
+class Foo { public $n = 1; }
+class A { function on(?Foo $f) { echo 'A', $f?->n; } }
+class B extends A { function on(mixed $f) { echo 'B', gettype($f); } }
+function go(A $a, mixed $c) { try { $a->on($c); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+foreach ([new A, new B] as $o) { go($o, new Foo); go($o, null); go($o, 'x'); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"A1
+A
+A::on(): Argument #1 ($f) must be of type ?Foo, string given
+Bobject
+BNULL
+Bstring
+"#,
+    );
+}
+
+/// A parent method whose override takes any `callable` still refuses a function name itself.
+#[test]
+fn test_overridden_closure_parameter_refuses_a_name_on_the_declaring_class() {
+    let out = compile_and_run(
+        r#"<?php class A { function on(Closure $f) { echo 'A'; } } class B extends A { function on(callable $f) { echo 'ok'; } } function go(A $a, callable $c) { $a->on($c); } try { go(new A, 'strlen'); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } go(new A, fn() => 1); echo PHP_EOL;
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"A::on(): Argument #1 ($f) must be of type Closure, string givenA
+"#,
+    );
+}
+
+/// A pure closure literal whose `Closure` parameter refuses the argument keeps the surrounding
+/// `catch (TypeError)`, called directly, through `|>`, by name, unpacked or through a variable.
+#[test]
+fn test_discarded_closure_literal_calls_keep_their_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+class Inv { function __invoke() { return 1; } }
+function run(callable $c): void {
+    try { (function (Closure $f): int { return 1; })($c); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    try { $c |> (function (Closure $f): int { return 1; }); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    try { $c |> (fn(?Closure $f): int => 1); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    try { (static fn(Closure|array $f): int => 1)(f: $c); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    try { (function (Closure $f, int $d = 1): int { return 1; })(...[$c]); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    $k = function (Closure $f): int { return 1; };
+    try { $k($c); echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    try { $c |> $k; echo 'no'; } catch (TypeError $e) { echo 'caught'; }
+    echo "\n";
+}
+run('strlen'); run(new Inv()); run(fn() => 1);
+echo strlen(...) |> (fn(Closure $f): int => $f('abcd')), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"caughtcaughtcaughtcaughtcaughtcaughtcaught
+caughtcaughtcaughtcaughtcaughtcaughtcaught
+nonononononono
+4
+"#,
+    );
+}
+
+/// elephc extension: a static `callable(T): U` property shares its representation with `Closure`
+/// but takes any callable, while the `?Closure` one beside it refuses all but closures.
+#[test]
+fn test_static_callable_signature_properties_accept_every_callable() {
+    let out = compile_and_run(
+        r#"<?php
+class T { static function dbl(int $x): int { return $x * 2; } function __invoke(int $x): int { return $x + 100; } }
+class H { static callable(int): int $s; static null|callable(int): int $n = null; static ?Closure $c = null; }
+function go(callable $c): void {
+    H::$s = $c; H::$n = $c; echo (H::$s)(5), ' ', (H::$n)(6), ' ';
+    try { H::$c = $c; echo (H::$c)(7); } catch (TypeError $e) { echo $e->getMessage(); }
+    echo "\n";
+}
+go('abs'); go([T::class, 'dbl']); go(new T); go(fn(int $x): int => -$x);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"5 6 Cannot assign string to property H::$c of type ?Closure
+10 12 Cannot assign array to property H::$c of type ?Closure
+105 106 Cannot assign T to property H::$c of type ?Closure
+-5 -6 -7
+"#,
+    );
+}
+
+/// A piped value reaching a `Closure` parameter is released once, whether the callee accepts or
+/// refuses it, for a function, a closure literal and a closure held in a variable.
+#[test]
+fn test_piped_closure_arguments_are_released_once() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Inv { function __invoke() { return 1; } }
+function f(Closure $f): int { return 1; }
+function run(callable $c): void {
+    try { echo $c |> f(...); } catch (TypeError $e) { echo 'T'; }
+    try { echo $c |> (fn(?Closure $f): int => 2); } catch (TypeError $e) { echo 'T'; }
+    $k = function (Closure $f): int { return 3; };
+    try { echo $c |> $k; } catch (TypeError $e) { echo 'T'; }
+}
+run('strlen'); run(new Inv()); run(fn() => 1);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "TTTTTT123");
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

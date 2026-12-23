@@ -333,3 +333,111 @@ $h = last([["a" => 1, "b" => "x"]]); $h["c"] = 3; echo json_encode($h), "\n";
     );
     assert_eq!(out, "bad(): Return value must be of type array, int returned\n342\n{\"a\":1,\"b\":\"x\",\"c\":3}\n");
 }
+
+/// A by-reference function checks the value its cell holds, from a variable or a property, and
+/// still hands out the cell of an accepted array.
+#[test]
+fn test_reference_returns_check_mixed_values() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public mixed $p = 'str'; public $u = 5; public ?array $n = null;
+ public function &g(): array { return $this->p; } public mixed $u2 = 5; public function &h(): ?iterable { return $this->u2; } public function &k(): array|Countable { return $this->p; }
+ public static function &s(mixed $v): array { return $v; } }
+function &it(mixed $v): ?iterable { return $v; } function &un(mixed $v): array|Countable|null { return $v; } function &ob(?object $v): array|Countable|null { return $v; }
+function &fin(mixed $v): array { try { return $v; } finally { echo '[f]'; } }
+function &ref(mixed &$v): array { return $v; }
+function t(callable $f): void { try { $r = $f(); echo gettype($r), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+$c = new C;
+t(fn() => $c->g()); t(fn() => $c->h()); t(fn() => $c->k()); t(fn() => C::s('x')); t(fn() => C::s([1]));
+t(fn() => it(4)); t(fn() => it(null)); t(fn() => un('q')); t(fn() => un(new ArrayObject)); t(fn() => ob(new stdClass)); t(fn() => fin(3)); t(fn() => fin([3]));
+function viaref(mixed $v): void { try { $r = &ref($v); echo gettype($r), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } } viaref('z'); viaref([1]);
+$cl = function &(mixed $v): array { return $v; }; try { $cl(1); } catch (TypeError $e) { echo strstr($e->getMessage(), 'Return'), "\n"; } t(fn() => $cl([1]));
+$c->p = [1]; $q = &$c->g(); $q[] = 2; echo count($c->p), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"C::g(): Return value must be of type array, string returned
+C::h(): Return value must be of type Traversable|array|null, int returned
+C::k(): Return value must be of type Countable|array, string returned
+C::s(): Return value must be of type array, string returned
+array
+it(): Return value must be of type Traversable|array|null, int returned
+NULL
+un(): Return value must be of type Countable|array|null, string returned
+object
+ob(): Return value must be of type Countable|array|null, stdClass returned
+[f]fin(): Return value must be of type array, int returned
+[f]array
+ref(): Return value must be of type array, string returned
+array
+Return value must be of type array, int returned
+array
+2
+"#,
+    );
+}
+
+/// An `object|null` or `callable` value refused by an `array`, `iterable` or `Closure|array` union
+/// return throws into the surrounding catch even when the result is unused.
+#[test]
+fn test_discarded_union_container_returns_keep_their_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+class Foo {} class Bar {}
+function f1(?object $o): array|Foo|null { return $o; }
+function f2(callable $c): Closure|array { return $c; }
+function f3(?callable $c): Closure|array|null { return $c; }
+function f4(?object $o): ?iterable { return $o; }
+function f5(callable|array|null $c): Closure|array|null { return $c; }
+class M { static function s(?object $o): array|Foo|null { return $o; } function i(?object $o): iterable|Foo|null { return $o; } }
+try { f1(new Bar); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { f2('strlen'); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { f3('strlen'); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { f4(new Bar); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { f5('strlen'); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { M::s(new Bar); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { (new M)->i(new Bar); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+try { (fn(?object $o): array|Foo|null => $o)(new Bar); echo 'no'; } catch (TypeError) { echo 'caught'; } echo "\n";
+function loc(?object $o): int { try { return in($o); } catch (TypeError) { return -1; } } function in(?object $o): int { try { f1($o); } finally { echo '.'; } return 1; }
+echo loc(new Bar), loc(null), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"caught
+caught
+caught
+caught
+caught
+caught
+caught
+caught
+.-1.1
+"#,
+    );
+}
+
+/// The declared `iterable` of a generator describes the generator, not the value it returns.
+#[test]
+fn test_generator_return_value_is_not_checked_against_its_iterable_type() {
+    let out = compile_and_run(
+        r#"<?php
+function g(mixed $v): iterable { yield 1; return $v; }
+function h(mixed $v): Generator { yield 2; return $v; }
+function k(Closure $f): iterable { yield $f(); }
+$g = g(5); foreach ($g as $x) echo $x; echo $g->getReturn(), "\n";
+$h = h('r'); foreach ($h as $x) echo $x; echo $h->getReturn(), "\n";
+function t(callable $c) { try { $g = k($c); echo "made"; foreach ($g as $x) echo $x; } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0]; } echo "\n"; }
+t('strlen'); t(fn() => 7);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"15
+2r
+k(): Argument #1 ($f) must be of type Closure, string given
+made7
+"#,
+    );
+}
