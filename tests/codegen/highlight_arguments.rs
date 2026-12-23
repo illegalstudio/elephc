@@ -296,3 +296,47 @@ array(1) {
 "##
     );
 }
+
+/// A call that throws releases its arguments in parameter order, as php-src frees a call's
+/// arguments: an object argument is boxed for the run-time binding, and its box's cleanup record
+/// used to head the chain, so a later object was destroyed before an earlier one. A `Stringable`
+/// argument is converted before a later one is refused, so PHP destroys it first either way.
+/// `zend.exception_ignore_args=1` keeps PHP's exception trace from holding the arguments, which
+/// elephc's traces never do. The heap must still balance.
+#[test]
+fn test_highlight_throwing_calls_release_object_arguments_in_parameter_order() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+ini_set("zend.exception_ignore_args", "1");
+class S { function __construct(public string $n) {} function __toString(): string { return "<?php 1;"; } function __destruct() { echo "~", $this->n, " "; } }
+class B { function __construct(public string $n) {} function __destruct() { echo "~", $this->n, " "; } }
+function attempt(string $label, callable $call): void {
+    echo $label, ": ";
+    try { $call(); echo "no throw"; } catch (Throwable $e) { echo get_class($e); }
+    echo "\n";
+}
+$m = $argc > 5 ? "x" : new B("m1");
+attempt("hs obj obj", fn() => highlight_string(new S("s1"), new B("b1")));
+attempt("pis obj obj obj", fn() => parse_ini_string(new S("s2"), new B("b2"), new B("b3")));
+attempt("pis obj mixed obj", fn() => parse_ini_string(new S("s3"), $argc > 5 ? 1 : new B("b4"), new B("b5")));
+attempt("pis mixed obj", fn() => parse_ini_string($argc > 5 ? "x" : new S("s4"), new B("b6")));
+attempt("hf obj obj", fn() => highlight_file(new S("s5"), new B("b7")));
+attempt("strip obj", fn() => php_strip_whitespace(new B("b8")));
+$f = $argc > 5 ? "strlen" : "highlight_string";
+attempt("callable obj obj", fn() => $f(new S("s6"), new B("b9")));
+"##,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        r##"hs obj obj: ~s1 ~b1 TypeError
+pis obj obj obj: ~s2 ~b2 ~b3 TypeError
+pis obj mixed obj: ~s3 ~b4 ~b5 TypeError
+pis mixed obj: ~s4 ~b6 TypeError
+hf obj obj: ~s5 ~b7 TypeError
+strip obj: ~b8 TypeError
+callable obj obj: ~s6 ~b9 TypeError
+~m1 "##
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

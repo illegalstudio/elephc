@@ -6031,6 +6031,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.argument_guards.contains_key(&value)
     }
 
+    /// Lists an operand's existing guard as parameter `parameter` of the current capture group,
+    /// so a guard the group registers later for a later parameter goes after it in unwind order.
+    /// An operand without a guard lists nothing.
+    pub(crate) fn order_after_call_argument_guard(&mut self, value: ValueId, parameter: usize) {
+        if let Some(&token) = self.argument_guards.get(&value) {
+            self.argument_guard_scopes.last_mut().expect("active call capture scope").push((parameter, token));
+        }
+    }
+
 
     /// Refreshes an active indexed or associative argument guard after mutation can replace its heap address.
     pub(crate) fn refresh_argument_array_guard(&mut self, array: LoweredValue, span: Span) {

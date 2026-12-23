@@ -549,6 +549,9 @@ pub(super) fn box_nullable_pointer_builtin_operands(
 /// on the object is removed first: left in place, a throw from the call would release that
 /// reference a second time. The box takes over as the guarded operand, so the same throw
 /// releases the box instead, and the post-call release unguards it like any other argument.
+/// Each box's guard goes right after the guard of the nearest earlier guarded operand (or
+/// heads the call's group), so a throw still releases the arguments in parameter order, as
+/// php-src frees a call's arguments.
 pub(super) fn box_object_builtin_operands(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -559,6 +562,7 @@ pub(super) fn box_object_builtin_operands(
     let Some(signature) = sig.filter(|_| builtin_binds_arguments_at_runtime(name)) else {
         return;
     };
+    ctx.begin_argument_guard_scope();
     for (index, operand) in operands.iter_mut().enumerate() {
         if !signature.ref_params.get(index).copied().unwrap_or(false)
             && matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Object(_))
@@ -566,12 +570,13 @@ pub(super) fn box_object_builtin_operands(
             ctx.unguard_call_argument(*operand, span);
             let value = lowered_value_from_id(ctx, *operand);
             let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
-            ctx.begin_argument_guard_scope();
             ctx.guard_call_argument(boxed, index, span);
-            ctx.end_argument_guard_scope();
             *operand = boxed.value;
+        } else {
+            ctx.order_after_call_argument_guard(*operand, index);
         }
     }
+    ctx.end_argument_guard_scope();
 }
 
 /// Returns whether the registry builtin `name` binds its arguments itself, at run time
