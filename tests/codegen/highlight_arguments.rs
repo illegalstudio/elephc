@@ -226,3 +226,73 @@ echo implode(" ", $out), "\n";
     assert_eq!(output.stdout, "130 130 130 T V W P 130 130 130 T V W P 130 131 131 T V W P\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `eval()` code whose source is known only at run time binds by the fragment's
+/// `declare(strict_types=...)` mode: Magician passes it to the compiled routine's wrapper, which
+/// used to receive the weak mode from every fragment. A direct call, a name held in a variable,
+/// a compiled first-class callable and `call_user_func()` bind strictly in a strict fragment,
+/// while a callback `array_map()` invokes binds coercively, as PHP's internal frame does.
+#[test]
+fn test_highlight_arguments_follow_a_runtime_eval_fragments_strict_types() {
+    let output = compile_and_run_capture_merged(
+        r##"<?php
+set_error_handler(function ($n, $m) { echo "E$n $m\n"; return true; });
+$f = highlight_string(...);
+foreach ([
+    'var_dump(highlight_string("<?php 1;", 1));',
+    'var_dump(highlight_string(5));',
+    'var_dump(highlight_file(5, true));',
+    'var_dump(show_source("/nonexistent", "1"));',
+    'var_dump(php_strip_whitespace(5));',
+    'var_dump(parse_ini_string("a=1", 1));',
+    '$g = "highlight_string"; var_dump($g(5, true));',
+    'var_dump($f(5, true));',
+    'var_dump(call_user_func("highlight_string", 5, true));',
+    'var_dump(array_map("highlight_string", [5], [1]));',
+] as $code) {
+    foreach (["", "declare(strict_types=1); "] as $mode) {
+        try { eval($argc > 0 ? $mode . $code : ''); } catch (TypeError $e) { echo "TypeError: ", $e->getMessage(), "\n"; }
+    }
+}
+"##,
+    );
+    assert!(output.success, "{}{}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        r##"string(130) "<pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php 1</span><span style="color: #007700">;</span></code></pre>"
+TypeError: highlight_string(): Argument #2 ($return) must be of type bool, int given
+<pre><code style="color: #000000">5</code></pre>bool(true)
+TypeError: highlight_string(): Argument #1 ($string) must be of type string, int given
+E2 highlight_file(5): Failed to open stream: No such file or directory
+E2 highlight_file(): Failed opening '5' for highlighting
+bool(false)
+TypeError: highlight_file(): Argument #1 ($filename) must be of type string, int given
+E2 show_source(/nonexistent): Failed to open stream: No such file or directory
+E2 show_source(): Failed opening '/nonexistent' for highlighting
+bool(false)
+TypeError: show_source(): Argument #2 ($return) must be of type bool, string given
+E2 php_strip_whitespace(5): Failed to open stream: No such file or directory
+string(0) ""
+TypeError: php_strip_whitespace(): Argument #1 ($filename) must be of type string, int given
+array(1) {
+  ["a"]=>
+  string(1) "1"
+}
+TypeError: parse_ini_string(): Argument #2 ($process_sections) must be of type bool, int given
+string(48) "<pre><code style="color: #000000">5</code></pre>"
+TypeError: highlight_string(): Argument #1 ($string) must be of type string, int given
+string(48) "<pre><code style="color: #000000">5</code></pre>"
+TypeError: highlight_string(): Argument #1 ($string) must be of type string, int given
+string(48) "<pre><code style="color: #000000">5</code></pre>"
+TypeError: highlight_string(): Argument #1 ($string) must be of type string, int given
+array(1) {
+  [0]=>
+  string(48) "<pre><code style="color: #000000">5</code></pre>"
+}
+array(1) {
+  [0]=>
+  string(48) "<pre><code style="color: #000000">5</code></pre>"
+}
+"##
+    );
+}

@@ -948,7 +948,11 @@ consumes the object's captured reference, so its guard moves to the box, which a
 the call then releases instead of the object's reference a second time. That binding converts
 a `Stringable` through `__toString()`; when the program hosts eval, through the formatter's
 `__rt_sprintf_mixed_to_string`, because an eval-declared class has a synthetic class id the
-compiled `__toString` table behind `__rt_mixed_cast_string` cannot index. Failed argument evaluation and failed invocations both use
+compiled `__toString` table behind `__rt_mixed_cast_string` cannot index. Eval
+reaches these builtins through their callable wrappers, and Magician passes the calling
+frame's `strict_types` mode in the invocation profile word (`-8` strict, `-4` weak,
+`native_invocation_profile`), so a strict fragment binds strictly while a callback a builtin
+such as `array_map()` invokes binds coercively, as in PHP. Failed argument evaluation and failed invocations both use
 the common exception walker. Protected callbacks continue to later guards after a
 destructor throws; scoped native deep release also finishes the interrupted
 container's remaining children and storage before propagating the exception.
