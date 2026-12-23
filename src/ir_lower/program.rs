@@ -153,6 +153,7 @@ fn lower_on_compiler_stack(
     );
     // A completed source function's refusal is definitive. Avoid lowering the prelude's
     // class catalog when an unsupported native reference already rejects the program.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
@@ -174,6 +175,7 @@ fn lower_on_compiler_stack(
     // Source bodies have finished their speculative lowering and rollback. A definitive
     // refusal cannot be repaired by the synthetic eval/reflection helpers below, so report
     // it before materializing the opaque-eval builtin catalog for a rejected program.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
@@ -250,6 +252,7 @@ fn lower_on_compiler_stack(
     reserve_eval_subclass_property_storage(&mut module);
     // A refused shape is reported before validation: the placeholder EIR those sites emit
     // keeps the module well formed, but the program must not reach codegen regardless.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }

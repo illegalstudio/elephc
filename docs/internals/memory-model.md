@@ -651,6 +651,16 @@ reentrant unwinding from consuming a retired scope or local owner twice.
 Promoted local reference cells follow the same rule: detach the owner before
 releasing the payload, contain any payload exception, and free the cell before
 propagating. This applies both to explicit retirement and function epilogues.
+
+A frame slot, and the reference cell promoted from it, has one representation for the whole
+body. A by-reference parameter with a raw layout (`int`, `float`, `bool`, `string`, `?int`, a
+written `array<...>`) receives the address of that storage, so it must not be a boxed `Mixed`
+payload. A later statement can still box the slot (`[&$x]`, `use (&$x)`, `$x++`), so
+`src/ir_lower/reference_storage.rs` records each such argument and refuses the conflicting ones
+after the body is lowered. A direct call that passes a boxed local to a `string` parameter hands
+over a converted copy, so its refusal is withdrawn when that copy is still live and current at the
+call and the callee's EIR proves it only reads the parameter before running other code.
+
 Object-owned property reference cells use heap kind `8`, with their payload type
 in header bits `8..14`. Their two payload words remain the value's low word and
 its high word or string length. Class GC descriptor tag `11` identifies these

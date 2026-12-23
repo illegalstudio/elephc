@@ -462,6 +462,30 @@ $b = 2;
 echo $a; // 2
 ```
 
+A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
+storage, so the variable must keep that storage in the whole function. Passing a variable that
+another statement of the same scope boxes is rejected at compile time
+(``$x cannot bind to the `int` by-reference parameter $a``), whichever statement comes first.
+A variable is boxed when an array element (`[&$x]`, `$a[0] = &$x`), a closure (`use (&$x)`) or a
+`global` statement references it, or when it can change type (`$x++` can overflow to a float; for
+`string` and `float` variables, also `$x = null` and an `unset($x)` in a loop or branch).
+A direct call to a function that only reads its `string` parameter, before running any other code,
+still accepts such a variable as its last argument.
+Declare the parameter `mixed &$a`, declare a written array type as plain `array`, or pass a
+converted copy:
+
+```php
+<?php
+function increment(int &$n): void { $n++; }
+
+$x = 5;
+$row = [&$x];
+$copy = (int) $x;
+increment($copy);
+$x = $copy;
+echo $row[0]; // 6
+```
+
 An **object property** can also be passed directly to a by-reference parameter of a user
 method or constructor when the parameter and the property are both object-typed:
 

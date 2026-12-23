@@ -281,7 +281,7 @@ pub(super) fn resolve_known_class_method_name(
 /// `object_construction::constructor_signature` is: a descendant of a class with a private
 /// constructor carries no `__construct` entry of its own, and reading `methods` directly made
 /// `ReflectionClass::newInstance()` on it see no constructor at all (issue #868).
-pub(super) fn constructor_signature_for_class_name<'a>(
+pub(crate) fn constructor_signature_for_class_name<'a>(
     ctx: &'a LoweringContext<'_, '_>,
     class_name: &str,
 ) -> Option<&'a FunctionSig> {

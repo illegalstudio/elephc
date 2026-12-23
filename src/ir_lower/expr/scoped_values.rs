@@ -745,6 +745,7 @@ pub(super) fn lower_late_static_new(
     }
     let mut operands = vec![class_name.value];
     operands.extend(lower_args(ctx, args));
+    ctx.record_late_bound_constructor_bindings(Some(fallback_class), args, &operands[1..]);
     let metadata = format!("{fallback_class}|{fallback_class}");
     let data = ctx.intern_class_name(&metadata);
     ctx.emit_value(

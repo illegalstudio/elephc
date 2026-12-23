@@ -44,6 +44,7 @@ mod program_eval;
 mod boxed_operators;
 mod string_bitwise;
 mod reference_property_validators;
+mod reference_storage;
 pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
 mod property_default_errors;

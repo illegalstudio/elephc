@@ -81,6 +81,9 @@ pub(super) fn lower_arg_with_signature(
     let value = lower_signature_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         root_reference_value_view(ctx, value, arg.span);
+        if let Some((param, param_ty)) = sig.params.get(index) {
+            ctx.record_typed_reference_binding(value, arg, param, param_ty);
+        }
     }
     value
 }
