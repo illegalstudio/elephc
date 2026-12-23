@@ -63,20 +63,18 @@ fn variant_signature_matching_inferred_parameters_are_preserved() {
     assert_eq!(checked.functions["selected"].return_type, crate::types::PhpType::Str);
 }
 
-/// Inferred return mismatches also point at the later declaration instead of a dummy group span.
+/// Different inferred returns of unhinted variants join instead of failing: PHP declares no
+/// contract there and loads only one variant, so `1` beside `'right'` is `mixed` for the group
+/// and for each variant body.
 #[test]
-fn variant_signature_inferred_mismatch_uses_conflicting_declaration_span() {
+fn variant_signature_inferred_returns_join_across_the_group() {
     let program = grouped_program(
         "<?php\nfunction left_variant() { return 1; }\nfunction right_variant() { return 'right'; }\necho selected();",
     );
-    let error = match crate::types::check(&program) {
-        Ok(_) => panic!("different inferred returns must fail"),
-        Err(error) => error,
-    };
-    let mismatch = error.flatten().into_iter().find(|error| {
-        error.message.contains("Function variants for 'selected' must have identical signatures")
-    }).expect("report inferred signature disagreement");
-    assert_eq!(mismatch.span.line, 3);
+    let checked = crate::types::check(&program).expect("different inferred returns are joined");
+    for name in ["selected", "left_variant", "right_variant"] {
+        assert_eq!(checked.functions[name].return_type, crate::types::PhpType::Mixed, "{name}");
+    }
 }
 
 /// Identical unhinted string returns are inferred normally rather than compared to Int placeholders.
@@ -108,14 +106,15 @@ fn variant_signature_different_generator_annotations_report_contract_mismatch() 
     assert_eq!(mismatches[0].span.line, 3);
 }
 
-/// Call-site specialization disagreements retain the conflicting declaration location.
+/// Unhinted variants whose specialized inferred returns differ share their join: PHP declares
+/// no return contract there, and only one variant is ever loaded.
 #[test]
-fn variant_signature_specialized_mismatch_uses_conflicting_declaration_span() {
+fn variant_signature_specialized_inferred_returns_are_joined() {
     let program = grouped_program("<?php\nfunction left_variant($value) { return $value; }\nfunction right_variant($value) { return strlen($value); }\necho selected('value');");
-    let errors = crate::types::check(&program).err().expect("specialized returns disagree").flatten();
-    let mismatches: Vec<_> = errors.iter().filter(|error| error.message.contains("must have identical signatures")).collect();
-    assert_eq!(mismatches.len(), 1, "{errors:?}");
-    assert_eq!(mismatches[0].span.line, 3);
+    let checked = crate::types::check(&program).expect("unhinted variant returns are joined");
+    assert_eq!(checked.functions["selected"].return_type, crate::types::PhpType::Mixed);
+    assert_eq!(checked.functions["left_variant"].return_type, crate::types::PhpType::Mixed);
+    assert_eq!(checked.functions["right_variant"].return_type, crate::types::PhpType::Mixed);
 }
 
 /// A temporary inferred mismatch can still recover after argument-driven specialization.
@@ -126,15 +125,13 @@ fn variant_signature_inferred_placeholder_mismatch_can_recover() {
     assert_eq!(checked.functions["selected"].return_type, crate::types::PhpType::Str);
 }
 
-/// A group first visited from a variant body is compared after that body finishes.
+/// A group first visited from a variant body is joined after that body finishes.
 #[test]
-fn variant_signature_recursive_inferred_mismatch_without_top_level_call() {
+fn variant_signature_recursive_inferred_returns_join_without_top_level_call() {
     let program = grouped_program("<?php\nfunction left_variant() { selected(); return 'left'; }\nfunction right_variant() { return 1; }");
     for _ in 0..8 {
-        let errors = crate::types::check(&program).err().expect("completed variant returns disagree").flatten();
-        let mismatches: Vec<_> = errors.iter().filter(|error| error.message.contains("must have identical signatures")).collect();
-        assert_eq!(mismatches.len(), 1, "{errors:?}");
-        assert_eq!(mismatches[0].span.line, 3);
+        let checked = crate::types::check(&program).expect("completed variant returns are joined");
+        assert_eq!(checked.functions["selected"].return_type, crate::types::PhpType::Mixed);
     }
 }
 

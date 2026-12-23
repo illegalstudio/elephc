@@ -783,34 +783,29 @@ echo json_encode([ev(3), ev(4), od(3), od(4)]);
     assert_eq!(out, "[7,[2],[2],7]");
 }
 
-/// Variants that agree only while one of them reads a placeholder are refused.
+/// Variants that agree only while one of them reads a placeholder share their joined return.
 ///
 /// `left.php` infers `array<int>` from the provisional return of `od`, and `array<mixed>` once
 /// `od` is complete, while `right.php` stays `array<int>`. The group used to keep the first
-/// signature, and a nested array was read as an integer.
+/// signature, and a nested array was read as an integer. Reference PHP prints the values below.
 #[test]
-fn test_include_variants_disagreeing_after_placeholder_refresh_are_rejected() {
-    let error = compile_files_error_message(
-        &[
-            (
-                "main.php",
-                r#"<?php
-function od($n) { if ($n == 0) return 7; return ev($n-1); }
-if ($argc > 1) { include 'left.php'; } else { include 'right.php'; }
-echo json_encode(ev(2));
-"#,
-            ),
-            ("left.php", "<?php\nfunction ev($n) { if ($n == 0) return [1]; return [od($n-1)]; }"),
-            ("right.php", "<?php\nfunction ev($n) { return [2]; }"),
-        ],
-        "main.php",
-    )
-    .expect("variants with different inferred returns must fail compilation");
-    assert_eq!(
-        error.matches("Function variants for 'ev' must have identical signatures").count(),
-        1,
-        "{error}"
-    );
+fn test_include_variants_disagreeing_after_placeholder_refresh_are_joined() {
+    for (condition, expected) in [("$argc > 0", "[[1]]"), ("$argc > 1", "[2]")] {
+        let main = format!(
+            "<?php\nfunction od($n) {{ if ($n == 0) return 7; return ev($n-1); }}\n\
+             if ({condition}) {{ include 'left.php'; }} else {{ include 'right.php'; }}\n\
+             echo json_encode(ev(2));\n"
+        );
+        let out = compile_and_run_files(
+            &[
+                ("main.php", main.as_str()),
+                ("left.php", "<?php\nfunction ev($n) { if ($n == 0) return [1]; return [od($n-1)]; }"),
+                ("right.php", "<?php\nfunction ev($n) { return [2]; }"),
+            ],
+            "main.php",
+        );
+        assert_eq!(out, expected, "{condition}");
+    }
 }
 
 /// Unhinted recursive include-loaded functions still infer their return from the base case.
