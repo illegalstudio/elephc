@@ -828,11 +828,12 @@ those arms `mixed` as well, and only separate `return` statements fold `int` + `
 Conditionally included variants of one unhinted function (`include 'left.php'` or
 `'right.php'`, each declaring `pick()`) may infer different returns. Only one is ever loaded and
 PHP declares no contract, so `Checker::unify_variant_signatures` joins their inferred returns
-through `wider_type` and republishes every variant with the join; declared returns and
+through `wider_type` and republishes every variant with the join, and
+`refresh_readers_of_changed_return` joins them again after walking one of them anew; declared returns and
 parameters must still be identical.
 
-Two folds keep the old coercing rule (`Checker::coercing_wider_type`, where `string`/`float`
-absorb the other arm):
+Two folds keep the old coercing rule (`Checker::wider_return_type` without `keep_scalars`,
+where `string`/`float` absorb the other arm):
 
 - **A body that read a provisional return type.** While an unhinted function's body is
   walked, a call to it (or to a mutual-recursion partner still on the resolution stack) is

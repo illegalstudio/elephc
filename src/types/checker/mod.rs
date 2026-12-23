@@ -134,7 +134,7 @@ pub(crate) struct Checker {
     pub resolving_functions: HashSet<String>,
     /// Counts calls typed from the provisional signature of an unhinted function still in
     /// `resolving_functions`, whose return type is only the `Int` placeholder. A body walk that
-    /// sees this count change folds its returns with `Checker::coercing_wider_type`.
+    /// sees this count change folds its returns coercively (`Checker::wider_return_type`).
     pub(crate) provisional_return_reads: usize,
     /// Span of the function call an expression statement discards (`f($n - 1);`). Its result
     /// reaches no `return`, so reading a provisional return type there does not count in

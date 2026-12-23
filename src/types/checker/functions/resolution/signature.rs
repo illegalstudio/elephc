@@ -230,7 +230,7 @@ impl Checker {
         self.current_function = previous_function;
         self.resolving_functions.remove(&function_key);
         // Some value in this body came from an in-flight function's `Int` placeholder, so a
-        // return type in the fold below may not be real (`coercing_wider_type` absorbs it).
+        // return type in the fold below may not be real (the coercing fold absorbs it).
         let saw_provisional_return = self.provisional_return_reads != provisional_reads_before;
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
@@ -448,7 +448,7 @@ impl Checker {
     /// - an unhinted function keeps the historical `Int` placeholder. A call typed from it
     ///   bumps `provisional_return_reads` (unless the call is an expression statement whose
     ///   result nothing reads), and the body walk that sees the bump folds its
-    ///   returns with `coercing_wider_type`, where a `string` or `float` base case absorbs the
+    ///   returns with the coercing fold, where a `string` or `float` base case absorbs the
     ///   placeholder. It stays observable otherwise: an `int`/array base case keeps an `int`
     ///   member, and a mutual-recursion partner resolved inside the walk (`st()` calling
     ///   `sum2()` calling `st()`) completes with the placeholder as its own final type.

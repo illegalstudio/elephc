@@ -312,6 +312,33 @@ var_dump(pick(true), pick(false));
     assert_eq!(out, "int(1)\nstring(1) \"a\"\n");
 }
 
+/// A variant whose inferred return is refreshed after the join (`pack()` later collects other
+/// types, so `g()` and then the left `pick()` are walked again) keeps the return type it shares
+/// with its sibling. Callers of `pick()` read that shared type.
+#[test]
+fn test_unhinted_function_variants_stay_joined_after_a_return_refresh() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+function pack2(...$v) { return $v; }
+function g($n) { return pack2($n); }
+if (count($argv) > 5) { include 'right.php'; } else { include 'left.php'; }
+function show($n) { return pick($n); }
+echo json_encode(show(3)), json_encode(pick(4));
+echo json_encode(pack2("a", 1.5, [2]));
+echo json_encode(show(5)), json_encode(pick(6));
+"#,
+            ),
+            ("left.php", r#"<?php function pick($n) { return g($n); }"#),
+            ("right.php", r#"<?php function pick($n) { return "r" . $n; }"#),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "[3][4][\"a\",1.5,[2]][5][6]");
+}
+
 /// `array_search()`, `array_unique()`, `array_flip()`, `array_fill_keys()` and `array_combine()`
 /// accept a list built from an unhinted `int|string|bool` function: its elements are boxed, and
 /// each builtin compares or keys them by value, as PHP does.

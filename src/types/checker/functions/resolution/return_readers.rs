@@ -10,10 +10,14 @@
 //!   describe a boxed array as `array<int>` and its own callers would read cells as integers.
 //! - A body that is still being walked cannot be walked again under itself. It is marked, and
 //!   `resolve_function_signature` repeats its walk.
+//! - Include variants may infer different returns, which `unify_variant_signatures` joins. A
+//!   refreshed variant loses that join, so its group is joined again once every reader settled:
+//!   callers read the group's return type, whichever variant runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::errors::CompileError;
+use crate::span::Span;
 use crate::types::PhpType;
 
 use super::super::super::Checker;
@@ -45,7 +49,15 @@ impl Checker {
         }
         let mut walks: HashMap<String, usize> = HashMap::new();
         let mut changed = vec![name.to_string()];
-        while let Some(callee) = changed.pop() {
+        let mut unjoined: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let Some(callee) = changed.pop() else {
+                let Some(group) = unjoined.pop_first() else { break };
+                if self.rejoin_variant_group(&group) {
+                    changed.push(group);
+                }
+                continue;
+            };
             let readers = self.function_return_readers.get(&callee).cloned().unwrap_or_default();
             for reader in readers {
                 if self.resolving_functions.contains(&reader) {
@@ -66,8 +78,8 @@ impl Checker {
                 }
                 *spent += 1;
                 let refreshed = self.resolve_function_signature(&reader, &decl, sig.params)?;
+                unjoined.extend(self.published_groups_of_variant(&reader));
                 if refreshed != sig.return_type {
-                    changed.extend(self.republish_groups_of_variant(&reader));
                     changed.push(reader);
                 }
             }
@@ -75,26 +87,34 @@ impl Checker {
         Ok(())
     }
 
-    /// Copies the signature of a refreshed include variant to the groups it belongs to, once all
-    /// their variants agree on it, and returns those groups.
-    fn republish_groups_of_variant(&mut self, variant: &str) -> Vec<String> {
-        let Some(sig) = self.functions.get(variant).cloned() else {
-            return Vec::new();
-        };
-        let mut groups: Vec<String> = self
-            .function_variant_groups
+    /// Returns the include groups with a published signature that `variant` belongs to.
+    fn published_groups_of_variant(&self, variant: &str) -> Vec<String> {
+        self.function_variant_groups
             .iter()
             .filter(|(group, variants)| {
-                self.functions.contains_key(*group)
-                    && variants.iter().any(|name| name == variant)
-                    && variants.iter().all(|name| self.functions.get(name) == Some(&sig))
+                self.functions.contains_key(*group) && variants.iter().any(|name| name == variant)
             })
             .map(|(group, _)| group.clone())
-            .collect();
-        groups.sort();
-        for group in &groups {
-            self.publish_function_signature(group.clone(), sig.clone());
-        }
-        groups
+            .collect()
+    }
+
+    /// Publishes the joined signature of a group's refreshed variants, and reports whether the
+    /// group's return type changed.
+    ///
+    /// Variants that disagree on more than their inferred return keep the published signature:
+    /// the call that resolves the whole group reports them.
+    fn rejoin_variant_group(&mut self, group: &str) -> bool {
+        let Some(variants) = self.function_variant_groups.get(group).cloned() else {
+            return false;
+        };
+        let Ok(joined) = self.unify_variant_signatures(group, &variants, Span::dummy()) else {
+            return false;
+        };
+        let changed = self
+            .functions
+            .get(group)
+            .is_some_and(|published| published.return_type != joined.return_type);
+        self.publish_function_signature(group.to_string(), joined);
+        changed
     }
 }

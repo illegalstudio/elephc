@@ -29,9 +29,8 @@ pub(crate) struct ReturnInfo {
 
 /// Folds the return types of an unhinted body pairwise, or `None` when it has no `return`.
 ///
-/// `keep_scalars` selects [`Checker::wider_type`] (different scalars widen to `Mixed`) over
-/// [`Checker::coercing_wider_type`] (`string`/`float` absorb the other scalar). A caller passes
-/// `false` when a return type in the fold may be a placeholder rather than a real type, see
+/// `keep_scalars` selects [`Checker::wider_type`] (different scalars widen to `Mixed`) over the
+/// coercing fold (`string`/`float` absorb the other scalar). A caller passes `false` when a return type in the fold may be a placeholder rather than a real type, see
 /// [`Checker::wider_type`].
 pub(crate) fn fold_inferred_return_infos(infos: &[ReturnInfo], keep_scalars: bool) -> Option<PhpType> {
     let (first, rest) = infos.split_first()?;
@@ -677,19 +676,15 @@ impl Checker {
     /// `provisional_return_type`, and it flows into a return through `return f()`, a local
     /// (`$r = f(); return $r;`), a ternary, or a mutual-recursion partner. Such folds, and the
     /// method slots shared with an override (whose members must agree on one representation),
-    /// use [`Checker::coercing_wider_type`] instead, which lets `string`/`float` absorb the
-    /// placeholder as before.
+    /// pass `keep_scalars: false` to [`Checker::wider_return_type`] instead, which lets
+    /// `string`/`float` absorb the placeholder as before.
     pub(crate) fn wider_type(a: &PhpType, b: &PhpType) -> PhpType {
         Self::wider_return_type(a, b, true)
     }
 
-    /// [`Checker::wider_type`] with `string` and `float` absorbing any other scalar or
-    /// non-scalar arm, in PHP's coercion order: the fold used before scalars were kept apart.
-    pub(crate) fn coercing_wider_type(a: &PhpType, b: &PhpType) -> PhpType {
-        Self::wider_return_type(a, b, false)
-    }
-
-    /// Shared body of [`Checker::wider_type`] and [`Checker::coercing_wider_type`].
+    /// [`Checker::wider_type`] when `keep_scalars` is set. Otherwise the coercing fold used
+    /// before scalars were kept apart: `string` and `float` absorb any other scalar or
+    /// non-scalar arm, in PHP's coercion order.
     pub(crate) fn wider_return_type(a: &PhpType, b: &PhpType, keep_scalars: bool) -> PhpType {
         match (a, b) {
             _ if a == b => a.clone(),
@@ -723,7 +718,7 @@ impl Checker {
 
     /// Unions two inferred parameter types for call-site specialization: identical
     /// types stay, `Void`/`Never` are absorbed by the other type, and any genuine
-    /// disagreement widens to `Mixed`. Unlike `coercing_wider_type` (which lets `Str`/`Float`
+    /// disagreement widens to `Mixed`. Unlike the coercing return fold (which lets `Str`/`Float`
     /// absorb other scalars for coercion), this preserves the distinction between
     /// scalar tags, so a parameter called with both an int and a string is `Mixed`
     /// (boxed) rather than collapsed to one type and mis-tagged at runtime.
