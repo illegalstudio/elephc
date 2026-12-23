@@ -564,6 +564,109 @@ class MigratedSourceContractTests(unittest.TestCase):
             "consumer.rs", "memoir::replace_owner();", contract)
         self.assertEqual({finding.code for finding in findings}, {"memoir-delegation"})
 
+    def test_delegation_requires_production_code(self):
+        """Neither examples nor test helpers can stand in for the actual call."""
+        location = "src/codegen_support/runtime/io/backtrace_variadic.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[location]
+        call = "variadic_projection::emit_resolve_value(e, CELL, SCALAR_TAG);"
+        for fake in ("// " + call, "/* outer /* nested */ " + call + " */",
+                     f'let example = r#"{call}"#;', f'println!("{call}");',
+                     "#[test] fn sample() { " + call + " }",
+                     "#[cfg(test)] mod example { fn f() { " + call + " } }"):
+            with self.subTest(fake=fake):
+                findings = audit_migrated_source_contract(location, fake, contract)
+                self.assertEqual([f.code for f in findings], ["memoir-delegation"])
+        self.assertEqual(audit_migrated_source_contract(location, call, contract), [])
+
+    def test_test_attributes_hide_only_the_exact_item(self):
+        """Production operations sharing a line with a test must remain visible."""
+        for marker in ("#[test] fn f() {}", "#[cfg(test)] mod tests {}", "#[cfg(test)] mod tests;"):
+            with self.subTest(marker=marker):
+                call = 'e.call("__rt_heap_alloc");'
+                source = call + marker + call
+                findings = audit_centralized_memory_access("src/codegen/reader.rs", source)
+                self.assertEqual([f.code for f in findings], ["raw-heap-call"] * 2)
+                self.assertEqual(len(without_cfg_test_items(source)), len(source))
+
+    def test_raw_heap_alias_and_spacing_are_rejected(self):
+        """Indirect names, multiline emitters and copy calls must use typed ownership APIs."""
+        for source in ('let allocate = "__rt_heap_alloc"; e.call(allocate);',
+                       'const FREE: &str = "__rt_heap_free_safe";',
+                       'abi::emit_call_label  (e, "__rt_strcopy");',
+                       'e.call\n  (r#"__rt_concat_reserve"#);'):
+            with self.subTest(source=source):
+                findings = audit_centralized_memory_access("src/codegen/reader.rs", source)
+                self.assertEqual([f.code for f in findings], ["raw-heap-call"])
+
+    def test_each_backend_must_acquire_its_own_hash_payload(self):
+        """Mutate actual consumers, including a complete omission on just one target."""
+        for name in ("hash_slice", "hash_spread"):
+            location = f"src/codegen_support/runtime/arrays/{name}.rs"
+            contract = MIGRATED_SOURCE_CONTRACTS[location]
+            source = (Path(__file__).resolve().parents[2] / location).read_text()
+            self.assertEqual(audit_migrated_source_contract(location, source, contract), [])
+            for line in (line for line in source.splitlines() if ".emit_acquire_for_insert(" in line):
+                with self.subTest(name=name, line=line):
+                    broken = source.replace(line, "// " + line, 1)
+                    findings = audit_migrated_source_contract(location, broken, contract)
+                    self.assertTrue(any(f.code == "memoir-delegation" for f in findings))
+
+    def test_ownership_steps_cannot_be_borrowed_from_another_function(self):
+        """A missing step stays missing across functions and misleading raw-string braces."""
+        contract = {"function_sequences": (("read", "adopt(", "release("),)}
+        good = 'fn read() { adopt(); let text = r#"}"#; release(); }'
+        self.assertEqual(audit_migrated_source_contract("consumer.rs", good, contract), [])
+        for bad in ("fn read() { adopt(); } fn other() { release(); }",
+                    "fn read() { release(); adopt(); }", "#[test] " + good):
+            findings = audit_migrated_source_contract("consumer.rs", bad, contract)
+            self.assertEqual([f.code for f in findings], ["memoir-delegation"])
+
+    def test_test_filenames_cannot_hide_actual_emitter_calls(self):
+        """Assembly expectations and live calls differ even in a test helper file."""
+        for path in ("src/codegen/foo_tests.rs", "src/codegen/tests/helper.rs", "src/tests.rs",
+                     "src/codegen_support/runtime/sysv_call_alignment.rs"):
+            self.assertEqual(audit_centralized_memory_access(path, 'let expected = "bl __rt_heap_alloc";'), [])
+            for live in ('e.call("__rt_heap_alloc");', 'e.instruction("bl __rt_heap_alloc");'):
+                with self.subTest(path=path, live=live):
+                    findings = audit_centralized_memory_access(path, live)
+                    self.assertEqual([f.code for f in findings], ["raw-heap-call"])
+
+    def test_split_literal_and_spaced_storage_access_are_rejected(self):
+        """Formatting a call or building its label at compile time must not bypass the audit."""
+        for code, expected in (
+            ('fn label() -> &\'static str { "__rt_heap_alloc" }', "raw-heap-call"),
+            ('e.call(concat!["__rt_", /* split */ "heap_alloc"]);', "raw-heap-call"),
+            ('e.call(concat! { "__rt_", "heap_", "free" });', "raw-heap-call"),
+            ('e.call(concat!("__rt_", "heap_", "alloc"));', "raw-heap-call"),
+            ('abi::emit_symbol_address /* typed? */ (e, "x9", "_heap_off");', "physical-memory-access"),
+            ('e.instruction  (r#"ldr x9, [x10, _heap_off]"#);', "physical-memory-access"),
+        ):
+            with self.subTest(code=code):
+                findings = audit_centralized_memory_access("src/codegen/reader.rs", code)
+                self.assertEqual([f.code for f in findings], [expected])
+
+    def test_assembly_labels_do_not_hide_heap_calls(self):
+        """Templates follow the same allocation, release and copy rules as Rust emitters."""
+        for instruction in ("bl __rt_heap_alloc", "jmp __rt_heap_free", "call __rt_strcopy"):
+            with self.subTest(instruction=instruction):
+                findings = audit_memory_assembly_template("helper.S", "entry: " + instruction)
+                self.assertEqual([f.code for f in findings], ["raw-heap-call"])
+        self.assertEqual(audit_memory_assembly_template("helper.S", "// example: bl __rt_heap_alloc"), [])
+
+    def test_regex_delegation_requires_production_code(self):
+        """A raw diagnostic string cannot satisfy a structural contract."""
+        contract = {"required_regex": (r"storage::emit_\w+\(",)}
+        sample = 'let example = r#"storage::emit_load();"#;'
+        findings = audit_migrated_source_contract("consumer.rs", sample, contract)
+        self.assertEqual([f.code for f in findings], ["memoir-delegation"])
+
+    def test_production_order_cannot_be_faked_by_a_comment(self):
+        """A missing guard stays missing even when its spelling survives in comments."""
+        contract = {"required_before_each": (("guard(", "release("),)}
+        for fake in ("/* guard(); */", 'let sample = "guard();";'):
+            findings = audit_migrated_source_contract("consumer.rs", fake + "release();", contract)
+            self.assertEqual([f.code for f in findings], ["memoir-delegation"])
+
     def test_reader_and_projection_owners_cover_each_path(self):
         """One valid emitter must not hide a missing guard in the next one."""
         for path in ("io/include_open", "system/ini_parse/file", "system/json_encode_object"):
@@ -1529,7 +1632,7 @@ for symbol in [
             "src/codegen/frame.rs": "terminal_cleanup::emit_fixed_point_pass(",
             "src/codegen/web/application/shutdown.rs": "scope.allow_collection(",
             "src/codegen_support/runtime/emitters/managed.rs": "arrays::emit_published_graph_destructors(",
-            "src/codegen/lower_inst/builtins/system.rs": "__rt_exception_cleanup_frames",
+            "src/codegen/lower_inst/builtins/system.rs": 'instruction("bl __rt_exception_cleanup_frames")',
             "src/codegen_support/runtime/system/pcntl.rs": "pcntl_handlers::emit_take_record(",
             "src/codegen/lower_inst/local_stores.rs": "cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(",
             "crates/elephc-magician/src/interpreter/builtins/core/runtime_introspection.rs": "StagedRuntimeOwners",
@@ -1560,7 +1663,7 @@ for symbol in [
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
 
         self.assertIn(
-            "__elephc_eval_context_drain_owners_v1",
+            '.extern_symbol("__elephc_eval_context_drain_owners_v1")',
             MIGRATED_SOURCE_CONTRACTS["src/codegen/frame.rs"]["required"],
         )
 
@@ -1672,6 +1775,36 @@ for symbol in [
             for key, group in zip(registry.keys, registry.values, strict=True)
         )
         self.assertEqual(len(MIGRATED_SOURCE_CONTRACTS), declared_count)
+
+        for node in ast.walk(registry):
+            if isinstance(node, ast.Dict):
+                keys = [key.value for key in node.keys if isinstance(key, ast.Constant)]
+                self.assertEqual(len(keys), len(set(keys)), f"duplicate contract field at line {node.lineno}")
+
+    def test_contract_fields_and_production_requirements(self):
+        """Reject ignored keys and ensure test-only code cannot satisfy any production contract."""
+        positive = {"required", "required_literals", "required_regex", "required_before_each", "function_sequences"}
+        known = positive | {"forbidden", "production_forbidden", "forbidden_regex"}
+        root = Path(__file__).resolve().parents[2]
+        for location, contract in MIGRATED_SOURCE_CONTRACTS.items():
+            with self.subTest(location=location):
+                self.assertTrue(contract)
+                self.assertFalse(contract.keys() - known)
+                for key, entries in contract.items():
+                    self.assertIsInstance(entries, tuple, key)
+                    for entry in entries:
+                        if key in {"required_before_each", "function_sequences"}:
+                            self.assertIsInstance(entry, tuple)
+                            self.assertGreaterEqual(len(entry), 2)
+                            self.assertTrue(all(isinstance(step, str) and step for step in entry))
+                        else:
+                            self.assertIsInstance(entry, str)
+                            self.assertTrue(entry)
+                if positive.intersection(contract):
+                    source = (root / location).read_text()
+                    mutation = "#[cfg(test)] mod regression {\n" + source + "\n}\n"
+                    findings = audit_migrated_source_contract(location, mutation, contract)
+                    self.assertTrue(any(f.code == "memoir-delegation" for f in findings))
 
     def test_hash_lifetime_calls_are_private_even_in_new_consumers(self):
         """Catch private hash operations without adding future files to the gate."""
