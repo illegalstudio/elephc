@@ -21,6 +21,7 @@
 
 use crate::ir::{Immediate, IrHeapKind, IrType, Op, PhpTypePredicate, Terminator};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
+use crate::ir_lower::expr::late_bound_param_checks::ReceiverCheck;
 use crate::parser::ast::{BinOp, Expr, ExprKind};
 use crate::span::Span;
 use crate::types::object_boundary::ObjectBoundary;
@@ -53,15 +54,11 @@ pub(crate) fn guard_runtime_object_value(
     value
 }
 
-/// The accept set and `TypeError` prefix of the method a receiver class runs, or `None` when it
-/// accepts every value.
-type ReceiverCheck = (String, Option<(ObjectBoundary, String)>);
-
 /// [`guard_runtime_object_value`] for a method the receiver's class selects at run time.
 ///
 /// A value `boundary` refuses is checked against the first entry of `checks` whose class
-/// `is_receiver` recognizes, which then accepts it or throws with its own prefix. When none
-/// matches, the refusal names `prefix`.
+/// `is_receiver` recognizes, which then throws with its own prefix or lets the value through,
+/// either because it accepts any value or because its accept set has no test. When none matches, the refusal names `prefix`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn guard_runtime_value_by_receiver(
     ctx: &mut LoweringContext<'_, '_>,
@@ -71,7 +68,7 @@ pub(crate) fn guard_runtime_value_by_receiver(
     suffix: &str,
     release_on_reject: bool,
     span: Span,
-    checks: &[ReceiverCheck],
+    checks: &[(String, ReceiverCheck)],
     is_receiver: &mut dyn FnMut(&mut LoweringContext<'_, '_>, &str) -> LoweredValue,
 ) -> LoweredValue {
     if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
@@ -88,8 +85,8 @@ pub(crate) fn guard_runtime_value_by_receiver(
             then_target: selected, then_args: vec![], else_target: next, else_args: vec![] });
         ctx.builder.position_at_end(selected);
         match check {
-            None => ctx.builder.terminate(Terminator::Br { target: accepted, args: vec![] }),
-            Some((boundary, prefix)) => {
+            ReceiverCheck::AcceptsAny | ReceiverCheck::Unmodelled => ctx.builder.terminate(Terminator::Br { target: accepted, args: vec![] }),
+            ReceiverCheck::Checked(boundary, prefix) => {
                 branch_on_boundary(ctx, value, boundary, accepted, span);
                 throw_object_boundary_error(
                     ctx, value, Expr::string_lit(prefix), suffix, release_on_reject, span,
