@@ -4,7 +4,9 @@
 //! and the capture of the startup environment's `HTTP_USER_AGENT`.
 //!
 //! Called from:
-//! - Main's prologue (`crate::codegen::frame`), only when the `browscap` directive is set.
+//! - Main's prologue and a `--web` master (`crate::codegen::frame`), and a library's startup
+//!   check (`crate::codegen::frame::emit_library_startup`), only when the `browscap` directive
+//!   is set.
 //! - The table's callbacks (`super::table`), for the long-pattern warning and the parent fatal.
 //!
 //! Key details:
@@ -19,17 +21,25 @@
 //!   logged to stderr as `PHP Warning:  ...` when `display_errors` or
 //!   `display_startup_errors` is off, otherwise displayed on stdout after an empty line, or on
 //!   stderr for `display_errors=stderr`. A fatal one adds php's stack trace lines.
+//! - A program's fatal startup error ends the process with status 254. A library's
+//!   (`STARTUP_STATUS`) prints the same messages, records the failure and answers 1, so the
+//!   host gets a runtime failure status and stays alive; the table callbacks then skip the rest
+//!   of the file, and every later startup check answers 1 again without printing.
 
 use super::*;
 use crate::codegen_support::abi;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::system::ini_parse::{CORE, FLAG_BROWSCAP, FLAG_FILE};
 
-/// `(path, length, display)`: loads the table; `path` is NUL-terminated and lasts for the
-/// process.
+/// `(path, length, display, flags)`: loads the table once and answers 0, or 1 after a failure
+/// in status mode; `path` is NUL-terminated and lasts for the process.
 pub(crate) const STARTUP: &str = "__rt_browscap_startup";
+/// `STARTUP` flag: a fatal startup error answers 1 instead of ending the process (a library).
+pub(crate) const STARTUP_STATUS: i64 = 1;
+/// `STARTUP` flag: copy the startup environment's `HTTP_USER_AGENT` when the table loads.
+pub(crate) const STARTUP_CAPTURE: i64 = 2;
 /// Copies the startup environment's `HTTP_USER_AGENT`, when it is set.
-pub(crate) const CAPTURE_AGENT: &str = "__rt_browscap_capture_agent";
+pub(super) const CAPTURE_AGENT: &str = "__rt_browscap_capture_agent";
 /// `(length)`: the warning for a section php-src skips.
 pub(super) const LONG_PATTERN: &str = "__rt_browscap_long_pattern";
 /// The fatal error for a section that names itself as its parent; never returns.
@@ -61,6 +71,22 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emit_same_parent(emitter);
     emit_startup(emitter);
     emit_capture_agent(emitter);
+}
+
+/// After a fatal startup message: ends the process with status 254, or in status mode records
+/// the failure and jumps to the helper-local label `failed`.
+fn fail_or_exit(a: &mut Asm<'_>, failed: &str) {
+    let [t0, t1, ..] = a.t;
+    a.symbol(t0, STATE);
+    a.load_word(t1, t0, S_STATUS);
+    a.bri(Cond::Ne, t1, 0, "status_failure");
+    let status = a.arg(0);
+    a.li(status, STARTUP_FAILURE);
+    a.e.bl_c("_exit");
+    a.label("status_failure");
+    a.li(t1, 1);
+    a.store_word(t1, t0, S_FAILED);
+    a.jmp(failed);
 }
 
 /// Writes one of the fixed texts through `WRITE`.
@@ -215,7 +241,7 @@ fn emit_long_pattern(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_browscap_same_parent()`: php-src's `E_CORE_ERROR` for a section that is its
-/// own parent, which ends the process.
+/// own parent, which ends the process, or in status mode records the failure and returns.
 fn emit_same_parent(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: browscap parent fatal error ---");
@@ -243,12 +269,13 @@ fn emit_same_parent(emitter: &mut Emitter) {
     let fatal = a.arg(0);
     a.li(fatal, 1);
     a.call(END);
-    let status = a.arg(0);
-    a.li(status, STARTUP_FAILURE);
-    a.e.bl_c("_exit");
+    fail_or_exit(&mut a, "failed");
+    a.label("failed");
+    abi::emit_frame_restore(a.e, 16);
+    abi::emit_return(a.e);
 }
 
-/// Emits `__rt_browscap_startup(path, length, display)`.
+/// Emits `__rt_browscap_startup(path, length, display, flags)`.
 fn emit_startup(emitter: &mut Emitter) {
     const FILE: usize = 8;
     const BUFFER: usize = 16;
@@ -256,7 +283,8 @@ fn emit_startup(emitter: &mut Emitter) {
     const CAPACITY: usize = 32;
     const LIMIT: usize = 40;
     const BOX: usize = 48;
-    const FRAME: usize = 64;
+    const CAPTURE: usize = 56;
+    const FRAME: usize = 80;
     emitter.blank();
     emitter.comment("--- runtime: browscap startup ---");
     emitter.label_global(STARTUP);
@@ -264,13 +292,26 @@ fn emit_startup(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, STARTUP);
     let [t0, t1, t2, t3, t4, _] = a.t;
     let ret = a.ret;
-    a.note("-- a library entered again keeps the table it already loaded --");
+    a.note("-- a library entered again keeps the table it loaded, or its failure --");
+    a.symbol(t0, STATE);
+    a.load_word(t1, t0, S_FAILED);
+    a.bri(Cond::Ne, t1, 0, "failed");
     load_table(&mut a, t0);
     a.bri(Cond::Ne, t0, 0, "loaded");
     a.symbol(t0, STATE);
     a.store_word(a.arg(0), t0, S_PATH);
     a.store_word(a.arg(1), t0, S_PATH_LEN);
     a.store_word(a.arg(2), t0, S_DISPLAY);
+    a.mov(t1, a.arg(3));
+    a.keep_low(t1, 1);
+    a.store_word(t1, t0, S_STATUS);
+    a.store(a.arg(3), CAPTURE);
+    a.load(t1, CAPTURE);
+    a.shr(t1, 1);
+    a.keep_low(t1, 1);
+    a.bri(Cond::Eq, t1, 0, "open");
+    a.call(CAPTURE_AGENT);
+    a.label("open");
 
     a.note("-- php-src opens the file with VCWD_FOPEN(filename, \"r\") --");
     let (path, mode) = (a.arg(0), a.arg(1));
@@ -390,12 +431,21 @@ fn emit_startup(emitter: &mut Emitter) {
     let buffer = a.arg(0);
     a.load(buffer, BUFFER);
     a.e.bl_c("free");
+    a.note("-- a parent fatal in status mode was recorded during the parse --");
+    a.symbol(t0, STATE);
+    a.load_word(t0, t0, S_FAILED);
+    a.bri(Cond::Ne, t0, 0, "failed");
     a.label("loaded");
+    a.li(ret, 0);
+    abi::emit_frame_restore(a.e, FRAME);
+    abi::emit_return(a.e);
+    a.label("failed");
+    a.li(ret, 1);
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
 
     a.label("cannot_open");
-    a.note("-- E_CORE_WARNING, then the module fails to start: status 254 --");
+    a.note("-- E_CORE_WARNING, then the module fails to start: status 254, or 1 answered --");
     let fatal = a.arg(0);
     a.li(fatal, 0);
     a.call(BEGIN);
@@ -412,9 +462,7 @@ fn emit_startup(emitter: &mut Emitter) {
     let fatal = a.arg(0);
     a.li(fatal, 1);
     a.call(END);
-    let status = a.arg(0);
-    a.li(status, STARTUP_FAILURE);
-    a.e.bl_c("_exit");
+    fail_or_exit(&mut a, "failed");
 }
 
 /// Emits `__rt_browscap_capture_agent()`: `$_SERVER['HTTP_USER_AGENT']` of the CLI is the

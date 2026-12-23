@@ -423,7 +423,9 @@ echo $browser["browser"], " on ", $browser["platform"], "\n";
 
 - The file is opened relative to the working directory of the running program, as PHP opens
   it relative to the working directory of the process. A `--web` server reads it once in its
-  master process, before the workers start.
+  master process, before the workers start. A library (`--emit cdylib`, `staticlib` or
+  `phpext`) reads it in `elephc_init()`, or at its first export call when the host skips
+  `elephc_init()`.
 - The lookup is PHP's: a section named exactly like the lowercased agent, else the first one
   equal to it case aside, else the wildcard section (`*` and `?`) with the most literal bytes,
   else `Default Browser Capability Settings`, else `false`. The answer holds
@@ -438,7 +440,9 @@ echo $browser["browser"], " on ", $browser["platform"], "\n";
   does for a `PHP_INI_SYSTEM` directive.
 - The startup messages are PHP's: a file that cannot be opened, or a section that names itself as
   its parent, ends the program with status 254; a section name longer than 65535 bytes is
-  skipped with a warning. They follow `display_errors` and `display_startup_errors`.
+  skipped with a warning. They follow `display_errors` and `display_startup_errors`. A library
+  prints the same messages but does not end its host: `elephc_init()` and every export then
+  answer `ELEPHC_STATUS_RUNTIME_FAILURE`.
 
 **Known incompatibilities:** under `--web` the agent comes only from the request's headers;
 a server whose environment holds `HTTP_USER_AGENT` does not fall back to it for a request

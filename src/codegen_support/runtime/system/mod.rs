@@ -91,9 +91,10 @@ pub(crate) use getdate::emit_getdate;
 pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
 pub(crate) use browscap::{
-    emit_browscap, emit_browscap_data, CAPTURE_AGENT as BROWSCAP_CAPTURE_AGENT, DISPLAY_LOG as BROWSCAP_DISPLAY_LOG,
+    emit_browscap, emit_browscap_data, DISPLAY_LOG as BROWSCAP_DISPLAY_LOG,
     DISPLAY_STDERR as BROWSCAP_DISPLAY_STDERR, DISPLAY_STDOUT as BROWSCAP_DISPLAY_STDOUT, GET_BROWSER,
-    HEADERS as BROWSCAP_HEADERS, STARTUP as BROWSCAP_STARTUP,
+    HEADERS as BROWSCAP_HEADERS, STARTUP as BROWSCAP_STARTUP, STARTUP_CAPTURE as BROWSCAP_STARTUP_CAPTURE,
+    STARTUP_STATUS as BROWSCAP_STARTUP_STATUS,
 };
 pub(crate) use highlight::{
     emit_highlight, emit_highlight_data, FLAG_BOX, FLAG_RETURN, HIGHLIGHT, KIND_FILE, KIND_SHOW,

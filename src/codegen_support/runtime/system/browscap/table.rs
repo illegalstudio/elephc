@@ -385,6 +385,7 @@ fn emit_section(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, SECTION);
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
+    skip_after_failure(&mut a, t0);
     a.store(a.arg(0), NAME);
     a.store(a.arg(1), LEN);
     a.load(t0, LEN);
@@ -476,6 +477,14 @@ fn emit_section(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
+/// Jumps to the callback's `done` when a library's startup has already failed: php-src stops
+/// at the fatal error, so nothing after it is loaded.
+fn skip_after_failure(a: &mut Asm<'_>, scratch: &'static str) {
+    a.symbol(scratch, STATE);
+    a.load_word(scratch, scratch, S_FAILED);
+    a.bri(Cond::Ne, scratch, 0, "done");
+}
+
 /// Clears the parent of the record at `entry` and starts its pairs at the next one; `table`
 /// holds the header and `scratch` is clobbered.
 fn reset_record(a: &mut Asm<'_>, entry: &str, table: &str, scratch: &str) {
@@ -517,6 +526,7 @@ fn emit_entry(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, ENTRY);
     let [t0, t1, t2, t3, t4, _] = a.t;
     let ret = a.ret;
+    skip_after_failure(&mut a, t0);
     a.store(a.arg(0), KEY);
     a.store(a.arg(1), KEY_LEN);
     a.store(a.arg(2), VALUE);

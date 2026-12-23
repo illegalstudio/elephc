@@ -45,6 +45,7 @@ use super::stack_guard;
 use super::value_placement::{self, ValuePlacement};
 
 mod browscap;
+pub(super) use browscap::emit_library_startup;
 mod destructor_cleanup;
 mod return_epilogues;
 mod gc_owners;
