@@ -14,7 +14,9 @@
 //!   `global_bdata`: it is built once at startup and lasts for the process, so `memory_limit`,
 //!   the web request reset and the heap debug report never see it.
 //! - `_browscap_state` holds the table (null when the directive is empty), the startup display
-//!   mode, the file name the messages quote and the `HTTP_USER_AGENT` captured at startup.
+//!   mode, the file name the messages quote, the `HTTP_USER_AGENT` captured at startup, and
+//!   for a library whether startup failed: a library answers a status instead of ending its
+//!   host process, and every later startup check fails again.
 //! - A `--web` build publishes the bridge's request header accessors in `_browscap_headers`, so
 //!   a missing agent is read from the current request's `User-Agent` header instead.
 //! - Sections and pairs keep the file's order; a hash of section names (exact bytes) finds a
@@ -30,7 +32,7 @@ use crate::codegen_support::platform::Target;
 use crate::codegen_support::runtime::portable::Asm;
 
 pub(crate) use lookup::{GET_BROWSER, HEADERS};
-pub(crate) use startup::{CAPTURE_AGENT, STARTUP};
+pub(crate) use startup::{STARTUP, STARTUP_CAPTURE, STARTUP_STATUS};
 pub(crate) use table::{ENTRY, SECTION};
 
 /// The runtime state record: `S_*` words.
@@ -47,7 +49,11 @@ const S_PATH_LEN: usize = 24;
 const S_AGENT: usize = 32;
 const S_AGENT_LEN: usize = 40;
 const S_AGENT_SET: usize = 48;
-const S_SIZE: usize = 56;
+/// Whether a startup failure answers a status (a library) instead of ending the process.
+const S_STATUS: usize = 56;
+/// Whether startup failed in status mode; the callbacks then skip the rest of the file.
+const S_FAILED: usize = 64;
+const S_SIZE: usize = 72;
 
 /// Startup messages are logged to stderr as `PHP Warning:  ...` (`display_errors` or
 /// `display_startup_errors` off).
@@ -214,7 +220,7 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_browscap(&mut emitter);
             let assembly = emitter.output();
-            for symbol in [SECTION, ENTRY, STARTUP, CAPTURE_AGENT, GET_BROWSER, lookup::REQUEST_AGENT] {
+            for symbol in [SECTION, ENTRY, STARTUP, startup::CAPTURE_AGENT, GET_BROWSER, lookup::REQUEST_AGENT] {
                 assert!(assembly.contains(&format!("{symbol}:")), "{name}: {symbol}");
             }
             for helper in ["malloc", "fopen", "fread", "getenv", "__rt_parse_ini_core", "__rt_stdclass_from_hash"] {
