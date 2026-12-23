@@ -1,13 +1,17 @@
 <?php
 // Two fopen() modes that avoid a check-then-act race: 'x' creates a file only if it does
 // not exist yet (a lock file), and 'c+' opens a file for reading and writing without
-// truncating it (a counter that keeps its value between runs).
+// truncating it (a counter that keeps its value between opens).
 
-$dir = sys_get_temp_dir();
-$lockFile = $dir . "/elephc-lock-and-counter.lock";
-$counterFile = $dir . "/elephc-lock-and-counter.count";
-@unlink($lockFile);
-@unlink($counterFile);
+// The files live in a private directory made for this run: mkdir() fails if the name is already
+// taken, so nobody else can plant a file or a symlink at these paths.
+$dir = sys_get_temp_dir() . "/elephc-lock-and-counter-" . bin2hex(random_bytes(8));
+if (!mkdir($dir, 0700)) {
+    echo "cannot create ", $dir, "\n";
+    exit(1);
+}
+$lockFile = $dir . "/run.lock";
+$counterFile = $dir . "/run.count";
 
 // 'x' fails (false, with a warning) when the file is already there, so only one process
 // can take the lock. file_exists() followed by fopen('w') could let two processes in.
@@ -52,3 +56,4 @@ echo "after release: ", take_lock($lockFile) ? "taken" : "busy", "\n";
 
 unlink($lockFile);
 unlink($counterFile);
+rmdir($dir);

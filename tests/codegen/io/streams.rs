@@ -8393,33 +8393,36 @@ foreach (["php://input", "php://stdin"] as $u) {
     assert_eq!(out, "php://input => rb\nphp://stdin => r+\n");
 }
 
-/// Verifies fopen() and file_put_contents() create files with mode 0666 narrowed by the umask, like PHP.
+/// Verifies every creating fopen() mode and file_put_contents() create files with mode 0666
+/// narrowed by the umask, like PHP.
 #[test]
 fn test_fopen_and_file_put_contents_create_files_with_0666_narrowed_by_umask() {
     let out = compile_and_run(
         r#"<?php
 $f = "fopen_perms.txt";
 foreach ([0, 0o022, 0o077] as $mask) {
-    if (file_exists($f)) { unlink($f); }
     umask($mask);
-    $h = fopen($f, "x");
-    fclose($h);
-    clearstatcache();
-    printf("fopen umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
-    unlink($f);
+    foreach (["w", "a", "x", "c", "w+", "a+", "x+", "c+"] as $mode) {
+        $h = fopen($f, $mode);
+        fclose($h);
+        clearstatcache();
+        printf("%s %03o => %03o\n", $mode, $mask, fileperms($f) & 0o777);
+        unlink($f);
+    }
     file_put_contents($f, "x");
     clearstatcache();
-    printf("file_put_contents umask %03o => %03o\n", $mask, fileperms($f) & 0o777);
+    printf("file_put_contents %03o => %03o\n", $mask, fileperms($f) & 0o777);
+    unlink($f);
 }
-unlink($f);
 "#,
     );
-    assert_eq!(
-        out,
-        "fopen umask 000 => 666\nfile_put_contents umask 000 => 666\n\
-         fopen umask 022 => 644\nfile_put_contents umask 022 => 644\n\
-         fopen umask 077 => 600\nfile_put_contents umask 077 => 600\n"
-    );
+    let mut expected = String::new();
+    for (mask, perms) in [("000", "666"), ("022", "644"), ("077", "600")] {
+        for creator in ["w", "a", "x", "c", "w+", "a+", "x+", "c+", "file_put_contents"] {
+            expected.push_str(&format!("{creator} {mask} => {perms}\n"));
+        }
+    }
+    assert_eq!(out, expected);
 }
 
 /// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.

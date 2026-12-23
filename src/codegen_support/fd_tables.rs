@@ -164,11 +164,11 @@ impl FdTable {
     /// this capacity never call `realloc`. `_php_wrapper_fds` is written at every entry of a
     /// `--emit phpext` module, which resets its data per request: a heap block would be dropped
     /// (leaked) each request, while the inline block is reset with the rest of the data.
-    /// `_stream_origin` keeps the same inline block, so php://memory/temp streams opened by an
-    /// extension request below fd 256 never allocate either.
+    /// `_stream_origin` and `_stream_mode` keep the same inline capacity, so the streams an
+    /// extension request opens below fd 256 record their origin and mode without allocating.
     pub(crate) fn inline_capacity(self) -> u64 {
         match self {
-            FdTable::PhpWrapperFds | FdTable::StreamOrigin => 256,
+            FdTable::PhpWrapperFds | FdTable::StreamOrigin | FdTable::StreamMode => 256,
             _ => 0,
         }
     }
@@ -716,6 +716,17 @@ mod tests {
             emit_fd_table_data(&mut out, target);
             assert!(out.contains("_php_wrapper_fds:\n    .quad _php_wrapper_fds+40\n    .quad 256\n    .quad 0\n    .quad 0\n    .quad 1\n    .zero 256\n"), "{out}");
             assert!(out.contains("_eof_flags:\n    .quad 0\n    .quad 0\n"), "{out}");
+        }
+    }
+
+    /// `_stream_mode` starts on an inline block of 256 sixteen-byte entries, so recording a mode
+    /// never allocates a block that a phpext request reset would drop.
+    #[test]
+    fn stream_mode_table_starts_on_its_inline_block() {
+        for target in [Target::new(Platform::MacOS, Arch::AArch64), Target::new(Platform::Linux, Arch::X86_64)] {
+            let mut out = String::new();
+            emit_fd_table_data(&mut out, target);
+            assert!(out.contains("_stream_mode:\n    .quad _stream_mode+40\n    .quad 256\n    .quad 0\n    .quad 0\n    .quad 16\n    .zero 4096\n"), "{out}");
         }
     }
 }
