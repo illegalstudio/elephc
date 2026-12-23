@@ -654,3 +654,26 @@ aliased ["al",0]
 "##
     );
 }
+
+/// A resource is never empty, open or closed, also when a skipped branch makes its local boxed.
+#[test]
+fn test_conditionally_assigned_resource_is_not_empty() {
+    let out = compile_and_run(
+        r##"<?php
+function context(int $a): string { if ($a > 0) { $h = stream_context_create(); } return empty($h) ? 'empty' : 'full'; }
+function open(int $a): string { if ($a > 0) { $h = fopen('php://memory', 'r'); } return empty($h) ? 'empty' : 'full'; }
+function closed(int $a): string { if ($a > 0) { $h = fopen('php://memory', 'r'); fclose($h); } return empty($h) ? 'empty' : 'full'; }
+function boxed(mixed $h): string { return (empty($h) ? 'empty' : 'full') . ($h ? ' true' : ' false'); }
+$h = fopen('php://memory', 'r');
+$list = [$h, 0];
+echo context(1), ' ', context(0), ' ', open(1), ' ', open(0), ' ', closed(1), ' ', closed(0), "\n";
+echo boxed($h), ' ', empty($list[0]) ? 'empty' : 'full', "\n";
+fclose($h);
+echo boxed($h), ' ', empty($list[0]) ? 'empty' : 'full', ' ', boxed(null), ' ', boxed(0), "\n";
+"##,
+    );
+    assert_eq!(out, r##"full empty full empty full empty
+full true full
+full true full empty false empty false
+"##);
+}

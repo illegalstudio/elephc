@@ -26,7 +26,7 @@ use crate::codegen_support::sentinels::emit_branch_if_null_container;
 ///   - Tag 2 (float): empty when value equals 0.0.
 ///   - Tag 3 (bool): empty when value is false.
 ///   - Tag 4 or 5 (indexed/assoc array): empty when element count is zero.
-///   - Tag 6 (object) or 10 (callable): never empty (returns 0).
+///   - Tag 6 (object), 9 (resource, open or closed) or 10 (callable): never empty (returns 0).
 ///   - Tag 7 (nested mixed): unbox and dispatch on the inner payload.
 ///   - null/unknown tags: returns 1 (empty).
 ///
@@ -69,6 +69,8 @@ pub fn emit_mixed_is_empty(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_is_empty_array");                      // hashes are empty when their element count is zero
     emitter.instruction("cmp x9, #6");                                          // is the payload an object?
     emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // objects are never empty in PHP
+    emitter.instruction("cmp x9, #9");                                          // is the payload a resource?
+    emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // resources are never empty in PHP, open or closed
     emitter.instruction("cmp x9, #10");                                         // is the payload a callable descriptor?
     emitter.instruction("b.eq __rt_mixed_is_empty_no");                         // closures are objects, which are never empty
     emitter.instruction("b __rt_mixed_is_empty_yes");                           // null and unknown payloads are treated as empty
@@ -153,6 +155,8 @@ fn emit_mixed_is_empty_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_is_empty_array_linux_x86_64");           // hashes are empty when their element count is zero
     emitter.instruction("cmp rax, 6");                                          // check whether the unboxed payload is an object
     emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // objects are never empty under PHP empty() semantics
+    emitter.instruction("cmp rax, 9");                                          // check whether the unboxed payload is a resource
+    emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // resources are never empty in PHP, open or closed
     emitter.instruction("cmp rax, 10");                                         // check whether the unboxed payload is a callable descriptor
     emitter.instruction("je __rt_mixed_is_empty_no_linux_x86_64");              // closures are objects, which are never empty
     emitter.instruction("jmp __rt_mixed_is_empty_yes_linux_x86_64");            // null and unknown payload tags are treated as empty for the current mixed contract
