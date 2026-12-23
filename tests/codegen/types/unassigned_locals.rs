@@ -522,3 +522,23 @@ foreach ([1, 0] as $a) {
     );
     assert_eq!(out, "12||");
 }
+
+/// `empty($b["k"])` on a conditionally assigned `ArrayAccess` object asks `offsetExists()` first,
+/// and is true without a call when the object was never assigned.
+#[test]
+fn test_empty_offset_of_a_conditionally_assigned_array_access_object() {
+    let out = compile_and_run(
+        r#"<?php
+class Box implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { echo "E", $o; return $o === "p"; }
+    public function offsetGet(mixed $o): mixed { echo "G", $o; return $o === "p" ? 0 : 7; }
+    public function offsetSet(mixed $o, mixed $v): void { echo "S"; }
+    public function offsetUnset(mixed $o): void { echo "U"; }
+}
+function branch(int $a): void { if ($a > 0) { $b = new Box; } echo empty($b["q"]) ? "empty" : "set", " ", empty($b["p"]) ? "empty" : "set", "\n"; }
+function guarded(int $a): void { try { if ($a < 1) { throw new Exception; } $b = new Box; } catch (Exception $e) { } echo empty($b["q"]) ? "empty" : "set", "\n"; }
+branch($argc); branch($argc - 1); guarded($argc); guarded($argc - 1);
+"#,
+    );
+    assert_eq!(out, "Eqempty EpGpempty\nempty empty\nEqempty\nempty\n");
+}
