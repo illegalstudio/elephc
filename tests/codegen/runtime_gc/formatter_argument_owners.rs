@@ -1,5 +1,6 @@
 //! Purpose:
-//! Covers the release of owned temporaries passed to `sprintf()` and `vsprintf()`.
+//! Covers the release of owned temporaries passed to `sprintf()`, `vsprintf()` and
+//! `number_format()`.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
@@ -64,4 +65,37 @@ unset($r);
 "#,
         "caught",
     );
+}
+
+/// Regression: `number_format()` leaked the box of a number or precision read from a `mixed` array.
+#[test]
+fn test_number_format_mixed_element_operands_are_released() {
+    assert_clean(
+        r#"<?php
+function g(): mixed { return [1234567.891, 7, 2]; }
+$r = g();
+for ($i = 0; $i < 3; $i++) {
+    echo number_format($r[0], 1), '|', number_format($r[0], $r[2]), '|', number_format($r[1]), "\n";
+}
+unset($r);
+"#,
+        &"1,234,567.9|1,234,567.89|7\n".repeat(3),
+    );
+}
+
+/// Owned separators, `(string)` casts included, are retired once and never by the saved result.
+#[test]
+fn test_number_format_owned_separators_are_released() {
+    let source = r#"<?php
+function sep(string $s, int $n): string { return str_repeat($s, $n); }
+$list = ['_', ';', ''];
+for ($i = 0; $i < 3; $i++) {
+    $saved = number_format(1234.5, 1, (string)sep(',', $argc), (string)sep('.', $argc));
+    $a = str_repeat('A', 7); $b = str_repeat('B', 7);
+    echo $saved, $a, $b, '|', number_format(1234.5, 1, $list[$argc], $list[$argc + 1]), "\n";
+}
+"#;
+    let expected = "1.234,5AAAAAAABBBBBBB|1234;5\n".repeat(3);
+    assert_clean(source, &expected);
+    without_ir_opt(|| assert_clean(source, &expected));
 }
