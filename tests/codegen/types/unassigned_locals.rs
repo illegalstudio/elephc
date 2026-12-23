@@ -593,3 +593,64 @@ fn test_array_map_over_an_unassigned_operand_binding_sees_null() {
         assert_eq!(compile_and_run(&source), format!("{shown} set|null null"), "{value}");
     }
 }
+
+/// A by-reference argument that only a condition operand bound can take a value of another type
+/// from every kind of callee, and stays a reference to the same local afterwards.
+#[test]
+fn test_operand_bound_local_takes_another_type_by_reference() {
+    let out = compile_and_run(
+        r##"<?php
+class Obj { public int $p = 1; }
+class Sink {
+    public function __construct(mixed &$x) { $x = 'ctor'; }
+    public function put(mixed &$x): void { $x = 1.5; }
+    public static function fix(mixed &$x): void { $x = [7]; }
+}
+function set(mixed &$x): void { $x = 5; }
+function any(&$x): void { $x = 'any'; }
+function tail(int $n, mixed &...$rest): void { foreach ($rest as &$r) { $r = $n; } }
+function off(Obj &$x): void { $x = 'off'; }
+function text(int $a) { if ($a && $t = strrev('ab')) { set($t); return $t; } return 0; }
+function many(int $a) { if ($a && $t = [$a, 2]) { set($t); echo $t, any($t), $t; set(x: $t); return $t; } return 0; }
+function method(int $a) { if ($a && $t = strrev('ab')) { $n = 0; (new Sink($n))->put($t); return $t; } return 0; }
+function fixed(int $a) { if ($a && $t = $a + 4) { Sink::fix($t); return $t; } return 0; }
+function built(int $a) { if ($a && $t = [$a]) { new Sink($t); return $t; } return 0; }
+function closed(int $a) { if ($a && $t = $a * 1.5) { $c = function(mixed &$x): void { $x = 'closure'; }; $c($t); return $t; } return 0; }
+function called(int $a) { if ($a && $t = strrev('ab')) { $c = set(...); $c($t); return $t; } return 0; }
+function spread(int $a) { if ($a && $t = [$a]) { tail(9, $t); return $t; } return 0; }
+function object(int $a) { if ($a && $t = new Obj) { off($t); return $t; } return 0; }
+function typed(int $a) { if ($a && $t = $a + 4) { settype($t, 'string'); return $t; } return 0; }
+function matched(int $a) { if ($a && $t = strrev('ab')) { similar_text('World', 'Word', $t); return (int) $t; } return 0; }
+function looped(int $a) { $s = ''; while ($a-- > 0 && $t = strrev('ab')) { set($t); $s .= $t; } return $s; }
+function aliased(int $a) { if ($a && $t = strrev('ab')) { set($t); $r = &$t; $r = 'al'; return $t; } return 0; }
+foreach (['text', 'many', 'method', 'fixed', 'built', 'closed', 'called', 'spread', 'object', 'typed', 'matched', 'looped', 'aliased'] as $case) {
+    echo $case, ' ', match ($case) {
+        'text' => json_encode([text(1), text(0)]), 'many' => json_encode([many(1), many(0)]),
+        'method' => json_encode([method(1), method(0)]), 'fixed' => json_encode([fixed(1), fixed(0)]),
+        'built' => json_encode([built(1), built(0)]), 'closed' => json_encode([closed(1), closed(0)]),
+        'called' => json_encode([called(1), called(0)]), 'spread' => json_encode([spread(1), spread(0)]),
+        'object' => json_encode([object(1), object(0)]), 'typed' => json_encode([typed(1), typed(0)]),
+        'matched' => json_encode([matched(1), matched(0)]), 'looped' => json_encode([looped(3), looped(0)]),
+        'aliased' => json_encode([aliased(1), aliased(0)]),
+    }, "\n";
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"text [5,0]
+many 5any[5,0]
+method [1.5,0]
+fixed [[7],0]
+built ["ctor",0]
+closed ["closure",0]
+called [5,0]
+spread [9,0]
+object ["off",0]
+typed ["5",0]
+matched [88,0]
+looped ["555",""]
+aliased ["al",0]
+"##
+    );
+}

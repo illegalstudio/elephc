@@ -263,6 +263,22 @@ impl Checker {
             .then_some(storage)
     }
 
+    /// Returns the type a condition operand stored in the local `arg` names, while that local
+    /// still reads as the `mixed` it was published as. `None` for any other argument.
+    pub(in crate::types::checker) fn operand_storage_behind_mixed(
+        &self, arg: &Expr, env: &TypeEnv,
+    ) -> Option<PhpType> {
+        let mut arg = arg;
+        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+            arg = value;
+        }
+        let ExprKind::Variable(name) = &arg.kind else { return None };
+        if !self.operand_binding_is_current(name, env) { return None; }
+        self.operand_bound_locals.get(name)
+            .filter(|binding| binding.published == PhpType::Mixed)
+            .map(|binding| binding.bound.clone())
+    }
+
     /// Joins one new operand with an already-composed boolean prefix using indexed key lookups.
     fn compose_boolean_guards(
         &mut self, left_guards: Vec<GuardNarrowing>, right: &Expr, op: &BinOp,
