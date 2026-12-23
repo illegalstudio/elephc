@@ -1150,8 +1150,8 @@ fn emit_inner_read_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_descriptor");
     emitter.instruction(&format!("ldr x0, [sp, #{I_OUT}]"));                    // the regular file's descriptor
     emit_fd_state_reset(emitter, "x0");
-    emitter.instruction("add x2, x0, #1");                                      // the marker carries the descriptor
-    abi::emit_symbol_address(emitter, "x1", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "x0", "x2");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "x1");
     emitter.instruction(&format!("ldr x9, [sp, #{I_FLAGS}]"));                  // reload the open flags
     emitter.instruction(&format!("mov x10, #{}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // the flags that keep a file unread
     emitter.instruction("tst x9, x10");                                         // only opening it?
@@ -1311,8 +1311,8 @@ fn emit_inner_read_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sir_descriptor_x86");
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {I_OUT}]"));        // the regular file's descriptor
     emit_fd_state_reset(emitter, "rax");
-    emitter.instruction("lea rdx, [rax + 1]");                                  // the marker carries the descriptor
-    abi::emit_symbol_address(emitter, "rax", "_stream_opened");
+    elephc_memoir::buffers::stream_opened::emit_encode_fd(emitter, "rax", "rdx");
+    elephc_memoir::buffers::stream_opened::emit_marker_address(emitter, "rax");
     emitter.instruction(&format!("test QWORD PTR [rsp + {I_FLAGS}], {}", FLAG_OPEN_ONLY | FLAG_KEEP_OPEN)); // only opening it?
     emitter.instruction("jnz __rt_sir_return_x86");                             // yes: return the open marker
     emitter.instruction("call __rt_stream_opened_take");                        // read it to its end and close it

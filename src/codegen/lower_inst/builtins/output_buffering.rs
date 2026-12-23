@@ -30,7 +30,7 @@ use crate::codegen_support::runtime::{
 use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
 use elephc_memoir::buffers::output::{self, ControlField};
-use elephc_memoir::callables::layout::{self as callable_layout, DescriptorField};
+use elephc_memoir::callables::layout::{self as callable_layout, DescriptorField, DescriptorKind};
 
 use super::super::callables::runtime_string_descriptor_cases;
 use super::super::super::context::FunctionContext;
@@ -160,8 +160,12 @@ fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             callable_layout::emit_load_kind(ctx.emitter, "x4", "x0");
-            ctx.emitter.instruction("cmp x4, #4");                              // closure/first-class/adapter kinds (1..3)?
-            ctx.emitter.instruction(&format!("b.lo {}", closure_name));         // closure-shaped handlers report Closure::__invoke like PHP
+            for kind in [DescriptorKind::CLOSURE, DescriptorKind::CALLBACK_ADAPTER] {
+                ctx.emitter.instruction(&format!(
+                    "cmp x4, #{}", kind.abi_u64()
+                ));                                                             // only closures and adapters use the synthetic name
+                ctx.emitter.instruction(&format!("b.eq {}", closure_name));     // use Closure::__invoke for this descriptor
+            }
             callable_layout::emit_load_descriptor_field(
                 ctx.emitter,
                 "x4",
@@ -186,8 +190,12 @@ fn emit_push_descriptor_handler_triple(ctx: &mut FunctionContext<'_>) {
         }
         Arch::X86_64 => {
             callable_layout::emit_load_kind(ctx.emitter, "r8", "rax");
-            ctx.emitter.instruction("cmp r8, 4");                               // closure/first-class/adapter kinds (1..3)?
-            ctx.emitter.instruction(&format!("jb {}", closure_name));           // closure-shaped handlers report Closure::__invoke like PHP
+            for kind in [DescriptorKind::CLOSURE, DescriptorKind::CALLBACK_ADAPTER] {
+                ctx.emitter.instruction(&format!(
+                    "cmp r8, {}", kind.abi_u64()
+                ));                                                             // only closures and adapters use the synthetic name
+                ctx.emitter.instruction(&format!("je {}", closure_name));       // use Closure::__invoke for this descriptor
+            }
             callable_layout::emit_load_descriptor_field(
                 ctx.emitter,
                 "r8",

@@ -239,9 +239,6 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, &entry);
         abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
     }
-    if module.required_runtime_features.phar_archive {
-        elephc_memoir::buffers::io_scratch::emit_clear_phar_url(emitter, false);
-    }
     emit_heap_arena_reset(emitter);
     if module.web_application {
         elephc_memoir::gc_candidates::emit_enable_application(emitter, "__rt_web_candidate_roots");

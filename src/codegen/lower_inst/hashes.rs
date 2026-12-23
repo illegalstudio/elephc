@@ -1925,6 +1925,9 @@ fn hash_set_value_tag(
         {
             return crate::codegen::runtime_value_tag(&PhpType::Mixed).into();
         }
+        if matches!(value_ty, PhpType::Resource(_)) {
+            return crate::codegen::runtime_value_tag(value_ty).into();
+        }
         crate::codegen::runtime_value_tag(&value_ty.codegen_repr()).into()
     } else {
         // A pointer hash entry is a raw `?ptr<T>` word that dynamic readers show as null for 0.

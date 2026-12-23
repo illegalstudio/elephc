@@ -4020,8 +4020,39 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/data/instanceof.rs": {
         "required": ("InstanceofTargetRow", "row.into_words()"),
     },
-    "src/codegen_support/runtime/system/json_encode_object.rs": {
+    "src/codegen_support/runtime/io/include_open.rs": {
         "required": (
+            "owned_bytes::emit_reader_guard(",
+            "owned_bytes::emit_detach_reader(",
+            "owned_bytes::emit_reader_unwind(",
+            "native_fd_owner::emit_close_transferred_fd(",
+        ),
+        "required_before_each": (
+            ("owned_bytes::emit_reader_guard(", "owned_bytes::emit_detach_reader("),
+        ),
+    },
+    "src/codegen_support/runtime/system/ini_parse/file.rs": {
+        "required": (
+            "owned_bytes::emit_reader_guard(",
+            "owned_bytes::emit_detach_reader(",
+            "owned_bytes::emit_reader_unwind(",
+            "native_fd_owner::emit_close_transferred_fd(",
+        ),
+        "required_before_each": (
+            ("owned_bytes::emit_reader_guard(", "owned_bytes::emit_detach_reader("),
+        ),
+    },
+    "src/codegen_support/runtime/system/json_encode_object.rs": {
+        "required_before_each": (
+            ("owners.emit_begin(", "owners.emit_replace_receiver("),
+            ("owners.emit_replace_receiver(", "owners.emit_release("),
+            ("owners.emit_release(", "owners.emit_release_preserving_prefix("),
+        ),
+        "required": (
+            "owners.emit_begin(",
+            "owners.emit_replace_receiver(",
+            "owners.emit_release(",
+            "owners.emit_release_preserving_prefix(",
             "emit_load_json_header_field(",
             "emit_json_property_row_address(",
             "emit_load_json_property_field(",

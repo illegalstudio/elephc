@@ -17,7 +17,6 @@
 //! - `__rt_hash_iter_resync_successor` resumes from the entry AFTER a named key, which is how a
 //!   by-reference walk that already yielded the tail reaches an element appended afterwards.
 
-use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::emit::Emitter;
 
 #[cfg(test)]

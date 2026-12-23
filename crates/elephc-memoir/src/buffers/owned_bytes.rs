@@ -26,6 +26,61 @@ pub struct PrefixGrowth<'a> {
     pub swap: &'a str,
 }
 
+/// Publishes an ordinary frame that only owns byte buffers and a file descriptor.
+pub fn emit_reader_guard(emitter: &mut impl Emitter, offset: usize, cleanup: &str) {
+    use crate::activation_records::{FrameActivation, emit_push_frame};
+    emit_push_frame(emitter, crate::FrameOffset::new(offset), FrameActivation {
+        head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+        cleanup: Some(cleanup), reader: None, visitor: None, caller_line: None,
+    });
+}
+
+/// Detaches a completed reader before transferring or releasing its buffers.
+pub fn emit_detach_reader(emitter: &mut impl Emitter, offset: usize) {
+    emitter.emit_frame_slot_address(emitter.int_arg_reg_name(0), offset);
+    emitter.emit_call_label("__rt_exception_unguard_owned");
+}
+
+/// Drains the two nullable byte owners on an abandoned reader frame.
+/// Leaves the descriptor in the first scratch register for the host's close policy.
+pub fn emit_reader_unwind(
+    a: &mut crate::portable::Asm<'_, impl Emitter>, buffers: [usize; 2], descriptor: usize,
+) {
+    let frame = a.arg(0);
+    let base = a.t[0];
+    a.store(frame, 8);
+    for slot in buffers {
+        a.load(base, 8);
+        a.subi(base, slot as u32);
+        a.load_word(a.ret, base, 0);
+        emit_release_safe_result(a.e);
+    }
+    a.load(base, 8);
+    a.subi(base, descriptor as u32);
+    a.load_word(base, base, 0);
+}
+
+/// Doubles a full byte buffer, publishing the replacement before retiring the old bytes.
+pub fn emit_double_full_buffer(
+    a: &mut crate::portable::Asm<'_, impl Emitter>, buffer: usize, size: usize, remaining: usize,
+) {
+    let [t0, t1, t2, t3, t4, _] = a.t;
+    let ret = a.ret;
+    a.load(ret, size);
+    a.add(ret, ret);
+    emit_allocate(a.e);
+    a.li(t1, 0);
+    a.load(t2, buffer);
+    a.load(t3, size);
+    a.append_bytes(ret, t1, t2, t3, [t4, t0]);
+    a.load(t0, buffer);
+    a.store(ret, buffer);
+    a.load(t1, size);
+    a.store(t1, remaining);
+    a.mov(ret, t0);
+    emit_release(a.e, ret);
+}
+
 /// Allocates the byte count already held in the integer result register.
 pub fn emit_allocate(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_heap_alloc");

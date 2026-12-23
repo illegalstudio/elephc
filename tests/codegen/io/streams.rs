@@ -124,6 +124,32 @@ fn test_fopen_exclusive_creation_target_flags() {
     }
 }
 
+/// A dynamic PHAR open without the URL bridge must fail before acquiring fallback state.
+#[test]
+fn test_phar_dynamic_open_requires_the_url_bridge() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let runtime = elephc::codegen::generate_runtime(8_388_608, Target::parse(name).unwrap());
+        let (suffix, failure) = if name == "linux-x86_64" { ("_x86", "mov rax, -1") } else { ("", "mov x0, #-1") };
+        let label = format!("__rt_phar_write_open_url_asm{suffix}:");
+        let fallback = runtime.split_once(&label).unwrap().1.trim_start();
+        assert!(fallback.starts_with(failure), "{name} must reject the open");
+        assert!(!runtime.contains("_phar_write_url_"), "{name} still stores a URL");
+    }
+}
+
+/// Both ARM64 helpers use an extra spill slot and must unwind the entire extended frame.
+#[test]
+fn test_arm64_realpath_failure_and_url_decode_restore_their_frames() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
+        let runtime = elephc::codegen::generate_runtime(8_388_608, Target::parse(name).unwrap());
+        for label in ["__rt_realpath_fail:", "__rt_urldecode_entry:"] {
+            let body = runtime.split_once(label).unwrap().1.split_once("\n    ret").unwrap().0;
+            assert!(body.contains("ldp x29, x30, [sp, #32]"), "{name} {label}");
+            assert!(body.contains("add sp, sp, #48"), "{name} {label}");
+        }
+    }
+}
+
 /// Keeps an inferred resource return typed when storing it in an object property.
 #[test]
 fn test_inferred_resource_return_stores_in_property() {

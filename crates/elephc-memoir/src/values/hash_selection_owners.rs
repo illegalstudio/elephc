@@ -232,6 +232,13 @@ pub fn emit_insert_key_selection(emitter: &mut impl Emitter, retain: &str, inser
             emitter.instruction(&format!("je {retain}"));                       // acquire the string or callable owner
         }
     }
+    let reference = format!("{retain}_reference");
+    emit_compare_value_tag(emitter, tag, ValueTag::REFERENCE_CELL);
+    if arm {
+        emitter.instruction(&format!("b.eq {reference}"));                      // preserve the shared PHP reference set
+    } else {
+        emitter.instruction(&format!("je {reference}"));                        // preserve the shared PHP reference set
+    }
     emit_compare_value_tag(emitter, tag, REFCOUNTED_VALUE_TAGS.first());
     if arm {
         emitter.instruction(&format!("b.lt {insert}"));                         // copy scalar payloads without retaining
@@ -246,6 +253,21 @@ pub fn emit_insert_key_selection(emitter: &mut impl Emitter, retain: &str, inser
     }
     emitter.label(retain);
     emit_retain_staged_pointer(emitter, low);
+
+    emitter.emit_jump(insert);
+    emitter.label(&reference);
+    let result = emitter.int_result_reg();
+    if arm {
+        emitter.emit_load_from_address(result, "sp", low);
+    } else {
+        emitter.load_at_offset(result, low);
+    }
+    emitter.emit_call_label("__rt_reference_cell_clone");
+    if arm {
+        emitter.emit_store_to_address(result, "sp", low);
+    } else {
+        emitter.store_at_offset(result, low);
+    }
 
     emitter.label(insert);
     if arm {

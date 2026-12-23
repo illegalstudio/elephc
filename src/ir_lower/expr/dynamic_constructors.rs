@@ -316,7 +316,10 @@ fn dynamic_new_class_is_planning_candidate(
             && dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
             && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok();
     }
-    if !dynamic_new_args_need_planning(sig, args) && !has_promoted_references {
+    if !dynamic_new_args_need_planning(sig, args)
+        && !has_promoted_references
+        && !dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
+    {
         return false;
     }
     dynamic_new_args_lower_to_exact_arity(ctx, sig, args)

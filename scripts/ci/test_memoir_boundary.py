@@ -564,6 +564,20 @@ class MigratedSourceContractTests(unittest.TestCase):
             "consumer.rs", "memoir::replace_owner();", contract)
         self.assertEqual({finding.code for finding in findings}, {"memoir-delegation"})
 
+    def test_reader_and_projection_owners_cover_each_path(self):
+        """One valid emitter must not hide a missing guard in the next one."""
+        for path in ("io/include_open", "system/ini_parse/file", "system/json_encode_object"):
+            location = f"src/codegen_support/runtime/{path}.rs"
+            contract = MIGRATED_SOURCE_CONTRACTS[location]
+            steps = contract["required"]
+            safe = "\n".join(steps) + "\n"
+            self.assertEqual(audit_migrated_source_contract(location, safe, contract), [])
+            for before, after in contract["required_before_each"]:
+                with self.subTest(path=path, before=before):
+                    broken = safe + safe.replace(before, "")
+                    findings = audit_migrated_source_contract(location, broken, contract)
+                    self.assertTrue(any(f.code == "memoir-delegation" for f in findings))
+
     def test_metadata_guard_surrounds_each_receiver(self):
         """A missing or late argument guard on either architecture must fail."""
         location = "src/codegen_support/runtime/io/user_wrapper_path_op.rs"

@@ -12,7 +12,7 @@
 //!   and keeps `EINVAL` from those that are no link: a success puts back the `errno` from before
 //!   the call, which a later warning may report (`parse_ini_file()` names a directory with it).
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
 
 
 /// realpath: canonicalize a path through libc realpath().
@@ -83,8 +83,8 @@ pub fn emit_realpath(emitter: &mut Emitter) {
     emitter.label("__rt_realpath_fail");
     // libc returned NULL: free the unused owned buffer and return the empty string sentinel
     elephc_memoir::interop::c_strings::emit_release_failed_path_buffer(emitter, 0, 16);
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address on the failure path
-    emitter.instruction("add sp, sp, #32");                                     // deallocate the realpath() frame on the failure path
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address on the failure path
+    emitter.instruction("add sp, sp, #48");                                     // deallocate the realpath() frame on the failure path
     emitter.instruction("ret");                                                 // return the empty-string result
 }
 

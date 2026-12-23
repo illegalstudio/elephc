@@ -98,8 +98,8 @@ pub fn emit_urldecode(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
     concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the urldecode helper frame
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the urldecode helper frame
     emitter.instruction("ret");                                                 // return
 }
 
