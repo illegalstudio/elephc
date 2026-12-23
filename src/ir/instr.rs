@@ -1686,6 +1686,8 @@ pub enum Op {
     /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
     /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
     /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
+    /// An internal function's argument appends `\u{1f}` and the text of PHP's null-argument
+    /// deprecation to `<suffix>`: in coercive mode `null` then raises it and binds as zero.
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a

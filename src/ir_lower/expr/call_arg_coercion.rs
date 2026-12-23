@@ -1054,6 +1054,10 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     let Some((_, param_ty)) = sig.params.get(index) else {
         return value;
     };
+    // A builtin's checked argument is pinned as evaluated: it is bound after the later ones ran.
+    if let Some(raw) = super::builtin_arg_binding::hold_raw(ctx, index, value, arg.span) {
+        return raw;
+    }
     // A `mixed` or `object|null` source is checked from a rooted copy first; the re-reading
     // guard below keeps the `Class|false` / `Class|null` unions it already covered.
     let by_reference = sig.ref_params.get(index).copied().unwrap_or(false);
@@ -2507,6 +2511,9 @@ pub(super) fn coerce_operands_to_params_with_checks(
         let Some((_, param_ty)) = sig.params.get(index) else {
             continue;
         };
+        if super::builtin_arg_binding::keeps_raw(ctx, index, operands[index]) {
+            continue;
+        }
         let already_checked = sources.and_then(|sources| sources.get(index))
             .is_some_and(|source| matches!(source, GuardSource::Checked));
         if !already_checked {

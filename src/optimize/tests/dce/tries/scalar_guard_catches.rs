@@ -120,3 +120,29 @@ echo $value;
     assert_eq!(guarded_tries(scalar_operands, true), (2, 2));
     assert_eq!(guarded_tries(scalar_operands, false), (2, 0));
 }
+
+/// A pure builtin's checked argument can throw `TypeError`, so an unused call and its `catch`
+/// survive; a statically well-typed argument records nothing and both still go away.
+#[test]
+fn test_metadata_optimizer_keeps_a_refusable_builtin_call_and_its_catch() {
+    for (argument, kept) in [("box([])", true), ("65", false)] {
+        let source = format!(
+            "<?php\nfunction box(mixed $v): mixed {{ return $v; }}\n\
+             try {{ chr({argument}); }} catch (TypeError $e) {{ echo 'caught'; }}\n",
+        );
+        let tokens = crate::lexer::tokenize(&source).unwrap();
+        let program = crate::parser::parse(&tokens).unwrap();
+        let checked = crate::types::check(&program).unwrap();
+        assert_eq!(!checked.scalar_guard_arg_sites.is_empty(), kept, "{argument}");
+        let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
+            &program, &checked.functions, &checked.classes, &checked.interfaces,
+            &checked.scalar_guard_arg_sites,
+        );
+        let result = optimizer.eliminate_dead_code(
+            program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+            checked.nullable_property_read_sites.clone(),
+        );
+        let has_try = result.iter().any(|stmt| matches!(&stmt.kind, StmtKind::Try { .. }));
+        assert_eq!(has_try, kept, "{argument}");
+    }
+}

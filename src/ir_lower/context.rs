@@ -470,6 +470,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// call, so its scalar-parameter checks decide from the value types. Consumed by the next
     /// argument lowering, so nested calls inside the arguments keep their own records.
     pub(crate) scalar_guards_unrecorded: bool,
+    /// The scalar parameters of the builtin call whose arguments are being lowered, checked once
+    /// every argument was evaluated (`builtin_arg_binding`).
+    pub(crate) builtin_arg_binding: Option<crate::ir_lower::expr::BuiltinArgBinding>,
     /// The span of the synthetic argument a pipe passes to a first-class callable target
     /// (`$v |> f(...)`): the checker records no site for it, so its scalar check always runs.
     pub(crate) pipe_guard_arg_span: Option<Span>,
@@ -987,6 +990,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
+            builtin_arg_binding: None,
             pipe_guard_arg_span: None,
             source_path,
             closure_display_names: HashMap::new(),

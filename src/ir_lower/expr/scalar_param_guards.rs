@@ -676,13 +676,19 @@ pub(crate) fn emit_scalar_guard(
     guard_operands.extend(options.dispatch_receiver);
     let encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
     let data = ctx.intern_string(&encoded);
+    // A builtin's null deprecation prints, or runs the user's error handler.
+    let effects = if suffix.contains('\u{1f}') {
+        Op::ScalarParamGuard.default_effects() | crate::ir::Effects::MAY_WARN
+    } else {
+        Op::ScalarParamGuard.default_effects()
+    };
     if matches!(declared, PhpType::Int | PhpType::Float) {
         let converted = ctx.emit_value(
             Op::ScalarParamGuard,
             guard_operands.clone(),
             Some(Immediate::Data(data)),
             declared,
-            Op::ScalarParamGuard.default_effects(),
+            effects,
             Some(options.diagnostic_span),
         );
         // The scalar replaces the box, so an owned temporary box has no reader left; a box
@@ -696,7 +702,7 @@ pub(crate) fn emit_scalar_guard(
         Op::ScalarParamGuard,
         guard_operands,
         Some(Immediate::Data(data)),
-        Op::ScalarParamGuard.default_effects(),
+        effects,
         Some(span),
     );
     None
