@@ -42,7 +42,9 @@ enum CalleeParamBinding {
     /// declare a wider parameter and accept the value.
     /// `widens_closure` tells that an implementation below declares a parameter wider than the
     /// `Closure` this signature names, so a callable name or array bound there can be valid.
-    CoerciveLateBound { widens_closure: bool },
+    /// `unmodelled_closure` tells that one of them declares a type nothing checks at run time
+    /// (`Closure|string`), so a nullable or union source is refused at compile time.
+    CoerciveLateBound { widens_closure: bool, unmodelled_closure: bool },
 }
 
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
@@ -1158,32 +1160,41 @@ impl Checker {
             self.classes.get(descendant).and_then(implementation) != selected
         });
         if overridden {
-            CalleeParamBinding::CoerciveLateBound {
-                widens_closure: self.descendant_widens_closure_param(class_name, method_key),
-            }
+            let (widens_closure, unmodelled_closure) =
+                self.descendant_closure_param_widening(class_name, method_key);
+            CalleeParamBinding::CoerciveLateBound { widens_closure, unmodelled_closure }
         } else {
             binding
         }
     }
 
-    /// Returns whether a class below `class_name` declares, for a parameter of `method_key` whose
-    /// hint names `Closure`, an accept set other than the one `class_name` declares.
-    fn descendant_widens_closure_param(&mut self, class_name: &str, method_key: &str) -> bool {
+    /// Compares the parameters of `method_key` whose hint names `Closure` in `class_name` with the
+    /// ones the classes below it declare. Returns whether one has another accept set, and whether
+    /// one has a type the runtime check cannot model. `mixed` accepts every value and a type
+    /// naming `callable` is checked on entry, so neither counts as unmodelled.
+    fn descendant_closure_param_widening(&mut self, class_name: &str, method_key: &str) -> (bool, bool) {
         let signature = |info: &crate::types::ClassInfo| {
             info.methods.get(method_key).or_else(|| info.static_methods.get(method_key)).cloned()
         };
         let Some(named) = self.classes.get(class_name).and_then(signature) else {
-            return false;
+            return (false, false);
         };
         let boundary = crate::types::object_boundary::signature_param_boundary;
         let closures = (0..named.params.len()).filter(|index| {
             named.param_type_exprs.get(*index).and_then(Option::as_ref)
                 .is_some_and(crate::types::object_boundary::hint_names_closure)
         }).collect::<Vec<_>>();
-        !closures.is_empty() && self.class_and_descendants(class_name).iter()
+        let selected = self.class_and_descendants(class_name).iter()
             .filter_map(|descendant| self.classes.get(descendant).and_then(signature))
-            .any(|selected| closures.iter()
-                .any(|index| boundary(&selected, *index) != boundary(&named, *index)))
+            .collect::<Vec<_>>();
+        let any = |test: &dyn Fn(&FunctionSig, usize) -> bool| selected.iter()
+            .any(|sig| closures.iter().any(|index| test(sig, *index)));
+        (
+            any(&|sig, index| boundary(sig, index) != boundary(&named, index)),
+            any(&|sig, index| sig.declared_params.get(index).copied().unwrap_or(false)
+                && sig.params[index].1 != PhpType::Mixed && !sig.params[index].1.declares_callable()
+                && boundary(sig, index).is_none()),
+        )
     }
 
     /// `check_user_declared_call` for a method call PHP dispatches on the receiver's runtime
@@ -1601,16 +1612,16 @@ impl Checker {
                     // at compile time: an override may declare a wider parameter, which can
                     // also accept a callable name or array this signature refuses. A raw
                     // `Closure` slot reaches such an override through no adapter, so a nullable or
-                    // union source stays refused there.
+                    // union source stays refused there, as it does when an override's type is unmodelled.
                     let closure_bound = !supplied_reference
                         && !runtime_descriptor_projection
                         && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                         && (param_binding == CalleeParamBinding::Coercive
-                            || matches!(param_binding, CalleeParamBinding::CoerciveLateBound { widens_closure }
+                            || matches!(param_binding, CalleeParamBinding::CoerciveLateBound { widens_closure, unmodelled_closure }
                                 if !crate::types::object_boundary::runtime_checked_object_source(&actual_ty)
                                     && (!widens_closure
                                         || actual_ty == PhpType::DeclaredCallable
-                                        || actual_ty.declares_callable()
+                                        || !unmodelled_closure && actual_ty.declares_callable()
                                             && expected_ty.codegen_repr() == PhpType::Mixed)))
                         && self.bind_closure_param_arg(
                             sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),

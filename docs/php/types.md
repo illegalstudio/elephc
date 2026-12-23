@@ -509,7 +509,18 @@ A callable-name string literal or a callable array passed directly to a plain `C
 
 A method call checks the parameter of the implementation PHP runs, so an implementation that widens an interface's `Closure` parameter to `callable` accepts a function name, and the `TypeError` names the class whose method refused the value.
 
-**Not covered yet.** A union of `Closure` with a scalar type (`Closure|string`) and a variadic `Closure ...$fs` parameter are not checked. A `mixed` value is still rejected at compile time at the `Closure` parameter of an interface method, and of a method that a subclass overrides when PHP selects the method at run time. Overriding a class method (not implementing an interface one) with a parameter stored differently, such as `Closure` widened to `callable` or `int` to `mixed`, hands the override an unreadable value when the call goes through the parent type. An interface implementation that widens `Closure` to a type holding other values (`mixed`, `Closure|string`) is called safely but receives a closure in place of a function name or callable array. A `mixed` argument holding anything that is not callable throws a `TypeError` naming the interface method, although PHP passes it to such an implementation. An implementation that widens an interface's `iterable` parameter (`mixed`, `iterable|int`) receives arrays, `null` and objects; a `mixed` argument holding a scalar, a string or a closure throws a `TypeError` naming the interface method, although PHP accepts it when the implementation does. The callable invoker behind `call_user_func()` and `array_map()` does not check a callback's `Closure` parameter. Static properties of other types do not check a `mixed` value.
+**Not covered yet:**
+
+- A union of `Closure` with a scalar type (`Closure|string`) and a variadic `Closure ...$fs` parameter are not checked.
+- A `mixed` value is still rejected at compile time at the `Closure` parameter of an interface method, and of a method that a subclass overrides when PHP selects the method at run time.
+- A callable union that can hold a value the parameter refuses, such as `?callable` at `Closure` or `callable|int` at `?Closure`, is likewise rejected at compile time at an interface method.
+- At a method that a subclass overrides, such a union is rejected in two cases. When an override declares a type that is not checked at run time (`Closure|string|null`), it would silently receive a value PHP refuses or converts. When the parameter is exactly `Closure` and an override widens it, the override would receive an unreadable value. An override of `?Closure` or `Closure|array` that declares `callable` or `mixed` accepts the union.
+- Overriding a class method (not implementing an interface one) with a parameter stored differently, such as `Closure` widened to `callable` or `int` to `mixed`, hands the override an unreadable value when the call goes through the parent type and compiles.
+- An interface implementation that widens `Closure` to a type holding other values (`mixed`, `Closure|string`) is called safely but receives a closure in place of a function name or callable array.
+- At such an implementation, a `mixed` argument holding anything that is not callable throws a `TypeError` naming the interface method, although PHP passes it.
+- An implementation that widens an interface's `iterable` parameter (`mixed`, `iterable|int`) receives arrays, `null` and objects. A `mixed` argument holding a scalar, a string or a closure throws a `TypeError` naming the interface method, although PHP accepts it when the implementation does.
+- The callable invoker behind `call_user_func()` and `array_map()` does not check a callback's `Closure` parameter.
+- Static properties of other types do not check a `mixed` value.
 
 ### Array and iterable boundaries
 

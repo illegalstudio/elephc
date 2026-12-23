@@ -921,3 +921,59 @@ fn
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// An override declaring `callable` checks its own value on entry, so a nullable or union callable
+/// still compiles at the `Closure` parameter it widens, for instance, abstract and `static::` calls.
+#[test]
+fn test_override_declaring_callable_accepts_nullable_and_union_callables() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class T { static function m() {} }
+function d($v): string { return is_array($v) ? 'array' : (is_object($v) ? get_class($v) : var_export($v, true)); }
+class A { function on(?Closure $f) { echo "A\n"; } function arr(Closure|array $f) { echo "A\n"; } }
+class B extends A { function on(?callable $f) { echo 'B ', d($f), "\n"; } function arr(callable|array $f) { echo 'B ', d($f), "\n"; } }
+class C extends A { function on(callable|int|null $f) { echo 'C ', d($f), "\n"; } }
+abstract class P { abstract function on(?Closure $f); }
+class Q extends P { function on(?callable $f) { echo 'Q ', d($f), "\n"; } }
+class S { static function on(?Closure $f) { echo "S\n"; } static function go(callable|int $c): void { static::on($c); } }
+class U extends S { static function on(?callable $f) { echo 'U ', d($f), "\n"; } }
+function viaA(A $a, callable|int $c): void { $a->on($c); }
+function viaArr(A $a, ?callable $c): void { $a->arr($c); }
+function viaP(P $p, callable|int $c): void { $p->on($c); }
+function run(callable $f): void { try { $f(); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0], "\n"; } }
+foreach (['strlen', ['T', 'm'], fn() => 1, 5] as $v) {
+    run(fn() => viaA(new B(), $v));
+    run(fn() => viaA(new C(), $v));
+    run(fn() => viaP(new Q(), $v));
+    run(fn() => U::go($v));
+}
+foreach (['strlen', ['T', 'm'], fn() => 1, null] as $v) { run(fn() => viaArr(new B(), $v)); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"B 'strlen'
+C 'strlen'
+Q 'strlen'
+U 'strlen'
+B array
+C array
+Q array
+U array
+B Closure
+C Closure
+Q Closure
+U Closure
+B::on(): Argument #1 ($f) must be of type ?callable, int given
+C 5
+Q::on(): Argument #1 ($f) must be of type ?callable, int given
+U::on(): Argument #1 ($f) must be of type ?callable, int given
+B 'strlen'
+B array
+B Closure
+B::arr(): Argument #1 ($f) must be of type callable|array, null given
+"#,
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

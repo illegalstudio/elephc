@@ -1377,3 +1377,49 @@ fn test_error_nullable_callable_to_an_overridden_closure_parameter() {
         "Method A::on parameter $f expects callable, got callable|null",
     );
 }
+
+/// Expects `source` to be refused at `A::on($f)` declared `named` when a subclass declares
+/// `selected`, for an instance, an abstract and a `static::` call.
+fn expect_unmodelled_override_error(named: &str, selected: &str, source: &str, got: &str) {
+    let instance = format!("function go(A $a, {source} $c): void {{ $a->on($c); }}");
+    for (class, body, modifier, caller) in [
+        ("class A", "{}", "", instance.as_str()),
+        ("abstract class A", ";", "abstract", instance.as_str()),
+        ("class A", "{}", "static", ""),
+    ] {
+        let late = if modifier == "static" {
+            format!("static function go({source} $c): void {{ static::on($c); }}")
+        } else {
+            String::new()
+        };
+        let own = if modifier == "static" { "static" } else { "" };
+        expect_error(
+            &format!("<?php {class} {{ {modifier} function on({named} $f) {body} {late} }} \
+                class B extends A {{ {own} function on({selected} $f) {{}} }} {caller}"),
+            &format!("ethod A::on parameter $f expects {got}"),
+        );
+    }
+}
+
+/// A `?callable` that may be `null` is refused where an override declares `Closure|array|string`.
+#[test]
+fn test_error_nullable_callable_to_an_unmodelled_array_string_override() {
+    expect_unmodelled_override_error("Closure|array", "Closure|array|string", "?callable",
+        "callable|array<mixed>|array<mixed, mixed>, got callable|null");
+}
+
+/// A `callable|int` is refused where an override declares `Closure|array|string`: PHP converts
+/// the integer to a string there.
+#[test]
+fn test_error_callable_union_to_an_unmodelled_array_string_override() {
+    expect_unmodelled_override_error("Closure|array", "Closure|array|string", "callable|int",
+        "callable|array<mixed>|array<mixed, mixed>, got callable|int");
+}
+
+/// A `callable|int` is refused where an override declares `Closure|string|null`: PHP refuses a
+/// callable array there and converts an integer.
+#[test]
+fn test_error_callable_union_to_an_unmodelled_nullable_string_override() {
+    expect_unmodelled_override_error("?Closure", "Closure|string|null", "callable|int",
+        "callable|null, got callable|int");
+}
