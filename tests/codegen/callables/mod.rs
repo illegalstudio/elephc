@@ -45,6 +45,7 @@ mod core_backtrace_regressions;
 mod core_generated_local_visibility;
 mod core_runtime_introspection;
 mod state_and_variadics;
+mod method_runtime_spreads;
 mod thunk_layout;
 mod pipe;
 mod untyped_closure_params;

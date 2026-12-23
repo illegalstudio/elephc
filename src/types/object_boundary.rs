@@ -93,6 +93,22 @@ pub(crate) fn declared_param_boundary(expected: &PhpType) -> Option<ObjectBounda
     (packed && hash).then_some(ObjectBoundary { classes, nullable, array: true })
 }
 
+/// Returns the runtime accept set of an `iterable` or `?iterable` parameter: any array or
+/// `Traversable`, and `null` for the nullable form.
+pub(crate) fn iterable_param_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
+    let nullable = match expected {
+        PhpType::Iterable => false,
+        PhpType::Union(members)
+            if members.contains(&PhpType::Iterable)
+                && members.iter().all(|member| matches!(member, PhpType::Iterable | PhpType::Void)) =>
+        {
+            members.contains(&PhpType::Void)
+        }
+        _ => return None,
+    };
+    Some(ObjectBoundary { classes: vec!["Traversable".into()], nullable, array: true })
+}
+
 /// Returns whether a source type is one whose class only a runtime check can establish.
 pub(crate) fn runtime_checked_object_source(actual: &PhpType) -> bool {
     match actual {

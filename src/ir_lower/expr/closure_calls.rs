@@ -44,7 +44,7 @@ pub(super) fn lower_bound_method_args(
         ctx.call_site_span = Some(span);
         ctx.scalar_guards_unrecorded = true;
     }
-    let values = lower_args_with_signature(ctx, signature, args);
+    let values = dynamic_spreads::lower_user_call_args(ctx, signature, args, "");
     ctx.scalar_guards_unrecorded = false;
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;

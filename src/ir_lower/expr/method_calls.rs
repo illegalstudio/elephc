@@ -598,7 +598,7 @@ pub(super) fn lower_method_call(
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
     ctx.scalar_guards_unrecorded = unrecorded_scalar_guards;
-    let arg_values = lower_args_with_signature(ctx, sig.as_ref(), call_args);
+    let arg_values = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, "");
     ctx.scalar_guards_unrecorded = false;
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
