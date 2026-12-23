@@ -4,7 +4,7 @@ schema = 1
 [[package]]
 name = "icu"
 version = "78.3"
-recipe = 51
+recipe = 52
 dependencies = []
 provides = ["icu"]
 
