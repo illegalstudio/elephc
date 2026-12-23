@@ -195,8 +195,9 @@ impl Checker {
     ///
     /// The operand ran wherever the chain's value proves it did, so `if ($a && $t = f())` reads
     /// the assigned `$t` in its body, as a store under `if ($a)` is read after it. Without the
-    /// entry the local would be an undefined variable there, typed `null`. A nullable binding
-    /// also stays readable as `null` where the operand may have been skipped. A second chain that
+    /// entry the local would be an undefined variable there, typed `null`. The published type
+    /// includes `null` for the paths that skipped the operand: an inferred return or property
+    /// type taken from the bare binding would convert that `null` away. A second chain that
     /// binds the same local to another type joins both, since either operand may have run:
     /// `rebindable` names the locals that still held only such a binding before this operand.
     fn publish_operand_bindings(
@@ -206,7 +207,7 @@ impl Checker {
         for (name, bound) in operand {
             if Self::narrowed_place_key_is_property(name) { continue; }
             let ty = match env.get(name) {
-                None => bound.clone(),
+                None => self.normalize_union_type(vec![bound.clone(), PhpType::Void]),
                 Some(current) if current != bound && rebindable.contains(name) =>
                     self.join_flow_views(current, bound),
                 Some(_) => continue,

@@ -200,6 +200,29 @@ for ($i = 0; $i < 4; $i++) { echo text($i), items($i), object($i), caught($i), "
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// An inferred return or property type keeps the `null` of a skipped operand instead of
+/// converting it to the assigned type (a null array or object crashed the caller).
+#[test]
+fn test_skipped_operand_binding_escapes_as_null() {
+    let mut source = String::from(
+        "<?php function s(int $a): string { return 's' . $a; } class O { public int $p = 1; }\n\
+         class P { public $q; }\n",
+    );
+    let mut expected = String::new();
+    for (index, (value, ty)) in [
+        ("s($a)", "string"), ("[$a]", "array"), ("$a * 2", "integer"),
+        ("$a * 1.5", "double"), ("new O", "object"), ("$a > 0", "boolean"),
+    ].iter().enumerate() {
+        source.push_str(&format!(
+            "function r{index}(int $a) {{ if ($a > 0 && ($t = {value})) {{ }} return @$t; }}\n\
+             function p{index}(int $a) {{ $a > 0 && $t = {value}; $p = new P; $p->q = @$t; return $p; }}\n\
+             echo gettype(r{index}(0)), gettype(r{index}(1)), gettype(p{index}(0)->q), gettype(p{index}(1)->q), '|';\n",
+        ));
+        expected.push_str(&format!("NULL{ty}NULL{ty}|"));
+    }
+    assert_eq!(compile_and_run(&source), expected);
+}
+
 /// A scalar assigned in a loop stays unboxed when nothing after the loop can observe `null`.
 #[test]
 fn test_loop_scalar_without_null_test_keeps_scalar_storage() {
