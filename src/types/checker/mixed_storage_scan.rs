@@ -669,7 +669,10 @@ fn record_assign(
 /// its DECLARED return type when that type is concrete: `grapheme_substr()` answers
 /// `string|false`, which is enough to detect a branch-divergent store against
 /// `grapheme_strlen()`'s `int|false` without consulting the flow environment. Calls whose return
-/// type is `mixed`, `void` or `never` stay guesses and disqualify the name.
+/// type is `mixed`, `void` or `never` stay guesses and disqualify the name, and so does a union
+/// with a `mixed` member: a contract's neutral `object` converts to `mixed`, so
+/// `get_browser()`'s `object|array|false` is as open as `mixed` and two stores of it are no
+/// divergence.
 fn exact_assignment_type(checker: &Checker, value: &Expr) -> Option<PhpType> {
     if has_exact_syntactic_type(value) {
         return Some(infer_expr_type_syntactic(value));
@@ -695,6 +698,11 @@ fn exact_assignment_type(checker: &Checker, value: &Expr) -> Option<PhpType> {
     };
     if matches!(ty, PhpType::Mixed | PhpType::Void | PhpType::Never) {
         return None;
+    }
+    if let PhpType::Union(members) = &ty {
+        if members.iter().any(|member| matches!(member, PhpType::Mixed)) {
+            return None;
+        }
     }
     Some(ty)
 }

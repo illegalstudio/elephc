@@ -3219,6 +3219,22 @@ fn test_mixed_storage_store_sites_are_recorded_once() {
     );
 }
 
+/// A builtin whose declared return is a union with a neutral `object` member (`mixed` in the
+/// checker) is as open as `mixed`: storing its result again in a branch is not a divergent
+/// assignment, so no boxed-storage warning names the same type twice.
+#[test]
+fn test_object_union_builtin_return_is_not_a_divergent_store() {
+    let result = check_source_full(
+        "<?php $b = get_browser(\"x\", true); if ($argc > 0) { $b = get_browser(); } var_dump($b);",
+    )
+    .expect("two stores of one builtin's result must type-check");
+    assert!(
+        result.warnings.iter().all(|warning| !warning.message.contains("boxed mixed storage")),
+        "{:?}",
+        result.warnings
+    );
+}
+
 /// A marking whose store sites name NO node must not happen at all.
 ///
 /// `Span::dummy()` is what every compiler-generated AST node carries, so a store site filed under
