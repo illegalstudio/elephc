@@ -1500,6 +1500,23 @@ const LOOP_EXITS: &str = "\
 2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
 ";
 
+/// Verifies a guard nested in an `A || B || C` guard leaves the `mixed` value `mixed`, so an
+/// argument still binds it at run time (#2315 follow-up).
+#[test]
+fn test_nested_guard_keeps_the_alternatives_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+class A {} class B {}
+function need(B $b): int { return 1; }
+function pick(mixed $v): array|A|null { if (is_array($v) || $v instanceof A) { return $v; } return null; }
+function f(mixed $v): int { if (is_array($v) || $v instanceof A || $v instanceof B) { if (is_array($v)) { return 0; } return need($v); } return 2; }
+function g(mixed $v): array|A|B|null { if (is_array($v) || $v instanceof A || $v instanceof B) { if (is_array($v)) { return []; } if ($v instanceof A) { return $v; } return need($v) ? $v : null; } return null; }
+echo f([1]), f(new B), f(3), count(pick([4])), count(g([1])), get_class(g(new A)), get_class(g(new B)), "\n";
+"#,
+    );
+    assert_eq!(out, "01210AB\n");
+}
+
 /// Verifies the first store after `if ($a && $t = f())` starts a new binding, which later stores
 /// may retype like any other unconditional one.
 #[test]

@@ -336,7 +336,10 @@ impl Checker {
     pub(in crate::types::checker) fn read_guard_alternatives(
         &self, name: &str, span: Span, ty: PhpType,
     ) -> PhpType {
-        if self.guard_alternative_views.get(name) == Some(&ty)
+        // A nested guard can leave some of the alternatives: they are still a union.
+        if matches!(ty, PhpType::Union(_))
+            && self.guard_alternative_views.get(name).is_some_and(|view|
+                *view == ty || self.type_contains_values(view, &ty))
             && !self.guard_alternative_reads.contains(&span)
         {
             PhpType::Mixed
