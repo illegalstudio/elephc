@@ -40,6 +40,7 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                                 // callable value does.
                                 expr_call_effect(callback)
                                     .combine(super::callable_value_binding_effect(callback, args))
+                                    .combine(builtin_callback_binding_effect(callback, args))
                             })
                             .unwrap_or_else(conservative_call_effect)
                     })
@@ -71,6 +72,41 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
         effect.with_may_throw()
     } else {
         effect
+    }
+}
+
+/// The effect of the scalar-parameter checks a builtin's first-class callable makes when another
+/// builtin calls it back: none when every value passed is a literal of a type each checked
+/// parameter takes as it is, the shared guard effect otherwise.
+fn builtin_callback_binding_effect(callback: &Expr, args: &[Expr]) -> Effect {
+    use crate::types::builtin_param_binding::{bound_scalar_param, scalar_binding_needed};
+    let ExprKind::FirstClassCallable(CallableTarget::Function(name)) = &callback.kind else {
+        return Effect::PURE;
+    };
+    let Some(def) = crate::builtins::registry::lookup(name.as_str()) else { return Effect::PURE };
+    let checked = (0..def.spec.params.len())
+        .filter_map(|index| bound_scalar_param(def, index))
+        .collect::<Vec<_>>();
+    let fits = |value: &Expr| {
+        let actual = match &value.kind {
+            ExprKind::StringLiteral(_) => PhpType::Str,
+            ExprKind::IntLiteral(_) => PhpType::Int,
+            ExprKind::FloatLiteral(_) => PhpType::Float,
+            ExprKind::BoolLiteral(_) => PhpType::Bool,
+            _ => return false,
+        };
+        // Strict binding refuses whatever coercive binding does, so it covers both modes.
+        checked.iter().all(|declared| !scalar_binding_needed(declared, &actual, true))
+    };
+    let passes = |arg: &Expr| match &arg.kind {
+        ExprKind::ArrayLiteral(values) => values.iter().all(fits),
+        ExprKind::ArrayLiteralAssoc(entries) => entries.iter().all(|(_, value)| fits(value)),
+        _ => fits(arg),
+    };
+    if checked.is_empty() || args.iter().filter(|arg| !std::ptr::eq(*arg, callback)).all(passes) {
+        Effect::PURE
+    } else {
+        super::scalar_binding_guard_effect()
     }
 }
 

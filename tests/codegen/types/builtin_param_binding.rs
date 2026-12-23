@@ -536,3 +536,26 @@ show(function () { return call_user_func_array("chr", [v("65")]); });
     assert_eq!(out, format!("A\nstrlen(): Argument #1 ($string) must be of type string, int given\n\
 {refused}\n{refused}\n"));
 }
+
+/// A `catch` around a builtin reached through a first-class callable survives whether or not the
+/// result is used: an alias, a pipe and an `array_map()` callback can all refuse their argument.
+#[test]
+fn test_catch_around_a_builtin_first_class_callable_is_kept() {
+    let out = compile_and_run(
+        r#"<?php
+function touch_nothing(): void { echo "u"; }
+function alias_used(mixed $v): void { $f = chr(...); try { $x = $f($v); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function alias_unused(mixed $v): void { $f = chr(...); try { $f($v); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function pipe_used(mixed $v): void { try { $x = $v |> chr(...); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function pipe_unused(mixed $v): void { try { $v |> chr(...); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function map_used(): void { try { $x = array_map(chr(...), ["x", 65]); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function map_unused(): void { try { array_map(chr(...), ["x", 65]); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function map_after_call(): void { touch_nothing(); try { $x = array_map(chr(...), ["x", 65]); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+function pipe_after_call(mixed $v): void { touch_nothing(); try { $v |> chr(...); echo "no"; } catch (TypeError $e) { echo "caught\n"; } }
+$v = ["x"][0];
+alias_used($v); alias_unused($v); pipe_used($v); pipe_unused($v);
+map_used(); map_unused(); map_after_call(); pipe_after_call($v);
+"#,
+    );
+    assert_eq!(out, "caught\ncaught\ncaught\ncaught\ncaught\ncaught\nucaught\nucaught\n");
+}

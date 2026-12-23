@@ -333,6 +333,30 @@ fn test_effect_analysis_refines_builtin_with_known_pure_callback() {
     assert!(!expr_is_observable(&expr));
 }
 
+/// A builtin called back by `array_map()` checks its scalar parameters, so an element it can
+/// refuse keeps the call throwing, while literals of the parameter's own type leave it pure.
+#[test]
+fn test_effect_analysis_sees_a_builtin_callback_refuse_an_element() {
+    let map = |callback: &str, source: Expr| Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::from("array_map"),
+            args: vec![
+                Expr::new(
+                    ExprKind::FirstClassCallable(CallableTarget::Function(Name::from(callback))),
+                    Span::dummy(),
+                ),
+                source,
+            ],
+        },
+        Span::dummy(),
+    );
+    let array = |items: Vec<Expr>| Expr::new(ExprKind::ArrayLiteral(items), Span::dummy());
+
+    assert!(!expr_effect(&map("chr", array(vec![Expr::int_lit(65)]))).may_throw);
+    assert!(expr_effect(&map("chr", array(vec![Expr::string_lit("x"), Expr::int_lit(65)]))).may_throw);
+    assert!(expr_effect(&map("strlen", Expr::var("values"))).may_throw);
+}
+
 /// Verifies that a user-defined function whose body consists solely of a pure
 /// builtin call (`strlen`) is classified as `Effect::PURE`.
 #[test]

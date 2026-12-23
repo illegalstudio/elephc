@@ -6,6 +6,7 @@
 //! Called from:
 //! - `crate::types::checker::builtins` (records the argument, so the AST optimizer keeps the call
 //!   and its `catch`).
+//! - `crate::optimize::effects::calls` (a builtin's first-class callable used as a callback).
 //! - `crate::ir_lower::expr::builtin_arg_binding` (emits the check).
 //!
 //! Key details:
