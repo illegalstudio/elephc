@@ -804,3 +804,120 @@ run('strlen'); run(new Inv()); run(fn() => 1);
     assert_eq!(out.stdout, "TTTTTT123");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// A `Closure` function returning a literal on one path and a runtime value on another promises
+/// neither the literal's parameters nor its return type, through `if`, ternary, `match`, a
+/// variable, `switch`, `try`, methods, closures and pipes.
+#[test]
+fn test_unresolvable_callable_return_leaves_the_result_signature_unknown() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function pick(mixed $v): Closure { if ($v === null) { return fn(int $x): int => $x + 1; } return $v; }
+function viaCallable(callable $c, bool $b): callable { if ($b) { return fn(int $x): int => $x + 1; } return $c; }
+function tern(mixed $v): Closure { return $v === null ? fn(int $x): int => $x + 1 : $v; }
+function mat(mixed $v): Closure { return match (true) { $v === null => fn(int $x): int => $x + 1, default => $v }; }
+function viaVar(mixed $v): Closure { $r = fn(int $x): int => $x + 1; if ($v !== null) { $r = $v; } return $r; }
+function sw(mixed $v): Closure { switch ($v === null) { case true: return fn(int $x): int => $x + 1; default: return $v; } }
+function tr(mixed $v): Closure { try { if ($v === null) { return fn(int $x): int => $x + 1; } return $v; } finally { echo ''; } }
+class P {
+    function pick(mixed $v): Closure { if ($v === null) { return fn(int $x): int => $x + 1; } return $v; }
+    static function spick(mixed $v): Closure { if ($v === null) { return fn(int $x): int => $x + 1; } return $v; }
+}
+function takesStr(string $s): string { return "[$s]"; }
+function takesInt(int $i): int { return $i * 2; }
+$s = fn(string $s): string => "<$s>";
+$five = fn(int $s): string => "5";
+$p = new P;
+echo pick($s)("b"), viaCallable($s, false)("b"), tern($s)("b"), mat($s)("b"), viaVar($s)("b"), sw($s)("b"), tr($s)("b"), $p->pick($s)("b"), P::spick($s)("b"), "\n";
+echo pick($five)(7) + 1, ' ', takesStr(pick($five)(7)), ' ', takesInt(pick($five)(7)), ' ', pick($five)(7) . 'x', ' ', gettype(pick($five)(7)), "\n";
+var_dump(pick($five)(7) === "5", pick($five)(7) == 5, pick(null)(7) === 8, $p->pick($five)(7) === "5", P::spick($five)(7) . "z");
+$f = pick($five); $r = $f(1); echo $r . 'y', $r + 1, gettype($r), "\n";
+$g = pick($s); echo $g("q"), strlen($g("qq")), "\n";
+$arrow = fn(mixed $v): Closure => pick($v); echo $arrow($s)("arrow"), ' ', $arrow($five)(1) + 2, "\n";
+$lit = function (mixed $v): Closure { if ($v === null) { return fn(int $x): int => $x + 1; } return $v; }; echo $lit($s)("lit"), ' ', $lit(null)(1), "\n";
+$fl = pick(fn(float $x): float => $x / 2); echo $fl(3.0) + 1, ' ', gettype($fl(1.0)), "\n";
+$ar = pick(fn(int $n): array => [$n, $n]); echo count($ar(4)), "\n";
+echo "b" |> pick($s), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"<b><b><b><b><b><b><b><b><b>
+6 [5] 10 5x string
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+string(2) "5z"
+5y6string
+<q>4
+<arrow> 7
+<lit> 2
+2.5 double
+2
+<b>
+"#,
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// Returns that agree keep their signature, next to `null` and direct recursion.
+#[test]
+fn test_agreeing_callable_returns_keep_their_shared_signature() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function same(bool $b): Closure { if ($b) { return fn(int $x): int => $x + 1; } return fn(int $x): int => $x + 2; }
+function maybe(bool $b): ?Closure { if ($b) { return null; } return fn(int $x): int => $x + 2; }
+function rec(int $n): Closure { if ($n > 0) { return rec($n - 1); } return fn(string $x): string => $x . '!'; }
+class Q { function rec(int $n): Closure { if ($n > 0) { return $this->rec($n - 1); } return fn(string $x): string => $x . '!'; }
+ static function srec(int $n): Closure { if ($n > 0) { return self::srec($n - 1); } return fn(string $x): string => $x . '?'; } }
+function takesInt(int $i): int { return $i * 2; }
+echo takesInt(same(true)(1)) + 1, ' ', takesInt(same(false)(1)), ' ', takesInt(maybe(false)(3)), ' ', strlen(rec(2)("ab")), ' ', (new Q)->rec(2)("cd"), ' ', Q::srec(1)("ef"), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"5 6 10 3 cd! ef?
+"#,
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// An interface `Closure` slot holds only a callable's descriptor. For a wider implementation any
+/// other value throws a catchable `TypeError` (PHP passes it); callables of every form still work.
+#[test]
+fn test_widened_closure_parameter_refuses_values_its_slot_cannot_hold() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Inv { function __invoke() { return 'inv'; } function m() { return 'm'; } }
+interface I { function on(Closure $f); }
+class M implements I { function on(mixed $f) { echo gettype($f), "\n"; } }
+class N implements I { function on(?callable $f) { echo $f(), "\n"; } }
+function run(callable $f): void { try { $f(); } catch (TypeError $e) { echo explode(', called', $e->getMessage())[0], "\n"; } }
+function viaI(I $i, mixed $c): void { $i->on($c); }
+function name(): string { return 'name'; }
+foreach ([null, 5, 1.5, true, "no such", [1], new stdClass(), fn() => 'fn'] as $v) { run(fn() => viaI(new M(), $v)); }
+foreach (["name", [new Inv(), 'm'], new Inv(), fn() => 'fn'] as $v) { run(fn() => viaI(new N(), $v)); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"I::on(): Argument #1 ($f) must be of type Closure, null given
+I::on(): Argument #1 ($f) must be of type Closure, int given
+I::on(): Argument #1 ($f) must be of type Closure, float given
+I::on(): Argument #1 ($f) must be of type Closure, true given
+I::on(): Argument #1 ($f) must be of type Closure, string given
+I::on(): Argument #1 ($f) must be of type Closure, array given
+I::on(): Argument #1 ($f) must be of type Closure, stdClass given
+object
+name
+m
+inv
+fn
+"#,
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

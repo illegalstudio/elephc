@@ -1358,3 +1358,22 @@ fn test_property_ref_argument_to_incompatible_typed_parameter_is_a_runtime_error
         "<?php class C { public array $a = []; public static function set(int &$n): void {} } $c = new C(); C::set($c->a);",
     );
 }
+
+/// Returns that all share one closure signature still type the call of the result.
+#[test]
+fn test_error_agreeing_callable_returns_type_the_result_call() {
+    expect_error(
+        "<?php function same(bool $b): Closure { if ($b) { return fn(int $x): int => $x + 1; } return fn(int $x): int => $x + 2; } echo same(true)(\"b\");",
+        "parameter $x expects int, got string",
+    );
+}
+
+/// A nullable callable is refused at a class method's `Closure` parameter that an override widens:
+/// the raw slot would reach the override unadapted.
+#[test]
+fn test_error_nullable_callable_to_an_overridden_closure_parameter() {
+    expect_error(
+        "<?php class A { function on(Closure $f) {} } class B extends A { function on(?callable $f) {} } function go(A $a, ?callable $c): void { $a->on($c); } go(new B, null);",
+        "Method A::on parameter $f expects callable, got callable|null",
+    );
+}
