@@ -149,6 +149,14 @@ pub(super) fn projected_local_value_type(
     element_values::projected_local_element_type(ctx, name, span, &physical)
 }
 
+/// Returns the type literal and merge planning must expect from `lower_local_value`.
+pub(super) fn value_read_type(ctx: &LoweringContext<'_, '_>, name: &str, span: Span) -> Option<PhpType> {
+    if ctx.guarded_read_flag(name, span).is_some() {
+        return Some(PhpType::Mixed);
+    }
+    projected_local_value_type(ctx, name, span).or_else(|| ctx.local_types.get(name).cloned())
+}
+
 /// Loads a reference argument's actual local slot without projecting its value view.
 pub(super) fn lower_reference_local(
     ctx: &mut LoweringContext<'_, '_>, arg: &Expr,

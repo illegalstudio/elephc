@@ -340,6 +340,9 @@ instruction assigns or unsets the slot, or hands its address to a call
 (`src/ir/assignment.rs`). Only the named reads test the flag and yield a boxed
 value or `null`. A scalar read is guarded only for a use that can tell `null` from
 zero, and a read copied into storage whose address escapes stays raw.
+Code that predicts a local's type before lowering it, such as the element type of
+an array literal, asks `LoweringContext::local_read_type`, which answers `mixed`
+for a guarded read.
 
 `examples/constant-rematerialization/main.php` demonstrates bounded sample
 accumulation with immediate masks, scaling, increments, and a fixed loop bound.

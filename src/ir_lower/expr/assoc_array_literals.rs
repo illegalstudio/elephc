@@ -391,9 +391,7 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             assoc_array_literal_type_for_ir(ctx, inner_pairs, value)
         }
         ExprKind::Variable(name) => ir_array_storage_type(
-            local_values::projected_local_value_type(ctx, name, value.span).or_else(|| ctx.local_types
-                .get(name)
-                .cloned())
+            local_values::value_read_type(ctx, name, value.span)
                 .unwrap_or_else(|| infer_expr_type_syntactic(value)),
         ),
         ExprKind::FunctionCall { name, .. } => {
@@ -535,7 +533,8 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
     array: &Expr,
 ) -> Option<PhpType> {
     let array_ty = match &array.kind {
-        ExprKind::Variable(name) => ctx.local_types.get(name).cloned(),
+        ExprKind::Variable(name) => ctx.local_types.contains_key(name)
+            .then(|| ctx.local_read_type(name, array.span)),
         ExprKind::PropertyAccess { object, property } => {
             property_access_expr_type_for_ir(ctx, object, property)
         }

@@ -1965,6 +1965,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.builder.assignments().flag(name)
     }
 
+    /// Returns the type a value read of a local yields: `mixed` when the read is guarded, because
+    /// `lower_local_value` boxes it, and the local's own type otherwise.
+    pub(crate) fn local_read_type(&self, name: &str, span: Span) -> PhpType {
+        if self.guarded_read_flag(name, span).is_some() { PhpType::Mixed } else { self.local_type(name) }
+    }
+
     /// Records that a local currently aliases by-reference storage.
     pub(crate) fn mark_ref_bound_local(&mut self, name: &str) {
         self.ref_bound_locals.insert(name.to_string());

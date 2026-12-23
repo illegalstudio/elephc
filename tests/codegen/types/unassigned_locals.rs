@@ -392,3 +392,32 @@ fn test_loop_scalar_without_null_test_keeps_scalar_storage() {
     // The one block belongs to the entry point; a boxed `$x` would add one per iteration.
     assert!(output.stderr.contains("HEAP DEBUG: allocs=1 "), "{}", output.stderr);
 }
+
+
+/// A guarded read stored in an array literal agrees with the storage predicted for the literal,
+/// for every element type and in keyed, nested, spread and returned literals.
+#[test]
+fn test_unassigned_local_in_array_literals() {
+    let out = compile_and_run(
+        r#"<?php
+class Q { public int $n = 4; }
+function keyed(int $a): array { if ($a > 0) { $t = [1]; } return ['k' => $t]; }
+function text(int $a): array { if ($a > 0) { $t = "x"; } return ['k' => $t, 'j' => [$t, 's']]; }
+function number(int $a): array { if ($a > 0) { $t = 5; } return [1, $t, ...[$t]]; }
+function real(int $a): array { if ($a > 0) { $t = 1.5; } return ['a' => ['b' => $t]]; }
+function flag(int $a): array { if ($a > 0) { $t = true; } $r = [3 => $t, 'k' => $t]; return $r; }
+function object(int $a): array { if ($a > 0) { $t = new Q; } return ['k' => $t, 'l' => [$t]]; }
+function closure(int $a): int { if ($a > 0) { $t = fn(int $x) => $x + 1; } $r = ['k' => $t]; return $a > 0 ? $r['k'](1) : count($r); }
+function access(int $a): array { if ($a > 0) { $t = [7, 8]; } return ['k' => $t[1] ?? null]; }
+foreach ([1, 0] as $a) {
+    foreach ([keyed($a), text($a), number($a), real($a), flag($a), object($a), closure($a), access($a)] as $r) { echo json_encode($r); }
+    echo "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "{\"k\":[1]}{\"k\":\"x\",\"j\":[\"x\",\"s\"]}[1,5,5]{\"a\":{\"b\":1.5}}{\"3\":true,\"k\":true}{\"k\":{\"n\":4},\"l\":[{\"n\":4}]}2{\"k\":8}\n\
+         {\"k\":null}{\"k\":null,\"j\":[null,\"s\"]}[1,null,null]{\"a\":{\"b\":null}}{\"3\":null,\"k\":null}{\"k\":null,\"l\":[null]}1{\"k\":null}\n",
+    );
+}
