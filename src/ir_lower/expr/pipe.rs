@@ -50,6 +50,18 @@ pub(super) fn lower_pipe(ctx: &mut LoweringContext<'_, '_>, value: &Expr, callab
             );
             lower_pipe_synthetic_call(ctx, &synthetic, arg_span)
         }
+        // The callable invoker does not check a `Closure` parameter; a direct call does.
+        ExprKind::Closure { params, .. } if params.iter().any(|(_, hint, _, _)| {
+            hint.as_ref().is_some_and(crate::types::object_boundary::hint_names_closure)
+        }) => {
+            let arg = lower_pipe_value_temp(ctx, value, expr);
+            let arg_span = arg.span;
+            let synthetic = Expr::new(
+                ExprKind::ExprCall { callee: Box::new(callable.clone()), args: vec![arg] },
+                expr.span,
+            );
+            lower_pipe_synthetic_call(ctx, &synthetic, arg_span)
+        }
         ExprKind::Variable(name) => lower_pipe_callable_variable(ctx, value, name, expr),
         _ => {
             let arg = lower_pipe_value_temp(ctx, value, expr);
@@ -107,11 +119,16 @@ pub(super) fn emit_backend_comment_marker(ctx: &mut LoweringContext<'_, '_>, mes
     );
 }
 
-/// Lowers the pipe input once, stores it in a hidden local, and returns a temp argument expression.
+/// Lowers the pipe input once, stores it in a synthetic local, and returns a temp argument
+/// expression.
+///
+/// The slot follows PHP-local ownership, so an argument conversion borrows the piped value. A load
+/// of a `HiddenTemp` counts as owned: the conversion released it, and the frame released the slot
+/// again.
 pub(super) fn lower_pipe_value_temp(ctx: &mut LoweringContext<'_, '_>, value: &Expr, expr: &Expr) -> Expr {
     let value = lower_expr(ctx, value);
     let temp_type = ctx.builder.value_php_type(value.value);
-    let temp_name = ctx.declare_hidden_temp(temp_type.clone());
+    let temp_name = ctx.declare_synthetic_php_local(temp_type.clone());
     store_value_into_temp(ctx, &temp_name, temp_type, value, expr.span);
     Expr::new(ExprKind::Variable(temp_name), expr.span)
 }
