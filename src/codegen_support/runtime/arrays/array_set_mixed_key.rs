@@ -63,6 +63,12 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_set_mixed_key_entry");                    // identify the separate destination owner acquired for a retiring storeback
     emitter.label_global("__rt_array_set_mixed_key_owned_refusal_already_diagnosed");
     abi::emit_load_int_immediate(emitter, "x3", 3);
+    emitter.instruction("b __rt_array_set_mixed_key_entry");                    // skip the raw-integer-key entry points
+    emitter.label_global("__rt_array_set_mixed_key_int");
+    abi::emit_load_int_immediate(emitter, "x3", 4);
+    emitter.instruction("b __rt_array_set_mixed_key_entry");                    // x1 already holds the integer key, not a boxed cell
+    emitter.label_global("__rt_array_set_mixed_key_int_owned_refusal");
+    abi::emit_load_int_immediate(emitter, "x3", 6);
     emitter.label_shared("__rt_array_set_mixed_key_entry");
 
     emitter.instruction("sub sp, sp, #96");                                     // reserve frame for array, key, value, promoted key, temp/merged hash
@@ -90,6 +96,9 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_set_mixed_key_hash_path");             // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --
+    emitter.instruction("ldr x1, [sp, #8]");                                    // load a raw integer key into the indexed dispatch register
+    emitter.instruction("ldr x9, [sp, #56]");                                   // inspect the key representation flag
+    emitter.instruction("tbnz x9, #2, __rt_array_set_mixed_key_int_ready");     // raw integer keys need no unboxing
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed Mixed key cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the key cell to tag in x0 and payload in x1/x2
     emitter.instruction("cmp x0, #1");                                          // string mixed keys need hash storage
@@ -200,6 +209,9 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
 
     // -- already-hash destination: materialize the key and set directly --
     emitter.label("__rt_array_set_mixed_key_hash_path");
+    emitter.instruction("ldr x1, [sp, #8]");                                    // load a raw integer key into the hash-key register
+    emitter.instruction("ldr x9, [sp, #56]");                                   // inspect the key representation flag
+    emitter.instruction("tbnz x9, #2, __rt_array_set_mixed_key_hash_int");      // raw integer keys need no unboxing
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed Mixed key cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // peel the key cell to tag in x0 and payload in x1/x2
     emitter.instruction("cmp x0, #1");                                          // string mixed keys need normalization
@@ -256,6 +268,12 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_set_mixed_key_entry");                  // identify the distinct owner acquired for a retiring storeback
     emitter.label_global("__rt_array_set_mixed_key_owned_refusal_already_diagnosed");
     abi::emit_load_int_immediate(emitter, "rcx", 3);
+    emitter.instruction("jmp __rt_array_set_mixed_key_entry");                  // skip the raw-integer-key entry points
+    emitter.label_global("__rt_array_set_mixed_key_int");
+    abi::emit_load_int_immediate(emitter, "rcx", 4);
+    emitter.instruction("jmp __rt_array_set_mixed_key_entry");                  // rsi already holds the integer key, not a boxed cell
+    emitter.label_global("__rt_array_set_mixed_key_int_owned_refusal");
+    abi::emit_load_int_immediate(emitter, "rcx", 6);
     emitter.label("__rt_array_set_mixed_key_entry");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
@@ -284,6 +302,9 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_set_mixed_key_hash_path");               // route already-hash destinations through the hash writer
 
     // -- indexed destination: dispatch on the key tag --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // load a raw integer key into the indexed dispatch register
+    emitter.instruction("test QWORD PTR [rbp - 64], 4");                        // inspect the key representation flag
+    emitter.instruction("jnz __rt_array_set_mixed_key_int_ready");              // raw integer keys need no unboxing
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed Mixed key cell
     emitter.instruction("call __rt_mixed_unbox");                               // peel the key cell to tag in rax and payload in rdi/rdx
     emitter.instruction("cmp rax, 1");                                          // string mixed keys need hash storage
@@ -395,6 +416,9 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
 
     // -- already-hash destination: materialize the key and set directly --
     emitter.label("__rt_array_set_mixed_key_hash_path");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // load a raw integer key into the hash-key register
+    emitter.instruction("test QWORD PTR [rbp - 64], 4");                        // inspect the key representation flag
+    emitter.instruction("jnz __rt_array_set_mixed_key_hash_int");               // raw integer keys need no unboxing
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed Mixed key cell
     emitter.instruction("call __rt_mixed_unbox");                               // peel the key cell to tag in rax and payload in rdi/rdx
     emitter.instruction("cmp rax, 1");                                          // string mixed keys need normalization
@@ -567,6 +591,26 @@ mod tests {
             assert!(publication.find(store).unwrap() < publication.find("__rt_decref_mixed").unwrap(),
                 "{name}: publish both scalar words before retiring the decoded replacement");
             assert!(publication.contains("__rt_array_set_mixed_key_done"), "{name}: return the original array directly");
+        }
+    }
+
+    /// A raw integer key skips unboxing on both the packed and the hash path, on every target.
+    #[test]
+    fn raw_integer_key_entries_skip_unboxing_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_array_set_mixed_key(&mut emitter);
+            let assembly = emitter.output();
+            assert!(assembly.contains("__rt_array_set_mixed_key_int:"), "{name}");
+            assert!(assembly.contains("__rt_array_set_mixed_key_int_owned_refusal:"), "{name}");
+            let skip = match target.arch {
+                Arch::AArch64 => ["tbnz x9, #2, __rt_array_set_mixed_key_int_ready", "tbnz x9, #2, __rt_array_set_mixed_key_hash_int"],
+                Arch::X86_64 => ["jnz __rt_array_set_mixed_key_int_ready", "jnz __rt_array_set_mixed_key_hash_int"],
+            };
+            for branch in skip {
+                assert!(assembly.contains(branch), "{name}: missing {branch}");
+            }
         }
     }
 

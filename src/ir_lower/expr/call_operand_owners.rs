@@ -551,6 +551,8 @@ pub(super) fn root_non_aliasing_callback_operands(
     for (index, operand) in operands.iter_mut().enumerate() {
         if def.ref_params.get(index).copied().unwrap_or(false) { continue; }
         if ctx.has_call_argument_guard(*operand) { continue; }
+        // A lent local string is owned by its own slot, which outlives the call.
+        if ctx.borrowed_argument_loads.contains_key(operand) { continue; }
         let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
         let (value, root) = root_owned_call_operand(ctx, value, span);
         *operand = value.value;
@@ -668,6 +670,11 @@ pub(super) fn root_user_call_operands(
                     roots.push((index, pin.into_temporary_slot()));
                 }
             }
+            continue;
+        }
+        // The callee borrows a string parameter (it copies one it writes), and nothing can free
+        // the lent local during the call, so no second copy is needed.
+        if ctx.borrowed_argument_loads.contains_key(operand) {
             continue;
         }
         let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };

@@ -55,11 +55,18 @@ try { readInlinePropertyError(new InlinePropertyErrorTarget()); } catch (Error $
     let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     let label = crate::names::function_symbol("readInlinePropertyError");
     let body = assembly.split_once(&format!("{label}:\n")).unwrap().1.split(".globl").next().unwrap();
-    let (call, jump) = if target.arch == crate::codegen::platform::Arch::X86_64 {
-        ("call __rt_throw_current", "jmp __rt_throw_current")
-    } else { ("bl __rt_throw_current", "b __rt_throw_current") };
-    assert!(body.contains(call), "{target:?}: the guard must enter the runtime as a call");
-    assert!(!body.contains(jump), "{target:?}: an inline jump omits the runtime entry's return-address convention");
+    let call = if target.arch == crate::codegen::platform::Arch::X86_64 { "call " } else { "bl " };
+    // The guard raises through the shared static-throw routine, or through the unwinder where the
+    // sequence is still inline; every transfer to either one, conditional or not, must be a call.
+    let transfers: Vec<_> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("__rt_throw_current") || line.contains("__rt_throw_static"))
+        .collect();
+    assert!(!transfers.is_empty(), "{target:?}: the guard must enter the runtime as a call");
+    for line in transfers {
+        assert!(line.starts_with(call), "{target:?}: {line:?} omits the runtime entry's return-address convention");
+    }
 }
 
 supported_target_cases!(inline_property_error_uses_runtime_call_entry, verify_inline_property_error_uses_runtime_call_entry);

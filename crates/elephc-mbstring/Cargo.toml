@@ -1,10 +1,15 @@
 [package]
 name = "elephc-mbstring"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 license = "MIT AND Unicode-3.0 AND PHP-3.01"
+repository.workspace = true
+homepage.workspace = true
 description = "Shared PHP mbstring engine for elephc AOT and Magician"
-publish = false
+# What the published crate carries. The test suites and their fixtures (about 12 MiB compressed)
+# stay in the repository: crates.io refuses a package over 10 MiB, and `cargo package` drops the
+# test and example targets whose files are left out.
+include = ["/Cargo.toml", "/build.rs", "/NOTICE.md", "/src/**"]
 # Test targets are declared below instead of one binary per tests/*.rs file: a binary per file
 # rebuilt and linked 50 executables on a cold build. tests/engine.rs mounts every suite that
 # leaves the process-wide state alone; the suites that install the regex or MIME provider or
@@ -16,7 +21,7 @@ autotests = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-elephc-builtin-contract = { path = "../elephc-builtin-contract" }
+elephc-builtin-contract = { workspace = true }
 
 [dev-dependencies]
 flate2 = "1"

@@ -545,12 +545,38 @@ fn lower_planned_source_arg_value(
             .unwrap_or(sig.params.len() + source_index);
         let lowered = lowered_value_from_id(ctx, value);
         capture_call_argument_value(ctx, lowered, parameter, plan.source_args[source_index].span).value
+    } else if lend_named_local_string(ctx, sig, plan, source_index, value) {
+        value
     } else if root_before_later_evaluation {
         let lowered = lowered_value_from_id(ctx, value);
         root_evaluated_call_argument(ctx, lowered, plan.source_args[source_index].span).value
     } else {
         value
     }
+}
+
+/// Lends the string local of source argument `source_index` when no later source can write it.
+fn lend_named_local_string(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    plan: &crate::types::call_args::CallArgPlan,
+    source_index: usize,
+    value: crate::ir::ValueId,
+) -> bool {
+    let by_ref = |index: usize| {
+        plan.source_values.iter().find(|source| source.source_index() == index).is_some_and(|source| {
+            match source.param_idx() {
+                Some(param) => sig.ref_params.get(param).copied().unwrap_or(false),
+                None => variadic_param_is_by_ref(sig),
+            }
+        })
+    };
+    super::borrowed_local_args::try_borrow_local_string(
+        ctx,
+        value,
+        plan.source_args.iter().enumerate().map(|(index, arg)| (arg, by_ref(index))),
+        source_index,
+    )
 }
 
 /// Lowers dynamic associative prefix spreads for variadic calls far enough to preserve duplicate fatals.

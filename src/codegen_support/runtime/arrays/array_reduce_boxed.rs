@@ -5,8 +5,12 @@
 //! - The typed ArrayReduce backend through the C argument ABI.
 //!
 //! Key details:
-//! - Consumes a callable descriptor and borrows validated source and initial-value cells.
-//! - The fourth ABI argument carries the invocation-site lexical class id to nested callbacks.
+//! - Two entries share one loop: the descriptor entry (`__rt_array_reduce_boxed`) routes every
+//!   element through the callable invoker, while the direct entry
+//!   (`__rt_array_reduce_boxed_direct`) calls a raw `(mixed carry, mixed input) -> mixed`
+//!   wrapper and skips the per-element argument array.
+//! - The direct wrapper borrows the carry and the acquired input cell, so the loop releases the
+//!   input owner after each call; the closure acquires whatever it stores.
 //! - A payload snapshot protects iteration against callback writes through COW.
 //! - A native exception boundary owns every intermediate, including a pending callback result.
 
@@ -35,9 +39,32 @@ const INVOCATION_SCOPE: usize = 136;
 
 /// Emits the owned-descriptor, borrowed-source, borrowed-initial reduction entry on every target.
 pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
+    emit_array_reduce_boxed_with(emitter, false);
+}
+
+/// Emits the direct-callback reduction entry: the callback is a raw two-cell wrapper, so each
+/// element avoids the argument array and the descriptor invocation boundary.
+pub fn emit_array_reduce_boxed_direct(emitter: &mut Emitter) {
+    emit_array_reduce_boxed_with(emitter, true);
+}
+
+/// Emits one reduction entry and its private loop/cleanup labels.
+fn emit_array_reduce_boxed_with(emitter: &mut Emitter, direct: bool) {
+    let entry = if direct {
+        "__rt_array_reduce_boxed_direct"
+    } else {
+        "__rt_array_reduce_boxed"
+    };
+    let loop_label = format!("{entry}_loop");
+    let cleanup_label = format!("{entry}_cleanup");
+    let release_sources_label = format!("{entry}_release_sources");
+    let return_label = format!("{entry}_return");
+    let caught_label = format!("{entry}_caught");
+    let to_cleanup_arm = format!("b.eq {cleanup_label}");
+    let to_cleanup_x86 = format!("je {cleanup_label}");
     let result = abi::int_result_reg(emitter);
     emitter.blank();
-    emitter.label_global("__rt_array_reduce_boxed");
+    emitter.label_global(entry);
     abi::emit_frame_prologue(emitter, FRAME);
     for (index, offset) in [CALLBACK, BORROWED_SOURCE, BORROWED_INITIAL].into_iter().enumerate() {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
@@ -50,7 +77,7 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     for offset in [SOURCE, CARRY, INPUT, ARGUMENTS, NEXT, CURSOR, PENDING] {
         clear_slot(emitter, offset);
     }
-    install_boundary(emitter);
+    install_boundary(emitter, &caught_label);
 
     // -- retain the source payload separately from the caller's mutable Mixed cell --
     abi::load_at_offset(emitter, result, BORROWED_SOURCE);
@@ -63,13 +90,13 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, result, CARRY);
 
     // -- the logical iterator handles packed widths, hash holes and insertion order --
-    emitter.label("__rt_array_reduce_boxed_loop");
+    emitter.label(&loop_label);
     for (index, offset) in [PAYLOAD, CURSOR].into_iter().enumerate() {
         abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, index), offset);
     }
     abi::emit_call_label(emitter, "__rt_array_iter_next");
     ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, "b.eq __rt_array_reduce_boxed_cleanup", "je __rt_array_reduce_boxed_cleanup");
+    ins(emitter, &to_cleanup_arm, &to_cleanup_x86);
     abi::store_at_offset(emitter, result, CURSOR);
     let fields = if emitter.target.arch == Arch::AArch64 { ["x3", "x4", "x5"] } else { ["r8", "r9", "r10"] };
     for (index, reg) in fields.into_iter().enumerate() {
@@ -78,36 +105,54 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     abi::emit_frame_slot_address(emitter, result, ENTRY);
     acquire_borrowed_cell(emitter);
     abi::store_at_offset(emitter, result, INPUT);
-    prepare_callback_arguments(emitter);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), CALLBACK);
-    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
-    );
-    clear_slot(emitter, ARGUMENTS);
-    abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
+    if direct {
+        // The wrapper receives the two borrowed cells in the closure's parameter registers and
+        // returns the owned Mixed result exactly like any other call.
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), CARRY);
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), INPUT);
+        abi::load_at_offset(emitter, abi::secondary_scratch_reg(emitter), CALLBACK);
+        abi::emit_call_reg(emitter, abi::secondary_scratch_reg(emitter));
+    } else {
+        prepare_callback_arguments(emitter);
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), CALLBACK);
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
+        abi::load_at_offset(
+            emitter,
+            abi::int_arg_reg_name(emitter.target, 2),
+            INVOCATION_SCOPE,
+        );
+        clear_slot(emitter, ARGUMENTS);
+        abi::emit_call_label(emitter, "__rt_callable_invoke_owned_args");
+    }
     abi::store_at_offset(emitter, result, NEXT);
     release_slot(emitter, CARRY, "__rt_decref_mixed");
+    if direct {
+        // The descriptor path transfers the input owner into the argument array; the direct
+        // path keeps it in INPUT and retires it after the call.
+        release_slot(emitter, INPUT, "__rt_decref_mixed");
+    }
     abi::load_at_offset(emitter, result, NEXT);
     clear_slot(emitter, NEXT);
     abi::store_at_offset(emitter, result, CARRY);
-    abi::emit_jump(emitter, "__rt_array_reduce_boxed_loop");
+    abi::emit_jump(emitter, &loop_label);
 
     // -- clear each owner before release so a destructor throw can resume this cleanup --
-    emitter.label("__rt_array_reduce_boxed_cleanup");
+    emitter.label(&cleanup_label);
     release_slot(emitter, INPUT, "__rt_decref_mixed");
-    release_slot(emitter, ARGUMENTS, "__rt_decref_any");
+    if !direct {
+        release_slot(emitter, ARGUMENTS, "__rt_decref_any");
+    }
     release_slot(emitter, NEXT, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_reduce_boxed_release_sources");
+    abi::emit_branch_if_int_result_zero(emitter, &release_sources_label);
     release_slot(emitter, CARRY, "__rt_decref_mixed");
-    emitter.label("__rt_array_reduce_boxed_release_sources");
+    emitter.label(&release_sources_label);
     release_slot(emitter, SOURCE, "__rt_decref_mixed");
-    release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
+    if !direct {
+        release_slot(emitter, CALLBACK, "__rt_callable_descriptor_release");
+    }
     abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_array_reduce_boxed_return");
+    abi::emit_branch_if_int_result_zero(emitter, &return_label);
     abi::load_at_offset(emitter, value_low_reg(emitter), PREVIOUS);
     clear_slot(emitter, PREVIOUS);
     abi::emit_call_label(emitter, "__rt_exception_chain");
@@ -117,7 +162,7 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 
-    emitter.label("__rt_array_reduce_boxed_return");
+    emitter.label(&return_label);
     abi::load_at_offset(emitter, result, PREVIOUS);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     restore_boundary(emitter);
@@ -125,13 +170,13 @@ pub fn emit_array_reduce_boxed(emitter: &mut Emitter) {
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
 
-    emitter.label("__rt_array_reduce_boxed_caught");
+    emitter.label(&caught_label);
     abi::emit_load_symbol_to_reg(emitter, result, "_exc_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
     abi::load_at_offset(emitter, value_low_reg(emitter), PENDING);
     abi::store_at_offset(emitter, result, PENDING);
     abi::emit_call_label(emitter, "__rt_exception_chain");
-    abi::emit_jump(emitter, "__rt_array_reduce_boxed_cleanup");
+    abi::emit_jump(emitter, &cleanup_label);
 }
 
 /// Acquires real heap ownership from a stack triple without retaining the stack cell itself.
@@ -174,7 +219,7 @@ fn prepare_callback_arguments(emitter: &mut Emitter) {
 }
 
 /// Publishes a local handler before snapshot or carry ownership can require unwinding.
-fn install_boundary(emitter: &mut Emitter) {
+fn install_boundary(emitter: &mut Emitter, caught_label: &str) {
     let result = abi::int_result_reg(emitter);
     for (symbol, offset) in [
         ("_exc_value", PREVIOUS),
@@ -190,7 +235,7 @@ fn install_boundary(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
     abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
     emitter.save_exception_handler();                                           // keep intermediate owners reachable when a callback or destructor throws
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_reduce_boxed_caught");
+    abi::emit_branch_if_int_result_nonzero(emitter, caught_label);
 }
 
 /// Restores the caller's handler and diagnostic depth after all reduction owners are retired.
@@ -255,6 +300,25 @@ mod tests {
             if target.arch == Arch::X86_64 {
                 assert!(asm.contains("mov rsi, rdx"), "preserve high payload words");
             }
+        }
+    }
+
+    /// The direct entry calls the raw wrapper and skips the argument array and descriptor.
+    #[test]
+    fn direct_boxed_reduce_skips_the_descriptor_boundary_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_array_reduce_boxed_direct(&mut emitter);
+            let asm = emitter.output();
+            assert!(asm.contains("__rt_array_reduce_boxed_direct_loop:"), "{name}");
+            assert!(asm.contains("__rt_array_iter_next"), "{name}");
+            assert!(!asm.contains("__rt_callable_invoke_owned_args"), "{name}");
+            assert!(!asm.contains("__rt_callable_descriptor_release"), "{name}");
+            assert!(!asm.contains("__rt_array_new"), "{name}: no argument array");
+            assert!(asm.contains("__rt_mixed_from_value"), "{name}");
+            assert!(asm.contains("__rt_decref_mixed"), "{name}");
+            assert!(asm.contains("_setjmp"), "{name}");
         }
     }
 }

@@ -12,6 +12,9 @@ use crate::support::*;
 #[path = "types/return_inference.rs"]
 mod return_inference;
 
+#[path = "types/intval_array_cast.rs"]
+mod intval_array_cast;
+
 #[path = "types/enums.rs"]
 mod enums;
 #[path = "types/enum_review_runtime_args.rs"]

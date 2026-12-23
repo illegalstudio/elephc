@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-mbstring"
-version = "0.1.0"
+version = "0.27.12"
 dependencies = [
  "elephc-builtin-contract",
  "flate2",

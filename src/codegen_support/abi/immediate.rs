@@ -88,9 +88,87 @@ pub(crate) fn aarch64_logical_immediate(bits: u64) -> bool {
 pub(crate) fn int_materialization_cost(arch: Arch, value: i64) -> u32 {
     match arch {
         Arch::X86_64 => if i32::try_from(value).is_ok() { 1 } else { 2 },
-        Arch::AArch64 => {
-            if (-65536..=65535).contains(&value) { return 1; }
-            1 + [16, 32, 48].iter().filter(|&&shift| (value as u64 >> shift) & 65535 != 0).count() as u32
+        Arch::AArch64 => aarch64_int_load_plan(value).instruction_count(),
+    }
+}
+
+/// One 16-bit wide-move step of an AArch64 immediate chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WideMoveStep {
+    /// `movz`, `movn` or `movk`.
+    pub mnemonic: &'static str,
+    /// The 16-bit operand as written (already inverted for `movn`).
+    pub operand: u16,
+    /// The `lsl` amount: 0, 16, 32 or 48.
+    pub shift: u32,
+}
+
+/// Shortest AArch64 recipe for loading a 64-bit integer into an `x` register.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum A64IntLoad {
+    /// `mov reg, #value` with a decimal value in [-65536, 65535].
+    SmallMov(i64),
+    /// `mov reg, #0x<bits>` where the pattern is a bitmask (logical) immediate.
+    Bitmask(u64),
+    /// A `movz`/`movn` first step followed by `movk` steps.
+    Chain(Vec<WideMoveStep>),
+}
+
+impl A64IntLoad {
+    /// Number of instructions the recipe expands to.
+    pub(crate) fn instruction_count(&self) -> u32 {
+        match self {
+            A64IntLoad::SmallMov(_) | A64IntLoad::Bitmask(_) => 1,
+            A64IntLoad::Chain(steps) => steps.len() as u32,
         }
     }
+}
+
+/// Builds the `movz` chain: one step per non-zero halfword, no zero seed.
+fn movz_chain(uval: u64) -> Vec<WideMoveStep> {
+    let mut steps = Vec::new();
+    for shift in [0u32, 16, 32, 48] {
+        let half = ((uval >> shift) & 0xFFFF) as u16;
+        if half != 0 {
+            let mnemonic = if steps.is_empty() { "movz" } else { "movk" };
+            steps.push(WideMoveStep { mnemonic, operand: half, shift });
+        }
+    }
+    steps
+}
+
+/// Builds the `movn` chain: one step per halfword that is not `0xffff`.
+fn movn_chain(uval: u64) -> Vec<WideMoveStep> {
+    let mut steps = Vec::new();
+    for shift in [0u32, 16, 32, 48] {
+        let half = ((uval >> shift) & 0xFFFF) as u16;
+        if half != 0xFFFF {
+            let step = if steps.is_empty() {
+                WideMoveStep { mnemonic: "movn", operand: !half, shift }
+            } else {
+                WideMoveStep { mnemonic: "movk", operand: half, shift }
+            };
+            steps.push(step);
+        }
+    }
+    steps
+}
+
+/// Chooses the shortest way to load `value` on AArch64: the small `mov` range, a one-instruction
+/// chain, a single bitmask `mov`, or the shorter of the `movz` and `movn` chains (`movz` on a tie).
+pub(crate) fn aarch64_int_load_plan(value: i64) -> A64IntLoad {
+    if (-65536..=65535).contains(&value) {
+        return A64IntLoad::SmallMov(value);
+    }
+    let uval = value as u64;
+    let movz = movz_chain(uval);
+    let movn = movn_chain(uval);
+    let best = if movn.len() < movz.len() { movn } else { movz };
+    if best.len() == 1 {
+        return A64IntLoad::Chain(best);
+    }
+    if aarch64_logical_immediate(uval) {
+        return A64IntLoad::Bitmask(uval);
+    }
+    A64IntLoad::Chain(best)
 }

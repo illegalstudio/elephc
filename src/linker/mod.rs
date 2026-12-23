@@ -22,6 +22,8 @@ pub mod libsystem_stub;
 // that follow-up), so the parts this driver does not call yet are allowed to be unused.
 #[allow(dead_code)]
 mod inhouse;
+#[cfg(test)]
+pub(crate) use inhouse::logical_immediate;
 mod object_compare;
 mod locator;
 mod native_packages;

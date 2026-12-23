@@ -177,8 +177,13 @@ pub(super) fn lower_builtin_call_args(
     let normalized =
         declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
+    let lends_strings = crate::builtins::registry::lookup(&php_symbol_key(name.trim_start_matches('\\')))
+        .is_some_and(borrowed_local_args::builtin_accepts_borrowed_strings);
+    let previous_view_risk =
+        std::mem::replace(&mut ctx.builtin_result_may_view_arguments, !lends_strings);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
+    ctx.builtin_result_may_view_arguments = previous_view_risk;
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
@@ -1002,7 +1007,8 @@ pub(super) fn lower_positional_builtin_args_with_signature(
             } else {
                 lower_expr(ctx, arg).value
             };
-            if index + 1 < args.len()
+            if !super::borrowed_local_args::lend_positional_local_string(ctx, sig, args, index, value)
+                && index + 1 < args.len()
                 && !sig.ref_params.get(index).copied().unwrap_or(false)
             {
                 let lowered = lowered_value_from_id(ctx, value);

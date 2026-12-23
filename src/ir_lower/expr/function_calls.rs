@@ -14,6 +14,16 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
+    if name.as_str() == crate::ir_lower::stmt::stored_numeric_map::STORED_NUMERIC_MAP {
+        if let Some(value) = lower_stored_numeric_map(ctx, name, args, expr) {
+            return value;
+        }
+        // The marker is only an optimization. If the flow-sensitive source proof fails at
+        // this call site, lower the ordinary `array_map()` shape instead of trusting the
+        // earlier AST scan.
+        let array_map = Name::unqualified("array_map");
+        return lower_function_call(ctx, &array_map, args, expr);
+    }
     let value = lower_function_call_unviewed(ctx, name, args, expr);
     // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
     // the code that stored it binds to a descriptor right away.
@@ -146,7 +156,13 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = lower_reduce_sum(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = lower_reduce_product(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_count_explode(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_count_map(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = lower_map_sum_add_declared_int(ctx, canonical, args, expr) {
@@ -702,26 +718,15 @@ fn emit_builtin_call_value_with_target(
             // that pin flow through the result would either leak its base allocation forever
             // or free an interior pointer. Persist the view before retiring the base owner so
             // the result has an ordinary independent string lifetime.
-            let stabilizes_evaluation_pin = matches!(
-                def.spec.semantics.lowering,
-                crate::builtins::semantics::BuiltinLowering::Runtime(
-                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
-                        | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
-                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
-                        | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                            target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
-                                | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
-                                | crate::ir::RuntimeFnId::Chop,
-                            ..
-                        },
-                ),
-            ) && matches!(
+            let stabilizes_evaluation_pin = super::borrowed_local_args::builtin_result_is_detached_from_borrowed_subject(def)
+                && matches!(
                 def.spec.semantics.result_ownership,
                 crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments,
             ) && ctx.builder.value_php_type(raw_call.value).codegen_repr() == PhpType::Str
                 && operands.first().is_some_and(|operand| {
                     value_is_call_argument_evaluation_pin(ctx, *operand)
                         || ctx.borrowed_string_call_operands.contains(operand)
+                        || ctx.borrowed_argument_loads.get(operand) == Some(&true)
                         || ctx.value_is_owning_mixed_string_cast(*operand)
                 });
             let call = if stabilizes_evaluation_pin {

@@ -93,6 +93,10 @@ pub(crate) fn curl_abi_slots() -> &'static [(&'static str, &'static str)] {
 /// reaching `__rt_report_uncaught_exception`.
 pub(crate) use exceptions::UNCAUGHT_EXIT_STATUS;
 pub(crate) use exceptions::emit_creation_line_load;
+pub(crate) use exceptions::{
+    STATIC_THROW_CLASS_ID_OFFSET, STATIC_THROW_FATAL_LEN_OFFSET, STATIC_THROW_FATAL_OFFSET,
+    STATIC_THROW_LINE_OFFSET, STATIC_THROW_MESSAGE_LEN_OFFSET, STATIC_THROW_MESSAGE_OFFSET,
+};
 /// Invokes unary cleanup while accumulating destructor exceptions in the caller's frame slot.
 pub(crate) use exceptions::emit_guarded_cleanup_call;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.

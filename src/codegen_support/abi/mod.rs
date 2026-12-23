@@ -58,7 +58,7 @@ pub use frame::{
 pub use frame::{emit_preserve_return_value, emit_restore_return_value};
 pub(crate) use registers::{
     float_arg_reg_name, float_result_reg, float_spill_scratch_reg, frame_pointer_reg,
-    int_arg_reg_name, int_result_reg, secondary_scratch_reg, string_result_regs,
+    int_arg_reg_name, int_result_reg, is_float_register, secondary_scratch_reg, string_result_regs,
     symbol_scratch_reg, tertiary_scratch_reg,
 };
 pub use registers::{

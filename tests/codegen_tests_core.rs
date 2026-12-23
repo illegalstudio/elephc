@@ -40,6 +40,7 @@ mod codegen {
     mod control_flow;
     mod callables;
     mod regressions;
+    mod checker_refusals;
     mod misc;
     mod optimizer;
     mod perf_regressions;

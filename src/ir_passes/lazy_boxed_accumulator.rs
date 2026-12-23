@@ -28,6 +28,9 @@
 //!   accumulators are handled with code linear in the number of update and read sites.
 //! - It runs after convergence so `RawPromotableLoop` gets every straight-line loop first:
 //!   that copy has no tag tests and continues a promoted local as a raw float.
+//! - The load of an update may sit in an earlier block (an inlined method call splits the
+//!   block after the load): every block back to it must have one predecessor edge, at most
+//!   `MAX_LOAD_DISTANCE` blocks away, and none may name the slot.
 //! - A local is rewritten only when one of its updates sits in a loop that has no sync
 //!   for it. Otherwise the box allocation would only move from the update to the read.
 //! - Tag tests and integer payload reads reload the slot in their own blocks, so borrowed
@@ -154,7 +157,8 @@ struct Compare {
     local_on_left: bool,
 }
 
-/// One modeled update of a local, all in one block.
+/// One modeled update of a local. The arithmetic and its stores sit in one block; the load may
+/// sit in an earlier block that reaches it through single-predecessor blocks.
 struct Site {
     /// The `MixedNumericBinop` or `StrIncDec`.
     binop: InstId,
@@ -184,6 +188,8 @@ struct Index {
     position: HashMap<InstId, (BlockId, usize)>,
     users: HashMap<ValueId, Vec<InstId>>,
     terminator_uses: HashSet<ValueId>,
+    /// Predecessor edges per block, indexed by raw block id.
+    predecessors: Vec<Vec<BlockId>>,
 }
 
 /// Indexes the instructions that are still listed in a block.
@@ -202,7 +208,7 @@ fn index(function: &Function) -> Index {
             terminator_uses.extend(terminator.used_values());
         }
     }
-    Index { position, users, terminator_uses }
+    Index { position, users, terminator_uses, predecessors: super::cfg::predecessors(function) }
 }
 
 /// Returns the local slots an instruction names in its immediate.
@@ -355,19 +361,29 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
         }
         _ => return None,
     };
-    // The load feeds only this update, from the same block, with the slot untouched between.
+    // The load feeds only this update, with the slot untouched on every path to it.
     let load_result = function.instruction(load)?.result?;
     let (load_block, load_at) = *index.position.get(&load)?;
-    if load_block != block
-        || load_at >= binop_at
-        || index.users.get(&load_result).map(Vec::as_slice) != Some(&[binop])
+    if index.users.get(&load_result).map(Vec::as_slice) != Some(&[binop])
         || index.terminator_uses.contains(&load_result)
     {
         return None;
     }
     let instructions = &function.block(block)?.instructions;
-    if instructions[load_at + 1..binop_at].iter().any(|id| slots_of(function, *id).contains(&slot)) {
-        return None;
+    if load_block == block {
+        if load_at >= binop_at {
+            return None;
+        }
+        if instructions[load_at + 1..binop_at].iter().any(|id| slots_of(function, *id).contains(&slot)) {
+            return None;
+        }
+    } else {
+        if !load_reaches_untouched(function, index, slot, (load_block, load_at), block)? {
+            return None;
+        }
+        if instructions[..binop_at].iter().any(|id| slots_of(function, *id).contains(&slot)) {
+            return None;
+        }
     }
     // An operand pinned for a throwing operator is published right before the arithmetic and
     // retired right after it. The pin joins the update, so it runs whole on the generic path
@@ -413,6 +429,43 @@ fn match_site(function: &Function, index: &Index, slot: LocalSlotId, store: Inst
         }
     }
     Some(Site { binop, load, members, op, other, local_on_left })
+}
+
+/// Maximum number of blocks between a load and its update that `match_site` follows.
+const MAX_LOAD_DISTANCE: usize = 8;
+
+/// Returns `Some(true)` when the load at `load` in another block reaches `block` through
+/// single-predecessor blocks only, none of which (nor the rest of the load's block) names `slot`.
+///
+/// Every block on the way from `block` back to the load's block must have exactly one
+/// predecessor edge, so each run of `block` follows one run of the load. The walk is bounded
+/// and gives up on a cycle. The part of `block` before the update is checked by the caller.
+fn load_reaches_untouched(
+    function: &Function,
+    index: &Index,
+    slot: LocalSlotId,
+    load: (BlockId, usize),
+    block: BlockId,
+) -> Option<bool> {
+    let (load_block, load_at) = load;
+    let names_slot = |id: &InstId| slots_of(function, *id).contains(&slot);
+    let mut visited = HashSet::from([block]);
+    let mut current = block;
+    while current != load_block {
+        let [pred] = index.predecessors.get(current.as_raw() as usize)?.as_slice() else {
+            return Some(false);
+        };
+        if visited.len() > MAX_LOAD_DISTANCE || !visited.insert(*pred) {
+            return Some(false);
+        }
+        current = *pred;
+        // Blocks strictly between the load's block and the update's block.
+        if current != load_block && function.block(current)?.instructions.iter().any(names_slot) {
+            return Some(false);
+        }
+    }
+    let tail = &function.block(load_block)?.instructions[load_at + 1..];
+    Some(!tail.iter().any(names_slot))
 }
 
 /// Returns the instructions that publish pinned operands right before `binop_at`, and the

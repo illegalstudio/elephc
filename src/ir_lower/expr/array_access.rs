@@ -942,13 +942,33 @@ pub(super) fn array_access_result_type(
         Op::StrCharAt => PhpType::Str,
         Op::ArrayGet | Op::ArrayGetSilent => match ctx.builder.value_php_type(array).codegen_repr() {
             PhpType::Array(elem_ty) => {
-                array_access_element_result_type(normalize_value_php_type(*elem_ty))
+                let elem_ty = normalize_value_php_type(*elem_ty);
+                let fill_proven = ctx
+                    .promotable_arrays
+                    .nonnull_read_sites
+                    .contains(&(ctx.loop_storage_scope.clone(), expr.span))
+                    || ctx.float_consumed == Some(expr.span);
+                // A raw packed float slot has no spare bit for PHP's null. Only a read the fill
+                // proof proves in range, or that float arithmetic consumes (see
+                // `float_operands`), keeps the raw F64 result; every other read stays boxed so a
+                // missing key materializes `null` instead of `0.0`.
+                if elem_ty.codegen_repr() == PhpType::Float && !fill_proven {
+                    PhpType::Mixed
+                } else {
+                    array_access_element_result_type(elem_ty)
+                }
             }
             _ => fallback_expr_type(expr),
         },
         Op::HashGet | Op::HashGetSilent => match ctx.builder.value_php_type(array).codegen_repr() {
             PhpType::AssocArray { value, .. } => {
-                array_access_element_result_type(normalize_value_php_type(*value))
+                let value = normalize_value_php_type(*value);
+                // As for packed floats, only float arithmetic may see a miss as `0.0`.
+                if value.codegen_repr() == PhpType::Float && ctx.float_consumed != Some(expr.span) {
+                    PhpType::Mixed
+                } else {
+                    array_access_element_result_type(value)
+                }
             }
             _ => fallback_expr_type(expr),
         },

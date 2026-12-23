@@ -2429,6 +2429,13 @@ pub(super) fn coerce_operands_to_params_with_checks(
             if sig.ref_params.get(index).copied().unwrap_or(false) {
                 continue;
             }
+            // A lent local string has no owner to publish: its own slot keeps it alive.
+            if !needs_coercion[index]
+                && !deferred_positional[index]
+                && ctx.borrowed_argument_loads.contains_key(&operands[index])
+            {
+                continue;
+            }
             let lowered = lowered_value_from_id(ctx, operands[index]);
             // A deferred check's box is never the call's operand (the check passes a scalar):
             // its slot can own it outright, with no retain/release pair on the accepting path.
@@ -3291,7 +3298,9 @@ fn lower_positional_operands(
                     } else { prepare_captured_output_argument(ctx, arg, ty) });
                 let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
                 if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
-                if !capture_values && index + 1 < args.len() {
+                if !capture_values && super::borrowed_local_args::lend_positional_local_string(ctx, sig, args, index, value) {
+                    value
+                } else if !capture_values && index + 1 < args.len() {
                     root_prior_argument_preserving_reference_place(
                         ctx, sig, index, arg, value,
                     )
@@ -3315,7 +3324,9 @@ fn lower_positional_operands(
             // Omitted defaults execute after every caller expression, including the last one.
             let deferred_default = !trim_trailing_defaults
                 && omitted_default_can_throw(sig, fixed_arg_count, regular_param_count);
-            if !capture_values && (index + 1 < args.len() || deferred_default) {
+            if !capture_values && super::borrowed_local_args::lend_positional_local_string(ctx, sig, args, index, value) {
+                value
+            } else if !capture_values && (index + 1 < args.len() || deferred_default) {
                 root_prior_argument_preserving_reference_place(
                     ctx, sig, index, arg, value,
                 )

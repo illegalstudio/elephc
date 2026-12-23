@@ -1044,7 +1044,7 @@ mod tests {
             let null_payload = if target == "linux-x86_64" {
                 "mov rax, 9223372036854775806"
             } else {
-                "movz x0, #0xfffe"
+                "mov x0, #0x7ffffffffffffffe"
             };
             assert!(asm.contains(null_payload), "{target}");
         }

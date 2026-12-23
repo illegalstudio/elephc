@@ -48,6 +48,8 @@ mod eval_call_adapter_owners;
 mod eval_reflection_factory_owners;
 mod eval_reflection_parameter_target_owners;
 mod method_receiver_owners;
+#[path = "runtime_gc/shared_owner_release.rs"]
+mod shared_owner_release;
 mod file_write_owners;
 mod eval_string_split_owners;
 mod eval_persistent_owners;
@@ -200,6 +202,7 @@ mod destructor_cleanup;
 mod destructor_catch_cleanup;
 mod callback_argument_cleanup;
 mod argument_evaluation_owners;
+mod borrowed_string_arguments;
 mod codegen_guard_operand_owners;
 mod property_hook_set_owners;
 mod offset_unset_key_guards;
@@ -213,6 +216,8 @@ mod boxed_array_flip;
 mod boxed_array_membership;
 mod boxed_array_spread;
 mod boxed_array_map;
+#[path = "runtime_gc/indexed_array_map.rs"]
+mod indexed_array_map;
 mod boxed_array_reduce;
 mod boxed_array_walk;
 mod boxed_array_aggregates;

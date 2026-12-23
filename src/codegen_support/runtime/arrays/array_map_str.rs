@@ -42,7 +42,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_map_str");
 
     // -- set up stack frame, save callee-saved registers --
-    emitter.instruction("sub sp, sp, #80");                                     // allocate 80 bytes on the stack
+    emitter.instruction("sub sp, sp, #128");                                    // allocate loop metadata and the destination owner record
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #64");                                    // set up new frame pointer
     emitter.instruction("stp x19, x20, [sp, #48]");                             // save callee-saved x19, x20
@@ -63,6 +63,10 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #16");                                         // x1 = element size (16 bytes for string)
     emitter.instruction("bl __rt_array_new");                                   // allocate new array → x0
     emitter.instruction("mov x20, x0");                                         // x20 = new array pointer (callee-saved)
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("str x20, [sp, #32]");                                  // owner slot holds the destination array
+    emitter.instruction("add x9, sp, #32");                                     // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "x9", false, 80);
 
     // -- set up loop counter --
     emitter.instruction("mov x0, #0");                                          // x0 = loop index i = 0
@@ -112,6 +116,9 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     emitter.instruction("str x1, [x9, x10]");                                   // store string pointer
     emitter.instruction("add x10, x10, #8");                                    // advance to length slot
     emitter.instruction("str x2, [x9, x10]");                                   // store string length
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index for the destination count
+    emitter.instruction("add x11, x0, #1");                                     // derive the mapped count including this slot
+    emitter.instruction("str x11, [x20]");                                      // publish the count so an unwind releases every stored string
 
     // -- advance loop --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index
@@ -121,6 +128,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
 
     // -- set length on new array and return --
     emitter.label("__rt_array_map_str_done");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 80);
     emitter.instruction("mov x0, x20");                                         // x0 = new array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // x9 = length
     emitter.instruction("str x9, [x0]");                                        // set new array length
@@ -129,7 +137,7 @@ pub fn emit_array_map_str(emitter: &mut Emitter) {
     emitter.instruction("ldr x21, [sp, #40]");                                  // restore callee-saved x21
     emitter.instruction("ldp x19, x20, [sp, #48]");                             // restore callee-saved x19, x20
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
+    emitter.instruction("add sp, sp, #128");                                    // deallocate stack frame
     emitter.instruction("ret");                                                 // return with x0 = new mapped string array
 }
 
@@ -150,7 +158,7 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_map_str_owned");
 
     // -- set up stack frame, save callee-saved registers --
-    emitter.instruction("sub sp, sp, #80");                                     // allocate string-map-owned loop metadata
+    emitter.instruction("sub sp, sp, #128");                                    // allocate loop metadata and the destination owner record
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
     emitter.instruction("stp x19, x20, [sp, #48]");                             // save callee-saved callback and destination registers
@@ -170,6 +178,10 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #16");                                         // request 16-byte destination slots for owned strings
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array storage
     emitter.instruction("mov x20, x0");                                         // keep destination array pointer across callback calls
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("str x20, [sp, #32]");                                  // owner slot holds the destination array
+    emitter.instruction("add x9, sp, #32");                                     // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "x9", false, 80);
 
     // -- set up loop counter --
     emitter.instruction("mov x0, #0");                                          // initialize logical loop index to zero
@@ -211,6 +223,9 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
     emitter.instruction("str x1, [x9, x10]");                                   // store owned string pointer in destination slot
     emitter.instruction("add x10, x10, #8");                                    // advance to destination string length word
     emitter.instruction("str x2, [x9, x10]");                                   // store owned string length in destination slot
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index for the destination count
+    emitter.instruction("add x11, x0, #1");                                     // derive the mapped count including this slot
+    emitter.instruction("str x11, [x20]");                                      // publish the count so an unwind releases every stored string
 
     // -- advance loop --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload loop index before incrementing
@@ -220,13 +235,14 @@ pub fn emit_array_map_str_owned(emitter: &mut Emitter) {
 
     // -- set length on new array and return --
     emitter.label("__rt_array_map_str_owned_done");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 80);
     emitter.instruction("mov x0, x20");                                         // return destination array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // load source length for destination length publication
     emitter.instruction("str x9, [x0]");                                        // publish mapped destination length
     emitter.instruction("ldr x21, [sp, #40]");                                  // restore callee-saved callback environment register
     emitter.instruction("ldp x19, x20, [sp, #48]");                             // restore callback and destination callee-saved registers
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release string-map-owned frame storage
+    emitter.instruction("add sp, sp, #128");                                    // release string-map-owned frame storage
     emitter.instruction("ret");                                                 // return mapped string array pointer in x0
 }
 
@@ -243,7 +259,7 @@ fn emit_array_map_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the callback, source array metadata, and destination array pointer
     emitter.instruction("push r12");                                            // preserve the callback address register because the mapping loop calls through it repeatedly
     emitter.instruction("push r13");                                            // preserve the loop-index register because the mapping loop keeps it live across callback invocations
-    emitter.instruction("sub rsp, 48");                                         // reserve local slots for source metadata, destination array pointer, and optional callback environment
+    emitter.instruction("sub rsp, 96");                                         // reserve metadata, destination, environment, and owner-record slots
     emitter.instruction("mov r12, rdi");                                        // keep the callback address in a callee-saved register across the string-mapping loop
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the source array pointer so the loop can reload it after callback and persist helper calls
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // save optional callback environment pointer for captured-closure wrappers
@@ -255,6 +271,9 @@ fn emit_array_map_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 16");                                         // request 16-byte destination slots because array_map_str always returns strings
     emitter.instruction("call __rt_array_new");                                 // allocate the destination string array with the same logical capacity as the source array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the destination array pointer for the loop body and final return path
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("lea r11, [rbp - 48]");                                 // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "r11", false, 0);
     emitter.instruction("xor r13d, r13d");                                      // start the string-mapping loop at logical index zero
 
     emitter.label("__rt_array_map_str_loop");
@@ -290,8 +309,9 @@ fn emit_array_map_str_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_map_str_loop");                         // continue mapping until the source array has been fully consumed
 
     emitter.label("__rt_array_map_str_done");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the destination array pointer for final length publication and return
-    emitter.instruction("add rsp, 48");                                         // release the string-map local bookkeeping slots before restoring callee-saved registers
+    emitter.instruction("add rsp, 96");                                         // release the string-map local and owner-record slots before restoring callee-saved registers
     emitter.instruction("pop r13");                                             // restore the caller loop-index callee-saved register
     emitter.instruction("pop r12");                                             // restore the caller callback callee-saved register
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the mapped string array pointer
@@ -312,7 +332,7 @@ fn emit_array_map_str_owned_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for loop metadata
     emitter.instruction("push r12");                                            // preserve callback address across descriptor callback calls
     emitter.instruction("push r13");                                            // preserve loop index across descriptor callback calls
-    emitter.instruction("sub rsp, 48");                                         // reserve source, destination, width, and environment slots
+    emitter.instruction("sub rsp, 96");                                         // reserve source, destination, width, environment, and owner-record slots
     emitter.instruction("mov r12, rdi");                                        // keep callback address in a callee-saved register
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save source array pointer for every loop iteration
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save descriptor callback environment pointer
@@ -324,6 +344,9 @@ fn emit_array_map_str_owned_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 16");                                         // request 16-byte string slots for destination values
     emitter.instruction("call __rt_array_new");                                 // allocate destination string array storage
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save destination array pointer for direct slot stores
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("lea r11, [rbp - 40]");                                 // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "r11", false, 0);
     emitter.instruction("xor r13d, r13d");                                      // initialize loop index to zero
 
     emitter.label("__rt_array_map_str_owned_loop");
@@ -353,14 +376,17 @@ fn emit_array_map_str_owned_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rcx, [r10 + rcx + 24]");                           // compute destination string slot address
     emitter.instruction("mov QWORD PTR [rcx], rax");                            // transfer owned string pointer into destination slot
     emitter.instruction("mov QWORD PTR [rcx + 8], rdx");                        // transfer owned string length into destination slot
+    emitter.instruction("lea r11, [r13 + 1]");                                  // derive the mapped count including this slot
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // publish the count so an unwind releases every stored string
     emitter.instruction("add r13, 1");                                          // advance loop index after storing the mapped string
     emitter.instruction("jmp __rt_array_map_str_owned_loop");                   // continue mapping owned string results
 
     emitter.label("__rt_array_map_str_owned_done");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload destination array pointer for return
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload source length for destination length publication
     emitter.instruction("mov QWORD PTR [rax], r10");                            // publish destination array length
-    emitter.instruction("add rsp, 48");                                         // release owned-string map local slots
+    emitter.instruction("add rsp, 96");                                         // release owned-string map local and owner-record slots
     emitter.instruction("pop r13");                                             // restore loop-index callee-saved register
     emitter.instruction("pop r12");                                             // restore callback-address callee-saved register
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

@@ -273,6 +273,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_json_encode_array_int(emitter);
     system::emit_json_encode_array_str(emitter);
     system::emit_json_encode_assoc(emitter);
+    system::emit_json_rows_scalar_guard(emitter);
     system::emit_json_decode(emitter);
     system::emit_json_decode_mixed(emitter);
     system::emit_json_last_error_msg(emitter);
@@ -308,12 +309,14 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_memory_fatal_report(emitter);
     exceptions::emit_fatal_route(emitter);
     exceptions::emit_throw_current_for(emitter, features.web);
+    exceptions::emit_throw_static(emitter);
     exceptions::emit_rethrow_current(emitter);
     exceptions::emit_throwable_previous(emitter);
     exceptions::emit_throwable_initialize(emitter);
     exceptions::emit_exception_chain(emitter);
     exceptions::emit_cleanup_invoke(emitter);
     exceptions::emit_cleanup_preserve_exception(emitter);
+    exceptions::emit_cleanup_preserve_exception_unless_shared(emitter);
     exceptions::emit_cleanup_call_operand_owner(emitter);
     exceptions::emit_local_ref_cell_release(emitter);
     exceptions::emit_throwable_boxed_owners(emitter);

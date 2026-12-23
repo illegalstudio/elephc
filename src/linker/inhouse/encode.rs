@@ -605,7 +605,7 @@ fn wide_move(w_base: u32, dst: Gp, hw: u32, chunk: u32) -> u32 {
 /// `(N, immr, imms)` of a bitmask immediate, or `None` when `value` is not one.
 ///
 /// `value` is the register-width pattern (a 32-bit value for `bits` = 32).
-fn logical_immediate(value: u64, bits: u32) -> Option<(u32, u32, u32)> {
+pub(crate) fn logical_immediate(value: u64, bits: u32) -> Option<(u32, u32, u32)> {
     let value = if bits == 32 {
         (value & 0xFFFF_FFFF) | value << 32
     } else {
@@ -1865,6 +1865,28 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} of {} mismatches:\n{}", wrong.len(), super::tests_table::CASES.len(), wrong.join("\n"));
+    }
+
+    /// The shortest-immediate forms the compiler emits (bitmask `mov`, shifted `movz`, `movn`
+    /// chains) encode to the words Apple's `as` produced for them, so none falls back to `as`.
+    #[test]
+    fn shortest_integer_immediate_forms_match_the_assembler() {
+        let cases: &[(&str, u32)] = &[
+            ("mov x9, #0x7ffffffffffffffe", 0xb27ff7e9),
+            ("mov x9, #0xffff0000ffff0000", 0xb2103fe9),
+            ("movz x9, #0x1, lsl #16", 0xd2a00029),
+            ("movz x9, #0x8000, lsl #48", 0xd2f00009),
+            ("movn x9, #0x2", 0x92800049),
+            ("movn x9, #0x8000, lsl #48", 0x92f00009),
+            ("movn x9, #0x1, lsl #16", 0x92a00029),
+            ("movk x9, #0x7fff, lsl #48", 0xf2efffe9),
+            ("movz x9, #0x1", 0xd2800029),
+            ("movk x9, #0xffff, lsl #48", 0xf2ffffe9),
+        ];
+        for (line, word) in cases {
+            let encoded = encode_instruction(line).unwrap_or_else(|| panic!("{line} unhandled"));
+            assert_eq!(encoded.word, *word, "{line}");
+        }
     }
 
     /// Lines `as` rejects must not get a word of our own invention.

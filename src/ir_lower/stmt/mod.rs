@@ -39,6 +39,13 @@ use crate::parser::ast::{
 use crate::span::Span;
 use crate::types::{PhpType, ThrowAccessKind};
 
+pub(crate) mod map_read_fusion;
+mod map_foreach_fusion;
+mod captured_refs;
+pub(crate) mod fill_sum_reduction;
+pub(crate) mod map_sum_cache;
+pub(crate) mod loop_accumulator_reduction;
+pub(crate) mod stored_numeric_map;
 mod statement_basics;
 mod local_assignments;
 mod string_append;
@@ -46,6 +53,7 @@ mod conditionals;
 mod loops;
 mod array_write_core;
 mod element_write_order;
+pub(crate) use element_write_order::{expr_assigns_variable, expr_may_write_local};
 mod element_write_late_fetch;
 mod dimension_incdec_results;
 pub(crate) use dimension_incdec_results::{ValueIncDecLocals, value_incdec_locals, publish_value_incdec};

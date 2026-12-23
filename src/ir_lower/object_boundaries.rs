@@ -11,7 +11,7 @@
 //! - Runtime-selected by-reference calls need callee-side nominal class validation.
 //! - All call surfaces share the callee entry, including references and inlined methods.
 
-use crate::ir::{Immediate, Op, PhpTypePredicate, Terminator};
+use crate::ir::{Immediate, IrType, Op, PhpTypePredicate, Terminator};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
 use crate::span::Span;
 use crate::types::PhpType;
@@ -326,14 +326,34 @@ pub(super) fn needs_parameter_guards(
     })
 }
 
-/// Checks a declared object return before a nullable box loses its runtime null tag.
+/// Returns whether a value can be PHP `null` while the declared return type refuses it.
+///
+/// Pointer, resource and packed declarations keep their raw-word representations and are not
+/// PHP nullable boundaries.
+fn returned_value_may_be_refused_null(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    let declared = &ctx.return_php_type;
+    if !crate::types::declared_return_rejects_null(declared) {
+        return false;
+    }
+    let source = ctx.builder.value_php_type(value.value);
+    value.ir_type == IrType::TaggedScalar || crate::types::may_hold_null(&source)
+}
+
+/// Checks a returned value that may be `null` against a declared return type that refuses it.
+///
+/// PHP checks this at run time: a nullable value returned from a non-nullable declaration (an
+/// `?int` from `: int`, a missed array element, `?Foo` from `: Foo`) throws
+/// `Return value must be of type T, null returned`. Native object sinks are checked here even for
+/// a boxed source, before the box loses its runtime null tag.
 pub(super) fn guard_return(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Option<Span>,
 ) {
-    if !ctx.return_type_is_declared
-        || !crate::types::builtin_classes::native_object_sink_needs_null_guard(
-            &ctx.return_php_type, ctx.classes, ctx.interfaces,
-        )
+    if !ctx.return_type_is_declared || ctx.builder.function().flags.is_generator {
+        return;
+    }
+    if !crate::types::builtin_classes::native_object_sink_needs_null_guard(
+        &ctx.return_php_type, ctx.classes, ctx.interfaces,
+    ) && !returned_value_may_be_refused_null(ctx, value)
     {
         return;
     }

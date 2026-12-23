@@ -55,7 +55,9 @@ pub(super) fn numeric_binary_result_type(
         return PhpType::Float;
     }
     if matches!(op, BinOp::Div) && (lhs != IrType::I64 || rhs != IrType::I64) {
-        return PhpType::Float;
+        // Mixed/string operands go through the boxed division helper, which preserves
+        // PHP's run-time int/float result. A float operand returned Float above.
+        return PhpType::Mixed;
     }
     if lhs == IrType::I64 && rhs == IrType::I64 {
         if fallback == &PhpType::Mixed
@@ -65,7 +67,9 @@ pub(super) fn numeric_binary_result_type(
             return PhpType::Mixed;
         }
         if matches!(op, BinOp::Div) {
-            return PhpType::Float;
+            // PHP keeps an int for an exact integer division and promotes to double
+            // otherwise, so the value needs the boxed Mixed representation.
+            return PhpType::Mixed;
         }
         return PhpType::Int;
     }
@@ -124,9 +128,12 @@ pub(super) fn lower_numeric_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let lhs = lower_expr(ctx, left);
+    let (consume_left, consume_right) = float_operands::consumed_operands(ctx, op, left, right, expr);
+    let lhs = float_operands::lower_float_consumed(ctx, left, consume_left);
+    let consume_right = consume_right
+        || matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) && lhs.ir_type == IrType::F64;
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
-    let rhs = lower_expr(ctx, right);
+    let rhs = float_operands::lower_float_consumed(ctx, right, consume_right);
     unpin_in_flight_owners(ctx, left_pins, left.span);
     lower_numeric_binary_from_values(ctx, lhs, op, rhs, left, right, expr)
 }
@@ -280,6 +287,26 @@ fn lower_numeric_binary_values(
             Some(expr.span),
         );
     }
+    // `?int` beside a raw int is checked integer arithmetic: narrowing it first keeps the pair
+    // on the unboxed operands (and on numeric fusion) instead of the boxed dispatcher.
+    let (mut lhs, mut rhs) = (lhs, rhs);
+    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+        if lhs.ir_type == IrType::TaggedScalar && rhs.ir_type == IrType::I64 {
+            lhs = narrow_tagged_scalar_numeric_operand(ctx, lhs, IrType::I64, Some(expr.span));
+        } else if rhs.ir_type == IrType::TaggedScalar && lhs.ir_type == IrType::I64 {
+            rhs = narrow_tagged_scalar_numeric_operand(ctx, rhs, IrType::I64, Some(expr.span));
+        }
+    }
+    // A float beside checked integer arithmetic (PHP `int|float`) always yields a float.
+    let float_result = float_operands::is_float_arithmetic(op)
+        && (lhs.ir_type == IrType::F64 && is_checked_int_result(ctx, rhs)
+            || rhs.ir_type == IrType::F64 && is_checked_int_result(ctx, lhs));
+    if float_result {
+        let lhs = coerce_to_float(ctx, lhs, left);
+        let rhs = coerce_to_float(ctx, rhs, right);
+        let fop = float_op(op);
+        return ctx.emit_value(fop, vec![lhs.value, rhs.value], None, PhpType::Float, arithmetic_effects(fop, right), Some(expr.span));
+    }
     if let Some(mixed_op) = mixed_numeric_op(op) {
         if should_use_mixed_numeric_binop(lhs.ir_type, rhs.ir_type) {
             let (lhs_ir, rhs_ir) = (lhs.ir_type, rhs.ir_type);
@@ -296,13 +323,7 @@ fn lower_numeric_binary_values(
     if lhs.ir_type == IrType::F64 || rhs.ir_type == IrType::F64 {
         let lhs = coerce_to_float(ctx, lhs, expr);
         let rhs = coerce_to_float(ctx, rhs, expr);
-        let fop = match op {
-            BinOp::Add => Op::FAdd,
-            BinOp::Sub => Op::FSub,
-            BinOp::Mul => Op::FMul,
-            BinOp::Div => Op::FDiv,
-            _ => Op::RuntimeCall,
-        };
+        let fop = float_op(op);
         return ctx.emit_value(fop, vec![lhs.value, rhs.value], None, numeric_ty, arithmetic_effects(fop, right), Some(expr.span));
     }
     if matches!(op, BinOp::Div) && (lhs.ir_type != IrType::I64 || rhs.ir_type != IrType::I64) {
@@ -325,6 +346,7 @@ fn lower_numeric_binary_values(
                 BinOp::Add => Op::ICheckedAdd,
                 BinOp::Sub => Op::ICheckedSub,
                 BinOp::Mul => Op::ICheckedMul,
+                BinOp::Div => Op::ICheckedDiv,
                 _ => unreachable!("only overflow-capable integer arithmetic is boxed"),
             };
             return ctx.emit_value(
@@ -380,6 +402,25 @@ fn lower_numeric_binary_values(
         numeric_ty,
         effects_lookup::runtime_effects(),
         Some(expr.span),
+    )
+}
+
+/// Returns the float opcode for a float operand pair, or a runtime call for other operators.
+fn float_op(op: &BinOp) -> Op {
+    match op {
+        BinOp::Add => Op::FAdd,
+        BinOp::Sub => Op::FSub,
+        BinOp::Mul => Op::FMul,
+        BinOp::Div => Op::FDiv,
+        _ => Op::RuntimeCall,
+    }
+}
+
+/// Returns whether checked integer arithmetic produced `value`, so it holds an `int` or `float`.
+fn is_checked_int_result(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    matches!(
+        ctx.builder.value_defining_op(value.value),
+        Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedDiv | Op::ICheckedPow)
     )
 }
 
@@ -517,7 +558,8 @@ pub(super) fn should_use_mixed_numeric_binop(lhs: IrType, rhs: IrType) -> bool {
 /// Narrows a `?int` TaggedScalar operand to PHP's null-as-zero integer value.
 ///
 /// A boxed Mixed operand used to box the TaggedScalar pair into a fresh heap cell before the
-/// numeric helper. The pair is PHP int|null only, and the existing null-to-zero cast turns it
+/// numeric helper. Beside a raw int the caller narrows only for `+`, `-` and `*`. The pair is
+/// PHP int|null only, and the existing null-to-zero cast turns it
 /// into a raw I64, which keeps the borrowed-integer-rhs path and lets the accumulator's numeric
 /// domain proof accept the update as a plain integer.
 fn narrow_tagged_scalar_numeric_operand(
@@ -526,7 +568,9 @@ fn narrow_tagged_scalar_numeric_operand(
     other: IrType,
     span: Option<Span>,
 ) -> LoweredValue {
-    if operand.ir_type != IrType::TaggedScalar || other != IrType::Heap(IrHeapKind::Mixed) {
+    if operand.ir_type != IrType::TaggedScalar
+        || !matches!(other, IrType::Heap(IrHeapKind::Mixed) | IrType::I64)
+    {
         return operand;
     }
     let narrowed = super::unary_logic::lower_tagged_scalar_to_int(ctx, operand, span);
@@ -614,6 +658,7 @@ pub(super) fn mixed_numeric_op(op: &BinOp) -> Option<MixedNumericOp> {
         BinOp::Add => Some(MixedNumericOp::Add),
         BinOp::Sub => Some(MixedNumericOp::Sub),
         BinOp::Mul => Some(MixedNumericOp::Mul),
+        BinOp::Div => Some(MixedNumericOp::Div),
         BinOp::Pow => Some(MixedNumericOp::Pow),
         _ => None,
     }

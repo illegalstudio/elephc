@@ -113,7 +113,7 @@ pub(super) fn lower_cast(ctx: &mut LoweringContext<'_, '_>, target: &CastType, i
     if matches!(target, CastType::Array) {
         return lower_array_cast(ctx, inner, expr);
     }
-    let value = lower_expr(ctx, inner);
+    let value = float_operands::lower_float_consumed(ctx, inner, matches!(target, CastType::Float));
     lower_scalar_cast_value(ctx, target, value, expr)
 }
 

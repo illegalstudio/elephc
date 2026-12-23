@@ -348,6 +348,7 @@ pub(crate) struct LoweringSnapshot {
     call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
     deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     borrowed_string_call_operands: HashSet<ValueId>,
+    borrowed_argument_loads: HashMap<ValueId, bool>,
     live_native_mutation_locals: HashMap<String, PhpType>,
     /// Provisional offset receiver reads belonging to this speculative function state.
     string_offset_receivers: Vec<(Span, ValueId)>,
@@ -496,6 +497,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     /// String subjects borrowed through read-only builtin calls whose result must be detached.
     pub(crate) borrowed_string_call_operands: HashSet<ValueId>,
+    /// Local string loads lent to a call without a copy, each with whether a later argument
+    /// follows it (the borrow then stands where a lifetime pin used to).
+    pub(crate) borrowed_argument_loads: HashMap<ValueId, bool>,
+    /// Set while lowering the arguments of a builtin whose result may view them.
+    pub(crate) builtin_result_may_view_arguments: bool,
     /// Native reference places whose raw and canonical mutation arms have already been selected.
     pub(crate) live_native_mutation_locals: HashMap<String, PhpType>,
     pub(crate) borrowed_string_calls_enabled: bool,
@@ -766,6 +772,14 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Set on replay only (`numeric_storage::lower_body`); `lower_assign` then records such a seed
     /// as `int`, so the loop reads the counter exactly as after a `$j = 0` seed.
     pub(crate) int_seed_bindings: HashMap<String, HashSet<usize>>,
+    /// Named storage epochs that replay unboxed after the proof, keyed like `final_mixed_locals`.
+    ///
+    /// A write keyed by one keeps the runtime writer the boxed key used, so a skipped or
+    /// negative key still promotes the array instead of zero-filling it.
+    pub(crate) unboxed_counter_bindings: HashMap<String, HashSet<usize>>,
+    /// Span of the expression being lowered whose result float arithmetic consumes, so a
+    /// `float` element read there stays raw (`ir_lower::expr::float_operands`).
+    pub(crate) float_consumed: Option<Span>,
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
@@ -946,6 +960,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reference_property_guards: Vec::new(),
             deferred_object_param_checks: Vec::new(),
             borrowed_string_call_operands: HashSet::new(),
+            borrowed_argument_loads: HashMap::new(),
+            builtin_result_may_view_arguments: false,
             live_native_mutation_locals: HashMap::new(),
             string_offset_receivers: Vec::new(),
             owned_string_offset_sites: HashSet::new(),
@@ -975,6 +991,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
+            unboxed_counter_bindings: HashMap::new(),
+            float_consumed: None,
             pointer_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
@@ -1037,6 +1055,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             call_argument_evaluation_scopes: self.call_argument_evaluation_scopes.clone(),
             deferred_object_param_checks: self.deferred_object_param_checks.clone(),
             borrowed_string_call_operands: self.borrowed_string_call_operands.clone(),
+            borrowed_argument_loads: self.borrowed_argument_loads.clone(),
             live_native_mutation_locals: self.live_native_mutation_locals.clone(),
             string_offset_receivers: self.string_offset_receivers.clone(),
             borrowed_string_calls_enabled: self.borrowed_string_calls_enabled,
@@ -1160,6 +1179,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
         self.deferred_object_param_checks = snapshot.deferred_object_param_checks;
         self.borrowed_string_call_operands = snapshot.borrowed_string_call_operands;
+        self.borrowed_argument_loads = snapshot.borrowed_argument_loads;
         self.live_native_mutation_locals = snapshot.live_native_mutation_locals;
         self.string_offset_receivers = snapshot.string_offset_receivers;
         self.borrowed_string_calls_enabled = snapshot.borrowed_string_calls_enabled;
@@ -1627,6 +1647,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// store mints its slot.
     pub(crate) fn is_int_seed_binding(&self, name: &str) -> bool {
         self.int_seed_bindings.get(name).is_some_and(|bindings| {
+            bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
+        })
+    }
+
+    /// Returns whether the current binding of `name` was unboxed by the numeric storage proof.
+    pub(crate) fn is_unboxed_counter_binding(&self, name: &str) -> bool {
+        self.unboxed_counter_bindings.get(name).is_some_and(|bindings| {
             bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
         })
     }
@@ -4735,6 +4762,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ICheckedAdd
                     | Op::ICheckedSub
                     | Op::ICheckedMul
+                    | Op::ICheckedDiv
                     | Op::ICheckedPow
                     | Op::MixedCastString
                     | Op::StrConcat
@@ -4970,6 +4998,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ICheckedAdd
                     | Op::ICheckedSub
                     | Op::ICheckedMul
+                    | Op::ICheckedDiv
                     | Op::ICheckedPow
             )
         ) {
@@ -6015,6 +6044,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     pub(crate) fn guard_call_argument(&mut self, value: LoweredValue, parameter: usize, span: Span) {
         let ty = self.builder.value_php_type(value.value);
         if !Ownership::php_type_needs_lifetime_tracking(&ty) { return; }
+        // A persistent constant (directly or through an identity acquire) has no refcount
+        // header to release: its cleanup is already a no-op, so the guard is pure overhead.
+        if self.value_is_persistent_constant(value.value) { return; }
         let previous = self.argument_guard_scopes.last().expect("active call capture scope")
             .iter().filter(|(index, _)| *index < parameter).max_by_key(|(index, _)| *index)
             .map(|(_, token)| *token);
@@ -6024,6 +6056,34 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             PhpType::Int, Effects::WRITES_GLOBAL, Some(span));
         self.argument_guards.insert(value.value, token.value);
         self.argument_guard_scopes.last_mut().expect("active call capture scope").push((parameter, token.value));
+    }
+
+    /// Returns whether `value` is a persistent constant or an identity wrapper around one.
+    fn value_is_persistent_constant(&self, mut value: ValueId) -> bool {
+        for _ in 0..8 {
+            let Some(definition) = self.builder.function().value(value) else {
+                return self.builder.value_ownership(value) == Ownership::Persistent;
+            };
+            if definition.ownership == Ownership::Persistent {
+                return true;
+            }
+            let crate::ir::ValueDef::Instruction { inst, .. } = definition.def else {
+                return false;
+            };
+            let Some(inst) = self.builder.function().instruction(inst) else {
+                return false;
+            };
+            match inst.op {
+                crate::ir::Op::Acquire | crate::ir::Op::Borrow | crate::ir::Op::Move => {
+                    let Some(&source) = inst.operands.first() else {
+                        return false;
+                    };
+                    value = source;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Reports whether construction already registered exceptional ownership for this call operand.

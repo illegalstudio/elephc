@@ -55,6 +55,9 @@ pub(crate) fn prove_integer_slots(
                     .is_some_and(|&value| increment_writer(function, slot, value))
         })
     }).collect();
+    // A compound element write snapshots its key in a generated temporary, so a counter is
+    // only provable together with those copies.
+    let with_copies = |slots: HashSet<LocalSlotId>| copy_temporaries(function, slots, &candidates);
     // Mutually observed counters cannot assume each other's tags independently.
     // A joint trial proves all updates before retaining any of their scalar slots.
     let group: HashSet<_> = candidates.iter().copied()
@@ -71,12 +74,13 @@ pub(crate) fn prove_integer_slots(
     }
     let mut trials = 0;
     for &slot in &candidates {
-        let Some(proof) = CounterProof::with_readonly_calls(
-            function, slot, &BoundedMixedCounter::default(), data, Some(readonly_calls),
+        if result.slots.contains(&slot) { continue; }
+        let slots = with_copies(HashSet::from([slot]));
+        let Some(proof) = CounterProof::for_slots(
+            function, &slots, &BoundedMixedCounter::default(), data, Some(readonly_calls),
         ) else { continue; };
         if trials == 16 { break; }
         trials += 1;
-        let slots = HashSet::from([slot]);
         if trial_safe(function, &slots, &proof, data) {
             result.record(&slots, &proof, &incrementing);
         }
@@ -92,6 +96,7 @@ pub(crate) fn prove_integer_slots(
         let mut slots = seed_dependencies(function, slot, &candidates);
         if slots.is_empty() { continue; }
         slots.insert(slot);
+        let slots = with_copies(slots);
         let Some(proof) = CounterProof::for_slots(
             function, &slots, &BoundedMixedCounter::default(), data, Some(readonly_calls),
         ) else { continue; };
@@ -115,6 +120,40 @@ impl ProvenSlots {
         self.seeded.extend(proof.seeded_slots.iter().copied()
             .filter(|slot| slots.contains(slot) && incrementing.contains(slot)));
     }
+}
+
+/// Adds the generated temporaries that only ever hold a copy of one of `slots`.
+///
+/// A generated temporary is invisible to PHP, so typing it as the counter's integer changes no
+/// observable binding. A user variable that copies a counter is deliberately left alone.
+fn copy_temporaries(
+    function: &Function,
+    mut slots: HashSet<LocalSlotId>,
+    candidates: &[LocalSlotId],
+) -> HashSet<LocalSlotId> {
+    loop {
+        let added: Vec<_> = candidates.iter().copied().filter(|slot| {
+            !slots.contains(slot)
+                && function.locals[slot.as_raw() as usize].name.as_deref()
+                    .is_some_and(crate::names::is_generated_local_name)
+                && copies_only(function, *slot, &slots)
+        }).collect();
+        if added.is_empty() { return slots; }
+        slots.extend(added);
+    }
+}
+
+/// Returns whether `slot` is written, and every write is a plain load of one of `sources`.
+fn copies_only(function: &Function, slot: LocalSlotId, sources: &HashSet<LocalSlotId>) -> bool {
+    let mut stores = function.instructions.iter().filter(|inst| {
+        inst.op == Op::StoreLocal && inst.immediate == Some(Immediate::LocalSlot(slot))
+    }).peekable();
+    stores.peek().is_some() && stores.all(|store| {
+        store.operands.first()
+            .and_then(|&value| owner_source(function, value))
+            .is_some_and(|load| matches!((load.op, &load.immediate),
+                (Op::LoadLocal, Some(Immediate::LocalSlot(source))) if sources.contains(source)))
+    })
 }
 
 /// Returns the other candidate counters whose values a checked seed of `slot` reads.

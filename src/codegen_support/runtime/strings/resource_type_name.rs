@@ -232,10 +232,7 @@ mod tests {
         let asm = emitter.output();
         let expected = concat!(
             "__rt_resource_type_name:\n",
-            "    movz x9, #0xffff\n",
-            "    movk x9, #0xffff, lsl #16\n",
-            "    movk x9, #0xffff, lsl #32\n",
-            "    movk x9, #0x3fff, lsl #48\n",
+            "    movn x9, #0xc000, lsl #48\n",
             "    cmp x0, x9\n",
             "    b.eq __rt_resource_type_name_context\n",
             "    tbnz x0, #63, __rt_resource_type_name_closed\n",

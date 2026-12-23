@@ -88,7 +88,7 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     //   [sp, #48] = saved x21/x22
     //   [sp, #64] = saved x19/x20
     //   [sp, #80] = saved x29/x30
-    emitter.instruction("sub sp, sp, #96");                                     // allocate the hash-map frame
+    emitter.instruction("sub sp, sp, #144");                                    // allocate the hash-map frame and the destination owner record
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // set up the hash-map frame pointer
     emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved x19/x20 for the source and destination tables
@@ -108,6 +108,10 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #32]");                                   // pass the destination value_type tag to the table allocator
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("mov x20, x0");                                         // x20 = destination hash pointer, updated after every insertion
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("str x20, [sp, #40]");                                  // owner slot holds the destination hash
+    emitter.instruction("add x9, sp, #40");                                     // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "x9", false, 96);
     emitter.instruction("str xzr, [sp, #0]");                                   // iterator cursor = 0 (start from header.head)
 
     // -- walk the source hash in insertion order --
@@ -167,11 +171,12 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_map_loop");                                // continue with the next source entry
 
     emitter.label("__rt_hash_map_done");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 96);
     emitter.instruction("mov x0, x20");                                         // return the destination hash pointer
     emitter.instruction("ldp x21, x22, [sp, #48]");                             // restore callee-saved x21/x22
     emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore callee-saved x19/x20
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // deallocate the hash-map frame
+    emitter.instruction("add sp, sp, #144");                                    // deallocate the hash-map frame
     emitter.instruction("ret");                                                 // return with x0 = destination hash pointer
 }
 
@@ -205,7 +210,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     //   [rbp - 72] = destination value_type tag
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving hash-map spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the mapping bookkeeping
-    emitter.instruction("sub rsp, 96");                                         // reserve aligned spill slots so nested helper calls stay 16-byte aligned
+    emitter.instruction("sub rsp, 144");                                        // reserve spill slots and the destination owner record; nested calls stay aligned
     emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // preserve the source hash pointer across every helper call
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // preserve the callback address across every helper call
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // preserve the callback environment pointer across every helper call
@@ -223,6 +228,9 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // rsi = destination value_type tag
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination hash pointer across insertions
+    // -- publish the partial destination so a callback throw unwinds through its owner --
+    emitter.instruction("lea r11, [rbp - 16]");                                 // address the destination owner slot
+    crate::codegen_support::abi::emit_link_call_operand_owner_at_stack(emitter, "r11", false, 0);
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // iterator cursor = 0 (start from header.head)
 
     // -- walk the source hash in insertion order --
@@ -283,8 +291,9 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_map_loop_x86");                          // continue with the next source entry
 
     emitter.label("__rt_hash_map_done_x86");
+    crate::codegen_support::abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the destination hash pointer in rax
-    emitter.instruction("add rsp, 96");                                         // release the hash-map spill slots before returning
+    emitter.instruction("add rsp, 144");                                        // release the hash-map spill and owner-record slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return with rax = destination hash pointer
 }

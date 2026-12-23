@@ -36,3 +36,4 @@ mod arguments;
 mod symbols;
 mod linux_x86_64;
 mod frame_addresses;
+mod int_immediates;

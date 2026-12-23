@@ -11,6 +11,15 @@ use super::*;
 
 /// Lowers string concatenation.
 pub(super) fn lower_concat(ctx: &mut LoweringContext<'_, '_>, left: &Expr, right: &Expr, expr: &Expr) -> LoweredValue {
+    // php reads a plain variable operand when the concat runs, after the right side assigned it.
+    // Loading it first would also leave a view of the buffer that assignment releases.
+    if let ExprKind::Variable(name) = &left.kind {
+        if crate::ir_lower::stmt::expr_assigns_variable(right, name) {
+            let rhs = lower_expr(ctx, right);
+            let lhs = lower_expr(ctx, left);
+            return lower_concat_from_values(ctx, lhs, rhs, expr);
+        }
+    }
     let lhs = lower_expr(ctx, left);
     let lhs = coerce_to_string(ctx, lhs, expr);
     let lhs = crate::ir_lower::ownership::persist_string_byte_view(ctx, lhs, Some(left.span));

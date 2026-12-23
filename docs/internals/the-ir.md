@@ -1960,6 +1960,16 @@ closures), retaining an ineligible first target instead of selecting a later one
 Call targets, signatures,
 closure eligibility and return representations remain unchanged.
 
+A counter may also be the key of an element write whose writer accepts a raw
+integer: `array_set_mixed_key` (which promotes on a skipped or negative key, and
+enters through `__rt_array_set_mixed_key_int` without boxing), `hash_set`, and the
+run-time promotable `array_set`. A plain packed `array_set` is not admitted, because
+it would zero-fill a skipped slot. The storage replay also follows the generated
+key temporary of a compound write (`$a[$i] += 2`), and records every binding it
+unboxed so that lowering keeps the writer the boxed key selected.
+Checked `+`, `-` and `*` also read a counter by value, so a written expression
+such as `$a[$i] + $i` does not keep it boxed.
+
 The pass scalarizes a private trial function, removes transparent numeric owner
 copies with the shared rewrite helpers, and requires successful SSA promotion.
 The existing integer-range analysis must rewrite every new checked update to an

@@ -2466,6 +2466,32 @@ fn test_foreach_over_an_inferred_generic_iterator_aggregate() {
     assert_eq!(out, "x=1;y=2;");
 }
 
+/// Indexing an `ArrayAccess` object whose instantiation is inferred in the same round
+/// (`new Bag([...])`) is deferred to the round that splices the class, instead of rejecting it
+/// with "Cannot index non-array".
+#[test]
+fn test_index_on_an_inferred_generic_array_access() {
+    let out = compile_and_run(concat!(
+        "<?php\n",
+        "/**\n",
+        " * @template TKey of array-key\n",
+        " * @template TValue\n",
+        " * @implements ArrayAccess<TKey, TValue>\n",
+        " */\n",
+        "class Bag implements ArrayAccess {\n",
+        "    /** @param array<TKey, TValue> $items */\n",
+        "    public function __construct(private array $items) {}\n",
+        "    public function offsetExists(mixed $offset): bool { return isset($this->items[$offset]); }\n",
+        "    public function offsetGet(mixed $offset): mixed { return $this->items[$offset]; }\n",
+        "    public function offsetSet(mixed $offset, mixed $value): void { $this->items[$offset] = $value; }\n",
+        "    public function offsetUnset(mixed $offset): void { unset($this->items[$offset]); }\n",
+        "}\n",
+        "$bag = new Bag([\"x\" => 1, \"y\" => 2]);\n",
+        "echo $bag[\"x\"], \";\", (new Bag([\"z\" => 3]))[\"z\"], \";\";\n",
+    ));
+    assert_eq!(out, "1;3;");
+}
+
 /// A non-generic class that implements a PHPDoc-generic interface by its bare name still
 /// implements it: the bare parent is read as the interface's default instantiation instead of
 /// naming the stripped template.

@@ -4,7 +4,8 @@
 //! PHP's numeric-string / perl-style-alphanumeric rules, and returns the new value already
 //! boxed into a Mixed cell (the operator can change the value's type, so the result is
 //! always dynamically tagged). `__rt_mixed_inc_dec` is the boxed entry point: it routes a
-//! string payload here, preserves null decrements, and routes numeric updates to the shared helper.
+//! string payload here, preserves null decrements and bools (with PHP's no-effect
+//! warnings), and routes numeric updates to the shared helper.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via
@@ -34,6 +35,16 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
+
+/// PHP's warning for `++` on a bool, left unchanged.
+pub(crate) const BOOL_INCREMENT_WARNING: &str =
+    "Warning: Increment on type bool has no effect, this will change in the next major version of PHP\n";
+/// PHP's warning for `--` on a bool, left unchanged.
+pub(crate) const BOOL_DECREMENT_WARNING: &str =
+    "Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\n";
+/// PHP's warning for `--` on `null`, left unchanged.
+pub(crate) const NULL_DECREMENT_WARNING: &str =
+    "Warning: Decrement on type null has no effect, this will change in the next major version of PHP\n";
 
 /// Emits `__rt_str_inc_dec` for the active target.
 ///
@@ -514,6 +525,17 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the boxed Mixed result in rax
 }
 
+/// Raises one of PHP's `++`/`--` no-effect warnings from its runtime data string.
+fn emit_no_effect_warning(emitter: &mut Emitter, symbol: &str, message: &str) {
+    let (pointer, length) = match emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(emitter, pointer, symbol);
+    abi::emit_load_int_immediate(emitter, length, message.len() as i64);
+    abi::emit_call_label(emitter, "__rt_diag_warning");                         // report the ignored step through the diagnostic layer
+}
+
 /// Emits `__rt_mixed_inc_dec`, the boxed entry point for PHP's `++` / `--`.
 ///
 /// A string payload is routed to [`emit_str_inc_dec`]'s helper so PHP's string rules apply;
@@ -567,12 +589,31 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the borrowed operand cell for the numeric path
     emitter.instruction("str x1, [sp, #8]");                                    // save the +1/-1 delta for both result paths
     emitter.instruction("bl __rt_mixed_unbox");                                 // read the operand's runtime tag and payload words
+    // -- a bool is left unchanged, with PHP's no-effect warning --
+    emitter.instruction("cmp x0, #3");                                          // recognize a PHP bool before numeric coercion
+    emitter.instruction("b.ne __rt_mid_not_bool");                              // every other payload continues to the dispatch below
+    emitter.instruction("str x1, [sp, #0]");                                    // keep the bool payload across the warning call
+    emitter.instruction("ldr x9, [sp, #8]");                                    // the delta's sign names the operator
+    emitter.instruction("tbnz x9, #63, __rt_mid_bool_dec");                     // a negative delta is a decrement
+    emit_no_effect_warning(emitter, "_diag_bool_increment", BOOL_INCREMENT_WARNING);
+    emitter.instruction("b __rt_mid_bool_keep");                                // skip the decrement message
+    emitter.label("__rt_mid_bool_dec");
+    emit_no_effect_warning(emitter, "_diag_bool_decrement", BOOL_DECREMENT_WARNING);
+    emitter.label("__rt_mid_bool_keep");
+    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = bool
+    emitter.instruction("ldr x1, [sp, #0]");                                    // reload the unchanged bool payload
+    emitter.instruction("mov x2, xzr");                                         // bools carry no high payload
+    emitter.instruction("bl __rt_mixed_from_value");                            // return an independent bool owner without consuming the operand
+    emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool");
     // -- preserve null decrement before string and numeric dispatch --
     emitter.instruction("cmp x0, #8");                                          // recognize PHP null before numeric decrement coercion
     emitter.instruction("b.ne __rt_mid_dispatch");                              // non-null values keep their ordinary runtime dispatch
     emitter.instruction("ldr x9, [sp, #8]");                                    // inspect the saved delta without disturbing the unboxed payload
     emitter.instruction("cmp x9, #0");                                          // only decrement preserves null rather than incrementing to one
     emitter.instruction("b.ge __rt_mid_dispatch");                              // null increment continues through numeric addition
+    emit_no_effect_warning(emitter, "_diag_null_decrement", NULL_DECREMENT_WARNING);
+    emitter.instruction("mov x0, #8");                                          // restore the null tag the warning call clobbered
     emitter.instruction("mov x1, xzr");                                         // a fresh null cell has no low payload
     emitter.instruction("mov x2, xzr");                                         // a fresh null cell has no high payload
     emitter.instruction("bl __rt_mixed_from_value");                            // return an independent null owner without consuming the operand
@@ -638,11 +679,30 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the borrowed operand cell for the numeric path
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the +1/-1 delta for both result paths
     emitter.instruction("call __rt_mixed_unbox");                               // read the operand's runtime tag and payload words
+    // -- a bool is left unchanged, with PHP's no-effect warning --
+    emitter.instruction("cmp rax, 3");                                          // recognize a PHP bool before numeric coercion
+    emitter.instruction("jne __rt_mid_not_bool_x86");                           // every other payload continues to the dispatch below
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // keep the bool payload across the warning call
+    emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // the delta's sign names the operator
+    emitter.instruction("jl __rt_mid_bool_dec_x86");                            // a negative delta is a decrement
+    emit_no_effect_warning(emitter, "_diag_bool_increment", BOOL_INCREMENT_WARNING);
+    emitter.instruction("jmp __rt_mid_bool_keep_x86");                          // skip the decrement message
+    emitter.label("__rt_mid_bool_dec_x86");
+    emit_no_effect_warning(emitter, "_diag_bool_decrement", BOOL_DECREMENT_WARNING);
+    emitter.label("__rt_mid_bool_keep_x86");
+    emitter.instruction("mov rax, 3");                                          // runtime tag 3 = bool
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the unchanged bool payload
+    emitter.instruction("xor esi, esi");                                        // bools carry no high payload
+    emitter.instruction("call __rt_mixed_from_value");                          // return an independent bool owner without consuming the operand
+    emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool_x86");
     // -- preserve null decrement before string and numeric dispatch --
     emitter.instruction("cmp rax, 8");                                          // recognize PHP null before numeric decrement coercion
     emitter.instruction("jne __rt_mid_dispatch_x86");                           // non-null values keep their ordinary runtime dispatch
     emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // inspect the saved delta without disturbing the unboxed payload
     emitter.instruction("jge __rt_mid_dispatch_x86");                           // null increment continues through numeric addition
+    emit_no_effect_warning(emitter, "_diag_null_decrement", NULL_DECREMENT_WARNING);
+    emitter.instruction("mov rax, 8");                                          // restore the null tag the warning call clobbered
     emitter.instruction("xor edi, edi");                                        // a fresh null cell has no low payload
     emitter.instruction("xor esi, esi");                                        // a fresh null cell has no high payload
     emitter.instruction("call __rt_mixed_from_value");                          // return an independent null owner without consuming the operand

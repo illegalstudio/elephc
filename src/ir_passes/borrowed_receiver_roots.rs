@@ -51,6 +51,7 @@ impl IrPass for BorrowedReceiverRoots {
         if !self.enabled { return false; }
         let mut roots = borrowed_parameter_roots(function);
         roots.extend(super::receiver_local_roots::owned_local_roots(function));
+        roots.extend(super::receiver_local_roots::unchanged_window_roots(function));
         let mut removed_slots = HashSet::new();
         let mut acquires = Vec::new();
         let mut replacements = HashMap::new();

@@ -13,6 +13,8 @@ use crate::support::*;
 mod printing;
 #[path = "io/debug_zval_dump.rs"]
 mod debug_zval_dump;
+#[path = "io/warning_sites.rs"]
+mod warning_sites;
 #[path = "io/large_dump_output.rs"]
 mod large_dump_output;
 #[path = "io/output_buffering.rs"]

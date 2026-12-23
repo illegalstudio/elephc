@@ -59,6 +59,12 @@ impl Allocation {
         }
     }
 
+    /// Builds an allocation with fixed value homes so backend unit tests can pin register shapes.
+    #[cfg(test)]
+    pub(crate) fn with_test_registers(registers: &[(ValueId, &'static str)]) -> Self {
+        Self::from_assignments(registers.iter().copied().collect(), Vec::new())
+    }
+
     /// Returns the value's physical register, scalar recipe status, or backing stack home.
     pub fn location(&self, value: ValueId) -> Location {
         match self.registers.get(&value) {

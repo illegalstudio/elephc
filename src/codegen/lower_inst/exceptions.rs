@@ -8,10 +8,13 @@
 //! - Active handlers receive a normal throwable through `__rt_throw_current`.
 //! - Unhandled errors keep a specific PHP-style fatal diagnostic instead of the
 //!   runtime unwinder's generic uncaught-exception fallback.
-//! - That diagnostic is written HERE, before the throwable is allocated, so it never reaches
+//! - That diagnostic is written before the throwable is allocated (by `__rt_throw_static` for a
+//!   static message, inline for a runtime one), so it never reaches
 //!   `__rt_report_uncaught_exception` and shares none of its logic. The exit status is therefore
 //!   imported rather than spelled out: an uncaught `DivisionByZeroError` and an uncaught
 //!   `throw new RuntimeException(...)` must not leave a script with different `$?` values.
+//! - A static message is raised through `__rt_throw_static` with one read-only descriptor per
+//!   site, so a throw site costs an address load and a call.
 //! - These messages carry no ` in <file>:<line>` suffix, unlike the unwinder's. The error is
 //!   synthesized by a codegen guard rather than by a user `new`, and the message string is baked
 //!   at emit time from a caller that passes no span — so there is no origin to print. Reference
@@ -27,7 +30,12 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::codegen_support::runtime::UNCAUGHT_EXIT_STATUS;
+use crate::codegen_support::data_section::DataWord;
+use crate::codegen_support::runtime::{
+    STATIC_THROW_CLASS_ID_OFFSET, STATIC_THROW_FATAL_LEN_OFFSET, STATIC_THROW_FATAL_OFFSET,
+    STATIC_THROW_LINE_OFFSET, STATIC_THROW_MESSAGE_LEN_OFFSET, STATIC_THROW_MESSAGE_OFFSET,
+    UNCAUGHT_EXIT_STATUS,
+};
 use crate::ir::ValueId;
 
 use super::super::context::FunctionContext;
@@ -378,7 +386,13 @@ fn emit_static_exception(
     emit_static_exception_at(ctx, class_name, class_id_symbol, message, location);
 }
 
-/// Same, for an emitter that KNOWS the source location the throwable belongs to.
+/// Raises one built-in throwable with a compile-time message, for an emitter that KNOWS the
+/// source location it belongs to.
+///
+/// The site materializes a read-only descriptor and enters `__rt_throw_static`, which owns the
+/// uncaught report, the allocation and the throw. An instrumented module keeps the sequence
+/// inline: finalizing the exact profile before an uncaught exit needs the current function's
+/// profile id and frame, which the shared helper does not have.
 ///
 /// Most codegen-raised throwables have no user `new` behind them — an `ArithmeticError` from a
 /// division, a `TypeError` from an argument check — so they carry no location, and PHP would name
@@ -405,6 +419,39 @@ fn emit_static_exception_at(
         "\nFatal error: Uncaught {}: {}{}\n",
         class_name, message, suffix
     );
+    if ctx.shared.instrument.is_on() {
+        emit_instrumented_static_exception(ctx, class_id_symbol, message, &fatal_message, creation_line);
+        return;
+    }
+    // A module that keeps frame readers leaves the report to the unwinder, which prints the
+    // stack trace: its descriptor carries no short report.
+    let fatal = (!ctx.backtrace_enabled).then(|| ctx.data.add_string(fatal_message.as_bytes()));
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+
+    let mut words = vec![DataWord::U64(0); STATIC_THROW_LINE_OFFSET / 8 + 1];
+    words[STATIC_THROW_CLASS_ID_OFFSET / 8] = DataWord::Symbol(class_id_symbol.to_string());
+    words[STATIC_THROW_MESSAGE_OFFSET / 8] = DataWord::Symbol(message_label);
+    words[STATIC_THROW_MESSAGE_LEN_OFFSET / 8] = DataWord::U64(message_len as u64);
+    if let Some((fatal_label, fatal_len)) = fatal {
+        words[STATIC_THROW_FATAL_OFFSET / 8] = DataWord::Symbol(fatal_label);
+        words[STATIC_THROW_FATAL_LEN_OFFSET / 8] = DataWord::U64(fatal_len as u64);
+    }
+    words[STATIC_THROW_LINE_OFFSET / 8] = DataWord::U64(u64::from(creation_line));
+    let descriptor = ctx.data.add_words(words);
+
+    let descriptor_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_symbol_address(ctx.emitter, descriptor_arg, &descriptor);
+    abi::emit_call_label(ctx.emitter, "__rt_throw_static");
+}
+
+/// Emits the inline form of a static throw for an instrumented module.
+fn emit_instrumented_static_exception(
+    ctx: &mut FunctionContext<'_>,
+    class_id_symbol: &str,
+    message: &str,
+    fatal_message: &str,
+    creation_line: u32,
+) {
     if ctx.backtrace_enabled {
         emit_uncaught_profile_publish_if_no_handler(ctx);
     } else {

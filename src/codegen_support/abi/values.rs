@@ -16,6 +16,7 @@ use crate::types::PhpType;
 
 use super::calls::{emit_call_label, emit_pop_reg, emit_push_reg};
 use super::frame::{load_at_offset, store_at_offset};
+use super::immediate::{aarch64_int_load_plan, A64IntLoad};
 use super::registers::{float_result_reg, int_result_reg, string_result_regs};
 use crate::codegen_support::sentinels::tagged_scalar_tag_reg;
 
@@ -106,19 +107,37 @@ pub fn emit_decref_if_refcounted(emitter: &mut Emitter, ty: &PhpType) {
 }
 
 /// Releases a typed owner without escaping cleanup, leaving the newly-caught flag in the result.
+///
+/// Objects, arrays, hashes and Mixed cells usually have another owner, so they go through the
+/// routine that only pays for the exception boundary when this release is the last one.
+/// Iterable and callable entries always take the boundary.
 pub fn emit_decref_preserving_exception(emitter: &mut Emitter, ty: &PhpType) {
-    if let Some(entry) = refcount_release_helper(ty) {
-        emit_unary_cleanup_preserving_exception(emitter, entry, int_result_reg(emitter));
-    }
+    let Some(entry) = refcount_release_helper(ty) else {
+        return;
+    };
+    let routine = match ty {
+        PhpType::Mixed
+        | PhpType::Union(_)
+        | PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Object(_) => "__rt_cleanup_preserve_exception_unless_shared",
+        _ => "__rt_cleanup_preserve_exception",
+    };
+    emit_unary_cleanup_call(emitter, routine, entry, int_result_reg(emitter));
 }
 
 /// Calls unary cleanup, accumulating its exception and returning whether this call caught one.
 pub fn emit_unary_cleanup_preserving_exception(emitter: &mut Emitter, entry: &str, payload: &str) {
+    emit_unary_cleanup_call(emitter, "__rt_cleanup_preserve_exception", entry, payload);
+}
+
+/// Materializes a release entry and its payload as C arguments and calls a cleanup routine.
+fn emit_unary_cleanup_call(emitter: &mut Emitter, routine: &str, entry: &str, payload: &str) {
     let arg0 = super::int_arg_reg_name(emitter.target, 0);
     let arg1 = super::int_arg_reg_name(emitter.target, 1);
     super::emit_reg_move(emitter, arg1, payload);
     super::emit_symbol_address(emitter, arg0, entry);
-    emit_call_label(emitter, "__rt_cleanup_preserve_exception");
+    emit_call_label(emitter, routine);
 }
 
 /// Selects the unary release helper for one concrete or boxed heap representation.
@@ -369,8 +388,10 @@ pub fn emit_float_result_to_int_result(emitter: &mut Emitter) {
 
 /// Loads a 64-bit immediate integer `value` into `reg`.
 ///
-/// AArch64: uses `mov` for values in [−65536, 65535]; otherwise constructs the value using
-/// `movz`/`movk` pairs for each 16-bit chunk (low, bits 16–31, 32–47, 48–63).
+/// AArch64 `x` registers: uses `mov` for values in [−65536, 65535]; otherwise the shortest of a
+/// single wide move, a single bitmask `mov`, or a `movz`/`movn` + `movk` chain (one step per
+/// non-zero / non-0xffff halfword). Other AArch64 register names keep the plain `movz` + `movk`
+/// sequence.
 /// x86_64: a single `mov` instruction handles any immediate since x86_64 immediates are 32-bit
 /// sign-extended to 64-bit.
 pub fn emit_load_int_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
@@ -387,6 +408,8 @@ fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i
                 emitter.instruction(&format!("mov {}, #{}", reg, value));       // load a small non-negative immediate directly into the target register
             } else if (-65536..0).contains(&value) {
                 emitter.instruction(&format!("mov {}, #{}", reg, value));       // load a small negative immediate directly into the target register
+            } else if reg.starts_with('x') && reg != "xzr" {
+                emit_aarch64_wide_immediate(emitter, reg, value);
             } else {
                 let uval = value as u64;
                 emitter.instruction(&format!("movz {}, #0x{:x}", reg, uval & 0xFFFF)); // seed the low 16 bits of the wider immediate value
@@ -415,6 +438,30 @@ fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov {}, {}", reg, value));            // load the immediate directly into the native x86_64 register
+        }
+    }
+}
+
+/// Emits the shortest AArch64 sequence for a 64-bit `x` register immediate outside the small
+/// `mov` range, as chosen by [`aarch64_int_load_plan`]: one wide move, one bitmask `mov`, or the
+/// shorter `movz`/`movn` + `movk` chain.
+fn emit_aarch64_wide_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
+    match aarch64_int_load_plan(value) {
+        A64IntLoad::SmallMov(small) => {
+            emitter.instruction(&format!("mov {}, #{}", reg, small));           // load a small immediate directly into the target register
+        }
+        A64IntLoad::Bitmask(bits) => {
+            emitter.instruction(&format!("mov {}, #0x{:x}", reg, bits));        // load a bitmask immediate with a single logical-immediate move
+        }
+        A64IntLoad::Chain(steps) => {
+            for step in steps {
+                let text = if step.shift == 0 {
+                    format!("{} {}, #0x{:x}", step.mnemonic, reg, step.operand)
+                } else {
+                    format!("{} {}, #0x{:x}, lsl #{}", step.mnemonic, reg, step.operand, step.shift)
+                };
+                emitter.instruction(&text);                                     // materialize one 16-bit chunk of the wide immediate
+            }
         }
     }
 }

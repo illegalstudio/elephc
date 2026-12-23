@@ -389,23 +389,42 @@ pub(super) fn lower_array_push_reserved(
 ) -> Result<()> {
     let array = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
+    let index = expect_operand(inst, 2)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(value, "x1")?;
             ctx.load_value_to_reg(array, "x9")?;
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the current logical length
+            ctx.load_value_to_reg(index, "x10")?;
             ctx.emitter.instruction("add x11, x9, #24");                        // skip the indexed-array header to the payload base
-            ctx.emitter.instruction("str x1, [x11, x10, lsl #3]");              // store the appended int in the reserved slot
-            ctx.emitter.instruction("add x10, x10, #1");                        // advance the logical length
-            ctx.emitter.instruction("str x10, [x9]");                           // publish the updated length
+            ctx.emitter.instruction("str x1, [x11, x10, lsl #3]");              // store the appended int at the proven index
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(value, "rsi")?;
             ctx.load_value_to_reg(array, "rdi")?;
-            ctx.emitter.instruction("mov r10, QWORD PTR [rdi]");                // load the current logical length
-            ctx.emitter.instruction("mov QWORD PTR [rdi + 24 + r10 * 8], rsi"); // store the appended int in the reserved slot
-            ctx.emitter.instruction("add r10, 1");                              // advance the logical length
-            ctx.emitter.instruction("mov QWORD PTR [rdi], r10");                // publish the updated length
+            ctx.load_value_to_reg(index, "r10")?;
+            ctx.emitter.instruction("mov QWORD PTR [rdi + 24 + r10 * 8], rsi"); // store the appended int at the proven index
+        }
+    }
+    Ok(())
+}
+
+/// Publishes the final logical length of a private reserved array once after its fill loop.
+pub(super) fn lower_array_set_length(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let array = expect_operand(inst, 0)?;
+    let length = expect_operand(inst, 1)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(length, "x10")?;
+            ctx.load_value_to_reg(array, "x9")?;
+            ctx.emitter.instruction("str x10, [x9]");                           // publish the final element count
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(length, "r10")?;
+            ctx.load_value_to_reg(array, "rdi")?;
+            ctx.emitter.instruction("mov QWORD PTR [rdi], r10");                // publish the final element count
         }
     }
     Ok(())
@@ -681,7 +700,10 @@ fn lower_array_get_in_mode(
     let elem_ty = indexed_array_element_type(&ctx.value_php_type(array)?, inst)?;
     require_array_get_result(&elem_ty, inst)?;
     let result_ty = inst.result_php_type.codegen_repr();
-    if matches!(result_ty, PhpType::Mixed) {
+    // A raw float slot is read by the typed path, which hands back the F64 bits and boxes them
+    // itself when the result is Mixed. The generic runtime-mixed helper boxes by the header's
+    // value type, which a `array_splice()` rebuild can leave at the default int tag.
+    if matches!(result_ty, PhpType::Mixed) && elem_ty.codegen_repr() != PhpType::Float {
         return lower_array_get_runtime_mixed(
             ctx,
             inst,
@@ -1370,7 +1392,8 @@ pub(super) fn lower_array_set(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     };
     // A promotable write normalizes a boxed key itself (numeric strings, string hash keys).
     let promotable_write = inst.immediate == Some(Immediate::PromotableArray)
-        && promotable_scalar_element(&elem_ty)
+        && (promotable_scalar_element(&elem_ty)
+            || matches!(elem_ty.codegen_repr(), PhpType::Never | PhpType::Void))
         && promotable_key;
     if !promotable_write {
         require_integer_like_index(ctx.value_php_type(index)?, inst)?;
@@ -1778,7 +1801,8 @@ fn lower_runtime_polymorphic_array_set(
 /// Lowers a boxed-Mixed-key write into a statically `Array(Mixed)` indexed local.
 ///
 /// The key tag is only known at runtime (PHP `foreach` keys are always `Mixed`
-/// in EIR), so the write goes through `__rt_array_set_mixed_key`, which keeps
+/// in EIR), or the key is an unboxed integer counter that may still leave a gap,
+/// so the write goes through `__rt_array_set_mixed_key`, which keeps
 /// integer keys on indexed storage and promotes string keys to a hash. The value
 /// is consumed as a boxed `Mixed` cell exactly like `__rt_array_set_mixed`; the
 /// key is read (not consumed) by the helper.
@@ -1796,7 +1820,7 @@ pub(super) fn lower_array_set_mixed_key(
         ctx.prepare_mutated_source_local_owner(slot, array)?;
     }
     let key_ty = ctx.value_php_type(key)?.codegen_repr();
-    if !matches!(key_ty, PhpType::Mixed | PhpType::Union(_)) {
+    if !matches!(key_ty, PhpType::Int | PhpType::Mixed | PhpType::Union(_)) {
         return Err(CodegenIrError::unsupported(format!(
             "array_set_mixed_key key PHP type {:?}",
             key_ty
@@ -1805,6 +1829,9 @@ pub(super) fn lower_array_set_mixed_key(
     let value_ty = ctx.value_php_type(value)?.codegen_repr();
     let helper = match (mixed_key_storeback_retires_source(ctx, array)?,
         matches!(inst.immediate, Some(Immediate::Bool(true)))) {
+        // A raw integer key has no float diagnostic left to suppress.
+        (true, _) if key_ty == PhpType::Int => "__rt_array_set_mixed_key_int_owned_refusal",
+        (false, _) if key_ty == PhpType::Int => "__rt_array_set_mixed_key_int",
         (true, true) => "__rt_array_set_mixed_key_owned_refusal_already_diagnosed",
         (true, false) => "__rt_array_set_mixed_key_owned_refusal",
         (false, true) => "__rt_array_set_mixed_key_already_diagnosed",
@@ -1860,6 +1887,10 @@ pub(super) fn lower_array_get_runtime_mixed(
     warn_on_missing: bool,
     for_write: bool,
 ) -> Result<()> {
+    // The helper warns about a missing key itself, so the source line must be current before it.
+    if warn_on_missing {
+        super::core_builtins::publish_diagnostic_site(ctx, inst);
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             super::hashes::materialize_hash_key_aarch64(ctx, key)?;
@@ -2360,6 +2391,7 @@ fn lower_array_get_aarch64(
     let fallback_label = ctx.next_label("array_get_fallback");
     let done_label = ctx.next_label("array_get_done");
     let promoted_label = ctx.next_label("array_get_promoted");
+    let promoted_miss_label = ctx.next_label("array_get_promoted_miss");
 
     // An `Array(_)`-typed local can be backed by HASH storage at runtime: a mixed-key write
     // promotes the storage kind while the checker only promotes the STATIC type to `AssocArray` at
@@ -2431,9 +2463,18 @@ fn lower_array_get_aarch64(
         super::hashes::materialize_hash_key_aarch64(ctx, index)?;
         ctx.load_value_to_reg(array, "x0")?;
         abi::emit_call_label(ctx.emitter, "__rt_hash_get");
-        ctx.emitter.instruction(&format!("cbz x0, {}", null_label));            // a missing key falls through to the shared null/warning path
+        ctx.emitter.instruction(&format!("cbz x0, {}", promoted_miss_label));   // a missing key falls through to the shared null/warning path
         super::hashes::emit_hash_get_success_aarch64(ctx, elem_ty, result_ty, false)?;
         ctx.emitter.instruction(&format!("b {}", done_label));                  // skip the null fallback after a promoted-hash read
+        ctx.emitter.label(&promoted_miss_label);
+        // The lookup answered where the warning helper reads the key; restore it.
+        if index_is_mixed_key {
+            super::hashes::materialize_hash_key_aarch64(ctx, index)?;
+            ctx.emitter.instruction(&format!("mov {}, x1", result_reg));        // adopt the normalized integer key for the warning
+        } else {
+            ctx.load_value_to_reg(index, result_reg)?;
+        }
+        abi::emit_jump(ctx.emitter, &null_label);
     }
 
     ctx.emitter.label(&null_label);
@@ -2524,6 +2565,7 @@ fn lower_array_get_x86_64(
     let fallback_label = ctx.next_label("array_get_fallback");
     let done_label = ctx.next_label("array_get_done");
     let promoted_label = ctx.next_label("array_get_promoted");
+    let promoted_miss_label = ctx.next_label("array_get_promoted_miss");
 
     // Storage-kind guarded exactly like the AArch64 twin: an `Array(_)`-typed local can be
     // hash-backed at runtime, and walking its packed payload then reads the hash header's own
@@ -2585,9 +2627,18 @@ fn lower_array_get_x86_64(
         ctx.load_value_to_reg(array, "rdi")?;
         abi::emit_call_label(ctx.emitter, "__rt_hash_get");
         ctx.emitter.instruction("test rax, rax");                               // did the promoted hash storage hold the key?
-        ctx.emitter.instruction(&format!("jz {}", null_label));                 // a missing key falls through to the shared null/warning path
+        ctx.emitter.instruction(&format!("jz {}", promoted_miss_label));        // a missing key falls through to the shared null/warning path
         super::hashes::emit_hash_get_success_x86_64(ctx, elem_ty, result_ty, false)?;
         ctx.emitter.instruction(&format!("jmp {}", done_label));                // skip the null fallback after a promoted-hash read
+        ctx.emitter.label(&promoted_miss_label);
+        // The lookup answered where the warning helper reads the key; restore it.
+        if index_is_mixed_key {
+            super::hashes::materialize_hash_key_x86_64(ctx, index)?;
+            ctx.emitter.instruction(&format!("mov {}, rsi", result_reg));       // adopt the normalized integer key for the warning
+        } else {
+            ctx.load_value_to_reg(index, result_reg)?;
+        }
+        abi::emit_jump(ctx.emitter, &null_label);
     }
 
     ctx.emitter.label(&null_label);
@@ -2685,8 +2736,14 @@ fn emit_array_get_in_bounds_aarch64(
             array_reg, index_reg
         );
         ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        materialize_widened_array_payload_aarch64(ctx, elem_ty, result_ty);
+        if matches!(result_ty.codegen_repr(), PhpType::Mixed) {
+            // The widened slot already holds a boxed cell; return it as the boxed result instead
+            // of unboxing and losing the null a miss/float cell may carry.
+            emit_mixed_array_get_deref_invoker_ref_cell(ctx, "x0");
+        } else {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            materialize_widened_array_payload_aarch64(ctx, elem_ty, result_ty);
+        }
         ctx.emitter.instruction(&format!("b {}", done));                        // skip the original static-layout load
         ctx.emitter.label(&typed);
         Some(done)
@@ -2726,6 +2783,9 @@ fn emit_array_get_in_bounds_aarch64(
                 .instruction(
                 &format!("ldr d0, [{}, {}, lsl #3]", array_reg, index_reg)
             );                                                                  // load the selected indexed-array float element
+            if matches!(result_ty.codegen_repr(), PhpType::Mixed) {
+                crate::codegen_support::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Float);
+            }
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
@@ -2827,8 +2887,13 @@ fn emit_array_get_in_bounds_x86_64(
             array_reg, index_reg
         );
         ctx.emitter.instruction(&load_widened);                                 // load the boxed element using its widened slot layout
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        materialize_widened_array_payload_x86_64(ctx, elem_ty, result_ty);
+        if matches!(result_ty.codegen_repr(), PhpType::Mixed) {
+            // See the AArch64 twin: keep the boxed cell so a null stays PHP null.
+            emit_mixed_array_get_deref_invoker_ref_cell(ctx, "rax");
+        } else {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            materialize_widened_array_payload_x86_64(ctx, elem_ty, result_ty);
+        }
         ctx.emitter.instruction(&format!("jmp {}", done));                      // skip the original static-layout load
         ctx.emitter.label(&typed);
         Some(done)
@@ -2868,6 +2933,9 @@ fn emit_array_get_in_bounds_x86_64(
                 .instruction(
                 &format!("movsd xmm0, QWORD PTR [{} + {} * 8]", array_reg, index_reg)
             );                                                                  // load the selected indexed-array float element
+            if matches!(result_ty.codegen_repr(), PhpType::Mixed) {
+                crate::codegen_support::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Float);
+            }
         }
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);

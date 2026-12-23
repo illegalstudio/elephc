@@ -4,8 +4,8 @@
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` through `arrays::emit_merge_sort`.
-//! - The `__rt_sort_int`, `__rt_rsort_int`, `__rt_sort_str`, `__rt_rsort_str`, `__rt_usort`
-//!   and `__rt_usort_str` entry stubs, which only choose a comparison thunk and tail-call here.
+//! - The `__rt_sort_str`, `__rt_rsort_str`, `__rt_usort` and `__rt_usort_str` entry stubs,
+//!   which only choose a comparison thunk and tail-call here.
 //!
 //! Key details:
 //! - Contract: `__rt_merge_sort(base, nbytes, esize, thunk, userfn, env)`, with `base` the first
@@ -277,15 +277,13 @@ mod tests {
             assert!(recursive.is_empty(), "{name}: the sorter must not recurse: {recursive:?}");
 
             let mut emitter = Emitter::new(target);
-            crate::codegen_support::runtime::arrays::emit_sort_int(&mut emitter, false);
-            crate::codegen_support::runtime::arrays::emit_sort_int(&mut emitter, true);
             crate::codegen_support::runtime::arrays::emit_sort_str(&mut emitter, false);
             crate::codegen_support::runtime::arrays::emit_sort_str(&mut emitter, true);
             crate::codegen_support::runtime::arrays::emit_usort(&mut emitter);
             crate::codegen_support::runtime::arrays::emit_usort_str(&mut emitter);
             let stubs = emitter.output();
-            for label in ["__rt_sort_int:", "__rt_rsort_int:", "__rt_sort_str:", "__rt_rsort_str:",
-                          "__rt_usort:", "__rt_usort_str:", "__rt_msort_cmp_int_asc:", "__rt_msort_cmp_int_desc:",
+            for label in ["__rt_sort_str:", "__rt_rsort_str:",
+                          "__rt_usort:", "__rt_usort_str:",
                           "__rt_msort_cmp_str_asc:", "__rt_msort_cmp_str_desc:", "__rt_msort_cmp_user:",
                           "__rt_msort_cmp_user_str:"] {
                 assert!(stubs.contains(label), "{name}: {label}");
@@ -294,7 +292,7 @@ mod tests {
                 .lines()
                 .filter(|line| matches!(line.trim(), "b __rt_merge_sort" | "jmp __rt_merge_sort"))
                 .count();
-            assert_eq!(tail_calls, 6, "{name}: one tail-call per entry stub");
+            assert_eq!(tail_calls, 4, "{name}: one tail-call per entry stub");
         }
     }
 }

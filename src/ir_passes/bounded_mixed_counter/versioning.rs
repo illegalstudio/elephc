@@ -208,6 +208,9 @@ fn committed_consumer(function: &Function, inst: &Instruction, scalar_values: &H
                 | Immediate::StringOffsetCast)),
         Op::Spaceship | Op::StrictEq | Op::StrictNotEq | Op::LooseEq | Op::LooseNotEq =>
             super::consumers::comparison_preserves_integer(function, inst, scalar_values),
+        // Only the key may be the counter: the stored operand keeps its boxed representation.
+        Op::ArraySet | Op::ArraySetMixedKey | Op::HashSet => super::raw_key_write(inst)
+            && inst.operands.get(2).is_none_or(|value| !scalar_values.contains(value)),
         op => matches!(op,
             Op::Acquire | Op::Move | Op::Borrow | Op::MixedClone | Op::Release
             | Op::StoreLocal | Op::StrIncDec | Op::PhpRelCmp | Op::MixedNumericBinop

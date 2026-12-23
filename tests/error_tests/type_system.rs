@@ -4086,7 +4086,7 @@ fn test_error_strict_types_rejects_union_scalar_binding() {
 #[test]
 fn test_error_null_local_assigned_in_branch_joins_fall_through() {
     for condition in ["$flag", "$c === null && $flag"] {
-        expect_error(
+        expect_unproven_return(
             &format!(
                 "<?php
 class Conn {{ public int $n = 0; }}
@@ -4098,7 +4098,7 @@ function f(bool $flag): int {{
 echo f(false);
 "
             ),
-            "Function 'f' return type expects int, got int|null",
+            "int",
         );
     }
 }
