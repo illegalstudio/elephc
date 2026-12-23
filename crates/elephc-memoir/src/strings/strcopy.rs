@@ -10,6 +10,11 @@
 
 use crate::{Arch, AssemblyEmitter, TargetAbi};
 
+/// Detaches a borrowed string into independent concat storage using the string result ABI.
+pub fn emit_copy_result(emitter: &mut impl TargetAbi) {
+    emitter.emit_call_label("__rt_strcopy");
+}
+
 /// Copies a caller-bounded span using the native C argument registers.
 pub fn emit_copy_bytes(emitter: &mut impl TargetAbi) {
     emitter.bl_c("memcpy");

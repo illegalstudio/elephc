@@ -83,7 +83,7 @@ fn try_lower_simple_sprintf(
     }
     if value_ty == PhpType::Str {
         // The registers hold the operand's own storage; detach the result from it.
-        abi::emit_call_label(ctx.emitter, "__rt_strcopy");
+        elephc_memoir::strings::strcopy::emit_copy_result(ctx.emitter);
     }
     Ok(true)
 }

@@ -91,7 +91,7 @@ pub(crate) fn lower_bin2hex_len(ctx: &mut FunctionContext<'_>, inst: &Instructio
 /// Lowers `ucfirst()` by copying the string and uppercasing the first ASCII byte.
 pub(crate) fn lower_ucfirst(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     load_single_string_arg(ctx, inst, "ucfirst")?;
-    abi::emit_call_label(ctx.emitter, "__rt_strcopy");
+    elephc_memoir::strings::strcopy::emit_copy_result(ctx.emitter);
     emit_first_char_case_adjust(ctx, "ucfirst", 97, 122, FirstCharAdjust::Uppercase);
     store_if_result(ctx, inst)
 }
@@ -99,7 +99,7 @@ pub(crate) fn lower_ucfirst(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// Lowers `lcfirst()` by copying the string and lowercasing the first ASCII byte.
 pub(crate) fn lower_lcfirst(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     load_single_string_arg(ctx, inst, "lcfirst")?;
-    abi::emit_call_label(ctx.emitter, "__rt_strcopy");
+    elephc_memoir::strings::strcopy::emit_copy_result(ctx.emitter);
     emit_first_char_case_adjust(ctx, "lcfirst", 65, 90, FirstCharAdjust::Lowercase);
     store_if_result(ctx, inst)
 }
