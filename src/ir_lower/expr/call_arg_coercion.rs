@@ -1213,6 +1213,9 @@ fn emit_object_param_guard(
     if *param_ty == PhpType::Callable {
         return unbox_callable_param_storage(ctx, value, Some(span));
     }
+    if *param_ty == PhpType::Iterable {
+        return unbox_iterable_param_storage(ctx, value, Some(span));
+    }
     if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
         return value;
     }
@@ -2395,7 +2398,7 @@ pub(super) fn coerce_boxed_operands_to_params(
         coerce_operands_to_params_with_checks(ctx, sig, operands, Some(sources), false, &object_checks);
     for index in (0..limit).filter(|index| boxed_slot_object_param(sig, *index) && checked(*index)) {
         let param_ty = sig.params[index].1.clone();
-        // The coercion pass above already unboxed a `Closure` parameter.
+        // The coercion pass above already unboxed a `Closure` or `iterable` parameter.
         if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
             continue;
         }

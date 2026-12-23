@@ -349,7 +349,7 @@ pub(super) fn guard_return(
 }
 
 /// Checks a `mixed` or `object|null` value, or one declared `callable` for a `Closure` return,
-/// against a declared class-like return type.
+/// against a declared class-like, `array` or `iterable` return type.
 ///
 /// The checker admits that return because PHP checks it at run time; the rejected branch throws
 /// `Return value must be of type T, <type> returned`. The value stays boxed for the caller's
@@ -366,7 +366,7 @@ pub(super) fn guard_runtime_object_return(
         crate::types::object_boundary::closure_return_boundary(&declared)
             .filter(|_| !crate::types::object_boundary::proven_closure_source(&source))
     } else {
-        crate::types::object_boundary::runtime_object_boundary(&declared, &source)
+        crate::types::object_boundary::runtime_param_boundary(&declared, &source)
     };
     let Some(boundary) = boundary else { return value; };
     let callable = callable_label(ctx);

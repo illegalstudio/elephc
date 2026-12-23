@@ -53,6 +53,7 @@ mod mixed_scalar_param_guards;
 mod mixed_scalar_return_guards;
 mod mixed_object_boundaries;
 mod closure_boundaries;
+mod mixed_container_boundaries;
 mod mixed_array_param_boundaries;
 #[path = "types/declare_groups.rs"]
 mod declare_groups;

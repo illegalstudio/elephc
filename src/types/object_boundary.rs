@@ -37,7 +37,7 @@ pub(crate) struct ObjectBoundary {
     pub(crate) classes: Vec<String>,
     /// Whether the declaration admits `null`.
     pub(crate) nullable: bool,
-    /// Whether the declaration admits a PHP `array` (parameters only, see
+    /// Whether the declaration admits a PHP `array` (parameters and returns only, see
     /// [`declared_param_boundary`]).
     pub(crate) array: bool,
 }
@@ -83,8 +83,9 @@ fn class_boundary(expected: &PhpType, closure: bool) -> Option<ObjectBoundary> {
     }
 }
 
-/// Returns the runtime accept set of a by-value parameter declaration: a class-like
-/// declaration ([`declared_object_boundary`]) or one that also names PHP's `array`.
+/// Returns the runtime accept set of a by-value parameter or return declaration: a class-like
+/// declaration ([`declared_object_boundary`]) or one that also names PHP's `array`, or
+/// `iterable`, which is `Traversable|array`.
 ///
 /// `array` is recognized only as the boxed contract `PhpType::php_array()`, alone or flattened
 /// into a union with classes and `null`. A lone `Array(_)` or `AssocArray` member is a storage
@@ -98,8 +99,10 @@ fn param_boundary(expected: &PhpType, closure: bool) -> Option<ObjectBoundary> {
     if let Some(boundary) = class_boundary(expected, closure) {
         return Some(boundary);
     }
-    let PhpType::Union(members) = expected else {
-        return None;
+    let members = match expected {
+        PhpType::Union(members) => members.as_slice(),
+        PhpType::Iterable => std::slice::from_ref(expected),
+        _ => return None,
     };
     let mut classes = Vec::new();
     let mut nullable = false;
@@ -113,6 +116,11 @@ fn param_boundary(expected: &PhpType, closure: bool) -> Option<ObjectBoundary> {
             PhpType::AssocArray { key, value }
                 if **key == PhpType::Mixed && **value == PhpType::Mixed =>
             {
+                hash = true;
+            }
+            PhpType::Iterable => {
+                classes.push("Traversable".to_string());
+                packed = true;
                 hash = true;
             }
             nested if nested.is_php_array() => {
@@ -160,7 +168,7 @@ pub(crate) fn hint_names_closure(hint: &TypeExpr) -> bool {
 
 /// Returns the accept set of a return declared by a hint that names `Closure`.
 pub(crate) fn closure_return_boundary(expected: &PhpType) -> Option<ObjectBoundary> {
-    class_boundary(expected, true)
+    param_boundary(expected, true)
 }
 
 /// Returns the accept set of a static property whose declared type names `Closure`.
@@ -233,7 +241,7 @@ pub(crate) fn runtime_object_boundary(expected: &PhpType, actual: &PhpType) -> O
 }
 
 /// Returns the runtime check a `mixed` or wider-object `actual` needs when it is bound to a
-/// by-value parameter declared `expected`.
+/// by-value parameter declared `expected`, or returned from a function declared so.
 pub(crate) fn runtime_param_boundary(expected: &PhpType, actual: &PhpType) -> Option<ObjectBoundary> {
     if !runtime_checked_object_source(actual) {
         return None;
@@ -300,11 +308,18 @@ mod tests {
             PhpType::Array(Box::new(PhpType::Int)),
             PhpType::Union(vec![packed.clone(), PhpType::Void]),
             PhpType::Union(vec![packed, hash, PhpType::Str]),
-            PhpType::Iterable,
             PhpType::Mixed,
         ] {
             assert_eq!(declared_param_boundary(&rejected), None, "{rejected:?}");
         }
+        let iterable = |nullable| Some(ObjectBoundary {
+            classes: vec!["Traversable".into()], nullable, array: true,
+        });
+        assert_eq!(declared_param_boundary(&PhpType::Iterable), iterable(false));
+        assert_eq!(
+            declared_param_boundary(&PhpType::Union(vec![PhpType::Iterable, PhpType::Void])),
+            iterable(true)
+        );
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Mixed).is_some());
         assert!(runtime_param_boundary(&PhpType::php_array(), &PhpType::Int).is_none());
     }
