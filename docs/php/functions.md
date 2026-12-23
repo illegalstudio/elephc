@@ -966,7 +966,18 @@ echo join_with("-", "a", "b", "c"); // a-b-c
 A type hint on the variadic constrains its elements: `function sum(int ...$nums)`
 collects integers into `$nums`, and every argument passed to the variadic is checked
 against the declared element type, so passing an argument of the wrong type is
-rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
+rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
+keeps its own type:
+
+```php
+<?php
+function describe(...$values) {
+    foreach ($values as $value) {
+        echo gettype($value), " ";
+    }
+}
+describe("two", 1.5, null); // string double NULL
+```
 
 A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
 variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`

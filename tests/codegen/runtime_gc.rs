@@ -169,6 +169,8 @@ mod by_ref_place_args;
 mod nullable_ref_writeback;
 #[path = "runtime_gc/by_ref_variadic_writeback.rs"]
 mod by_ref_variadic_writeback;
+#[path = "runtime_gc/heterogeneous_variadics.rs"]
+mod heterogeneous_variadics;
 #[path = "runtime_gc/variadic_key_writes.rs"]
 mod variadic_key_writes;
 #[path = "runtime_gc/omitted_by_ref_default_args.rs"]
