@@ -68,6 +68,48 @@ echo count(get_class_vars($names["first"])),
     }
 }
 
+/// Binding a run-time unpack retires its owner records in reverse order of publication, for
+/// fixed, converted, variadic and argument-collecting signatures.
+#[test]
+fn runtime_unpack_retires_its_owners_in_reverse_order() {
+    let source = r#"<?php
+class Text { public function __toString(): string { return "t"; } }
+class Wider extends Target { public function rest(string $a, int|string ...$r) { return $a; } }
+class Target {
+    public function __construct(string $s = "d", int ...$r) {}
+    public function fixed($a, string $b, string $c = "c") { return $a; }
+    public function rest(string $a, string ...$r) { return $a; }
+}
+function values(int $n): array { return $n > 0 ? ["1", new Text()] : []; }
+function fixed(string $a, string $b, $c = 1) { return $a . $b; }
+function rest($a, ...$r) { return $r; }
+function typed(string $a, string $b, ?int ...$r) { return $r; }
+function collects($a) { return func_get_args(); }
+function counts($a, ...$r) { return func_num_args(); }
+function run(int $n, Target $t) {
+    fixed(...values($n)); fixed("a", ...values($n)); fixed(...values($n), c: new Text());
+    rest(...values($n)); rest(...values($n), ...values($n), extra: new Text());
+    typed(...values($n)); collects(...values($n)); counts(...values($n));
+    $t->fixed(...values($n)); $t->rest(...values($n));
+    $f = function (string $a, ...$r) { return $r; };
+    $f(...values($n));
+    return new Target(...values($n));
+}
+run($argc, new Target());
+"#;
+    for target in TARGETS {
+        let module = super::lower_source_at_for_target(
+            source,
+            Path::new("main.php"),
+            Path::new("."),
+            Target::parse(target).unwrap(),
+        );
+        let run = module.functions.iter().find(|function| function.name == "run")
+            .unwrap_or_else(|| panic!("{target}: run() is lowered"));
+        assert_published_owners_are_retired(run, target);
+    }
+}
+
 /// Counts the runtime tag checks emitted for one PHP type predicate.
 fn type_predicates(function: &Function, predicate: PhpTypePredicate) -> usize {
     function

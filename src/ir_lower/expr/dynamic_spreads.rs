@@ -324,7 +324,6 @@ fn bind_boxed_spread_args(
         let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
-        retire_slot(ctx, collector, span);
     }
     if let Some(tail) = &state.tail {
         if crate::func_args::sig_has_hidden_argc_param(sig) {
@@ -338,16 +337,13 @@ fn bind_boxed_spread_args(
         operands.push(ctx.emit_owned_value(
             Op::MixedUnbox, vec![boxed.value], None, container, effects, Some(span),
         ).value);
-        retire_slot(ctx, tail, span);
     }
-    for slot in state.slots.into_iter().rev() {
-        retire_slot(ctx, &slot, span);
-    }
-    for slot in string_slots.into_iter().flatten().rev() {
-        retire_slot(ctx, &slot, span);
-    }
-    for source in staged.into_iter().rev() {
-        retire_slot(ctx, &source, span);
+    // Each retirement restores the owner record published before it, so the order is exactly the
+    // reverse of publication; any other leaves the unwind chain on a retired record.
+    let published = state.collector.into_iter().chain(state.tail).chain(state.slots)
+        .chain(staged).chain(string_slots.into_iter().flatten()).collect::<Vec<_>>();
+    for slot in published.iter().rev() {
+        retire_slot(ctx, slot, span);
     }
     Some(if preserve_values { operands } else { {
         // Parameters checked in order above only keep their ordinary conversion here.
