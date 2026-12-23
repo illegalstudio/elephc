@@ -272,18 +272,47 @@ pub(crate) fn callable_wrapper_sig(sig: &FunctionSig) -> FunctionSig {
 /// A descriptor container holds exactly the arguments PHP supplied, names included, and the
 /// invoker's tail collector copies every unconsumed name into an associative hash. The callee
 /// therefore has to read its variadic parameter through the runtime heap kind instead of as
-/// static indexed storage, which is exactly what `array<mixed>` means to the backend: a
-/// Mixed-element indexed array may carry runtime-promoted hash storage, so its iteration
-/// dispatches on the heap kind (`crate::codegen::lower_inst::iterators`) and its release walks
-/// hash entries when that is what the block holds (`__rt_decref_array`).
+/// static indexed storage, and its body has to see a PHP `array` value rather than a list:
+/// `sort()`, `array_map()` and every other list helper would read a hash's header as elements.
 ///
-/// `array<mixed>` rather than the `iterable` marker a direct unknown-named call installs: that
-/// marker makes the body see a boxed PHP `array` ([`variadic_body_type`]), which several builtins
-/// (`asort()`, `array_unique()`) do not accept. Both shapes hold the same raw pointer, and
-/// `array<mixed>` is also what `callable_wrapper_sig` already publishes to callers, so the
-/// promoted callee and its descriptor agree by construction.
+/// The `iterable` marker says both. It is the raw container pointer a direct unknown-named call
+/// already installs, and [`variadic_body_type`] boxes it on entry, so each operation of the body
+/// dispatches on what the call collected. `callable_wrapper_sig` publishes `array<mixed>` to
+/// callers instead, which is the same raw pointer to a container of boxed `mixed` values.
 pub(crate) fn descriptor_variadic_container() -> PhpType {
-    PhpType::Array(Box::new(PhpType::Mixed))
+    PhpType::Iterable
+}
+
+/// Returns the storage of a closure literal's variadic `name`.
+///
+/// A closure value is a callable descriptor, so its collector always takes the descriptor
+/// container. A by-reference variadic and the hidden `func_get_args()` collector never hold
+/// names and keep `array<mixed>`.
+pub(crate) fn closure_variadic_storage(name: &str, by_ref: bool) -> PhpType {
+    if by_ref || name == crate::func_args::HIDDEN_ARGS_PARAM {
+        return PhpType::Array(Box::new(PhpType::Mixed));
+    }
+    descriptor_variadic_container()
+}
+
+/// Returns the storage a caller fills for a variadic whose parameter type is `storage`.
+///
+/// The `iterable` marker is a rule for the callee's body: callers see the `array<mixed>` pointer
+/// it stands for, so ABI decisions compare and fill one spelling.
+pub(crate) fn variadic_transport_type(storage: &PhpType) -> PhpType {
+    if *storage == PhpType::Iterable {
+        return PhpType::Array(Box::new(PhpType::Mixed));
+    }
+    storage.clone()
+}
+
+/// Returns `sig` with its variadic typed as the storage its callers fill.
+pub(crate) fn with_variadic_transport(sig: &FunctionSig) -> FunctionSig {
+    let mut sig = sig.clone();
+    if let Some(index) = variadic_param_index(&sig) {
+        sig.params[index].1 = variadic_transport_type(&sig.params[index].1);
+    }
+    sig
 }
 
 /// Returns the type a callee's body sees for its variadic, collected in `storage`.
@@ -334,10 +363,9 @@ pub(crate) fn variadic_param_index(sig: &FunctionSig) -> Option<usize> {
 /// contract of a promoted `int ...$xs` still reads "declared" and says nothing about what the
 /// slot can hold.
 ///
-/// Two spellings qualify, and both dispatch on the runtime heap kind rather than on a static
-/// container shape: [`descriptor_variadic_container`] itself, and the `iterable` marker that
-/// `crate::codegen_support::callable_dispatch::static_method_runtime_wrapper_sig` installs on a
-/// static-method wrapper for exactly this reason. `crate::codegen::runtime_callable_invoker`
+/// Two spellings qualify, and both hold boxed `mixed` values behind a pointer whose heap kind says
+/// list or hash: [`descriptor_variadic_container`] itself, and the `array<mixed>` that
+/// [`callable_wrapper_sig`] publishes to callers. `crate::codegen::runtime_callable_invoker`
 /// already resolves both to a `Mixed` element, so a collector spelled either way reads the
 /// entries the invoker's tail collector writes.
 pub(crate) fn variadic_storage_accepts_named_entries(sig: &FunctionSig) -> bool {
@@ -384,9 +412,12 @@ pub(crate) fn variadic_source_element_type_expr(sig: &FunctionSig) -> Option<&Ty
 /// argument reach `int ...$xs` exactly as it reaches `...$xs`; only the STORAGE moves, and
 /// [`variadic_source_element_type_expr`] keeps the `int` that direct calls are checked against.
 ///
-/// A by-reference variadic is excluded: its elements are already `Mixed` cells, so its storage is
-/// the descriptor container by construction and the guard below would answer `false` anyway. It
-/// is spelled out so the exclusion is a decision rather than a coincidence.
+/// `mixed ...$xs` moves too. Its `array<mixed>` storage could hold the names, but its body would
+/// still be compiled for a list.
+///
+/// A by-reference variadic is excluded: its elements are reference cells that the body writes
+/// through its `array<mixed>` storage. So is the hidden collector of a `func_get_args()` body,
+/// which never receives a name.
 pub(crate) fn variadic_needs_descriptor_container(sig: &FunctionSig) -> bool {
     let Some(index) = variadic_param_index(sig) else {
         return false;
@@ -394,12 +425,9 @@ pub(crate) fn variadic_needs_descriptor_container(sig: &FunctionSig) -> bool {
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         return false;
     }
-    match &sig.params[index].1 {
-        PhpType::Array(elem) => elem.codegen_repr() != PhpType::Mixed,
-        // The `iterable` marker has its own heap-kind-dispatched runtime shape, and any other
-        // spelling is not a collector this contract knows how to move.
-        _ => false,
-    }
+    // Any other spelling is not a collector this contract knows how to move.
+    !crate::func_args::sig_collects_surplus_args(sig)
+        && matches!(&sig.params[index].1, PhpType::Array(_))
 }
 
 /// Moves `sig`'s variadic collector onto the descriptor container, reporting whether it moved.

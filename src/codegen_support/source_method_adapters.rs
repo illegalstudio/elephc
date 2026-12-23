@@ -51,6 +51,8 @@ pub(crate) fn plan_method_abi(
     caller: &FunctionSig,
     physical: &FunctionSig,
 ) -> Result<MethodAbiPlan, String> {
+    let caller = &crate::types::signatures::with_variadic_transport(caller);
+    let physical = &crate::types::signatures::with_variadic_transport(physical);
     if caller.by_ref_return && !physical.by_ref_return {
         return Err("source method ABI adaptation cannot bridge a by-reference return mismatch".to_string());
     }

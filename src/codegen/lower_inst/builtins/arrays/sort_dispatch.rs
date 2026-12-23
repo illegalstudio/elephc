@@ -349,19 +349,22 @@ pub(super) fn lower_user_sort_static_callback(
         "__rt_hash_uasort"
     };
     let callback_arg_types = [elem_ty.clone(), elem_ty];
-    let receiver = ReceiverPlace::resolve(ctx, array)?;
-    receiver.require_writable(name)?;
-    receiver.prepare_consuming_storeback(ctx, array)?;
-    if preserving_hash {
-        if !super::hash_sort_source_is_published_mixed_cell(ctx, array)? {
-            ensure_unique_hash_sort_source(ctx, array)?;
-        }
+    let retain_owed = if super::hash_sort_source_is_published_mixed_cell(ctx, array)? {
+        // The box already owns this unique hash, so there is no other storage to update.
+        false
     } else {
-        ensure_unique_sort_source(ctx, array)?;
-    }
-    // The comparator is user code: publish with the retain deferred until the helper is back,
-    // so a throwing comparator leaves no retained reference behind.
-    let retain_owed = receiver.store_back_value_before_callback(ctx, array)?;
+        let receiver = ReceiverPlace::resolve(ctx, array)?;
+        receiver.require_writable(name)?;
+        receiver.prepare_consuming_storeback(ctx, array)?;
+        if preserving_hash {
+            ensure_unique_hash_sort_source(ctx, array)?;
+        } else {
+            ensure_unique_sort_source(ctx, array)?;
+        }
+        // The comparator is user code: publish with the retain deferred until the helper is back,
+        // so a throwing comparator leaves no retained reference behind.
+        receiver.store_back_value_before_callback(ctx, array)?
+    };
     let callback_ty = ctx.value_php_type(callback)?.codegen_repr();
     let callback_owner = format!("{} callback", name);
     if callback_ty == PhpType::Callable && static_callback_operand_is_recoverable(ctx, callback) {

@@ -31,9 +31,9 @@ pub enum RuntimeCallSignature {
     },
 }
 
-/// PHP key-sort operation that requested a guarded nested-array promotion.
+/// PHP key-preserving sort that requested a guarded promotion of a boxed array to a hash.
 ///
-/// The runtime storage conversion is identical for both directions, but retaining the typed
+/// The runtime storage conversion is identical for every sort, but retaining the typed
 /// operation lets the backend emit the correct builtin name when a dynamic cell is not an array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArrayKeySort {
@@ -41,6 +41,14 @@ pub enum ArrayKeySort {
     Ascending,
     /// Descending key order requested by `krsort()`.
     Descending,
+    /// Ascending value order requested by `asort()`.
+    AscendingValues,
+    /// Descending value order requested by `arsort()`.
+    DescendingValues,
+    /// Value order requested by `uasort()`'s comparator.
+    UserValues,
+    /// Key order requested by `uksort()`'s comparator.
+    UserKeys,
 }
 
 impl ArrayKeySort {
@@ -49,6 +57,10 @@ impl ArrayKeySort {
         match self {
             Self::Ascending => "ksort",
             Self::Descending => "krsort",
+            Self::AscendingValues => "asort",
+            Self::DescendingValues => "arsort",
+            Self::UserValues => "uasort",
+            Self::UserKeys => "uksort",
         }
     }
 }
@@ -420,11 +432,35 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::Descending) => {
                 "array.mixed_cell_promote_to_hash"
             }
+            RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::AscendingValues) => {
+                "array.mixed_cell_promote_to_hash_asort"
+            }
+            RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::DescendingValues) => {
+                "array.mixed_cell_promote_to_hash_arsort"
+            }
+            RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::UserValues) => {
+                "array.mixed_cell_promote_to_hash_uasort"
+            }
+            RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::UserKeys) => {
+                "array.mixed_cell_promote_to_hash_uksort"
+            }
             RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::Ascending) => {
                 "array.mixed_cell_promote_attached_to_hash_ksort"
             }
             RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::Descending) => {
                 "array.mixed_cell_promote_attached_to_hash"
+            }
+            RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::AscendingValues) => {
+                "array.mixed_cell_promote_attached_to_hash_asort"
+            }
+            RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::DescendingValues) => {
+                "array.mixed_cell_promote_attached_to_hash_arsort"
+            }
+            RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::UserValues) => {
+                "array.mixed_cell_promote_attached_to_hash_uasort"
+            }
+            RuntimeCallTarget::MixedCellPromoteAttachedToHash(ArrayKeySort::UserKeys) => {
+                "array.mixed_cell_promote_attached_to_hash_uksort"
             }
             RuntimeCallTarget::MixedCellClone => "array.mixed_cell_clone",
             RuntimeCallTarget::MixedBitNot => "mixed.bit_not",

@@ -52,6 +52,7 @@ mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
 mod boxed_unshift;
+mod boxed_splice;
 mod filter;
 mod map_dispatch;
 mod map_results;

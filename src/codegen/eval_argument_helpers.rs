@@ -27,6 +27,17 @@ pub(super) fn bridge_storage_type(ty: &PhpType) -> PhpType {
     }
 }
 
+/// Returns the bridge storage of every parameter of `sig`, in order.
+///
+/// Magician hands a variadic over as one array, so its slot takes the pointer callers pass.
+pub(super) fn bridge_param_types(sig: &crate::types::FunctionSig) -> Vec<PhpType> {
+    crate::types::signatures::with_variadic_transport(sig)
+        .params
+        .iter()
+        .map(|(_, ty)| bridge_storage_type(ty))
+        .collect()
+}
+
 /// Rejects non-array boxed inputs without transferring ownership or converting their storage.
 /// The borrowed cell enters in the integer result register; callers reload it after the tag check.
 pub(super) fn emit_require_php_array(emitter: &mut Emitter, fail_label: &str) {

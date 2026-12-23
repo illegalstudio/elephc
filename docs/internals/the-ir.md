@@ -1292,14 +1292,16 @@ element type, following the method the receiver's run-time class selects. The
 checker gives such a variadic boxed storage when a call can hand it a
 run-time-shaped array (`callables::unpacked_variadics`): the named function,
 every method of that name, or the callables that string literals spell when the
-callee is itself a string. The callee reads the container through its runtime
-heap kind, so one operand type carries both the list and the hash. An
+callee is itself a string. That storage is marked `iterable`
+(`signatures::descriptor_variadic_container`): callers pass the raw list-or-hash
+pointer, and the callee boxes it on entry into an ordinary PHP `array` value
+(`signatures::variadic_body_type`), so every array operation in the body
+dispatches on the payload it finds. ABI decisions compare the pointer callers
+fill, `array<mixed>` (`signatures::variadic_transport_type`). An
 implementation that also takes the hidden argument count is reached through an
 EIR interface adapter
 (`source_method_adapters::has_promoted_variadic_transport`), because the
-interface's caller does not pass one. When a direct call hands the variadic a
-name, its storage is marked `iterable` and the callee boxes it on entry into an
-ordinary PHP `array` value (`signatures::variadic_body_type`).
+interface's caller does not pass one.
 
 #### Runtime scalar parameter checks
 

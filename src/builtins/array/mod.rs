@@ -100,3 +100,14 @@ pub mod sort;
 pub mod uasort;
 pub mod uksort;
 pub mod usort;
+
+/// Returns the result type of a key-preserving set operation on a boxed PHP `array`.
+///
+/// Only run time knows whether the first operand is a list or a hash, so the result is a hash
+/// whose keys and values are both `mixed`.
+fn boxed_first_operand_result() -> crate::types::PhpType {
+    crate::types::PhpType::AssocArray {
+        key: Box::new(crate::types::PhpType::Mixed),
+        value: Box::new(crate::types::PhpType::Mixed),
+    }
+}

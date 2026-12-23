@@ -417,7 +417,7 @@ impl Checker {
     /// parameter type. `param_type_exprs` and `declared_params` come back from the DECLARATION on
     /// every re-resolve, so a declared `int ...$xs` keeps the source element contract its direct
     /// call sites are checked against while only its storage moves. It is idempotent:
-    /// `array<mixed>` is already dynamic, so a second descriptor for the same function changes
+    /// the container is already the target, so a second descriptor for the same function changes
     /// nothing.
     pub(crate) fn promote_descriptor_variadic_container(
         &mut self,

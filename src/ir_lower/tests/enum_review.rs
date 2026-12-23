@@ -229,13 +229,13 @@ debug_print_backtrace();
     assert_eq!(crate::types::signatures::variadic_source_element_type_expr(variadic),
         Some(&crate::parser::ast::TypeExpr::Int));
     assert_eq!(variadic.params.last().unwrap().1,
-        crate::types::PhpType::Array(Box::new(crate::types::PhpType::Mixed)));
+        crate::types::signatures::descriptor_variadic_container());
     let transported = &module.class_infos["EnumReview\\TransportValue"];
     let transport_signature = &transported.methods["f"];
     assert_eq!(crate::types::signatures::variadic_source_element_type_expr(transport_signature),
         Some(&crate::parser::ast::TypeExpr::Int));
     assert_eq!(transport_signature.params.last().unwrap().1,
-        crate::types::PhpType::Array(Box::new(crate::types::PhpType::Mixed)));
+        crate::types::signatures::descriptor_variadic_container());
     assert!(crate::func_args::sig_has_hidden_argc_param(transport_signature));
     let wrapper = crate::names::interface_method_wrapper_symbol(transported.class_id,
         module.interface_infos["EnumReview\\TransportContract"].interface_id, "f");

@@ -2850,11 +2850,19 @@ fn closure_signature_from_ast(
         return signature;
     }
     if return_type.is_none() {
+        // `return $rest` hands back the PHP `array` the body sees, not the storage callers fill.
+        let mut body_params = signature.params.clone();
+        if let Some(index) = crate::types::signatures::variadic_param_index(&signature) {
+            body_params[index].1 = crate::types::signatures::variadic_body_type(
+                &body_params[index].1,
+                variadic_by_ref,
+            );
+        }
         if let Some(return_ty) =
             direct_closure_return_type(
                 body,
                 captures,
-                &signature.params,
+                &body_params,
                 ctx,
             )
         {
@@ -3443,7 +3451,8 @@ fn signature_from_ast_with_variadic(
     signature
 }
 
-/// Adds the variadic `array<mixed>` parameter slot omitted from parsed parameter tuples.
+/// Adds the variadic parameter slot omitted from parsed parameter tuples, typed as the checker
+/// types it (`closure_variadic_storage`).
 fn append_variadic_param_slot(signature: &mut FunctionSig, variadic_by_ref: bool) {
     let Some(variadic) = signature.variadic.clone() else {
         return;
@@ -3451,9 +3460,8 @@ fn append_variadic_param_slot(signature: &mut FunctionSig, variadic_by_ref: bool
     if signature.params.iter().any(|(name, _)| name == &variadic) {
         return;
     }
-    signature
-        .params
-        .push((variadic, PhpType::Array(Box::new(PhpType::Mixed))));
+    let storage = crate::types::signatures::closure_variadic_storage(&variadic, variadic_by_ref);
+    signature.params.push((variadic, storage));
     signature.param_type_exprs.push(None);
     signature.defaults.push(None);
     signature.ref_params.push(variadic_by_ref);

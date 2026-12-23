@@ -1077,15 +1077,12 @@ total(...row());                  // sum: [1,2]
 total(...named());                // sum: {"extra":3}
 ```
 
-Known limitations of a variadic filled by unpacking an array whose keys are only known at run
-time:
-
-- When it received names, `sort()`, `array_map()`, `array_slice()`, `array_shift()`,
-  `array_reverse()` and `call_user_func_array()` on it can crash, and `array_merge()` and
-  `[...$rest]` return wrong values. Reading it, iterating it and forwarding it (`g(...$rest)`)
-  work.
-- `array_unique()`, `array_replace()`, `array_flip()`, `array_pad()` and an `array_merge()` with a
-  list of another element type are refused at compile time, as for any `mixed` list.
+Inside the function such a variadic is an ordinary PHP `array`, whether it holds a list or names,
+so reading, writing, iterating and forwarding it (`g(...$rest)`) work, and so do the array
+built-ins that accept a declared `array` parameter: `sort()`, `array_map()`, `array_slice()`,
+`array_shift()`, `array_splice()`, `array_merge()`, `[...$rest]` and the rest. The built-ins a
+declared `array` parameter cannot use yet, such as `array_unique()`, `array_replace()`,
+`array_pad()`, `array_combine()` and `array_fill_keys()`, are refused at compile time.
 
 The same mapping applies when the call TARGET is only known at run time — a class
 name in a variable, a method name in a variable, or a static call through a

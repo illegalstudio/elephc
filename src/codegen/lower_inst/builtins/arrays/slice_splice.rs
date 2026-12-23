@@ -308,19 +308,27 @@ fn slice_owned_mixed_payload(
     Ok(())
 }
 
-/// Materializes and mutates a boxed-Mixed indexed array for `array_splice()` on AArch64.
+/// Materializes and mutates a boxed-Mixed array for `array_splice()` on AArch64.
+///
+/// `result_holds_names` says the result can carry a hash, which a hash payload returns.
 pub(super) fn lower_mixed_array_splice_aarch64(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
     offset: ValueId,
     length: Option<ValueId>,
     replacement: &SpliceReplacement,
+    result_holds_names: bool,
 ) -> Result<()> {
+    let hash_label = ctx.next_label("mixed_array_splice_hash");
     let drop_label = ctx.next_label("mixed_array_splice_empty");
     let done_label = ctx.next_label("mixed_array_splice_done");
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    if result_holds_names {
+        ctx.emitter.instruction("cmp x0, #5");                                  // detect a hash payload, whose string keys survive the splice
+        ctx.emitter.instruction(&format!("b.eq {}", hash_label));               // splice hash payloads by insertion position
+    }
     ctx.emitter.instruction("cmp x0, #4");                                      // require an indexed-array payload before splicing the Mixed cell
     ctx.emitter.instruction(&format!("b.ne {}", drop_label));                   // return an empty removed-elements array for non-array Mixed payloads
     ctx.emitter.instruction(&format!("cbz x1, {}", drop_label));                // return an empty removed-elements array for null array payloads
@@ -336,6 +344,13 @@ pub(super) fn lower_mixed_array_splice_aarch64(
     abi::emit_call_label(ctx.emitter, "__rt_array_splice_refcounted");
     emit_mixed_splice_replacement_insert(ctx, array, replacement)?;
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the empty-array fallback after splicing the boxed payload
+    if result_holds_names {
+        ctx.emitter.label(&hash_label);
+        ctx.emitter.instruction(&format!("cbz x1, {}", drop_label));            // return an empty result for null hash payloads
+        boxed_splice::lower_boxed_hash_splice(ctx, array, "x1", offset, length, replacement)?;
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        ctx.emitter.instruction(&format!("b {}", done_label));                  // skip the empty-array fallback after splicing the hash
+    }
     ctx.emitter.label(&drop_label);
     abi::emit_pop_reg(ctx.emitter, "x9");
     allocate_empty_mixed_array_result(ctx);
@@ -343,19 +358,27 @@ pub(super) fn lower_mixed_array_splice_aarch64(
     Ok(())
 }
 
-/// Materializes and mutates a boxed-Mixed indexed array for `array_splice()` on x86_64.
+/// Materializes and mutates a boxed-Mixed array for `array_splice()` on x86_64.
+///
+/// `result_holds_names` says the result can carry a hash, which a hash payload returns.
 pub(super) fn lower_mixed_array_splice_x86_64(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
     offset: ValueId,
     length: Option<ValueId>,
     replacement: &SpliceReplacement,
+    result_holds_names: bool,
 ) -> Result<()> {
+    let hash_label = ctx.next_label("mixed_array_splice_hash");
     let drop_label = ctx.next_label("mixed_array_splice_empty");
     let done_label = ctx.next_label("mixed_array_splice_done");
     ctx.load_value_to_reg(array, "rax")?;
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    if result_holds_names {
+        ctx.emitter.instruction("cmp rax, 5");                                  // detect a hash payload, whose string keys survive the splice
+        ctx.emitter.instruction(&format!("je {}", hash_label));                 // splice hash payloads by insertion position
+    }
     ctx.emitter.instruction("cmp rax, 4");                                      // require an indexed-array payload before splicing the Mixed cell
     ctx.emitter.instruction(&format!("jne {}", drop_label));                    // return an empty removed-elements array for non-array Mixed payloads
     ctx.emitter.instruction("test rdi, rdi");                                   // verify the unboxed indexed-array payload is present
@@ -371,6 +394,14 @@ pub(super) fn lower_mixed_array_splice_x86_64(
     abi::emit_call_label(ctx.emitter, "__rt_array_splice_refcounted");
     emit_mixed_splice_replacement_insert(ctx, array, replacement)?;
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the empty-array fallback after splicing the boxed payload
+    if result_holds_names {
+        ctx.emitter.label(&hash_label);
+        ctx.emitter.instruction("test rdi, rdi");                               // verify the unboxed hash payload is present
+        ctx.emitter.instruction(&format!("je {}", drop_label));                 // return an empty result for null hash payloads
+        boxed_splice::lower_boxed_hash_splice(ctx, array, "rdi", offset, length, replacement)?;
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        ctx.emitter.instruction(&format!("jmp {}", done_label));                // skip the empty-array fallback after splicing the hash
+    }
     ctx.emitter.label(&drop_label);
     abi::emit_pop_reg(ctx.emitter, "r11");
     allocate_empty_mixed_array_result(ctx);

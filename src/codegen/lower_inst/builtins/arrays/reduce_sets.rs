@@ -461,7 +461,7 @@ pub(crate) fn lower_array_splice(ctx: &mut FunctionContext<'_>, inst: &Instructi
     store_if_result(ctx, inst)
 }
 
-/// Lowers `array_splice()` for an indexed array stored inside a boxed Mixed cell.
+/// Lowers `array_splice()` for an array stored inside a boxed Mixed cell.
 pub(super) fn lower_mixed_array_splice(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let array = expect_operand(inst, 0)?;
     let offset = expect_operand(inst, 1)?;
@@ -469,12 +469,13 @@ pub(super) fn lower_mixed_array_splice(ctx: &mut FunctionContext<'_>, inst: &Ins
     let replacement =
         SpliceReplacement::resolve(ctx, inst.operands.get(3).copied(), &PhpType::Mixed)?;
     super::boxed_mutation::prepare_boxed_array_receiver(ctx, array, "array_splice")?;
+    let names = inst.result_php_type.codegen_repr() == PhpType::Mixed;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            lower_mixed_array_splice_aarch64(ctx, array, offset, length, &replacement)?
+            lower_mixed_array_splice_aarch64(ctx, array, offset, length, &replacement, names)?
         }
         Arch::X86_64 => {
-            lower_mixed_array_splice_x86_64(ctx, array, offset, length, &replacement)?
+            lower_mixed_array_splice_x86_64(ctx, array, offset, length, &replacement, names)?
         }
     }
     normalize_array_splice_result(ctx, &PhpType::Mixed, &inst.result_php_type.codegen_repr())?;

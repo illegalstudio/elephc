@@ -418,8 +418,7 @@ Reference elements also constrain later array operations:
   user-comparator sorts (`usort()`, `uasort()`, `uksort()`) and `array_splice()`
   refuse a concrete reference-promoted hash with a named unsupported-feature
   error instead of detaching the cells. When the same hash is reached through a
-  boxed `array &$a` receiver, `array_splice()` currently returns an empty array
-  and leaves the storage unchanged. `array_values()` and the slicing helpers
+  declared `array &$a` receiver, `array_splice()` works. `array_values()` and the slicing helpers
   return detached snapshots rather than PHP's references. Perform the reorder
   before creating references, or rebuild into a fresh array.
 - `call_user_func_array()` applies the callback parameter's own passing mode to

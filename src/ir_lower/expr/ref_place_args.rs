@@ -36,7 +36,7 @@
 use crate::ir::{Immediate, Op, PhpTypePredicate, RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
 use crate::names::Name;
-use crate::parser::ast::{Expr, ExprKind};
+use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{FunctionSig, PhpType};
 
 mod key_sort;
@@ -829,7 +829,7 @@ pub(super) fn lower_builtin_ref_place_call(
         // into a by-reference parameter, and the checker already reports that.
         return None;
     }
-    if let Some(result) = lower_declared_array_usort_ref_place_call(
+    if let Some(result) = lower_declared_array_list_sort_call(
         ctx,
         name,
         canonical,
@@ -985,13 +985,15 @@ fn release_plan_local(
     );
 }
 
-/// Normalizes an unrestricted declared-array property before `usort()` mutates it.
+/// Normalizes an unrestricted declared-array property before `usort()` mutates it, and any
+/// declared array before `shuffle()` does.
 ///
 /// Declared `array` storage is a boxed indexed-or-associative value, while the existing user-sort
 /// runtime permutes one dense indexed layout. `array_values()` already owns the target-neutral
-/// normalization needed by `usort`, whose PHP contract discards keys. The normalized value then
-/// follows the ordinary hidden-local mutation and place writeback path.
-fn lower_declared_array_usort_ref_place_call(
+/// normalization both need, since PHP discards the keys. The normalized value then follows the
+/// ordinary hidden-local mutation and place writeback path. `usort` reads a boxed local itself;
+/// `shuffle` does not, so its locals take this path too.
+fn lower_declared_array_list_sort_call(
     ctx: &mut LoweringContext<'_, '_>,
     name: &Name,
     canonical: &str,
@@ -1000,19 +1002,21 @@ fn lower_declared_array_usort_ref_place_call(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let definition = crate::builtins::registry::lookup(canonical)?;
-    if !matches!(
-        definition.spec.semantics.lowering,
-        crate::builtins::semantics::BuiltinLowering::Runtime(
-            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Usort)
-        )
-    ) {
+    let crate::builtins::semantics::BuiltinLowering::Runtime(
+        crate::ir::RuntimeCallTarget::Function(
+            sort @ (crate::ir::RuntimeFnId::Usort | crate::ir::RuntimeFnId::Shuffle),
+        ),
+    ) = definition.spec.semantics.lowering
+    else {
         return None;
-    }
+    };
     let (index, original_arg, place_arg) = args
         .iter()
         .enumerate()
         .find_map(|(index, arg)| ref_param_place(sig, index, arg).map(|place| (index, arg, place)))?;
-    if !is_candidate_place_shape(place_arg)
+    let is_local = sort == crate::ir::RuntimeFnId::Shuffle
+        && matches!(place_arg.kind, ExprKind::Variable(_));
+    if !(is_local || is_candidate_place_shape(place_arg))
         || !static_place_type(ctx, place_arg)?.is_php_array()
     {
         return None;
@@ -1046,7 +1050,12 @@ fn lower_declared_array_usort_ref_place_call(
     };
     let result = lower_function_call(ctx, name, &call_args, expr);
     let value = Expr::new(ExprKind::Variable(temp), place.span);
-    lower_non_local_assignment_write(ctx, &place, &value, place.span);
+    if let ExprKind::Variable(name) = &place.kind {
+        let write = Stmt::new(StmtKind::Assign { name: name.clone(), value }, place.span);
+        crate::ir_lower::stmt::lower_stmt(ctx, &write);
+    } else {
+        lower_non_local_assignment_write(ctx, &place, &value, place.span);
+    }
     Some(result)
 }
 

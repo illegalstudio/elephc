@@ -120,8 +120,10 @@ impl Checker {
             //
             // The body environment used to be seeded with `array<int>` while the signature
             // published `array<mixed>`, so the frame read boxed Mixed slots as raw integers even
-            // before any named argument was involved. One binding, both sides.
-            let storage = crate::types::signatures::descriptor_variadic_container();
+            // before any named argument was involved. One binding, both sides: the body's PHP
+            // `array` is derived from that storage by the rule every callee shares.
+            let storage =
+                crate::types::signatures::closure_variadic_storage(name, variadic_by_ref);
             // The declared element hint is the SOURCE contract, not the storage: it is what
             // `$closure(...)` call sites are checked against, and dropping it (this pushed a bare
             // `None`/`false` pair) silently turned `int ...$xs` into an untyped tail that accepted
@@ -133,7 +135,10 @@ impl Checker {
                     &format!("Closure variadic parameter ${}", name),
                 )?;
             }
-            closure_env.insert(name.clone(), storage.clone());
+            closure_env.insert(
+                name.clone(),
+                crate::types::signatures::variadic_body_type(&storage, variadic_by_ref),
+            );
             param_types.push((name.clone(), storage));
             param_type_exprs.push(variadic_type.clone());
             defaults.push(None);

@@ -215,7 +215,7 @@ fn collect_class_constructor_slot(
     let supported =
         constructor_visibility_supported(visibility) && constructor_signature_supported(sig);
     let params = if supported {
-        sig.params.iter().map(|(_, ty)| super::eval_argument_helpers::bridge_storage_type(ty)).collect()
+        super::eval_argument_helpers::bridge_param_types(sig)
     } else {
         Vec::new()
     };

@@ -9,6 +9,7 @@
 
 use super::*;
 
+mod boxed_operands;
 mod packed_layout;
 
 use packed_layout::*;
@@ -208,6 +209,7 @@ pub(super) fn lower_builtin_call_args(
     }
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
+    boxed_operands::boxed_arrays_as_hashes(ctx, &canonical, &mut operands, span);
     operands
 }
 

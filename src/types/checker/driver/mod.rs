@@ -805,10 +805,10 @@ mod tests {
     /// variadic is both promoted to the descriptor container (a first-class callable inside a
     /// method body) and called with a string from the top level.
     ///
-    /// The method pass promoted `is`'s collector to `array<mixed>`, the top-level re-check joined
+    /// The method pass promoted `is`'s collector to that container, the top-level re-check joined
     /// the `'api/*'` call site back into `array<string>` (`Str` absorbs `Mixed` in the coercion
     /// join), and the two alternated until the round budget ran out; on Laravel that budget is
-    /// thousands of rounds. The collector must end as the wider `array<mixed>`, the only type the
+    /// thousands of rounds. The collector must end as the container, the only type the
     /// descriptor invoker and both call sites agree on.
     #[test]
     fn promoted_method_variadic_is_not_narrowed_back_by_a_top_level_call() {
@@ -847,8 +847,8 @@ var_dump((new Mw())->check(new Req()));
             .expect("Req::is signature");
         assert_eq!(
             is_sig.params.last().map(|(_, ty)| ty.clone()),
-            Some(crate::types::PhpType::Array(Box::new(crate::types::PhpType::Mixed))),
-            "the promoted collector must stay array<mixed>"
+            Some(crate::types::signatures::descriptor_variadic_container()),
+            "the promoted collector must stay the descriptor container"
         );
     }
 

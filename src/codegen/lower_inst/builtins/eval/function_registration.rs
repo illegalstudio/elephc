@@ -151,6 +151,10 @@ pub(super) fn register_eval_native_function(
         );
         let is_variadic =
             signature_param_is_variadic(&registration.signature, physical_index, param_name);
+        let variadic_element = match crate::types::signatures::variadic_transport_type(param_type) {
+            PhpType::Array(element) => element.codegen_repr(),
+            other => other.codegen_repr(),
+        };
         register_eval_native_function_param_flags(
             ctx,
             context_source,
@@ -164,10 +168,10 @@ pub(super) fn register_eval_native_function(
                 .copied()
                 .unwrap_or(false),
             matches!(if is_variadic {
-                match param_type { PhpType::Array(element) => element.codegen_repr(), _ => param_type.codegen_repr() }
+                variadic_element.clone()
             } else { param_type.codegen_repr() }, PhpType::TaggedScalar),
             matches!(if is_variadic {
-                match param_type { PhpType::Array(element) => element.codegen_repr(), _ => param_type.codegen_repr() }
+                variadic_element.clone()
             } else { param_type.codegen_repr() }, PhpType::Mixed | PhpType::Union(_)),
             is_variadic,
         );

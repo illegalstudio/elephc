@@ -51,6 +51,8 @@ mod implicit_nullable_params;
 mod mixed_param_pinning;
 #[path = "types/runtime_unpack_calls.rs"]
 mod runtime_unpack_calls;
+#[path = "types/variadic_names_builtins.rs"]
+mod variadic_names_builtins;
 #[path = "types/mixed_scalar_param_guards.rs"]
 mod mixed_scalar_param_guards;
 #[path = "types/scalar_param_pinning.rs"]

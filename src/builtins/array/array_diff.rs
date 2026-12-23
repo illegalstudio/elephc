@@ -32,6 +32,9 @@ builtin! {
 /// argument once for side effects. The result preserves the first-operand array shape.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    if ty1.is_php_array() {
+        return Ok(crate::builtins::array::boxed_first_operand_result());
+    }
     match ty1.codegen_repr() {
         // `array_diff` preserves the first array's keys, and an indexed source can remove a
         // prefix. The result is an integer-keyed hash, not a dense packed array.

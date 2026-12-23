@@ -1208,12 +1208,28 @@ fn emit_printed_live_arguments(ctx: &mut FunctionContext<'_>) -> Result<()> {
         {
             // Without a hidden collector the declared `...$rest` array still holds every surplus
             // argument, and PHP lists them one by one after the fixed parameters.
-            if let PhpType::Array(element_ty) = ctx.local_php_type(variadic_slot)? {
-                let sensitive = source_variadic
-                    .as_ref()
-                    .is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name));
-                ctx.load_local_to_result(variadic_slot)?;
-                emit_printed_argument_array_range(ctx, 0, &element_ty, &done, sensitive)?;
+            let sensitive = source_variadic
+                .as_ref()
+                .is_some_and(|name| super::backtrace_sensitive::is_sensitive(ctx, name));
+            match ctx.local_php_type(variadic_slot)? {
+                PhpType::Array(element_ty) => {
+                    ctx.load_local_to_result(variadic_slot)?;
+                    emit_printed_argument_array_range(ctx, 0, &element_ty, &done, sensitive)?;
+                }
+                PhpType::Iterable => {
+                    // Only run time knows whether the call collected names, and so a hash.
+                    let names = ctx.next_label("debug_print_backtrace_named_args");
+                    ctx.load_local_to_result(variadic_slot)?;
+                    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+                    emit_branch_if_hash_kind(ctx, &names);
+                    ctx.load_local_to_result(variadic_slot)?;
+                    emit_printed_argument_array_range(ctx, 0, &PhpType::Mixed, &done, sensitive)?;
+                    abi::emit_jump(ctx.emitter, &done);
+                    ctx.emitter.label(&names);
+                    ctx.load_local_to_result(variadic_slot)?;
+                    emit_printed_named_arguments(ctx, sensitive);
+                }
+                _ => {}
             }
         }
     }
@@ -1390,6 +1406,101 @@ fn emit_printed_argument_array_range(
     abi::emit_pop_reg(ctx.emitter, discard);
     emit_printed_actual_count_guard(ctx, 0, all_done);
     Ok(())
+}
+
+/// Branches to `label` when the heap kind in the integer result names associative storage.
+fn emit_branch_if_hash_kind(ctx: &mut FunctionContext<'_>, label: &str) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 is associative storage
+            ctx.emitter.instruction(&format!("b.eq {label}"));                  // the call collected named arguments
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 is associative storage
+            ctx.emitter.instruction(&format!("je {label}"));                    // the call collected named arguments
+        }
+    }
+}
+
+/// Prints the hash of a variadic that collected names as PHP does: `1, name: 'value'`.
+///
+/// The borrowed hash enters in the integer result register. PHP collects names after every
+/// positional argument, so integer keys come first and print without a name.
+fn emit_printed_named_arguments(ctx: &mut FunctionContext<'_>, sensitive: bool) {
+    // Stack state: hash at 64, then cursor, key pointer, key length, value low, high and tag.
+    const SHIFT: usize = 80;
+    let result = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_push_reg(ctx.emitter, &result);
+    abi::emit_reserve_temporary_stack(ctx.emitter, 64);
+    abi::emit_load_int_immediate(ctx.emitter, &result, 0);
+    abi::emit_store_to_sp(ctx.emitter, &result, 0);
+    let loop_label = ctx.next_label("debug_print_backtrace_named_arg");
+    let done = ctx.next_label("debug_print_backtrace_named_args_done");
+    let unnamed = ctx.next_label("debug_print_backtrace_unnamed_arg");
+
+    // -- fetch the next entry in insertion order --
+    ctx.emitter.label(&loop_label);
+    let hash_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let cursor_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, hash_arg, 64);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, cursor_arg, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
+    let entry = match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmn x0, #1");                              // has the walk passed the last collected argument?
+            ctx.emitter.instruction(&format!("b.eq {done}"));                   // every collected argument is printed
+            ["x0", "x1", "x2", "x3", "x4", "x5"]
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, -1");                             // has the walk passed the last collected argument?
+            ctx.emitter.instruction(&format!("je {done}"));                     // every collected argument is printed
+            ["rax", "rdi", "rdx", "rcx", "r8", "r9"]
+        }
+    };
+    for (index, reg) in entry.into_iter().enumerate() {
+        abi::emit_store_to_sp(ctx.emitter, reg, index * 8);
+    }
+    emit_printed_argument_separator(ctx, SHIFT);
+
+    // -- print the name of a string-keyed entry --
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, 8);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, 16);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmn {len_reg}, #1"));             // an integer key marks a positional argument
+            ctx.emitter.instruction(&format!("b.eq {unnamed}"));                // positional arguments print without a name
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {len_reg}, -1"));             // an integer key marks a positional argument
+            ctx.emitter.instruction(&format!("je {unnamed}"));                  // positional arguments print without a name
+        }
+    }
+    abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
+    write_static_trace_bytes(ctx, ": ");
+    ctx.emitter.label(&unnamed);
+
+    // -- print the value through a temporary box --
+    if sensitive {
+        super::backtrace_sensitive::emit_printed_placeholder(ctx);
+    } else {
+        let value = match ctx.emitter.target.arch {
+            Arch::AArch64 => ["x1", "x2", "x0"],
+            Arch::X86_64 => ["rdi", "rsi", "rax"],
+        };
+        for (index, reg) in value.into_iter().enumerate() {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, reg, 24 + index * 8);
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+        abi::emit_push_reg(ctx.emitter, &result);
+        abi::emit_call_label(ctx.emitter, "__rt_backtrace_print_arg");
+        abi::emit_pop_reg(ctx.emitter, &result);
+        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    }
+    increment_printed_argument_count(ctx, SHIFT);
+    abi::emit_jump(ctx.emitter, &loop_label);
+    ctx.emitter.label(&done);
+    abi::emit_release_temporary_stack(ctx.emitter, SHIFT);
 }
 
 /// Loads one borrowed boxed-Mixed value from the current hidden-argument array slot.
