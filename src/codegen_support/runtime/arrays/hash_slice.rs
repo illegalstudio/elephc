@@ -135,39 +135,7 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = source entry value_tag
-    elephc_memoir::values::hash_payload::emit_classify_for_copy(
-        emitter,
-        elephc_memoir::values::hash_payload::PayloadTagEncoding::ArrayValue,
-        "x5",
-        "x9",
-        "__rt_hash_slice_value_str",
-        "__rt_hash_slice_value_ref",
-        "__rt_hash_slice_value_scalar",
-        true,
-    );
-    let payload = HashPayloadSlots { low: 24, reload_later: false };
-    emitter.label("__rt_hash_slice_value_scalar");
-    payload.emit_reload(emitter);
-    emitter.instruction("b __rt_hash_slice_insert");                            // scalars are ready to insert immediately
-
-    emitter.label("__rt_hash_slice_value_str");
-    payload.emit_persist_string(emitter);
-    emitter.instruction("b __rt_hash_slice_insert");                            // insert the copied string value
-
-    emitter.label("__rt_hash_slice_value_reference");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = borrowed managed reference cell
-    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
-    emitter.instruction("mov x3, x0");                                          // x3 = owned reference cell for the destination entry
-    emitter.instruction("mov x4, xzr");                                         // reference entries carry no high payload word
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = reference value_tag copied as-is
-    emitter.instruction("b __rt_hash_slice_insert");                            // insert the owned reference cell
-
-    emitter.label("__rt_hash_slice_value_ref");
-    payload.emit_retain_pointer(emitter);
-
-    // -- insert the fully owned entry into the destination table --
-    emitter.label("__rt_hash_slice_insert");
+    HashPayloadSlots { low: 24, reload_later: false }.emit_acquire_for_insert(emitter, "__rt_hash_slice");
     emitter.instruction("mov x0, x20");                                         // x0 = destination hash pointer
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = owned key pointer or inline integer key
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = owned key length (-1 for an integer key)
@@ -283,39 +251,7 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
-    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // r10 = source entry value_tag
-    elephc_memoir::values::hash_payload::emit_classify_for_copy(
-        emitter,
-        elephc_memoir::values::hash_payload::PayloadTagEncoding::ArrayValue,
-        "r10",
-        "r11",
-        "__rt_hash_slice_value_str",
-        "__rt_hash_slice_value_ref",
-        "__rt_hash_slice_value_scalar",
-        true,
-    );
-    let payload = HashPayloadSlots { low: 40, reload_later: false };
-    emitter.label("__rt_hash_slice_value_scalar");
-    payload.emit_reload(emitter);
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // scalars are ready to insert immediately
-
-    emitter.label("__rt_hash_slice_value_str");
-    payload.emit_persist_string(emitter);
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the copied string value
-
-    emitter.label("__rt_hash_slice_value_reference");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // rax = borrowed managed reference cell
-    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
-    emitter.instruction("mov rcx, rax");                                        // rcx = owned reference cell for the destination entry
-    emitter.instruction("xor r8d, r8d");                                        // reference entries carry no high payload word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = reference value_tag copied as-is
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the owned reference cell
-
-    emitter.label("__rt_hash_slice_value_ref");
-    payload.emit_retain_pointer(emitter);
-
-    // -- insert the fully owned entry into the destination table --
-    emitter.label("__rt_hash_slice_insert");
+    HashPayloadSlots { low: 40, reload_later: false }.emit_acquire_for_insert(emitter, "__rt_hash_slice");
     emitter.instruction("mov rdi, r13");                                        // rdi = destination hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // rsi = owned key pointer or inline integer key
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // rdx = owned key length (-1 for an integer key)

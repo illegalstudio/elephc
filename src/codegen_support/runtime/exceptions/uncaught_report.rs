@@ -85,7 +85,7 @@ use elephc_memoir::{
 };
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNING_PREFIX};
-use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
+use elephc_memoir::coroutine_storage::{self, CoroutineField};
 use crate::codegen_support::{abi, emit::Emitter};
 
 mod eval_class_name;
@@ -191,6 +191,8 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("bl __rt_stdout_write");                                // PHP writes this report to stdout, not stderr (measured)
 
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
+    emitter.instruction("bl __rt_throwable_capture_trace");                     // a no-op unless this exception bypassed the ordinary throw helper
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_uncaught_chain_length");                       // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov x1, x0");                                          // render exactly that many links
@@ -482,13 +484,13 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.blank();
     emitter.comment("--- runtime: uncaught_write_trace ---");
     emitter.label_global("__rt_uncaught_write_trace");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve the cursor, the index and linkage
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #16");                                    // establish the frame pointer
+    emitter.instruction("sub sp, sp, #48");                                     // reserve the cursor, the index, the coroutine and linkage
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish the frame pointer
     elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, "x10");
     emitter.instruction("str x10, [sp]");                                       // cursor starts at the innermost live activation
     emitter.instruction("str x0, [sp, #8]");                                    // the start index: 1 after a synthetic builtin frame
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_fiber_current", 0);
+    coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x10");
     emitter.instruction("str x10, [sp, #16]");                                  // the coroutine owning this chain, or zero on the main stack
     emitter.label("__rt_uncaught_write_trace_loop");
     emitter.instruction("ldr x0, [sp]");                                        // current activation record
@@ -514,10 +516,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label("__rt_uncaught_write_trace_resumer");
     emitter.instruction("ldr x9, [sp, #16]");                                   // the coroutine whose frames are exhausted
     emitter.instruction("cbz x9, __rt_uncaught_write_trace_done");              // the main stack has no resumer
-    emitter.instruction(&format!("ldr x9, [x9, #{}]", FIBER_CALLER_OFFSET));    // the coroutine that resumed it, or zero for the main stack
+    coroutine_storage::emit_load_field(emitter, "x9", "x9", CoroutineField::Caller);
     emitter.instruction("str x9, [sp, #16]");                                   // continue with that owner
     emitter.instruction("cbz x9, __rt_uncaught_write_trace_main_resumer");      // the main stack parks its chain in a global
-    emitter.instruction(&format!("ldr x10, [x9, #{}]", FIBER_OWN_CALL_FRAME_OFFSET)); // the resuming coroutine parked its own chain
+    coroutine_storage::emit_load_field(emitter, "x10", "x9", CoroutineField::OwnCallFrame);
     emitter.instruction("str x10, [sp]");                                       // resume the walk at its innermost activation
     emitter.instruction("b __rt_uncaught_write_trace_loop");                    // print the resumer's frames
     emitter.label("__rt_uncaught_write_trace_main_resumer");
@@ -639,6 +641,8 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("call __rt_stdout_write");                              // PHP writes this report to stdout, not stderr (measured)
 
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
+    emitter.instruction("call __rt_throwable_capture_trace");                   // a no-op unless this exception bypassed the ordinary throw helper
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_uncaught_chain_length");                     // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov rdi, rax");                                        // render exactly that many links
@@ -943,11 +947,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.label_global("__rt_uncaught_write_trace");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align the stack
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
-    emitter.instruction("sub rsp, 16");                                         // reserve the cursor and the index, keeping 16-byte alignment
+    emitter.instruction("sub rsp, 32");                                         // reserve the cursor, the index and the coroutine, keeping alignment
     elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // cursor starts at the innermost live activation
     emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // the start index: 1 after a synthetic builtin frame
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_current", 0);
+    coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // the coroutine owning this chain, or zero on the main stack
     emitter.label("__rt_uncaught_write_trace_loop");
     emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // current activation record
@@ -973,11 +977,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // the coroutine whose frames are exhausted
     emitter.instruction("test r10, r10");                                       // are these already the main-stack frames?
     emitter.instruction("jz __rt_uncaught_write_trace_done");                   // the main stack has no resumer
-    emitter.instruction(&format!("mov r10, QWORD PTR [r10 + {}]", FIBER_CALLER_OFFSET)); // the coroutine that resumed it, or zero for the main stack
+    coroutine_storage::emit_load_field(emitter, "r10", "r10", CoroutineField::Caller);
     emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // continue with that owner
     emitter.instruction("test r10, r10");                                       // was it resumed from the main stack?
     emitter.instruction("jz __rt_uncaught_write_trace_main_resumer");           // the main stack parks its chain in a global
-    emitter.instruction(&format!("mov r10, QWORD PTR [r10 + {}]", FIBER_OWN_CALL_FRAME_OFFSET)); // the resuming coroutine parked its own chain
+    coroutine_storage::emit_load_field(emitter, "r10", "r10", CoroutineField::OwnCallFrame);
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // resume the walk at its innermost activation
     emitter.instruction("jmp __rt_uncaught_write_trace_loop");                  // print the resumer's frames
     emitter.label("__rt_uncaught_write_trace_main_resumer");

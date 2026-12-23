@@ -29,8 +29,7 @@ pub(super) fn emit_throw_state_error(emitter: &mut Emitter) {
     emitter.instruction("mov x19, x0");                                         // x19 = message bytes pointer (callee-saved across __rt_heap_alloc)
     emitter.instruction("mov x20, x1");                                         // x20 = message length (callee-saved across __rt_heap_alloc)
 
-    emitter.instruction("mov x0, #24");                                         // FiberError object size (8 class_id + 16 message property)
-    elephc_memoir::values::object_storage::emit_allocate_object(emitter);
+    elephc_memoir::values::throwable_storage::emit_allocate(emitter);
     abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_error_class_id", 0);    // x9 = runtime class id of FiberError
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
 
@@ -38,6 +37,9 @@ pub(super) fn emit_throw_state_error(emitter: &mut Emitter) {
         emitter, "x0", "x19", "x20",
     );
 
+    elephc_memoir::values::throwable_storage::emit_default_code(emitter, "x0");
+    elephc_memoir::values::throwable_storage::emit_empty_previous(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");              // _exc_value = the freshly built FiberError, matching the standard `throw` runtime contract
     emitter.instruction("bl __rt_throw_current");                               // unwind into the active try/catch chain (no return)
 

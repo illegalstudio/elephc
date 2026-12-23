@@ -125,37 +125,7 @@ pub fn emit_hash_spread(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #64]");                                   // save the borrowed source value runtime tag
 
     // -- retain the source value so the destination owns an independent copy --
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the source value runtime tag
-    elephc_memoir::emit_compare_array_value_type(emitter, "x5", elephc_memoir::ValueTag::REFERENCE_CELL); // is the source value a managed PHP reference cell?
-    emitter.instruction("b.eq __rt_hash_spread_value_reference");               // retain the shared cell instead of copying its value
-    elephc_memoir::values::hash_payload::emit_classify_for_copy(
-        emitter,
-        elephc_memoir::values::hash_payload::PayloadTagEncoding::ArrayValue,
-        "x5",
-        "x9",
-        "__rt_hash_spread_value_str",
-        "__rt_hash_spread_value_ref",
-        "__rt_hash_spread_value_scalar",
-        true,
-    );
-    let payload = HashPayloadSlots { low: 48, reload_later: true };
-    emitter.label("__rt_hash_spread_value_scalar");
-    payload.emit_reload(emitter);
-    emitter.instruction("b __rt_hash_spread_insert");                           // scalars are ready to insert
-
-    emitter.label("__rt_hash_spread_value_reference");
-    payload.emit_clone_reference_for_insert(emitter);
-    emitter.instruction("b __rt_hash_spread_insert");                           // insert the retained reference cell
-
-    emitter.label("__rt_hash_spread_value_str");
-    payload.emit_persist_string(emitter);
-    emitter.instruction("b __rt_hash_spread_insert");                           // insert the owned string payload
-
-    emitter.label("__rt_hash_spread_value_ref");
-    payload.emit_retain_pointer(emitter);
-
-    // -- select the destination key: reindex integer keys, preserve string keys --
-    emitter.label("__rt_hash_spread_insert");
+    HashPayloadSlots { low: 48, reload_later: true }.emit_acquire_for_insert(emitter, "__rt_hash_spread");
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload the source key length / integer sentinel
     emitter.instruction("cmn x2, #1");                                          // is this an inline integer source key?
     emitter.instruction("b.eq __rt_hash_spread_int_key");                       // integer source keys are reindexed to the running counter
@@ -289,37 +259,7 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // save the borrowed source value runtime tag
 
     // -- retain the source value so the destination owns an independent copy --
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the source value runtime tag
-    elephc_memoir::emit_compare_array_value_type(emitter, "r9", elephc_memoir::ValueTag::REFERENCE_CELL); // is the source value a managed PHP reference cell?
-    emitter.instruction("je __rt_hash_spread_x86_value_reference");             // retain the shared cell instead of copying its value
-    elephc_memoir::values::hash_payload::emit_classify_for_copy(
-        emitter,
-        elephc_memoir::values::hash_payload::PayloadTagEncoding::ArrayValue,
-        "r9",
-        "r10",
-        "__rt_hash_spread_x86_value_str",
-        "__rt_hash_spread_x86_value_ref",
-        "__rt_hash_spread_x86_value_scalar",
-        true,
-    );
-    let payload = HashPayloadSlots { low: 56, reload_later: true };
-    emitter.label("__rt_hash_spread_x86_value_scalar");
-    payload.emit_reload(emitter);
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // scalars are ready to insert
-
-    emitter.label("__rt_hash_spread_x86_value_reference");
-    payload.emit_clone_reference_for_insert(emitter);
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // insert the retained reference cell
-
-    emitter.label("__rt_hash_spread_x86_value_str");
-    payload.emit_persist_string(emitter);
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // insert the owned string payload
-
-    emitter.label("__rt_hash_spread_x86_value_ref");
-    payload.emit_retain_pointer(emitter);
-
-    // -- select the destination key: reindex integer keys, preserve string keys --
-    emitter.label("__rt_hash_spread_x86_insert");
+    HashPayloadSlots { low: 56, reload_later: true }.emit_acquire_for_insert(emitter, "__rt_hash_spread_x86");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload the source key length / integer sentinel
     emitter.instruction("cmp rdx, -1");                                         // is this an inline integer source key?
     emitter.instruction("je __rt_hash_spread_x86_int_key");                     // integer source keys are reindexed to the running counter
@@ -367,4 +307,27 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 96");                                         // release the spread walk spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return to generated code
+}
+
+/// Key normalization must reload the acquired reference cell after clobbering the argument registers.
+#[test]
+fn memoir_project_spread_stages_the_cloned_reference_before_normalizing_keys() {
+    use crate::codegen_support::platform::Target;
+
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        emit_hash_spread(&mut emitter);
+        let asm = emitter.output();
+        let (prefix, save, reload) = match target.arch {
+            Arch::AArch64 => ("__rt_hash_spread", "str x0, [sp, #48]", "ldr x3, [sp, #48]"),
+            Arch::X86_64 => ("__rt_hash_spread_x86", "mov QWORD PTR [rbp - 56], rax", "mov rcx, QWORD PTR [rbp - 56]"),
+        };
+        let reference = asm.split_once(&format!("{prefix}_value_reference:")).unwrap().1;
+        let (clone, rest) = reference.split_once(&format!("{prefix}_value_str:")).unwrap();
+        let acquired = clone.split_once("__rt_reference_cell_clone").unwrap().1;
+        assert!(acquired.contains(save), "{name} reload would recover the borrowed cell");
+        let normalized = rest.split_once("__rt_hash_normalize_key").unwrap().1;
+        assert!(normalized.split_once(&format!("{prefix}_int_key:")).unwrap().0.contains(reload), "{name}");
+    }
 }

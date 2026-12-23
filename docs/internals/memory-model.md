@@ -27,12 +27,18 @@ geometry, including field access, entry addressing and borrowed value-slot
 addresses. The logical-count word shared by indexed arrays and hashes, plus
 the indexed-array element stride, are exposed through Memoir layout helpers so
 consumers do not repeat physical offsets. Hash algorithms and PHP key/value
-policy remain compiler-owned.
+policy remain compiler-owned. Slicing and spreading share the same staged
+payload acquisition in Memoir. A reference entry shares its cell when an
+alias survives and gets a separate cell otherwise.
 The canonical `ValueTag` type owns the numeric identities shared by AOT and
 eval. Mixed cells, packed-container headers, callable descriptor captures,
 callback environments and callable-binding tags are accessed through Memoir
 geometry helpers. Memoir publishes and reads compact Throwable messages, codes
-and previous-error owners. The compiler chooses the PHP diagnostic and target
+and previous-error owners. It also owns the packed trace reference in the
+creation-line word. Reading a source location masks out the reference, and
+updating a scanned location preserves it. Trace capture borrows variadic
+arguments and restores the output state before returning. Deep object
+release retires the captured trace cell. The compiler chooses the PHP diagnostic and target
 ABI frame placement. Magician uses Memoir owner slots, detached batches and an
 owner-aware operand stack, while retaining evaluation order and error policy.
 Displaced scope owners and temporary call receivers remain detached Memoir

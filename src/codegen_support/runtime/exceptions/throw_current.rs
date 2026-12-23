@@ -95,6 +95,8 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved registers that hold handler metadata
     emitter.instruction("add x29, sp, #32");                                    // install the throw helper's frame pointer
     emit_instr_throw_hook(emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
+    emitter.instruction("bl __rt_throwable_capture_trace");                     // record the frames of a runtime-synthesized error
     elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "x19");
     elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
         emitter, "x19", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",
@@ -135,6 +137,8 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("push r13");                                            // preserve the scratch callee-saved register used for the fatal path
     emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
     emit_instr_throw_hook(emitter);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
+    emitter.instruction("call __rt_throwable_capture_trace");                   // record the frames of a runtime-synthesized error
     elephc_memoir::exception_state::HANDLER_CHAIN.emit_load(emitter, "r12");
     elephc_memoir::values::diagnostic_stack::emit_branch_if_debug_escape(
         emitter, "r12", "__rt_throw_current_no_debuginfo", "__rt_report_debuginfo_exception",

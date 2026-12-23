@@ -1309,7 +1309,7 @@ fn emit_printed_variadic(
     let scalar_tag = match ctx.local_php_type(slot)? {
         PhpType::Array(element) => match element.codegen_repr() {
             inline @ (PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Void
-            | PhpType::Resource(_)) => i64::from(crate::codegen::runtime_value_tag(&inline)),
+            | PhpType::Resource(_)) => crate::codegen::runtime_value_tag(&inline).abi_i64(),
             _ => 0,
         },
         // An `iterable` slot holds the bare heap pointer of either collection shape.
@@ -1334,12 +1334,12 @@ fn emit_printed_variadic(
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_arg_reg_name(target, 1),
-        CALLBACK_PRINT_ARG_COUNT_OFFSET,
+        FrameReaderField::PrintedArgumentCount.offset(),
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), scalar_tag);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 3), flags);
     abi::emit_call_label(ctx.emitter, "__rt_backtrace_print_variadic");
-    abi::emit_store_to_sp(ctx.emitter, result_reg, CALLBACK_PRINT_ARG_COUNT_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, result_reg, FrameReaderField::PrintedArgumentCount.offset());
     Ok(())
 }
 

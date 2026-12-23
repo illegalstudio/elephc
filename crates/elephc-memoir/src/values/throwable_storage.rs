@@ -21,7 +21,7 @@ const MESSAGE_LENGTH: usize = 16;
 /// Offset of PHP's numeric exception code.
 const CODE: usize = 24;
 /// Offset of the creation line stored alongside the code.
-const CREATION_LINE_OFFSET: usize = 32;
+pub(super) const CREATION_LINE_OFFSET: usize = 32;
 /// Marks a creation line as tokenizer input with an explicitly empty filename.
 const SCANNED_LOCATION_FLAG: u64 = 1 << 63;
 /// Offset of the owned previous Throwable pointer.
@@ -495,4 +495,37 @@ pub fn emit_c_projection(emitter: &mut impl Emitter) {
         emitter.emit_store_to_address(scratch, output, index * 8);
     }
     emitter.emit_return();
+}
+
+/// Returns the source line and scanned flag without leaking the packed trace owner.
+pub fn emit_strip_trace(emitter: &mut impl Emitter, result: &str, scratch: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("and {result}, {result}, #0x80000000ffffffff")); // drop the trace reference stored between the line and the flag
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov {scratch}, {result}"));           // keep the scanned-buffer flag while the line is isolated
+            emitter.instruction(&format!("shr {scratch}, 63"));                 // reduce the word to its flag
+            emitter.instruction(&format!("shl {scratch}, 63"));                 // and return the flag to its position
+            emitter.instruction(&format!("shl {result}, 32"));                  // drop the trace reference above the line
+            emitter.instruction(&format!("shr {result}, 32"));                  // leave the zero-extended line
+            emitter.instruction(&format!("or {result}, {scratch}"));            // rejoin the line with its flag
+        }
+    }
+}
+
+/// Replaces the scanned line while preserving the trace reference in the same word.
+pub fn emit_update_scanned_line(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x9, [x0, x10]");                           // the word may already hold this Throwable's trace reference
+            emitter.instruction("bfxil x9, x1, #0, #32");                       // replace only the creation line
+            emitter.instruction("orr x9, x9, #0x8000000000000000");             // and mark it as a scanned-buffer location
+            emitter.instruction("str x9, [x0, x10]");                           // stamp the borrowed receiver without touching PHP values
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov DWORD PTR [rax + r10], ecx");              // replace only the creation line, keeping any trace reference
+            emitter.instruction("or BYTE PTR [rax + r10 + 7], 0x80");           // mark it as a scanned-buffer location
+        }
+    }
 }
