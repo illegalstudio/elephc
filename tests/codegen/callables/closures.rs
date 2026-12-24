@@ -80,6 +80,83 @@ echo c(strlen(...)), " ", c($o->m(...)), " ", c(fn() => 1), " ", c(function () {
     assert_eq!(out, "nnnn nnnn nnnn nnnn yyyy yyyy yyyy yyyy\n");
 }
 
+/// A value narrowed by `instanceof Closure` binds to a `Closure` parameter and can be called, from
+/// `mixed` and from a union; the false branch keeps a `callable` member, which may hold a function
+/// name instead of a Closure. Regression for #2521.
+#[test]
+fn test_instanceof_closure_narrowing_binds_closure_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function describe(\Closure $c): string { return "closure:" . $c(); }
+function pick(mixed $v): string {
+    if ($v instanceof \Closure) {
+        return describe($v);
+    }
+    return "none";
+}
+function call(mixed $v): string { return $v instanceof Closure ? "call:" . $v() : "none"; }
+function either(int|\Closure $v): string { return $v instanceof Closure ? describe($v) : "int:" . $v; }
+function other(callable|int $v): string {
+    if (!($v instanceof Closure)) {
+        return is_int($v) ? "int" : "callable:" . $v("ab");
+    }
+    return describe($v);
+}
+function named(callable $c): string { return other($c); }
+echo pick(fn () => 1), " ", pick(5), " ", call(fn () => 2), " ", call("x"), "\n";
+echo either(fn () => 3), " ", either(4), " ", named('strlen'), " ", other(5), " ", other(fn () => 6), "\n";
+"#,
+    );
+    assert_eq!(out, "closure:1 none call:2 none\nclosure:3 int:4 callable:2 int closure:6\n");
+}
+
+/// A value narrowed by `instanceof Closure` is also an object: it reaches `object`, `?object` and
+/// `object|int` returns, parameters and properties. Raw `object` storage and typed properties
+/// cannot hold a Closure, so those keep elephc's `TypeError`, from `mixed` and from a boxed union.
+#[test]
+fn test_instanceof_closure_narrowing_reaches_object_boundaries() {
+    let out = compile_and_run(
+        r#"<?php
+class Box { public object $o; public ?object $n = null; }
+function keep(mixed $v): object { if ($v instanceof \Closure) { return $v; } return new \stdClass(); }
+function keepUnion(int|\Closure $v): object { if ($v instanceof Closure) { return $v; } return new \stdClass(); }
+function keepCallable(callable $v): object { if ($v instanceof Closure) { return $v; } return new \stdClass(); }
+function maybe(mixed $v): ?object { if ($v instanceof \Closure) { return $v; } return null; }
+function maybeUnion(int|\Closure $v): ?object { return $v instanceof \Closure ? $v : null; }
+function either(int|\Closure $v): object|int { return $v instanceof \Closure ? $v : 6; }
+function take(object $o): string { return get_debug_type($o); }
+function takeMaybe(?object $o): string { return get_debug_type($o); }
+function pass(int|\Closure $v): string { return $v instanceof Closure ? take($v) : "none"; }
+function passMaybe(mixed $v): string { return $v instanceof Closure ? takeMaybe($v) : "none"; }
+function store(mixed $v): void { $b = new Box(); if ($v instanceof Closure) { $b->o = $v; } }
+function storeMaybe(mixed $v): void { $b = new Box(); if ($v instanceof Closure) { $b->n = $v; } }
+function closure(mixed $v): \Closure { if ($v instanceof Closure) { return $v; } return fn () => 1; }
+function closureUnion(int|\Closure $v): \Closure { return $v instanceof Closure ? $v : fn () => 2; }
+function show(callable $f): void {
+    try { echo get_debug_type($f()), "\n"; } catch (\TypeError $e) { echo explode(",", $e->getMessage())[1], "\n"; }
+}
+$c = fn () => 7;
+echo take(keep(5)), " ", take(keepUnion(5)), " ", take(keepCallable('strlen')), "\n";
+echo get_debug_type(maybe($c)), " ", get_debug_type(maybe(5)), " ", get_debug_type(maybeUnion($c)), " ", get_debug_type(either($c)), " ", either(5), "\n";
+echo passMaybe($c), " ", pass(5), " ", closure($c)() + closureUnion($c)(), " ", closure(5)() + closureUnion(5)(), "\n";
+show(fn () => keep($c));
+show(fn () => keepUnion($c));
+show(fn () => keepCallable($c));
+show(fn () => pass($c));
+foreach (['store', 'storeMaybe'] as $name) {
+    try { $name($c); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "stdClass stdClass stdClass\nClosure null Closure Closure 6\nClosure none 14 3\n \
+         Closure returned\n Closure returned\n Closure returned\n Closure given\n\
+         Cannot assign Closure to property Box::$o of type object\n\
+         Cannot assign Closure to property Box::$n of type ?object\n"
+    );
+}
+
 /// An invokable object that a runtime call converts for a `callable` parameter is still an
 /// object, held as a callable or forwarded into a `mixed`, but no Closure. The same method as an
 /// array (`[$obj, '__invoke']`) stays an array. Expected output measured with php 8.5.12.

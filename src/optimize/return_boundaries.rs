@@ -78,7 +78,7 @@ impl ReturnBoundaryFacts {
     /// under the declaring file's `strict` mode.
     fn checks_source(&self, source: &PhpType, strict: bool) -> bool {
         self.declared_callable
-            || (self.declared_object && crate::types::object_boundary::runtime_checked_object_source(source))
+            || (self.declared_object && crate::types::object_boundary::lowering_checks_object_source(source))
             || match &self.declared_scalar {
                 Some(PhpType::Int) => declared_int_return_requires_validation(true, &PhpType::Int, source),
                 Some(declared) => crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict),

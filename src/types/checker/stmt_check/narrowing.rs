@@ -171,8 +171,18 @@ impl Checker {
             }
             None => return Ok(None),
         };
+        // Where `instanceof Closure` holds, a value that is not declared an object is a compiled
+        // Closure: a callable cell that is also an object. The false branch keeps every callable
+        // member: a `callable` may hold a function name, a method array or an invokable object.
+        let closure_guard = matches!(
+            &target,
+            GuardTarget::Exact(PhpType::Object(class))
+                if class.trim_start_matches('\\').eq_ignore_ascii_case("Closure")
+        ) && !matches!(current, PhpType::Object(_));
         let (matched, complement) = if template_guard {
             (template_guard_narrowing(&current), current.clone())
+        } else if closure_guard {
+            (PhpType::closure_view(), self.narrow_complement(&current, &target))
         } else if current == PhpType::Iterable && self.local_slot_is_boxed_union(receiver, env) {
             // A lone `iterable` read out of a boxed union slot is still that union's member:
             // an earlier guard dropped the others. It splits into its halves like one, which
