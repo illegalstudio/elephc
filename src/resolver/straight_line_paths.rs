@@ -41,6 +41,59 @@ pub(super) fn pin_straight_line_include_paths(stmts: &mut [Stmt], base_dir: &Pat
         for body in nested_bodies(&mut stmt.kind) {
             pin_straight_line_include_paths(body, base_dir);
         }
+        // Walk expression statements for closure bodies (e.g. immediately-invoked closures
+        // like `(static function () { ... })()` which is how Box bootstraps its autoloader).
+        if let StmtKind::ExprStmt(expr) = &mut stmt.kind {
+            pin_expr_closures(expr, base_dir);
+        }
+    }
+}
+
+/// Recursively walks an expression tree, pinning the includes of every closure body found.
+fn pin_expr_closures(expr: &mut Expr, base_dir: &Path) {
+    match &mut expr.kind {
+        ExprKind::Closure { body, .. } => {
+            pin_straight_line_include_paths(body, base_dir);
+        }
+        ExprKind::ExprCall { callee, args } => {
+            pin_expr_closures(callee, base_dir);
+            for arg in args {
+                pin_expr_closures(arg, base_dir);
+            }
+        }
+        ExprKind::ClosureCall { args, .. } => {
+            for arg in args {
+                pin_expr_closures(arg, base_dir);
+            }
+        }
+        ExprKind::BinaryOp { left, right, .. } => {
+            pin_expr_closures(left, base_dir);
+            pin_expr_closures(right, base_dir);
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            pin_expr_closures(condition, base_dir);
+            pin_expr_closures(then_expr, base_dir);
+            pin_expr_closures(else_expr, base_dir);
+        }
+        ExprKind::FunctionCall { args, .. } => {
+            for arg in args {
+                pin_expr_closures(arg, base_dir);
+            }
+        }
+        ExprKind::ArrayLiteral(items) => {
+            for item in items {
+                pin_expr_closures(item, base_dir);
+            }
+        }
+        ExprKind::ArrayAccess { array, index } => {
+            pin_expr_closures(array, base_dir);
+            pin_expr_closures(index, base_dir);
+        }
+        ExprKind::Assignment { target, value, .. } => {
+            pin_expr_closures(target, base_dir);
+            pin_expr_closures(value, base_dir);
+        }
+        _ => {}
     }
 }
 
