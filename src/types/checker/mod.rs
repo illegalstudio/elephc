@@ -985,7 +985,7 @@ pub(crate) struct Checker {
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
     pub buffer_read_observations: HashMap<Span, bool>,
-    /// True only when every visit to a `&`, `|` or `^` operand proved it integer arithmetic
+    /// True only when every visit to a bitwise or shift operand proved it integer arithmetic
     /// (`Checker::appended_value_is_integer_arithmetic`), so it can never hold a string.
     pub integer_operand_observations: HashMap<Span, bool>,
     /// Argument spans binding a `mixed`/union value to a declared scalar

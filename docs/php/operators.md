@@ -207,6 +207,22 @@ a different order are therefore not strictly equal.
 | `<<` | `$a << $b` | Left shift. A shift count of 64 or more yields `0`; a negative count raises a catchable `ArithmeticError` ("Bit shift by negative number"). |
 | `>>` | `$a >> $b` | Arithmetic right shift. A shift count of 64 or more yields `0` for a non-negative value and `-1` for a negative one; a negative count raises a catchable `ArithmeticError`. |
 
+An untyped operand that turns out at run time to be a string without a numeric prefix beside a
+non-string, an array, a resource, or an object without an integer conversion raises a catchable
+`TypeError`, as in PHP. The shift operators refuse such a string beside any operand:
+
+```php
+<?php
+function low_bits(mixed $value): int { return $value & 3; }
+
+echo low_bits("6x");   // 2
+try {
+    low_bits("abc");
+} catch (TypeError $e) {
+    echo $e->getMessage(); // Unsupported operand types: string & int
+}
+```
+
 ## Logical
 
 | Operator | Example | Notes |

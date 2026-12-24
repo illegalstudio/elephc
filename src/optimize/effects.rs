@@ -60,6 +60,13 @@ pub(super) fn array_arithmetic_candidate(left: &Expr, op: &BinOp, right: &Expr) 
         && (may_hold_array_operand(left) || may_hold_array_operand(right))
 }
 
+/// Returns whether a bitwise or shift operator may meet an operand PHP refuses with
+/// `TypeError: Unsupported operand types`: a non-numeric string, an array or an object.
+pub(super) fn bitwise_refusal_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    use crate::types::bitwise_operands::{is_bitwise, never_refused};
+    is_bitwise(op) && !(never_refused(left) && never_refused(right))
+}
+
 /// Literal scalars and scalar casts never evaluate to an array.
 fn may_hold_array_operand(expr: &Expr) -> bool {
     !literal_scalar_operand(expr)
@@ -439,6 +446,7 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 operands.with_side_effects().with_may_throw().with_writes_globals()
             } else if binary_op_may_throw(op, right)
                 || array_arithmetic_candidate(left, op, right)
+                || bitwise_refusal_candidate(left, op, right)
                 || (internal_object_operators_available() && internal_arithmetic_candidate(left, op, right))
                 || (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
                     && (internal_conversion_may_throw(left) || internal_conversion_may_throw(right))) {

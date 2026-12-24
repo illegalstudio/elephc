@@ -245,6 +245,7 @@ fn lower_on_compiler_stack(
     loop {
         let materialized = module.functions.len();
         super::boxed_operators::lower_requested(&mut module);
+        super::bitwise_refusals::lower_requested(&mut module);
         super::string_bitwise::lower_requested(&mut module);
         if module.functions.len() == materialized { break; }
     }

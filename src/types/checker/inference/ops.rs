@@ -207,6 +207,9 @@ impl Checker {
                 Ok(PhpType::Mixed)
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
+                if matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight) {
+                    self.observe_integer_operands(left, right);
+                }
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);
                 if !lt_ok || !rt_ok {

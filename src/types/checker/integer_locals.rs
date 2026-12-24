@@ -60,7 +60,7 @@ impl Checker {
         })
     }
 
-    /// Records which operands of `&`, `|` or `^` are proven integer arithmetic, for EIR lowering,
+    /// Records which operands of a bitwise or shift operator are proven integer arithmetic, for EIR lowering,
     /// and returns whether either one is: the result is then an `int` whatever the other holds.
     pub(super) fn observe_integer_operands(&mut self, left: &Expr, right: &Expr) -> bool {
         let mut any = false;

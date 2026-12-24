@@ -251,14 +251,31 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
         ExprKind::BitNot(inner) => lower_unary(scope, *inner, EvalUnaryOp::BitNot)?,
         ExprKind::BinaryOp { left, op, right } => {
             let op = lower_bin_op(op)?;
-            EvalExpr::Binary {
-                op,
-                left: Box::new(lower_expression(scope, *left)?),
-                right: Box::new(lower_expression(scope, *right)?),
-            }
+            let left = lower_expression(scope, *left)?;
+            let right = lower_expression(scope, *right)?;
+            // PHP's compiler moves a literal to the right of a commutative operator, which the
+            // `Unsupported operand types` message shows.
+            let exchanged = matches!(op, EvalBinOp::BitAnd | EvalBinOp::BitOr | EvalBinOp::BitXor)
+                && is_literal(&left) && !is_literal(&right);
+            let (left, right) = if exchanged { (right, left) } else { (left, right) };
+            EvalExpr::Binary { op, left: Box::new(left), right: Box::new(right) }
         }
         _ => return None,
     })
+}
+
+/// Returns whether the expression is a scalar literal or an array of literals, whose evaluation
+/// cannot be observed.
+fn is_literal(expr: &EvalExpr) -> bool {
+    match expr {
+        EvalExpr::Const(_) => true,
+        EvalExpr::Array(elements) => elements.iter().all(|element| match element {
+            EvalArrayElement::Value(value) => is_literal(value),
+            EvalArrayElement::KeyValue { key, value } => is_literal(key) && is_literal(value),
+            EvalArrayElement::Reference(_) | EvalArrayElement::KeyReference { .. } => false,
+        }),
+        _ => false,
+    }
 }
 
 /// Maps shared arithmetic and comparison operators to the interpreter.

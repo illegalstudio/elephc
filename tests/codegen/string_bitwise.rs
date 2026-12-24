@@ -194,3 +194,123 @@ echo fold("ab", 9), ",", fold(6, 9), "\n";
     assert_eq!(out.stdout, "ab,6\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Run-time operands PHP cannot convert throw its `TypeError` with both type names, for every way
+/// the other operand can be typed; numeric prefixes, null, booleans and floats still convert.
+#[test]
+fn test_bitwise_refuses_unsupported_run_time_operands() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function attempt(callable $f): void {
+    try { echo json_encode($f()), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+function both(mixed $a, mixed $b) { return $a & $b; }
+function shift(mixed $a, int $by) { return $a << $by; }
+function mask(mixed $a) { return $a & 3; }
+function flagged(mixed $a) { return 4 | $a; }
+function nullable(mixed $a, ?int $b) { return $a ^ $b; }
+function compound(mixed $a) { $a |= 1; $a >>= 1; return $a; }
+function guarded(mixed $a) { try { $r = $a & 1; return "kept"; } catch (TypeError $e) { return "caught"; } }
+class Plain { public $flags; }
+function property(mixed $v) { $p = new Plain; $p->flags = $v; $p->flags |= 2; return $p->flags; }
+$file = fopen("php://memory", "r");
+foreach (["abc", "", "+", ".", " -5x", ".5", "\v6", [1], new Plain, $file, null, true, 6.0] as $value) {
+    attempt(fn() => mask($value));
+    attempt(fn() => shift($value, 1));
+    attempt(fn() => flagged($value));
+}
+attempt(fn() => both("abc", 1));
+attempt(fn() => both(true, "abc"));
+attempt(fn() => both([1], 1.5));
+attempt(fn() => both(null, new class {}));
+attempt(fn() => nullable("x", null));
+attempt(fn() => nullable("6", 3));
+attempt(fn() => compound("q"));
+attempt(fn() => compound("6"));
+attempt(fn() => property("on"));
+echo guarded("q"), guarded("1"), "\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "Unsupported operand types: string & int\n",
+            "Unsupported operand types: string << int\n",
+            "Unsupported operand types: string | int\n",
+            "Unsupported operand types: string & int\n",
+            "Unsupported operand types: string << int\n",
+            "Unsupported operand types: string | int\n",
+            "Unsupported operand types: string & int\n",
+            "Unsupported operand types: string << int\n",
+            "Unsupported operand types: string | int\n",
+            "Unsupported operand types: string & int\n",
+            "Unsupported operand types: string << int\n",
+            "Unsupported operand types: string | int\n",
+            "3\n",
+            "-10\n",
+            "-1\n",
+            "0\n",
+            "0\n",
+            "4\n",
+            "2\n",
+            "12\n",
+            "6\n",
+            "Unsupported operand types: array & int\n",
+            "Unsupported operand types: array << int\n",
+            "Unsupported operand types: array | int\n",
+            "Unsupported operand types: Plain & int\n",
+            "Unsupported operand types: Plain << int\n",
+            "Unsupported operand types: Plain | int\n",
+            "Unsupported operand types: resource & int\n",
+            "Unsupported operand types: resource << int\n",
+            "Unsupported operand types: resource | int\n",
+            "0\n",
+            "0\n",
+            "4\n",
+            "1\n",
+            "2\n",
+            "5\n",
+            "2\n",
+            "12\n",
+            "6\n",
+            "Unsupported operand types: string & int\n",
+            "Unsupported operand types: bool & string\n",
+            "Unsupported operand types: array & float\n",
+            "Unsupported operand types: null & class@anonymous\n",
+            "Unsupported operand types: string ^ null\n",
+            "5\n",
+            "Unsupported operand types: string | int\n",
+            "3\n",
+            "Unsupported operand types: string | int\n",
+            "caughtkept\n",
+        ),
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `eval` refuses the same operands with the same messages.
+#[test]
+fn test_eval_bitwise_refuses_unsupported_operands() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+eval('foreach (["abc", [1], new stdClass, " 6x", true] as $v) {
+    try { echo $v & 3, ";"; } catch (TypeError $e) { echo $e->getMessage(), ";"; }
+    try { echo 1 << $v, ";"; } catch (TypeError $e) { echo $e->getMessage(), ";"; }
+    try { echo 8 | $v, "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}');
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "Unsupported operand types: string & int;Unsupported operand types: int << string;Unsupported operand types: string | int\n",
+            "Unsupported operand types: array & int;Unsupported operand types: int << array;Unsupported operand types: array | int\n",
+            "Unsupported operand types: stdClass & int;Unsupported operand types: int << stdClass;Unsupported operand types: stdClass | int\n",
+            "2;64;14\n",
+            "1;2;9\n",
+        ),
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

@@ -97,6 +97,28 @@ echo strlen("" & "x"); echo ":"; echo 6 & "3"; $z = "ab"; $z ^= "  "; echo ":"; 
 
     assert_eq!(values.output, "a :a c:AB:0:2:AB");
 }
+/// Verifies a bitwise or shift operator refuses a non-numeric string beside a number and an array.
+#[test]
+fn execute_program_refuses_unsupported_bitwise_operands() {
+    let program = parse_fragment(
+        br#"try { echo "abc" & 1; } catch (TypeError $e) { echo $e->getMessage(), ";"; }
+try { echo true | [1]; } catch (TypeError $e) { echo $e->getMessage(), ";"; }
+try { echo "x" << "y"; } catch (TypeError $e) { echo $e->getMessage(), ";"; }
+echo "done";"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let _ = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "Unsupported operand types: string & int;Unsupported operand types: bool | array;\
+         Unsupported operand types: string << string;done"
+    );
+}
+
 /// Verifies bitwise and shift operators evaluate through fake runtime hooks.
 #[test]
 fn execute_program_evaluates_bitwise_and_shift_ops() {

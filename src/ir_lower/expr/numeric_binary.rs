@@ -137,6 +137,12 @@ pub(super) fn lower_numeric_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
+    // Evaluating a literal is not observable, so the exchange keeps PHP's evaluation order.
+    let (left, right) = if crate::types::bitwise_operands::exchanges_operands(op, left, right) {
+        (right, left)
+    } else {
+        (left, right)
+    };
     let lhs = lower_expr(ctx, left);
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
     let rhs = lower_expr(ctx, right);
@@ -284,7 +290,11 @@ fn lower_numeric_binary_values(
         op,
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
     ) {
-        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+        if let Some(result) = crate::ir_lower::bitwise_refusals::lower_pair(ctx, lhs, op, rhs, left, right, expr) {
+            return result;
+        }
+        let (lhs, rhs) = crate::ir_lower::bitwise_refusals::convert_operands(ctx, lhs, op, rhs, left, right, expr)
+            .unwrap_or_else(|| coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr));
         let iop = match op {
             BinOp::BitAnd => Op::IBitAnd,
             BinOp::BitOr => Op::IBitOr,

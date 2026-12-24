@@ -556,7 +556,7 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// declared `string`/`float`/`bool` return, that need the runtime `TypeError` check
     /// (`CheckResult::scalar_guard_arg_sites`).
     pub scalar_guard_arg_sites: &'m HashSet<Span>,
-    /// Operands of `&`, `|` and `^` proven to be integer arithmetic
+    /// Operands of the bitwise and shift operators proven to be integer arithmetic
     /// (`CheckResult::integer_operand_sites`).
     pub integer_operand_sites: &'m HashSet<Span>,
     /// Checked property classes and write refusals before opaque calls erase flow facts.

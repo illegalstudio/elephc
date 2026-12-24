@@ -29,7 +29,12 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::BitOr
         | EvalBinOp::BitXor
         | EvalBinOp::ShiftLeft
-        | EvalBinOp::ShiftRight => values.bitwise_dispatch(op, left, right),
+        | EvalBinOp::ShiftRight => {
+            if runtime_ops::object_operators::refuses_bitwise(values, op, left, right)? {
+                return throw_unsupported_bitwise_operands(op, left, right, context, values);
+            }
+            values.bitwise_dispatch(op, left, right)
+        }
         EvalBinOp::Concat => eval_concat_result(left, right, context, values),
         EvalBinOp::LogicalXor => {
             let left_truthy = values.truthy(left)?;
@@ -47,6 +52,35 @@ pub(in crate::interpreter) fn eval_binary_result(
         EvalBinOp::Spaceship => values.spaceship(left, right),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Raises PHP's `Unsupported operand types` error for a bitwise or shift operator.
+fn throw_unsupported_bitwise_operands(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let symbol = match op {
+        EvalBinOp::BitAnd => "&",
+        EvalBinOp::BitOr => "|",
+        EvalBinOp::BitXor => "^",
+        EvalBinOp::ShiftLeft => "<<",
+        EvalBinOp::ShiftRight => ">>",
+        _ => return Err(EvalStatus::UnsupportedConstruct),
+    };
+    let mut names = Vec::with_capacity(2);
+    for value in [left, right] {
+        // This message names the type `bool` where argument errors print the value.
+        names.push(if values.type_tag(value)? == EVAL_TAG_BOOL {
+            "bool".to_string()
+        } else {
+            eval_given_type_name(value, context, values)?
+        });
+    }
+    let message = format!("Unsupported operand types: {} {symbol} {}", names[0], names[1]);
+    eval_throw_type_error(&message, context, values)
 }
 
 /// Concatenates borrowed operands and releases any separate cells returned by object string hooks.

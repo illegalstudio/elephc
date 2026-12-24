@@ -151,6 +151,45 @@ fn string_bitwise(
     values.string_bytes_value(&bytes).map(Some)
 }
 
+/// Returns whether PHP refuses a bitwise or shift operator on these operands: outside two strings
+/// under `&`, `|` or `^`, a string needs a numeric prefix, and arrays, resources and objects
+/// without an integer conversion are never accepted. An internal class with its own handler
+/// reports its own errors.
+pub(in crate::interpreter) fn refuses_bitwise(
+    values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
+    left: RuntimeCellHandle, right: RuntimeCellHandle,
+) -> Result<bool, EvalStatus> {
+    let tags = [values.type_tag(left)?, values.type_tag(right)?];
+    if tags == [EVAL_TAG_INT; 2]
+        || tags == [EVAL_TAG_STRING; 2] && !matches!(op, EvalBinOp::ShiftLeft | EvalBinOp::ShiftRight)
+    {
+        return Ok(false);
+    }
+    let mut refused = false;
+    for (value, tag) in [left, right].into_iter().zip(tags) {
+        refused |= match tag {
+            EVAL_TAG_STRING => !has_numeric_prefix(&values.string_bytes(value)?),
+            EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_RESOURCE | EVAL_TAG_CALLABLE => true,
+            EVAL_TAG_OBJECT => match operator_class(values, value)?.and_then(|class| class.operators) {
+                Some(operators) if operators.cast_method(elephc_builtin_contract::ObjectCast::Int).is_none() => {
+                    return Ok(false);
+                }
+                operators => operators.is_none(),
+            },
+            _ => false,
+        };
+    }
+    Ok(refused)
+}
+
+/// Returns whether a string starts, after PHP's leading whitespace, with a decimal number.
+fn has_numeric_prefix(bytes: &[u8]) -> bool {
+    let start = bytes.iter().position(|byte| !b" \n\r\t\x0b\x0c".contains(byte)).unwrap_or(bytes.len());
+    let bytes = &bytes[start..];
+    let bytes = bytes.strip_prefix(b"+").or_else(|| bytes.strip_prefix(b"-")).unwrap_or(bytes);
+    bytes.strip_prefix(b".").unwrap_or(bytes).first().is_some_and(u8::is_ascii_digit)
+}
+
 /// Runs native bitwise handlers before numeric casts and retires independent cast cells.
 pub(super) fn bitwise_result(
     values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
