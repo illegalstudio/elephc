@@ -427,6 +427,9 @@ echo $browser["browser"], " on ", $browser["platform"], "\n";
   in `elephc_init()`, or at its first export call when the host skips `elephc_init()`. A PHP
   extension (`--emit phpext`) rejects an export that reaches `get_browser()`, like the other
   builtins outside its audited set.
+- The file is parsed outside the program's heap, as PHP's persistent startup parse is:
+  `--heap-size` and `memory_limit` do not bound its size, and loading it does not count in
+  `memory_get_usage()` or `memory_get_peak_usage()`.
 - The lookup is PHP's: a section named exactly like the lowercased agent, else the first one
   equal to it case aside, else the wildcard section (`*` and `?`) with the most literal bytes,
   else `Default Browser Capability Settings`, else `false`. The answer holds

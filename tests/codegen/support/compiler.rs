@@ -1583,6 +1583,17 @@ pub(crate) fn compile_and_run_raw_with_ini_files_and_env(
     files: &[(&str, &[u8])],
     env: &[(&str, &std::ffi::OsStr)],
 ) -> (ProgramOutput, String) {
+    compile_and_run_raw_with_ini_files_env_and_heap(source, ini, files, env, 8_388_608)
+}
+
+/// `compile_and_run_raw_with_ini_files_and_env()` with a `--heap-size` of `heap_size` bytes.
+pub(crate) fn compile_and_run_raw_with_ini_files_env_and_heap(
+    source: &str,
+    ini: &[(String, String)],
+    files: &[(&str, &[u8])],
+    env: &[(&str, &std::ffi::OsStr)],
+    heap_size: usize,
+) -> (ProgramOutput, String) {
     TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
     elephc::codegen::set_ini_overrides(ini.to_vec());
     let _guard = IniOverrideGuard;
@@ -1598,7 +1609,7 @@ pub(crate) fn compile_and_run_raw_with_ini_files_and_env(
         fs::write(path, bytes).unwrap();
     }
     let (user_asm, runtime_asm, requirements) =
-        compile_source_to_asm_with_options_and_regex(source, &dir, 8_388_608, false, false, false, false);
+        compile_source_to_asm_with_options_and_regex(source, &dir, heap_size, false, false, false, false);
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
     let obj_path = dir.join("test.o");
     let bin_path = dir.join("test");

@@ -10,18 +10,21 @@
 //! - The host runs in the fixture directory, since the browscap file name is relative to the
 //!   working directory. The library writes its startup messages with `write()` before the
 //!   host's buffered output is flushed at exit, so they come first.
-//! - A library has no main: a fatal startup error must not end the host process.
+//! - A library has no main: a fatal startup error must not end the host process. The library
+//!   is built with the smallest heap, and the loaded file is larger than its parse would need
+//!   from the heap, so a parse that still took its working memory there would end the host.
 
 use super::*;
 
 const LIBRARY: &str = include_str!("browscap/library.php");
 const HOST: &str = include_str!("browscap/host.c");
 
-/// Compiles the library with the `browscap` directive set to `file` and links the C host.
+/// Compiles the library with the smallest heap and the `browscap` directive set to `file`, and
+/// links the C host.
 fn build(dir: &Path, file: &str) -> PathBuf {
     fs::write(dir.join("browser.php"), LIBRARY).unwrap();
     let output = elephc_command(dir)
-        .args(["--emit", "cdylib", "--ini", &format!("browscap={file}"), "browser.php"])
+        .args(["--emit", "cdylib", "--heap-size=65536", "--ini", &format!("browscap={file}"), "browser.php"])
         .output()
         .expect("failed to run elephc");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -43,7 +46,9 @@ fn run(dir: &Path, host: &Path, init: bool) -> (bool, String) {
 #[test]
 fn test_cdylib_get_browser_loads_the_browscap_table() {
     let dir = make_test_dir("elephc_cdylib_browscap");
-    fs::write(dir.join("browscap.ini"), "[exact agent]\nBrowser=Exact\n[Firefox*]\nBrowser=Firefox\n").unwrap();
+    let padding: String = (0..200).map(|i| format!("[agent number {i:03}*]\nBrowser=B{i}\n")).collect();
+    let file = format!("[exact agent]\nBrowser=Exact\n[Firefox*]\nBrowser=Firefox\n{padding}");
+    fs::write(dir.join("browscap.ini"), file).unwrap();
     let host = build(&dir, "browscap.ini");
     assert_eq!(run(&dir, &host, true), (true, "init:0\n0:Exact\n0:Firefox\nhost alive\n".to_string()));
     assert_eq!(run(&dir, &host, false), (true, "0:Exact\n0:Firefox\nhost alive\n".to_string()));

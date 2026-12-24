@@ -27,7 +27,7 @@ pub(crate) const SECTION: &str = "__rt_browscap_section";
 /// The entry callback: `(key, key_length, value, value_length)`.
 pub(crate) const ENTRY: &str = "__rt_browscap_entry";
 /// `malloc(size)`, ending the process when it fails.
-pub(super) const ALLOC: &str = "__rt_browscap_alloc";
+pub(crate) const ALLOC: &str = "__rt_browscap_alloc";
 /// `realloc(pointer, size)`, ending the process when it fails.
 pub(super) const RESIZE: &str = "__rt_browscap_resize";
 /// `(pointer, length, fold)`: a `malloc` copy with a NUL after it, ASCII-lowercased when

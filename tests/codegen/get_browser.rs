@@ -461,3 +461,19 @@ get_browser(): Argument #2 ($return_array) must be of type bool, int given
 "#
     );
 }
+
+/// A browscap parse takes its working memory from `malloc`, as php-src's persistent startup
+/// parse does: with the smallest heap, a file whose copy and parser stacks would not fit in it
+/// still loads instead of ending the program with a heap fatal.
+#[test]
+fn test_browscap_startup_parse_stays_off_the_heap() {
+    let file: String = (0..200).map(|i| format!("[agent number {i:03}*]\nBrowser=B{i}\n")).collect();
+    assert!(file.len() > 6000);
+    let source = r#"<?php
+$b = get_browser("agent number 150 x", true);
+echo $b === false ? "false" : $b["browser"], "\n";
+"#;
+    let ini = vec![("browscap".to_string(), "browscap.ini".to_string())];
+    let (out, _) = compile_and_run_raw_with_ini_files_env_and_heap(source, &ini, &[("browscap.ini", file.as_bytes())], &[], 65536);
+    assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.status.code()), ("B150\n", "", Some(0)));
+}

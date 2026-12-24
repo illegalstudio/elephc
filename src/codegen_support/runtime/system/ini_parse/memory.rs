@@ -13,10 +13,15 @@
 //!   so they are released together. A value stored in the result is persisted first.
 //! - Allocations are rounded up to 8 bytes and never answer a null pointer, even for an empty
 //!   string.
+//! - A browscap parse (`C_BROWSCAP`) takes its working memory (the context, the input copy, the
+//!   stacks and the arena) from `malloc`, as php-src's persistent startup parse does: no heap
+//!   size or `memory_limit` bounds the file, and a library's startup cannot reach a heap fatal.
+//!   `allocate` and `free` pick the allocator from that word.
 
 use super::layout::*;
 use super::ops::{self, CTX};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::runtime::system::browscap::ALLOC as PERSISTENT_ALLOC;
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// The arena allocator's symbol.
@@ -33,6 +38,35 @@ const CHUNK_MIN: i64 = 4096;
 const SIZE: usize = 16;
 const CHUNK: usize = 24;
 const ALLOC_FRAME: usize = 48;
+
+/// Allocates `size` bytes (in `ret`) of a parse's working memory, answered in `ret`: `malloc`
+/// when the word in `persistent` is set (a browscap parse), else the heap.
+pub(super) fn allocate(a: &mut Asm<'_>, persistent: &str) {
+    let heap = a.fresh("heap_block");
+    let done = a.fresh("block_ready");
+    a.branch_const(Cond::Eq, persistent, 0, &heap);
+    let (ret, size) = (a.ret, a.arg(0));
+    a.mov(size, ret);
+    a.call(PERSISTENT_ALLOC);
+    abi::emit_jump(a.e, &done);
+    a.bind(&heap);
+    a.call("__rt_heap_alloc");
+    a.bind(&done);
+}
+
+/// Frees the block in `ret` that `allocate` answered under the same `persistent` word.
+pub(super) fn free(a: &mut Asm<'_>, persistent: &str) {
+    let heap = a.fresh("heap_release");
+    let done = a.fresh("block_released");
+    a.branch_const(Cond::Eq, persistent, 0, &heap);
+    let (ret, pointer) = (a.ret, a.arg(0));
+    a.mov(pointer, ret);
+    a.e.bl_c("free");
+    abi::emit_jump(a.e, &done);
+    a.bind(&heap);
+    a.call("__rt_heap_free");
+    a.bind(&done);
+}
 
 /// Emits both memory routines.
 pub(crate) fn emit_ini_memory(emitter: &mut Emitter) {
@@ -76,7 +110,8 @@ fn emit_alloc(emitter: &mut Emitter) {
     a.mov(ret, t1);
     a.label("sized");
     a.store(ret, CHUNK);
-    a.call("__rt_heap_alloc");
+    ops::ctx_load(&mut a, t1, C_BROWSCAP);
+    allocate(&mut a, t1);
     a.load(t2, CTX);
     a.load_word(t1, t2, C_ARENA);
     a.store_word(t1, ret, 0);
@@ -121,14 +156,16 @@ fn emit_release(emitter: &mut Emitter) {
     a.bri(Cond::Eq, ret, 0, "chunks_freed");
     a.load_word(t0, ret, 0);
     a.store(t0, NEXT);
-    a.call("__rt_heap_free");
+    ops::ctx_load(&mut a, t0, C_BROWSCAP);
+    free(&mut a, t0);
     a.jmp("chunk");
     a.label("chunks_freed");
     for word in [C_BUF, C_SSTACK, C_SS, C_VS] {
         let skip = a.fresh("freed");
         ops::ctx_load(&mut a, ret, word);
         a.branch_const(Cond::Eq, ret, 0, &skip);
-        a.call("__rt_heap_free");
+        ops::ctx_load(&mut a, t0, C_BROWSCAP);
+        free(&mut a, t0);
         a.bind(&skip);
     }
     a.note("-- the result, unless the caller took it --");
@@ -137,7 +174,8 @@ fn emit_release(emitter: &mut Emitter) {
     a.call("__rt_decref_hash");
     a.label("result_released");
     a.load(ret, CTX);
-    a.call("__rt_heap_free");
+    a.load_word(t0, ret, C_BROWSCAP);
+    free(&mut a, t0);
     abi::emit_frame_restore(a.e, RELEASE_FRAME);
     abi::emit_return(a.e);
 }
