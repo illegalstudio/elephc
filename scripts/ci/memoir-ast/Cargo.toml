@@ -1,0 +1,11 @@
+[package]
+name = "memoir-ast"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+quote = "1"

@@ -240,14 +240,24 @@ The source audit checks repeated delegations against
 its ownership calls in source order. Keep repeated entries for separate cleanup
 paths. The companion inventory in `scripts/ci/memoir_operands.txt` records the
 enclosing function, branch context and arguments for critical ownership calls.
-Review changes to slot offsets, registers, handle kinds and reference counts
-against the corresponding allocation and cleanup paths. Include and highlight
-readers use Memoir guards until they detach or release their buffers.
+For reference-count helpers with an implicit argument, the audit also checks
+the adjacent register preparation when present. Memoir selects the descriptor
+table from the handle kind for directory streams and process pipes. It owns
+the two-word result of an include read, the persistent highlight directive rows
+and the temporary block that survives a throwing output callback.
+
+The audit invokes the standalone Rust parser in `scripts/ci/memoir-ast` using
+its own locked Cargo manifest. It checks imports, discarded closures, constant
+branches and computed pointer writes in Magician. The tool runs on the host
+and adds no dependency to compiled PHP programs. It does not expand macros,
+resolve types or prove reachability across functions.
 When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run `python3 -B -m unittest scripts.ci.test_memoir_boundary`
 and `python3 -B scripts/audit_memoir_boundary.py`. The mutation tests remove
-or disable individual calls and substitute operands in memory. Executable heap tests still
-check the paths taken at runtime.
+or disable individual calls and substitute operands in memory. Executable heap
+tests still check the paths taken at runtime. Select assembly fingerprint tests
+from the compiled library test list so the web and eval helpers in `src/codegen/`
+run alongside the runtime helpers in `src/codegen_support/`.
 
 Magician publishes an owned result through a single-use `RuntimeOwnerOut`.
 The called-class query publishes its borrowed pointer and length together

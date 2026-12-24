@@ -31,6 +31,7 @@ from scripts.audit_memoir_boundary import (
     audit_raw_ffi_byte_writes,
     audit_raw_ffi_slice_construction,
     audit_raw_pointer_access,
+    audit_rust_syntax,
     audit_repeated_calls,
     audit_owner_operands,
     owner_operands,
@@ -640,6 +641,94 @@ class MigratedSourceContractTests(unittest.TestCase):
                 self.assertEqual(audit_owner_operands(path, source), [])
                 self.assertTrue(audit_owner_operands(path, source.replace(before, after, 1)))
 
+    def test_production_registers_and_descriptor_tables(self):
+        """Change the register prepared before each transfer and every publication table."""
+        root = Path(__file__).resolve().parents[2]
+        kinds = set()
+        for path, rows in owner_operands().items():
+            source = (root / path).read_text()
+            for row in rows:
+                move = re.search(r'mov (?:x0|rax), ([xr]\w+)"\); reference_count::', row)
+                table = re.search(r'emit_publish_fd_word\([^,]+, FdTable::(\w+)', row)
+                if move:
+                    before = move[0].split('");')[0]
+                    after = before.replace(", " + move[1], ", " + ("x14" if move[1].startswith("x") else "r10"))
+                    if after == before:
+                        after = before[:-1] + "1"
+                    kinds.add("register")
+                elif table:
+                    before = table[0]
+                    after = before.replace(table[1], "DirHandles" if table[1] != "DirHandles" else "PopenFiles")
+                    kinds.add("table")
+                else:
+                    continue
+                with self.subTest(path=path, operand=before):
+                    # Only mutate a matching transfer, even when the same register move occurs earlier.
+                    if move:
+                        targets = list(re.finditer(re.escape(before) + r'"\);\s*(?://[^\n]*)?\s*'
+                                                   r'(?:elephc_memoir::)?reference_count::', source))
+                    else:
+                        targets = list(re.finditer(re.escape(before), source))
+                    self.assertTrue(targets)
+                    pos = targets[0].start()
+                    self.assertTrue(audit_owner_operands(path, source[:pos] + after + source[pos+len(before):]))
+        self.assertEqual(kinds, {"register", "table"})
+
+    def test_ast_mutations_and_legitimate_io(self):
+        """Parse complete Rust items. A file read and a mutable reference remain legal."""
+        prefix = "crates/elephc-magician/src/ffi/"
+        examples = [
+            "use elephc_memoir::reference_count as rc; rc::retain(e);",
+            "use elephc_memoir::{reference_count::{release as r}}; r(e);",
+            "use elephc_memoir::reference_count::retain; retain(e);",
+            "unsafe { *slot.add(1) = p; }",
+            "std::mem::forget(owner);",
+            "if true {} else { output.publish(p, n); }",
+            "while false { retire(p); }",
+            "if 1 == 2 { release(p); }",
+            "if cfg!(debug_assertions) { cleanup(); }",
+            "let _f = || retire(p);",
+            "let _ = || retire(p);",
+        ]
+        sources = {f"{prefix}bad{i}.rs": "fn f() { " + src + " }" for i, src in enumerate(examples)}
+        expected = set(sources)
+        good = "unsafe { file.read(&mut buf); let x = &mut n; *x = 1; }"
+        sources[prefix + "valid.rs"] = "fn f() { *cell.borrow_mut() = x; " + good + " let f = || retire(p); f(); }"
+        sources[prefix + "literal.rs"] = 'fn f(){ if false { log("release(owner)"); /* cleanup() */ } }'
+        self.assertEqual({f.location for f in audit_rust_syntax(sources)}, expected)
+        self.assertEqual(audit_raw_pointer_access(prefix + "valid.rs", good), [])
+        self.assertTrue(audit_raw_pointer_access(prefix + "bad.rs", "unsafe { (*p) = 0; }"))
+
+    def test_memoir_internal_mutations(self):
+        """Changing a typed helper internally must also break the boundary."""
+        root = Path(__file__).resolve().parents[2]
+        for file, before, after in (
+            ("reference_count", 'emit_call_label("__rt_incref")', 'emit_call_label("__rt_decref_any")'),
+            ("reference_count", 'emit_jump("__rt_decref_any")', 'emit_call_label("__rt_decref_any")'),
+            ("persistent_text", "a.store_word(t3, t1, 8)", "a.store_word(t3, t1, 0)"),
+            ("persistent_text", "count * (1 << ROW_SHIFT)", "count * 8"),
+            ("buffers/owned_bytes", "a.store_word(length, record, 8)", "a.store_word(length, record, 0)"),
+            ("buffers/owned_bytes", "self.block as u32", "self.guard as u32"),
+            ("buffers/native_fd_owner", "FdTable::PopenFiles", "FdTable::DirHandles"),
+            ("runtime_bytes", "*self.length = length", "*self.length = 0"),
+            ("runtime_owner_out", "self.caught |= caught", "self.caught = caught"),
+            ("runtime_owner_out", "assert!(owner.is_none_or", "debug_assert!(owner.is_none_or"),
+        ):
+            path = f"crates/elephc-memoir/src/{file}.rs"
+            with self.subTest(path=path, before=before):
+                source = (root / path).read_text()
+                contract = MIGRATED_SOURCE_CONTRACTS[path]
+                self.assertIn(before, source)
+                self.assertEqual(audit_migrated_source_contract(path, source, contract), [])
+                self.assertTrue(audit_migrated_source_contract(path, source.replace(before, after, 1), contract))
+
+    def test_formatting_does_not_change_physical_operands(self):
+        path = "src/codegen_support/runtime/io/opendir.rs"
+        source = (Path(__file__).resolve().parents[2] / path).read_text()
+        formatted = source.replace("owner.emit_transfer_at(emitter);", "owner.emit_transfer_at(\n emitter,\n);")
+        self.assertEqual(audit_owner_operands(path, formatted), [])
+        self.assertTrue(audit_owner_operands(path, source + "\nfn f(){ reference_count :: retain(e); }"))
+
     def test_dead_code_cannot_hide_local_policy(self):
         """Excluding dead code from required calls must not suppress policy checks."""
         for key in ("forbidden", "forbidden_regex"):
@@ -881,6 +970,8 @@ class MigratedSourceContractTests(unittest.TestCase):
             contract = MIGRATED_SOURCE_CONTRACTS[location]
             steps = contract["required"]
             safe = "\n".join(steps) + "\n"
+            if path == "io/include_read":
+                safe = "fn done() { unlink_and_release(a); owned_bytes::emit_reader_result(a, out, buf, size); }\n" + safe
             self.assertEqual(audit_migrated_source_contract(location, safe, contract), [])
             for before, after in contract["required_before_each"]:
                 with self.subTest(path=path, before=before):
