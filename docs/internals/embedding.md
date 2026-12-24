@@ -16,9 +16,11 @@ state apart from the next.
 `PipelineResult` (`src/pipeline/outcome.rs`):
 
 - `PipelineFailure::Compile(CompileError)` for a diagnostic tied to the PHP source;
-- `PipelineFailure::Message { kind, text, plain }` for everything else, where `text` is exactly
-  what the command line prints, `plain` an optional shorter text for library callers (without
-  the command line's usage hint), and `kind` the public `FailureKind`;
+- `PipelineFailure::Message { kind, text, plain, recovery }` for everything else, where `text`
+  is exactly what the command line prints, `plain` an optional shorter text for library callers
+  (without the command line's usage hint), `kind` the public `FailureKind`, and `recovery` the
+  optional command that resolves the failure (the public `Recovery`; the command line prints it
+  inside `text`);
 - `PipelineOutcome { mode, files, phases, notes }` on success, listing every file written.
 
 The command-line entry points (`pipeline::compile`, `compile_repl`, `compile_test`) pass the

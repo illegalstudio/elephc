@@ -25,7 +25,7 @@ Today the AST optimizer is split into six passes:
 2. `propagate_constants(program, mixed_storage_locals, buffer_read_sites)` runs after successful type checking
 3. `prune_constant_control_flow(program, binding_decision_spans)` runs after propagation and warning collection
 4. `normalize_control_flow(program, binding_decision_spans)` runs after pruning and rewrites structurally equivalent control-flow shells into simpler AST shapes
-5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
+5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites, nullable_property_read_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
 Passes 2 to 5 run together through `optimize_checked_program(program, &check_result, observe)`.
@@ -1094,6 +1094,12 @@ Current coverage includes:
 - indexed and associative literal reads: a proven-present offset is an ordinary
   read, a proven miss keeps its PHP warning but is not mislabeled catchable, and
   runtime-dependent offsets retain the conservative barrier
+- `+`, `-` and `*` whose operand may hold an array at run time (anything but a
+  scalar literal or a scalar cast): the operation is modeled as able to throw
+  `TypeError` ("Unsupported operand types")
+- instance-method calls on an exact receiver class that break the declared
+  `private` or `protected` visibility: the call site adds `Error` to what it can
+  throw, because PHP throws before the method body its summary describes runs
 - direct closure calls and local closure aliases
 - named first-class callables and expr-calls on those callables
 - callable aliases that survive merges through:

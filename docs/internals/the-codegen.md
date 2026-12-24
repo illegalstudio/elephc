@@ -627,8 +627,8 @@ fill loop.
 
 ### Unchecked typed-array reads
 
-`ArrayGetUnchecked` carries the array-bounds proof from
-[the optimizer](the-optimizer.md#eir-typed-array-bounds-proof). It reads one raw
+`ArrayGetUnchecked` carries the array-bounds proof from the `ArrayGetBounds`
+EIR pass (`src/ir_passes/array_get_bounds.rs`). It reads one raw
 int word from the packed payload at a fixed 24-byte header offset and stores the
 result as a plain PHP `int`. The op has no null sentinel, storage-kind dispatch,
 bounds branch, missing-key warning, or TaggedScalar materialization; the producer

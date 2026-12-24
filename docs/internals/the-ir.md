@@ -1774,8 +1774,11 @@ finalizer runs on its own. See
 [Fresh Mixed Assignment Transfer](#fresh-mixed-assignment-transfer).
 
 In debug and test builds (`debug_assertions`), the driver re-validates the
-function with `validate_function` after every pass that runs and panics — naming
-the offending pass — if it produced malformed IR. A pass skipped by its
+function with `validate_function` after every pass that reports a change and
+panics — naming the offending pass — if it produced malformed IR. One more
+validation when the driver leaves a function (`validate_unreported_changes`)
+covers a pass that changed the function without reporting it; that panic cannot
+name a pass. A pass skipped by its
 applicability predicate cannot mutate the function. The same builds panic if a
 pass set fails to converge within the cap, which only happens for a
 non-converging pass bug. Both guards compile out of `--release`, where hitting
@@ -1785,6 +1788,17 @@ Mutating passes share the use-rewriting helper `replace_all_uses`
 (`src/ir_passes/rewrite.rs`), which redirects every *use* of a value — across
 instruction operands and all terminator slots — to a replacement, leaving
 definitions (block parameters and instruction results) untouched.
+
+One module step is not part of the driver's pass set:
+`guard_array_operator_operands` (`src/ir_passes/array_operator_operands.rs`).
+The pipeline calls it once per module after `optimize_module`, and also when
+`--no-ir-opt` skips the driver, because it is a correctness step rather than an
+optimization. A `+`, `-` or `*` on `Mixed` operands throws PHP's
+`Unsupported operand types` when one side is an array. The step publishes a boxed
+inner-arithmetic result that the frame releases after the operator as a
+call-operand owner across it, so an unwinding `TypeError` releases it, and hands
+a `?int` operand over with its runtime tag, so the message says `null` for a
+null. Operators whose operands are proven numeric cannot throw and are left alone.
 
 ### Identity Arithmetic Folding
 

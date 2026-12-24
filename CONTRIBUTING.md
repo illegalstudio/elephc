@@ -719,7 +719,8 @@ value identity, basic blocks, or dominance belong here.
    operands/terminators. Keep rewrites dominance-safe and PHP-equivalent;
    cross-check edge cases (division by zero, signed-zero/`NaN` floats) with `php -r`.
 4. The driver re-validates each function with `validate_function` after every pass
-   in debug/test builds and panics (naming the pass) on malformed IR or
+   that reports a change, and once more when it leaves the function, in debug/test
+   builds and panics (naming the pass) on malformed IR or
    non-convergence; both guards compile out of `--release`. Rely on this during
    development.
 5. Add unit tests under `src/ir_passes/tests/` (hand-built EIR via

@@ -39,6 +39,14 @@ Source (.php or .lfc)
 └────┬────────┘
      │
      ▼
+┌───────────────┐
+│ goto lowering │  src/goto_lowering.rs + src/goto_lowering/
+│               │  Validates each file's `goto` jumps and rewrites them into
+│               │  dispatch loops (`while` + `continue N`), so no later pass
+│               │  sees a `goto` statement.
+└────┬──────────┘
+     │
+     ▼
 ┌──────────┐
 │ Autoload │  src/autoload/
 │ (build)  │  Reads Composer autoload metadata and extracts supported
@@ -188,6 +196,9 @@ Source (.php or .lfc)
 │             │  dead-instruction elimination, dead-store elimination, branch
 │             │  simplification) plus dominance and loop analysis and linear-
 │             │  scan register allocation (liveness, intervals, pools).
+│             │  After the optional passes, and also with --no-ir-opt,
+│             │  guard_array_operator_operands prepares the operands of a
+│             │  Mixed `+`, `-` or `*` that may throw for an array operand.
 └──────┬──────┘
        │
        ▼
@@ -208,6 +219,9 @@ Source (.php or .lfc)
 ┌─────────┐
 │ as + ld  │  System assembler and linker
 │          │  .s → .o → target-native binary
+│          │  On macOS AArch64 the object is assembled in process
+│          │  (src/linker/inhouse/); a listing outside its subset
+│          │  falls back to the system `as`.
 └─────────┘
 ```
 
@@ -390,15 +404,35 @@ src/
 ├── terminal_style.rs          CLI styling: the Ember palette, color capability detection, help rendering, and the Unicode/ASCII glyph set
 ├── init.rs                    `elephc init`: writes a documented `elephc.toml` template
 ├── repl/                      Interactive `elephc repl` session: parsing, cached native host, and history
+├── cli/                       Unit tests for `cli.rs`
+├── api/                       Stable library interface: `Compiler`, options, sources, diagnostics, toolchain preflight, and bridge-bundle fetch
+├── bundles/                   Bridge bundles (`elephc bridges`): manifest, release index, pack, fetch, verify, extract, and transport
+├── doctor.rs                  `elephc doctor`: read-only check of the host toolchain and the nearest project manifest
+├── test_command.rs            `elephc test`: virtual entry synthesis, compile with the testing prelude, run, and verdict
+├── test_command/              `elephc test` argument parsing and test-file discovery
+├── progress.rs                Terminal progress/decoration state: per-phase spinner and the decorated-vs-plain switch
+├── brand.rs                   The elephc mark as a `data:` URI for self-contained generated pages
+├── project_ini.rs             `[ini]` table of the project's `elephc.toml`
+├── project_monitoring.rs      Monitoring tables (`[monitoring]`, `[apm]`, `[budgets]`) of the project's `elephc.toml`
+├── source.rs                  Source-profile re-exports and per-file finalization (magic constants, strict audit, docblock generics, `ifdef`, `goto` lowering)
 ├── pipeline.rs                Frontend/backend compilation pipeline
+├── pipeline/                  Pipeline stages and outputs
+│   ├── frontend.rs            Reads, tokenizes, parses, and finalizes the physical source program
+│   ├── backend.rs             Runtime/codegen outputs plus native assembly and linking
+│   ├── eir_output.rs          Textual EIR for the `--emit-ir` terminal path
+│   ├── output.rs              Artifact paths and post-link capability warnings
+│   ├── outcome.rs             Values one pipeline run returns (what it produced, or the failure) instead of printing and exiting
 │   └── artifact_io.rs         Generated-artifact write policy: preflight destination
 │                              validation and O_EXCL-staged atomic replacement
 ├── exports.rs                 #[Export] collection and boundary validation for library outputs
+├── exports/                   Generated C header rendering and export safety validation
 ├── phpext/                    PHP 8.5 SDK discovery, Zend adapter, registration, transport, and linking
 ├── php_ext/                   Hosted PHP extension commands, project declarations, builds, and wrapper injection
 ├── link_plan.rs               Ordered typed archives, libraries, paths, frameworks, and Linux link mode
 ├── link_planning.rs           Compile/runtime/user/managed inputs to one final ordered link plan
-├── linker/                    Link-plan rendering, bridge discovery, SDK lookup, and archive handling
+├── linker/                    Link-plan rendering, bridge discovery and bundle contents, SDK lookup, archive handling, the in-tree AArch64 Mach-O assembler (`inhouse/`, driven by `in_tree.rs`), and the cached flat `libSystem.tbd` for macOS links
+├── bridge_sources.rs          Checks bridge archives against their local transitive Cargo source inputs
+├── bridge_sources/            Unit tests for the stale-archive check
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path
@@ -410,11 +444,17 @@ src/
 │   ├── resolver.rs            Read-only compile requirement to exact archive resolution
 │   └── recipes/               Reviewed PCRE2, zlib, bzip2, xz, OpenSSL, nghttp2, libssh2, curl, Oniguruma, libxml2, GMP, libmagic, libpq, libtidy, libzip, libsodium, and ICU source-build recipes, plus their C/C++ shims
 ├── timings.rs                 Phase timing collection/reporting
-├── span.rs                    Source position (line, col)
+├── fast_hash.rs               Hash-map and hash-set aliases with a fast non-cryptographic hasher for the compiler's internal keying
+├── otlp.rs                    OTLP/HTTP export of profiled request slices (spans) and transaction counters (metrics)
 ├── intrinsics.rs              Compiler-recognized intrinsic method calls for runtime-managed core objects
 ├── builtins/                  AOT `builtin!` bindings: checker/EIR semantics joined to `elephc-builtin-contract`
 ├── builtin_metadata.rs        Public builtin metadata snapshots for parity tests and external audits
 ├── string_bytes.rs            Parser string-literal payload → PHP runtime bytes conversion
+├── numeric_string.rs          Compile-time implementation of PHP's numeric-string grammar shared by every pass
+├── date_time_zone.rs          Trailing-timezone parsing for date builtins and the abbreviation table of the synthetic `DateTime` helpers
+├── global_decls.rs            One walk collecting the variable names function-like bodies declare with `global`
+├── assertions.rs              Applies `zend.assertions` to `assert()` calls: `-1` compiles each call to `true`, other values guard it at run time
+├── func_args/                 `func_num_args()` / `func_get_args()` / `func_get_arg()` desugaring into ordinary PHP
 ├── docblock.rs                Per-file generic PHPDoc annotation application
 ├── docblock/                  Declaration binding and generic member annotations
 ├── generics.rs                Type-checking and specialization fixed point
@@ -429,6 +469,7 @@ src/
 ├── autoload/                  Composer/SPL AOT autoload indexing, rule interpretation, and file insertion
 ├── resolver/                  Include/require resolution, declaration discovery, once guards
 ├── eval_aot.rs                Target-independent literal eval planning and fallback classification
+├── eval_aot/                  Fragment planning, scope access, constraints, folds, and safety classification
 ├── php_version.rs             Accepted and automatically maintained PHP compatibility profiles
 ├── php_profile/               Project-profile discovery, constraints, minimums, and sensitivity
 ├── curl_prelude.rs            Curl PHP surface injection entry point
@@ -441,7 +482,7 @@ src/
 ├── optimize/                  Constant folding, constant propagation, control-flow pruning, normalization, dead-code elimination, declaration reachability pruning
 ├── ir/                        EIR types, builder, validator, printer, effects, and tests
 ├── ir_lower/                  Active checked-AST to EIR lowering
-├── ir_passes/                 EIR optimization pass driver, identity folding, peephole patterns, scalar local promotion, immutable integer-local loads, checked-integer sinking, canonical loop optimization, integer range and induction-variable analysis, numeric-chain fusion, constant folding, common-subexpression elimination, loop-invariant code motion, dead-instruction elimination, dead-store elimination, branch simplification, concat scratch-state optimization, fresh numeric ownership finalization, direct self/mutual tail-recursion lowering, the cross-function small-function inliner (run to a module-level fixed point), dominance analysis, loop analysis, and linear-scan register allocation with cost-aware constant rematerialization
+├── ir_passes/                 EIR optimization pass driver, identity folding, peephole patterns, scalar local promotion, immutable integer-local loads, checked-integer sinking, canonical loop optimization, integer range and induction-variable analysis, numeric-chain fusion, constant folding, common-subexpression elimination, loop-invariant code motion, dead-instruction elimination, dead-store elimination, branch simplification, concat scratch-state optimization, fresh numeric ownership finalization, direct self/mutual tail-recursion lowering, the cross-function small-function inliner (run to a module-level fixed point), array-operator operand guards that run with or without the optimizer, dominance analysis, loop analysis, and linear-scan register allocation with cost-aware constant rematerialization
 ├── codegen/                   Active EIR to target assembly backend
 ├── codegen_support/           Shared ABI, runtime, platform, metadata, and callable support
 ├── runtime_cache.rs           Cached shared runtime object preparation
@@ -453,10 +494,10 @@ src/
 ├── source_map.rs              Assembly comment markers → JSON sidecar map
 ├── debug_info.rs              DWARF debug-info injection for `--debug-info` (lldb/gdb source mapping)
 ├── termination.rs             Structured terminal-effect analysis shared by checker and optimizer
-├── names.rs                   Qualified/FQN name model + assembly symbol mangling
 ├── name_resolver/             Namespace/use resolution to canonical names
 ├── pdo_prelude.rs             PDO standard-library prelude injection entry point
 ├── pdo_prelude/               PDO driver detection from the DSN prefix
+├── pgsql_prelude.rs           PostgreSQL procedural function injection over the managed libpq bridge
 ├── pgsql_prelude/             Procedural PostgreSQL declarations, profile gates, and detection
 ├── mysqli_prelude.rs          mysqli prelude injection entry point (over the shared elephc_pdo bridge)
 ├── mysqli_prelude/            mysqli connection, statement, result, procedural, and detection surfaces
@@ -498,21 +539,36 @@ src/
 ├── web_prelude.rs             --web request superglobals and session prelude injection (flag-gated, not usage-detected)
 ├── web_prelude/               Web declarations and conservative environment-copy demand detection
 ├── superglobals.rs            Canonical --web request-superglobal set shared by checker, IR lowering, and runtime reset
-│
-├── lexer/
-│   ├── mod.rs                 tokenize() -> Vec<SpannedToken> (Token + TokenMetadata)
-│   ├── token.rs               Token enum
-│   ├── cursor.rs              Byte-level source reader
-│   ├── scan.rs                Main scanning loop, operators
-│   ├── literals.rs            String, number, variable, keyword scanning entry point
-│   └── literals/              Identifier, number, and string literal scanners
-│
-├── parser/
-│   ├── mod.rs                 parse() → Program
-│   ├── ast/                   ExprKind, StmtKind, BinOp, CastType
-│   ├── expr/                  Pratt parser passes and expression helpers
-│   ├── stmt/                  Statement parsing, assignment, functions, OOP, namespaces, FFI
-│   └── control.rs             if, while, for, do-while, foreach, try/catch/finally
+├── core_prelude.rs            Core attributes, Throwable constructors, sensitive-value wrappers, and weak collections
+├── core_prelude/              WeakMap collection behavior and its live iterator
+├── bcmath_prelude.rs          Immutable `BcMath\Number` class declaration
+├── bcmath_prelude/            Number arithmetic, comparison, boolean, and rounding adapters
+├── gmp_prelude.rs             `ext/gmp` surface (the `GMP` class and procedural wrappers) over the elephc_gmp bridge
+├── gmp_prelude/               GMP class, functions, validators, and usage detection
+├── fileinfo_prelude.rs        fileinfo functions and the `finfo` class over the optional native bridge
+├── fileinfo_prelude/          fileinfo signatures, wrappers, stream handling, and usage detection
+├── random_prelude.rs          `ext/random` surface: engines, `Random\Randomizer`, exceptions, and the procedural functions
+├── random_prelude/            Engine, Randomizer, and type declarations
+├── sodium_prelude.rs          `ext/sodium` surface over the elephc_sodium bridge and the managed libsodium package
+├── sodium_prelude/            Sodium constants, functions, validators, and usage detection
+├── password_prelude.rs        Core `password_*` API over the elephc_password bridge
+├── password_prelude/          password surface usage detection
+├── zip_prelude.rs             `ext/zip` surface: `ZipArchive` and the procedural `zip_*` functions over the elephc_zip bridge
+├── zip_prelude/               Zip declaration builders and usage detection
+├── testing_prelude.rs         Native test runtime prelude: `Elephc\Testing\TestCase`, `Runner`, and the PHPUnit `TestCase` alias
+├── testing_prelude/           Testing prelude builders, usage detection, and compile-time test discovery
+├── opcache/                   Compile-time OPcache data: directive matrix, cache-enabled state, and runtime script-cache configuration
+├── opcache_prelude.rs         `opcache_*` function injection
+├── opcache_prelude/           OPcache declaration builders, INI sources, manifest baking, and preload
+├── object_cast_prelude.rs     `__elephc_cast_object*` helpers behind the `(object)` cast
+├── pack_prelude.rs            `pack()` built from synthetic AST when referenced
+├── parse_str_prelude.rs       `parse_str` as a native call plus the configured `filter.default` post-pass
+├── tokenizer_prelude.rs       Tokenizer functions and `PhpToken` declarations
+├── version_prelude.rs         PHP version/environment functions and the shared INI restore wrapper
+├── shared_ini_prelude.rs      Shared Core/mbstring INI routing for the CLI and web compatibility wrappers
+├── mbstring_startup.rs        mbstring startup defaults and supplied settings for the native shared engine
+├── phpinfo_table.rs           Compile-time `phpinfo()` table from the selected profile and native catalog
+├── phpcredits_text.rs         Text of `phpcredits()` as the PHP 8.5 CLI prints it
 │
 ├── types/
 │   ├── mod.rs                 Public checker entry point and type exports
@@ -611,11 +667,13 @@ src/
 │   │   ├── mod.rs             Public ABI helpers
 │   │   ├── bootstrap.rs       Program entry / bootstrap helpers
 │   │   ├── calls/             Call-site argument / result wiring
+│   │   ├── call_operand_scope.rs Short-lived owner slots published in the exception cleanup activation chain
+│   │   ├── eval_objects.rs    Eval-bridge query: does a raw object belong to an eval-declared class with `__toString()`
 │   │   ├── frame.rs           Stack frame prologue / epilogue
 │   │   ├── registers.rs       Register names per architecture
 │   │   ├── symbols.rs         Symbol / literal address loading
 │   │   ├── tests.rs           ABI unit-test module root
-│   │   ├── tests/             ABI unit tests (`basics.rs`, `arguments.rs`, `symbols.rs`, `linux_x86_64.rs`)
+│   │   ├── tests/             ABI unit tests (`basics.rs`, `arguments.rs`, `frame_addresses.rs`, `symbols.rs`, `linux_x86_64.rs`)
 │   │   └── values.rs          Push/pop/load/store by PhpType
 │   ├── platform/              Target selection and Linux transforms
 │   │   ├── mod.rs             Platform module root, re-exports Platform / Arch / Target
@@ -644,18 +702,18 @@ src/
 │       ├── round_mode.rs      PHP rounding-mode constants used by runtime helpers
 │       ├── sysv_call_alignment.rs x86_64 SysV nested-call stack-alignment helpers
 │       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (144 top-level Rust files + 70 nested Rust helpers)
-│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (239 top-level Rust files + 26 nested target/debug/test helpers)
-│       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding (8 files)
-│       ├── compare/           Loose/strict comparison and truthiness helpers (5 top-level Rust files + 1 nested object-conversion helper)
-│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (137 top-level Rust files + 2 nested response-metadata helpers)
+│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (244 top-level Rust files + 26 nested target/debug/test helpers)
+│       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding, and the shared invoker exit routines (9 files)
+│       ├── compare/           Loose/strict comparison and truthiness helpers (6 top-level Rust files + 1 nested object-conversion helper)
+│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (152 top-level Rust files + 2 nested response-metadata and user-filter helpers)
 │       ├── buffers/           Generation-safe handle resolution, allocation/free, length, bounds/size/use-after-free diagnostics (8 files incl. mod.rs)
 │       ├── bcmath/            Target-aware C-ABI marshalling for exact decimal bridge calls (3 files incl. target assembly)
 │       ├── curl/              Easy, multi, share, callback, multipart, error, and version bridge adapters (14 files)
-│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (45 top-level files + 1 nested output helper)
+│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (46 top-level files + 1 nested output helper)
 │       ├── exceptions.rs      Exception runtime module root / re-exports
-│       ├── exceptions/        cleanup frames, handler dispatch, dynamic instanceof, matching, throwing, and Throwable helpers (24 top-level Rust files + 3 nested cleanup helpers)
+│       ├── exceptions/        cleanup frames, handler dispatch, dynamic instanceof, matching, throwing, and Throwable helpers (28 top-level Rust files + 4 nested cleanup and uncaught-report helpers)
 │       ├── pdo/               Target-aware PDO callable callback adapters (5 files)
-│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, ... (59 top-level Rust files + 65 nested Rust files)
+│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, getopt, ini parsing, assertions, tick functions, time limit, highlight, ... (65 top-level Rust files + 82 nested Rust files)
 │       ├── pointers/          ptoa, ptr_check_nonnull, str_to_cstr, cstr_to_str, ptr_read_string, ptr_write_string, ... (7 files)
 │       ├── fibers/            stack allocation/free, context switch, entry trampoline (5 top-level files) + `api/` (4 target-aware public API helper files)
 │       ├── objects/           stdClass, object handles, Mixed property/index autovivification, object-vars/export, destructor dispatch, and new-by-name helpers (22 files)
@@ -667,7 +725,29 @@ src/
 │
 └── errors/
     ├── mod.rs                 CompileError, error trait
-    └── report.rs              Error formatting
+    ├── report.rs              Error formatting
+    └── sink.rs                Routes warnings, deprecations and notes to the terminal or to the per-thread collector of the library API
+
+crates/elephc-chopper/src/syntax/   Lexer, parser, AST, spans, and names; `src/lib.rs` re-exports them as `lexer`, `parser`, `span`, and `names`
+├── span.rs                    Source position (line, col) plus source identity
+├── names.rs                   Qualified/FQN name model + assembly symbol mangling
+│
+├── lexer/
+│   ├── mod.rs                 tokenize() -> Vec<SpannedToken> (Token + TokenMetadata)
+│   ├── token.rs               Token enum
+│   ├── cursor.rs              Byte-level source reader
+│   ├── scan.rs                Main scanning loop, operators
+│   ├── qualified_names.rs     Reserved words that are segments of a qualified name become identifier tokens
+│   ├── literals.rs            String, number, variable, keyword scanning entry point
+│   └── literals/              Identifier, number, and string literal scanners
+│
+└── parser/
+    ├── mod.rs                 parse() → Program
+    ├── ast/                   ExprKind, StmtKind, BinOp, CastType
+    ├── expr/                  Pratt parser passes and expression helpers
+    ├── stmt/                  Statement parsing, assignment, functions, OOP, namespaces, FFI
+    ├── ticks.rs               `declare(ticks=N)` tracking and `__elephc_tick(N)` call insertion
+    └── control.rs             if, while, for, do-while, foreach, try/catch/finally
 
 crates/
 ├── elephc-builtin-contract/   Dependency-neutral builtin catalog and signatures
