@@ -218,9 +218,7 @@ if ($firstOnly) {
 
 A `$matches` that is a reference to `array<mixed>`
 storage (a by-reference `array` parameter, or an alias of an array with mixed
-cells) keeps boxed cells. `array_map()` and `usort()` do not accept an array of
-string arrays yet, so apply them to a row (`array_map($fn, $matches[1])`) rather
-than to the whole `$matches`.
+cells) keeps boxed cells.
 
 | Constant | Behavior |
 |---|---|

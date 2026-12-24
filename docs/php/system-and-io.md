@@ -187,20 +187,6 @@ appends, compound assignments and `unset()` through a literal key
 listed by `get_defined_vars()`, matching its special engine role rather than a
 normal variable.
 
-#### Known limitation
-
-Reading an **element** of the nested `$_SERVER['argv']` does not work: the index
-returns a raw pointer as an `int` and `foreach` over it iterates zero times, while
-`count($_SERVER['argv'])` is correct. This is a general limitation of a typed
-array held inside a `mixed` value rather than anything specific to `argv`, and it
-predates the CLI superglobals. Read `$argv` directly, which is unaffected:
-
-```php
-foreach ($argv as $i => $arg) {   // correct
-    echo $i, ": ", $arg, "\n";
-}
-```
-
 ### `getopt()`
 
 `getopt()` follows php-src's parser rule for rule, quirks included:

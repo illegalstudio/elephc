@@ -705,10 +705,6 @@ Differences from PHP:
   collect the pipes in a variable and assign them afterwards.
 - A `file` spec naming an `http(s)://`, `ftp(s)://`, `phar://`, `zip://` or
   `compress.bzip2://` URL is opened as a plain file path rather than through that wrapper.
-- `STDIN`/`STDOUT`/`STDERR` written directly inside an array literal that also holds
-  arrays (`[0 => ['pipe', 'r'], 2 => STDERR]`) currently lose their resource type, so
-  pass them through a variable there (`$err = STDERR;`). A spec made only of streams
-  (`[STDIN, STDOUT, STDERR]`) works as written.
 - An open `php://memory` stream passed as a descriptor reaches the child with its
   contents, where PHP warns `Cannot represent a stream of type MEMORY as a File Descriptor`
   and returns `false`: elephc backs `php://memory` and `php://temp` with the same temp
@@ -716,7 +712,8 @@ Differences from PHP:
 - Resource ids keep PHP's creation order (the `$pipes` streams, then the process), but
   a process opened before the program's first `fopen()` reports an id one higher than
   PHP's, because elephc's ids always start after the default stream context's.
-- `get_resources('process')` does not list process resources yet.
+- `get_resources()` lists process resources, but the `'process'` type filter is not accepted
+  yet: `get_resources('process')` throws `ValueError`.
 - The family is not available inside `eval()` yet, and process spawning is refused at
   compile time on the iOS targets.
 
