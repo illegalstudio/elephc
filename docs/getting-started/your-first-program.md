@@ -103,7 +103,7 @@ When you run `elephc build hello.php`, the compiler:
 13. **Prepares** or reuses the cached runtime object
 14. **Assembles and links** the `.s` / `.o` files into a native executable
 
-The intermediate `.s` and `.o` files are cleaned up automatically. You're left with a single executable.
+The intermediate `.o` file is cleaned up automatically. The generated assembly stays next to the source as `hello.s`, so you're left with the executable and the assembly it was built from.
 
 ## Useful inspection flags
 

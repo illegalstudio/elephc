@@ -237,9 +237,9 @@ output location, as two builds writing the same files would overwrite each other
 ## Stability
 
 Only the items exported at the crate root (`Compiler`, `CompileOptions`, `Source`, `Target`,
-`ArtifactKind`, `Bridges`, `BridgeBundle`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`,
-`CompileFailure`, `FailureKind`, `Recovery`, `Preflight`, `ToolCheck`) follow semantic
-versioning. The other public modules of the crate are compiler
+`ArtifactKind`, `Bridges`, `BridgeBundle`, `WebIsolation`, `Instrument`, `Mode`, `CompileOutput`,
+`Diagnostic`, `Severity`, `CompileFailure`, `FailureKind`, `Recovery`, `Preflight`, `ToolCheck`)
+follow semantic versioning. The other public modules of the crate are compiler
 internals, public for the compiler's own integration tests, and change in any release; they are
 hidden from the crate's generated documentation.
 

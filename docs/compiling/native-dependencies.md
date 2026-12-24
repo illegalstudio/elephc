@@ -13,7 +13,7 @@ archives into a target- and toolchain-specific cache.
 The catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2 1.70.0,
 libssh2 1.11.1, curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
 libmagic 5.46, the libcrypto-only `openssl-crypto` 3.6.4 package, bzip2 1.0.8,
-XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22, and libpq 18.7.
+XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22, libpq 18.7, and ICU 78.3.
 Programs using `preg_*`, `RegexIterator`, or `RecursiveRegexIterator` require
 PCRE2 at final link time. Mbstring uses the same managed package only when a
 program selects its custom output MIME-pattern provider. The contract-owned
