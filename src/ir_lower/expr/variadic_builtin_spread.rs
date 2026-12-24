@@ -105,8 +105,8 @@ fn lower_format_spread(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     // One trailing unpack of a list binds as it is. Any other shape needs the run-time binder:
-    // a source without a static list type can hold argument names, and a later argument could
-    // change an earlier source.
+    // a source without a static list type can hold argument names, a later argument could
+    // change an earlier source, and an unpacked format that may not be a string is checked.
     let regular = crate::types::call_args::regular_param_count(sig);
     let first = args.iter().position(is_spread_arg)?;
     let ExprKind::Spread(source) = &args[first].kind else {
@@ -114,7 +114,10 @@ fn lower_format_spread(
     };
     let binds_directly = first + 1 == args.len()
         && first <= regular
-        && indexed_spread_source_type(ctx, source).is_some();
+        && match indexed_spread_source_type(ctx, source) {
+            Some(PhpType::Array(element)) => first == regular || *element == PhpType::Str,
+            _ => false,
+        };
     begin_call_argument_evaluation(ctx);
     let previous_call_site = ctx.call_site_span.replace(expr.span);
     let operands = if binds_directly {

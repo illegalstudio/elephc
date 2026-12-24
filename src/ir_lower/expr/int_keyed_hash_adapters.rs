@@ -142,6 +142,20 @@ fn array_values_call(source: &crate::parser::ast::Expr) -> crate::parser::ast::E
     )
 }
 
+/// Reports whether `source` is `array_values($a)` of an int-keyed hash local, the form
+/// [`spread_values_for_signature`] unpacks. Its backend copy already converts each value to the
+/// element type a declared scalar variadic asks for.
+pub(super) fn is_unpacked_value_list(
+    ctx: &LoweringContext<'_, '_>,
+    source: &crate::parser::ast::Expr,
+) -> bool {
+    use crate::parser::ast::ExprKind;
+    matches!(&source.kind, ExprKind::FunctionCall { name, args }
+        if builtin_key(name.as_str()) == "array_values"
+            && matches!(args.as_slice(), [arg] if matches!(&arg.kind,
+                ExprKind::Variable(local) if is_int_keyed_hash(&ctx.local_type(local)))))
+}
+
 /// Passes `array_values($a)` where a value-list builtin reads an int-keyed hash local `$a`.
 ///
 /// The rewrite happens before argument lowering, because these parameters are declared

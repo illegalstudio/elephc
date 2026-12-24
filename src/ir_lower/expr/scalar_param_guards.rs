@@ -284,6 +284,38 @@ pub(super) fn guarded_scalar_param(
     needed.then(|| declared.clone())
 }
 
+/// Returns whether a value unpacked into a declared scalar variadic gets the check an ordinary
+/// argument would: the gates of [`guarded_scalar_param`] (a named callee, the `ext/uri` coercive
+/// exception) hold, and every class the receiver can be selects the method the call names.
+///
+/// A per-class override table names each override's parameter by its fixed position, while an
+/// unpacked variadic value's argument number is only known at run time, so the run-time-prefixed
+/// (`d`) guard never carries one.
+pub(super) fn unpacked_variadic_guard_applies(ctx: &LoweringContext<'_, '_>) -> bool {
+    let Some(description) = ctx.call_description.as_deref() else {
+        return false;
+    };
+    if is_internal_uri_callee(description) && !crate::source::current_strict_types() {
+        return false;
+    }
+    let Some((declaring, method)) = description.rsplit_once("::") else {
+        return true;
+    };
+    let (class, is_static) = match &ctx.call_guard_dispatch {
+        Some(GuardDispatch::Exact) => return true,
+        Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
+            (class.trim_start_matches('\\'), *is_static)
+        }
+        None => (declaring, false),
+    };
+    let class_key = crate::names::php_symbol_key(class);
+    ctx.classes.iter().all(|(name, info)| {
+        let related = super::property_access::class_extends_class(ctx, name, class)
+            || info.interfaces.iter().any(|interface| crate::names::php_symbol_key(interface) == class_key);
+        !related || method_guard_description(ctx, name, method, is_static) == description
+    })
+}
+
 /// Boxes an argument lowering knows to be an array when the checker recorded it for a runtime
 /// scalar check, so that check runs and refuses it.
 ///
@@ -619,6 +651,79 @@ pub(super) fn guard_scalar_param(
             dispatch_receiver,
         },
     )
+}
+
+/// Checks and converts one value an unpack binds to a declared scalar variadic at run time,
+/// where its argument number is only known then (`argument` holds it, counted from 1).
+///
+/// PHP names a variadic value without its parameter (`f(): Argument #3 must be of type int,
+/// string given, called in ...`). The message head is built as a string before the check, kept
+/// in `prefix_slot` (rooted by the caller), and handed to the guard as its run-time prefix
+/// (`d` mode flag). For `int`/`float` the converted scalar is returned.
+pub(super) fn guard_unpacked_variadic_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    callee: &str,
+    variadic_index: usize,
+    declared: &PhpType,
+    value: LoweredValue,
+    argument: &str,
+    prefix_slot: &str,
+    span: Span,
+) -> Option<LoweredValue> {
+    let label = guard_callee_label(ctx, callee);
+    let head = Expr::new(ExprKind::StringLiteral(format!("{label}(): Argument #")), span);
+    let tail = Expr::new(
+        ExprKind::StringLiteral(format!(
+            " must be of type {}, ",
+            crate::types::diagnostic_names::php_type_name(declared),
+        )),
+        span,
+    );
+    let prefix = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(Expr::new(ExprKind::BinaryOp {
+            left: Box::new(head),
+            op: BinOp::Concat,
+            right: Box::new(Expr::new(ExprKind::Variable(argument.to_string()), span)),
+        }, span)),
+        op: BinOp::Concat,
+        right: Box::new(tail),
+    }, span);
+    store_expr_into_temp(ctx, prefix_slot, PhpType::Str, &prefix, span);
+    let prefix = ctx.load_local(prefix_slot, Some(span));
+    let source_path = ctx.source_path().unwrap_or("unknown").to_string();
+    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    let suffix = format!(" given, called in {source_path} on line {line}");
+    let mode = match declared {
+        PhpType::Str => 's',
+        PhpType::Int => 'i',
+        PhpType::Float => 'f',
+        _ => 'b',
+    };
+    let mode = if crate::source::current_strict_types() { mode.to_ascii_uppercase() } else { mode };
+    let encoded = format!("{mode}d\u{1f}\u{1f}{suffix}");
+    let data = ctx.intern_string(&encoded);
+    let diagnostic_span = match declared {
+        PhpType::Int => param_decl_site(callee, variadic_index).unwrap_or(span),
+        _ => span,
+    };
+    if matches!(declared, PhpType::Int | PhpType::Float) {
+        return Some(ctx.emit_value(
+            Op::ScalarParamGuard,
+            vec![value.value, prefix.value],
+            Some(Immediate::Data(data)),
+            declared.clone(),
+            Op::ScalarParamGuard.default_effects(),
+            Some(diagnostic_span),
+        ));
+    }
+    ctx.emit_void(
+        Op::ScalarParamGuard,
+        vec![value.value, prefix.value],
+        Some(Immediate::Data(data)),
+        Op::ScalarParamGuard.default_effects(),
+        Some(span),
+    );
+    None
 }
 
 /// Per-site options of [`emit_scalar_guard`].
