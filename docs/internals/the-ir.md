@@ -810,6 +810,13 @@ stored, so when some store, or the slot's final type, differs from the initializ
 declaration. The check also runs after the numeric replays, which can change what a static
 receives. A static that every store leaves in its initializer's type keeps its raw storage.
 
+An ordinary local whose reference cell receives another type is promoted to a boxed cell at the
+site the checker recorded (`boxed_reference_promotion_sites`), for `=&` and for by-reference
+captures. The same map marks a `=&` whose target gets a fresh slot
+(`LoweringContext::rebind_local_for_reference`): the new cell is evaluated, the old binding
+ends, and the alias is published last. `numeric_storage::box_referenced_parameters` boxes a
+scalar parameter from entry when the checker asks for it.
+
 A `PromoteLocalRefCell` for a typed property carries the
 `Immediate::PropertyRefCell { slot, owner, suffix_and_type }` shape instead of a
 plain `LocalSlotPair`. The packed word holds the static diagnostic-suffix data id

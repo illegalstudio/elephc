@@ -112,9 +112,10 @@ fn test_nullable_fallback_flow_ci_instanceof_subclass_views() {
 fn test_nullable_fallback_flow_r53_foreach_reference_retirement_precision() {
     let source = "<?php class D { public function __destruct() { throw new Exception('delem'); } } function needInt(int $v): void {} $e = 1; $xs = [7 => new D()]; try { foreach ($xs as $e => &$e) {} } catch (Exception $c) { needInt($e); }";
     check_source(source).unwrap_or_else(|error| panic!("{error}"));
-    // An alias that predates this statement still prevents a scalar retirement proof.
+    // With an alias that predates the statement the shared cell is boxed, so the call checks the
+    // value at run time (`test_foreach_reference_leaves_an_aliased_local`).
     let aliased = source.replace("$e = 1;", "$e = 1; $alias = &$e;");
-    expect_error(&aliased, "expects int");
+    check_source(&aliased).unwrap_or_else(|error| panic!("{error}"));
 }
 
 /// A concrete scalar array cannot throw before publishing its iteration bindings.

@@ -133,7 +133,7 @@ $value = 0;
 $alias =& $value;
 for ($i = 0; $i < $argc; $i = (int)($i + 1)) {
     $value = 0;
-    $value++;
+    $value = $i;
 }
 echo $alias;
 "#;

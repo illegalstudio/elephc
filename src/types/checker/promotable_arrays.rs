@@ -156,6 +156,7 @@ impl Checker {
     /// the `?int` view.
     pub(crate) fn begin_promotable_walk(&mut self, scope: &str) {
         let within = |(walked, _): &(String, String)| crate::types::loop_storage_scope_is_within(walked, scope);
+        self.begin_shared_cell_walk(scope);
         self.promotable_view_reads.retain(|key| !within(key));
         self.promotable_walk_locals.retain(|key| !within(key));
         self.promotable_arrays.locals.retain(|key| !within(key));

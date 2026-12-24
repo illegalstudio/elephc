@@ -124,6 +124,7 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
+    box_referenced_parameters(ctx);
     let checkpoint = ctx.snapshot();
     lower_body_storage(ctx, body, &checkpoint);
     while box_retyped_static_locals(ctx) {
@@ -132,6 +133,25 @@ pub(crate) fn lower_body(
         lower_body_storage(ctx, body, &checkpoint);
     }
     super::static_rebinds::refuse_unsound(ctx);
+}
+
+/// Gives `Mixed` storage, from entry, to the parameters the checker found retyped through a
+/// reference (`Checker::share_local_cell`). The prologue boxes the incoming scalar.
+fn box_referenced_parameters(ctx: &mut LoweringContext<'_, '_>) {
+    let names: Vec<_> = ctx.builder.function().params.iter()
+        .filter(|param| !param.by_ref && !param.variadic)
+        .map(|param| param.name.clone())
+        .filter(|name| ctx.string_incdec_locals.contains(
+            &crate::types::checker::referenced_locals::boxed_parameter_key(
+                &ctx.loop_storage_scope, name)))
+        .collect();
+    for name in names {
+        let Some(slot) = ctx.local_slots.get(&name).copied() else { continue; };
+        let binding = ctx.local_binding_ordinal(&name, Some(slot));
+        ctx.final_mixed_locals.entry(name.clone()).or_default().insert(binding);
+        ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
+        ctx.set_local_type(&name, PhpType::Mixed);
+    }
 }
 
 /// Replays numeric loop reads and admitted closure calls against their final Mixed storage.

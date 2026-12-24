@@ -1418,7 +1418,10 @@ fn validate_static_cufa_reference_arguments(
             .guarded_local_storage_type(&Expr::var(name), env)
             .cloned()
             .or_else(|| env.get(name).cloned());
-        if matches!(storage_ty.as_ref().map(|ty| ty.codegen_repr()), Some(PhpType::Int)) {
+        // The checker may have boxed the local for this very reference.
+        if matches!(storage_ty.as_ref().map(|ty| ty.codegen_repr()), Some(PhpType::Int))
+            || checker.local_cell_is_boxed(name)
+        {
             return Err(CompileError::new(
                 reference_place.span,
                 &format!(
@@ -1783,6 +1786,13 @@ fn check_call_user_func_array_callback(
                 )?;
             }
             if let Some(elems) = static_args.as_deref() {
+                validate_static_cufa_reference_arguments(
+                    checker,
+                    &sig,
+                    elems,
+                    &callback_desc,
+                    env,
+                )?;
                 let strict_sig =
                     checker.prelude_strict_adapter_signature(Some(&cb_name), None, None, &sig);
                 let ret_ty = checker.check_known_callable_call_by_value(

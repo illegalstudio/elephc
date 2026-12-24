@@ -91,13 +91,16 @@ impl Checker {
         entry.ty.clone()
     }
 
-    /// Returns the statics `name` may refer to here: its own, or those it is an alias of.
-    fn statics_named(&self, name: &str) -> Vec<StaticKey> {
+    /// Returns the statics and shared ordinary locals `name` may refer to here: its own, or those
+    /// it is an alias of.
+    pub(super) fn statics_named(&self, name: &str) -> Vec<StaticKey> {
         let key = (self.current_loop_storage_scope.clone(), name.to_string());
         let mut statics = self.static_aliases.get(&key).cloned().unwrap_or_default();
         if self.active_statics.contains(name)
             && self.static_entries.get(&key).is_some_and(|entry| entry.bound)
         {
+            statics.push(key);
+        } else if self.local_cell_is_shared(&key) {
             statics.push(key);
         }
         statics
@@ -112,6 +115,7 @@ impl Checker {
         }
         let key = (self.current_loop_storage_scope.clone(), name.to_string());
         self.static_aliases.remove(&key);
+        self.end_shared_local_cell(&key);
         if self.active_statics.contains(name) {
             if let Some(entry) = self.static_entries.get_mut(&key) {
                 entry.bound = false;
@@ -195,10 +199,20 @@ impl Checker {
     ///
     /// Undoing an earlier widening counts as a revision, so the body is walked again.
     pub(crate) fn pin_static_reference(&mut self, name: &str, expected: &PhpType) {
+        if matches!(expected.codegen_repr(), PhpType::Pointer(_)) {
+            // The callee writes a raw pointer word, which a boxed cell cannot hold.
+            for key in self.statics_named(name) {
+                self.pin_shared_cell(&key, &PhpType::Void);
+            }
+            return;
+        }
         if !matches!(expected, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str) {
             return;
         }
+        self.typed_reference_arguments
+            .insert((self.current_loop_storage_scope.clone(), name.to_string()));
         for key in self.statics_named(name) {
+            self.pin_shared_cell(&key, expected);
             let Some(entry) = self.static_entries.get_mut(&key) else { continue; };
             if entry.pinned || entry.initial != *expected {
                 continue;
@@ -213,25 +227,42 @@ impl Checker {
 
     /// Widens the entry types of the statics this body can name to the types they hold in `env`.
     pub(crate) fn observe_static_bindings(&mut self, env: &TypeEnv) {
-        if self.active_statics.is_empty() && self.static_aliases.is_empty() {
+        if self.active_statics.is_empty() && self.static_aliases.is_empty()
+            && self.referenced_locals.is_empty()
+        {
             return;
         }
         let bound: Vec<_> = self.active_statics.iter()
-            .chain(self.static_aliases.keys()
+            .chain(self.static_aliases.keys().chain(self.referenced_locals.keys())
                 .filter(|(scope, _)| *scope == self.current_loop_storage_scope)
                 .map(|(_, name)| name))
             .filter_map(|name| env.get(name).map(|ty| (name.clone(), ty.clone())))
             .collect();
         for (name, ty) in bound {
-            self.observe_static_value(&name, &ty);
+            for key in self.statics_named(&name) {
+                // An element reference made the binding `mixed` without a store, and names of
+                // one scope compare their array layouts below.
+                let local_array = key.0 == self.current_loop_storage_scope
+                    && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+                let element_view = ty == PhpType::Mixed && self.shared_cell_has_element_view(&key);
+                if !element_view && !local_array {
+                    self.observe_shared_cell_value(&key, &ty);
+                }
+                self.widen_static_at(key, &ty);
+            }
         }
+        self.observe_shared_layouts(env);
     }
 
-    /// Widens a scalar static that an array literal references as an element (`[&$x]`).
+    /// Widens a scalar static, or boxes a shared local, that an array literal references as an
+    /// element (`[&$x]`).
     ///
     /// The element shares a boxed cell with the static, and a write through the array can store
     /// anything there without naming the static again.
     pub(crate) fn observe_static_element(&mut self, name: &str) {
+        for key in self.statics_named(name) {
+            self.box_referenced_element(&key);
+        }
         let scalar = self.statics_named(name).iter().any(|key| self.static_entries.get(key)
             .is_some_and(|entry| matches!(entry.initial,
                 PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str)));
@@ -247,16 +278,22 @@ impl Checker {
     /// binding hides a `null` and some container conversions.
     pub(crate) fn observe_static_value(&mut self, name: &str, ty: &PhpType) {
         for key in self.statics_named(name) {
-            let Some(entry) = self.static_entries.get(&key).filter(|entry| !entry.pinned) else {
-                continue;
-            };
-            let Some(widened) = self.widened_static_entry(entry, ty) else { continue; };
-            let captured = key.0 != self.current_loop_storage_scope;
-            if let Some(entry) = self.static_entries.get_mut(&key) {
-                entry.ty = widened;
-                entry.revisions += 1;
-                entry.retyped_by_capture |= captured;
-            }
+            self.observe_shared_cell_value(&key, ty);
+            self.widen_static_at(key, ty);
+        }
+    }
+
+    /// Joins `ty` into the entry of the static at `key`, unless it already holds such values.
+    fn widen_static_at(&mut self, key: StaticKey, ty: &PhpType) {
+        let Some(entry) = self.static_entries.get(&key).filter(|entry| !entry.pinned) else {
+            return;
+        };
+        let Some(widened) = self.widened_static_entry(entry, ty) else { return; };
+        let captured = key.0 != self.current_loop_storage_scope;
+        if let Some(entry) = self.static_entries.get_mut(&key) {
+            entry.ty = widened;
+            entry.revisions += 1;
+            entry.retyped_by_capture |= captured;
         }
     }
 
@@ -304,17 +341,21 @@ impl Checker {
     }
 
     /// Counts the facts a walk of `scope` or its closures learned that only another walk can
-    /// apply: denied promotable views and widened statics.
+    /// apply: denied promotable views, widened statics and boxed references.
     pub(crate) fn rewalk_facts_within(&self, scope: &str) -> usize {
         self.promotable_view_denials_within(scope)
             + self.static_entries.iter()
                 .filter(|((walked, _), _)| crate::types::loop_storage_scope_is_within(walked, scope))
                 .map(|(_, entry)| entry.revisions).sum::<usize>()
+            + self.referenced_locals.iter()
+                .filter(|((walked, _), _)| crate::types::loop_storage_scope_is_within(walked, scope))
+                .map(|(_, local)| local.revisions()).sum::<usize>()
     }
 
     /// Counts the same facts as `rewalk_facts_within` over every body.
     pub(crate) fn rewalk_facts(&self) -> usize {
         self.promotable_view_denied.len()
             + self.static_entries.values().map(|entry| entry.revisions).sum::<usize>()
+            + self.referenced_locals.values().map(|local| local.revisions()).sum::<usize>()
     }
 }

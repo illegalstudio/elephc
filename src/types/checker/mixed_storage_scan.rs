@@ -219,6 +219,10 @@ impl Checker {
             }
         }
 
+        // Independent of `--strict-locals`: the boxed cell changes no assignment rule, it only
+        // keeps a value stored through a reference.
+        self.mark_boxed_reference_locals(&facts);
+
         if self.strict_locals {
             return;
         }
@@ -313,6 +317,38 @@ impl Checker {
                     .insert(name.clone());
             }
             self.mixed_storage_locals.insert(name);
+        }
+    }
+
+    /// Gives boxed `Mixed` storage, from its first store, to every local an earlier walk of this
+    /// body found retyped through a reference (`Checker::share_local_cell`).
+    ///
+    /// A parameter has no store to box here; its slot is widened where its cell is shared.
+    /// A scalar one is boxed on entry, so the first statement already reads it as `mixed`.
+    fn mark_boxed_reference_locals(&mut self, facts: &Facts) {
+        let scope = self.current_loop_storage_scope.clone();
+        let boxed_parameters: Vec<_> = self.local_parameter_names.iter()
+            .filter(|name| self.local_cell_is_boxed(name) && self.string_incdec_locals
+                .contains(&super::referenced_locals::boxed_parameter_key(&scope, name)))
+            .map(|name| (scope.clone(), name.clone()))
+            .collect();
+        self.pending_boxed_locals.extend(boxed_parameters);
+        for (name, name_facts) in &facts.names {
+            if !self.local_cell_is_boxed(name)
+                || name_facts.assigns.is_empty()
+                || !name_facts.assigns.iter().all(|site| site.span.identifies_a_node())
+                || self.local_binding_depth.contains_key(name)
+                || self.name_is_seeded_program_storage(name)
+            {
+                continue;
+            }
+            for site in &name_facts.assigns {
+                self.mixed_storage_store_sites
+                    .entry(site.span)
+                    .or_default()
+                    .insert(name.clone());
+            }
+            self.mixed_storage_locals.insert(name.clone());
         }
     }
 

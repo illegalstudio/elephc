@@ -183,6 +183,9 @@ impl Checker {
         );
         self.clear_loop_storage_scope(&function_key);
         self.begin_promotable_walk(&function_key);
+        if let Some(name) = decl.variadic.as_ref().filter(|_| decl.variadic_by_ref) {
+            self.reference_variadics.insert((function_key.clone(), name.clone()));
+        }
         let previous_loop_storage_scope =
             std::mem::replace(&mut self.current_loop_storage_scope, function_key.clone());
         self.resolving_functions.insert(function_key.clone());

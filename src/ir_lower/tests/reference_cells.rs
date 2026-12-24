@@ -422,7 +422,7 @@ fn repeated_reference_aliases_retire_the_previous_owner_on_every_target() {
     let source = r#"<?php
 function repeatReferenceAlias(): void {
     $value = 0;
-    for ($i = 0; $i < 5; $i++) { $alias = &$value; $alias = $i; }
+    for ($i = 0; $i < 5; $i++) { $alias = &$value; $alias = 4; }
     echo $value, '|', $alias;
 }
 repeatReferenceAlias();
@@ -452,6 +452,7 @@ repeatReferenceAlias();
 }
 
 /// Rebinding a local to its own property retains the cell before retiring the old object slot.
+/// The alias gets a slot of its own, because the old one holds an object.
 #[test]
 fn reference_rebinding_retires_the_previous_slot_owner_on_every_target() {
     let source = r#"<?php
@@ -470,6 +471,8 @@ rebindReferenceOwner();
         );
         let function = module.functions.iter()
             .find(|function| function.name.eq_ignore_ascii_case("rebindReferenceOwner")).unwrap();
+        let named_holder = |slot| function.locals.iter()
+            .any(|local| local.id == slot && local.name.as_deref() == Some("holder"));
         let holder = function.locals.iter().find(|local| local.name.as_deref() == Some("holder")).unwrap().id;
         let retained = function.instructions.iter().position(|inst| inst.op == Op::BindRefCellPtr
             && matches!(inst.immediate, Some(Immediate::LocalSlotPair { .. }))).unwrap();
@@ -478,7 +481,7 @@ rebindReferenceOwner();
                 && inst.immediate == Some(Immediate::LocalSlot(holder)))
             .map(|(index, _)| index).expect("old object slot is retired explicitly");
         let rebound = function.instructions.iter().position(|inst| inst.op == Op::AliasLocalRefCell
-            && matches!(inst.immediate, Some(Immediate::LocalSlotPair { first, .. }) if first == holder)).unwrap();
+            && matches!(inst.immediate, Some(Immediate::LocalSlotPair { first, .. }) if named_holder(first))).unwrap();
         assert!(retained < released && released < rebound,
             "{name}: retain the new cell, retire the old value, then publish the alias");
         crate::codegen::generate_user_asm_from_ir(&module, false, false)

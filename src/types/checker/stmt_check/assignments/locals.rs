@@ -452,6 +452,19 @@ pub(super) fn check_ref_assign(
         }
         _ => false,
     };
+    if let ExprKind::Variable(source_name) = &source.kind {
+        if source_name != target && checker.share_local_cell(source_name, source.span, env) {
+            env.insert(source_name.clone(), PhpType::Mixed);
+            checker.boxed_ref_aliased_locals.insert(source_name.clone());
+            target_has_boxed_ref_provenance = true;
+        }
+    }
+    let left_type = env.get(target).cloned();
+    if let ExprKind::Variable(source_name) = &source.kind {
+        if let Some(new) = env.get(source_name).filter(|_| source_name != target) {
+            checker.record_reference_rebind(target, left_type.as_ref(), new, Some(source_name), span);
+        }
+    }
     match &source.kind {
         ExprKind::Variable(source_name) if source_name == target => {}
         ExprKind::Variable(source_name) => checker.alias_static_binding(target, source_name),
@@ -628,6 +641,13 @@ pub(super) fn check_ref_assign(
     if let Err(error) = result {
         poison_unbound_local(env, target);
         return Err(error);
+    }
+    if !matches!(source.kind, ExprKind::Variable(_)) {
+        // A boxed element cell holds any value, whatever type the element has.
+        let new = if target_has_boxed_ref_provenance { Some(PhpType::Mixed) } else { env.get(target).cloned() };
+        if let Some(new) = new {
+            checker.record_reference_rebind(target, left_type.as_ref(), &new, None, span);
+        }
     }
     if crate::names::append_update_alias_kind(target).is_some() {
         // The parser's writable-cell lease is representation-neutral, not a value snapshot.
@@ -1814,6 +1834,7 @@ pub(super) fn check_list_unpack(
     for var in vars {
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
+        checker.observe_static_value(var, &unpack_ty);
         env.insert(var.clone(), unpack_ty.clone());
         update_list_unpack_callable_metadata(checker, var, value, &unpack_ty);
         checker.reflection_class_targets.remove(var);

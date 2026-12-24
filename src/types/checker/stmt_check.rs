@@ -94,6 +94,12 @@ impl Checker {
                 env.insert(capture, widened);
             }
         }
+        let scope = &self.current_loop_storage_scope;
+        let boxed = self.pending_boxed_locals.extract_if(|(owner, _)| owner == scope).collect::<Vec<_>>();
+        for (_, name) in boxed {
+            env.insert(name.clone(), crate::types::PhpType::Mixed);
+            self.boxed_ref_aliased_locals.insert(name);
+        }
         match &stmt.kind {
             StmtKind::Synthetic(stmts) => {
                 if self.check_empty_indexed_nested_append(stmts, env)? {

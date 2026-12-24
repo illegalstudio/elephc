@@ -366,6 +366,16 @@ A static can be written under another name. `$a = &$x` and a by-reference captur
 
 Two bindings are left out. After an unconditional `unset`, `=&` or `global` the name no longer refers to the static, so later values are not observed. A static passed to a typed scalar by-reference parameter of its initializer's type (`static $n = 0; inc($n);` with `int &$n`) keeps that type, because the callee addresses the cell as a raw payload.
 
+### Ordinary locals behind a reference
+
+**File:** `src/types/checker/referenced_locals.rs`
+
+The names of one reference cell (`$a = &$x`, a by-reference capture, `[&$x]`) are separate entries of the type environment, so after `$x = 0; $a = &$x; $a = 1.5;` nothing would tell `$x` about the float. The checker reuses the alias tracking of statics: a value stored under any name is observed for the local that owns the cell. When the cell cannot represent it, the local is boxed as `mixed` and the body is walked again. `boxed_reference_promotion_sites` tells lowering where to promote the slot to a boxed cell, and `mark_boxed_reference_locals` gives the name `mixed` frame storage. A by-value scalar parameter is boxed on entry (`boxed_parameter_key`), because a loop can read it above the reference.
+
+A name that `=&` moves to a cell of another type gets a fresh frame slot (`record_reference_rebind`), as `unset($x); $x = &$y;` would. In a branch or loop the slot has to stay, so both cells take one type.
+
+A local passed to a typed scalar by-reference parameter of its own type (`$n = 0; inc($n);` with `int &$n`) keeps an unboxed cell, because the callee addresses the raw payload. Globals and by-reference parameters are left out: their cells belong to other bodies.
+
 ### Element value views
 
 A value can be one type to the checker and a boxed `Mixed` cell to EIR. The

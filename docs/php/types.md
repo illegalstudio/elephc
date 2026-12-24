@@ -608,6 +608,7 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 
 - A dimension write to an explicitly unset, accessible typed array property in a class with `__get` or `__set` treats the slot as never initialized and creates an array. PHP can invoke `__get` for the unset slot. Never-initialized declared properties initialize without calling magic methods, matching PHP.
 
+- A local passed to a scalar by-reference parameter (`int &$n`) keeps that scalar type when a reference to it later stores another one: after `inc($x); $a = &$x; $a = 1.5;`, `$x` reads `1`, not `1.5`. Declare the parameter `mixed &$n` to keep the stored value. A top-level variable that a function also names with `global` does not see what a reference (`$a = &$x`) stores, whatever its type.
 - `+=`, `.=` and `++`/`--` refuse to create an array inside a null typed property whose declaration excludes arrays, raising a `TypeError` before mutation. PHP 8.5 can instead leave an array in a field declared as `?ArrayObject`, `?string` or another incompatible type. Elephc preserves the declared type so later typed reads remain safe. The same guard applies to supported dimension-write syntax in opaque `eval()`. Initialize the object first or declare an array-bearing type, such as `ArrayObject|array|null`.
 
 - A guarded `++` or `--` on an incoming `?int &$value` reference raises a runtime storage error on integer overflow, where PHP promotes the value to float. Use `mixed &$value` when the reference must support float promotion.

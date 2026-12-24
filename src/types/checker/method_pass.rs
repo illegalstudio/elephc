@@ -267,6 +267,9 @@ impl Checker {
                     let loop_storage_scope = format!("{}::{}", class.name, method.name);
                     self.clear_loop_storage_scope(&loop_storage_scope);
                     self.begin_promotable_walk(&loop_storage_scope);
+                    if let Some(name) = method.variadic.as_ref().filter(|_| method.variadic_by_ref) {
+                        self.reference_variadics.insert((loop_storage_scope.clone(), name.clone()));
+                    }
                     let previous_loop_storage_scope = std::mem::replace(
                         &mut self.current_loop_storage_scope,
                         loop_storage_scope,

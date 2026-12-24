@@ -566,6 +566,11 @@ impl Checker {
                     ),
                 ));
             }
+            if self.share_local_cell(capture, expr.span, env) {
+                closure_sig.env.insert(capture.clone(), PhpType::Mixed);
+                self.pending_boxed_locals
+                    .insert((self.current_loop_storage_scope.clone(), capture.clone()));
+            }
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
             self.by_ref_captured_locals.insert(capture.clone());

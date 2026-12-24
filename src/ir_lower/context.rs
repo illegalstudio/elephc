@@ -3936,7 +3936,35 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let detaches_reference = span.is_some_and(|span| {
             span.identifies_a_node()
                 && self.ref_detach_sites.get(&span).is_some_and(|names| names.contains(name))
-        }) && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
+        });
+        self.detach_local_reference(name, detaches_reference, span);
+        null
+    }
+
+    /// Returns whether the checker recorded the `=&` statement at `span` as giving `name` a slot
+    /// of its own (`Checker::record_reference_rebind`).
+    fn rebinds_reference(&self, name: &str, span: Option<Span>) -> bool {
+        span.is_some_and(|span| self.boxed_reference_promotion_is_authorized(
+            &crate::types::checker::referenced_locals::reference_rebind_entry(name), span,
+        ))
+    }
+
+    /// Ends the binding of `name` before a `=&` statement points it at a cell of another type.
+    ///
+    /// The checker recorded the statement (`Checker::record_reference_rebind`), so the old slot
+    /// keeps the type its earlier uses were lowered with and the alias gets a slot of its own.
+    pub(crate) fn rebind_local_for_reference(&mut self, name: &str, span: Option<Span>) {
+        if self.is_ref_bound_local(name) {
+            self.detach_local_reference(name, true, span);
+        } else {
+            self.rebind_local_for_retype(name, span);
+        }
+    }
+
+    /// Breaks the alias of ref-bound `name`, and also ends its binding when `abandons` is
+    /// authorized and the slot is an ordinary one.
+    fn detach_local_reference(&mut self, name: &str, abandons: bool, span: Option<Span>) {
+        let detaches_reference = abandons && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
             && !self.local_uses_global_storage(name)
             && !self.extern_globals.contains_key(name)
             && !self.eval_barrier_active
@@ -3982,7 +4010,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.ref_cell_owner_locals.remove(name);
             self.initialized_slots.insert(slot);
             self.abandon_local_binding(name);
-            return null;
+            return;
         }
         if self.eval_barrier_active || self.eval_scope_read_param.is_some() {
             // The runtime state word distinguishes an attached native payload cell from the raw
@@ -3994,7 +4022,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.set_local_type(name, PhpType::Void);
         }
         self.initialized_slots.insert(slot);
-        null
     }
 
     /// Returns whether a checker-recorded `unset` kill may abandon this name's frame slot.
@@ -4452,8 +4479,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Boxes static `name` from its declaration when `=&` points the name at another payload.
     ///
     /// The name has one frame slot, so every cell it can address must hold the same payload.
-    fn box_static_rebound_to(&mut self, name: &str, payload: &PhpType) {
-        if !self.declares_static_ref_cell(name) {
+    ///
+    /// A statement that gives the name a new slot (`rebinds_reference`) leaves the static alone.
+    fn box_static_rebound_to(&mut self, name: &str, payload: &PhpType, span: Option<Span>) {
+        if !self.declares_static_ref_cell(name) || self.rebinds_reference(name, span) {
             return;
         }
         let slot = self.declare_local(name, self.local_type(name));
@@ -4467,7 +4496,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// A source already bound to a raw cell cannot change it here;
     /// `static_rebinds::refuse_unsound` reports that binding when an access would misread it.
     fn box_static_alias_source(&mut self, target: &str, source: &str, span: Option<Span>) {
-        if !self.declares_static_ref_cell(target) {
+        if !self.declares_static_ref_cell(target) || self.rebinds_reference(target, span) {
             return;
         }
         if self.boxed_static_cells.contains(target)
@@ -4478,7 +4507,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.promote_local_mixed_ref_cell(source, span);
         }
         let payload = self.local_type(source);
-        self.box_static_rebound_to(target, &payload);
+        self.box_static_rebound_to(target, &payload, span);
     }
 
     /// Returns whether a local is still bound to its static's persistent cell.
@@ -4689,6 +4718,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.clear_reflection_method_local(target);
         self.clear_reflection_arg_array_local(target);
         self.clear_fiber_start_sig(target);
+        if self.rebinds_reference(target, span) {
+            self.rebind_local_for_reference(target, span);
+        }
         // Declare the owner before retirement so the first syntactic binding also
         // releases an alias left by a previous execution of this loop body.
         let owner_pair = self.ref_cell_owner_slot(source).map(|source_owner| {
@@ -4794,7 +4826,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         adopts_cell: bool,
         span: Option<Span>,
     ) {
-        self.box_static_rebound_to(target, &value_type);
+        self.box_static_rebound_to(target, &value_type, span);
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
         self.release_replaced_local_before_ref_alias(target, span);
@@ -4827,6 +4859,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Releases storage currently owned by a local before rebinding it as a ref alias.
     fn release_replaced_local_before_ref_alias(&mut self, name: &str, span: Option<Span>) {
+        if self.rebinds_reference(name, span) {
+            // The new cell is already evaluated, so the old binding can end here.
+            self.rebind_local_for_reference(name, span);
+        }
         // Hidden owners start at zero but may hold a cell after a loop back-edge,
         // even before this name has been marked ref-bound during AST lowering.
         self.release_ref_cell_owner(name, span);

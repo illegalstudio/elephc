@@ -253,18 +253,19 @@ fn test_retyped_static_rebound_to_raw_storage() {
         r#"<?php
 class K { public int $p = 1; public mixed $m = 6; public static mixed $s = 7; }
 function read(K $o) { static $x = null; $x = &$o->p; return $x; }
+function captured(K $o) { static $x = null; $x = &$o->p; $g = function () use (&$x) { return $x; }; return $g(); }
 function branch(K $o, bool $c) { static $x = null; if ($c) { $x = &$o->p; return $x; } $r = $x; $x = 1.5; return $r; }
 function show($v) { echo json_encode($v), " "; }
 function change(&$v) { $v = "s"; }
 function opaque(K $o, bool $c, callable $g) { static $x = null; if ($c) { $x = &$o->m; } $g($x); }
 function boxed(int $c) { static $x = 0; $o = new K; if ($c == 1) { $x = &$o->m; } if ($c == 2) { $x = &K::$s; } $x += 1.5; return "$x/$o->m/" . K::$s; }
 $k = new K;
-echo read($k), read($k), json_encode([branch($k, true), branch($k, false), branch($k, false), branch($k, true)]), "\n";
+echo read($k), read($k), captured($k), captured($k), json_encode([branch($k, true), branch($k, false), branch($k, false), branch($k, true)]), "\n";
 echo boxed(0), " ", boxed(1), " ", boxed(2), " ", boxed(0), "\n";
 foreach ([$argc > 5 ? "change" : "show", $argc > 5 ? "show" : "change", "show"] as $g) { opaque($k, true, $g); opaque($k, false, $g); }
 echo json_encode($k), "\n";
 "#,
-        "11[1,null,1.5,1]\n1.5/6/7 7.5/7.5/7 8.5/6/8.5 3/6/8.5\n6 null \"s\" \"s\" {\"p\":1,\"m\":\"s\"}\n",
+        "1111[1,null,1.5,1]\n1.5/6/7 7.5/7.5/7 8.5/6/8.5 3/6/8.5\n6 null \"s\" \"s\" {\"p\":1,\"m\":\"s\"}\n",
     );
     for source in [
         "class K { public int $p = 5; } function f(K $o, $c) { static $x = 0; if ($c) { $x = &$o->p; } $x += 1.5; return $x; } echo f(new K, 1);",
@@ -273,7 +274,6 @@ echo json_encode($k), "\n";
         "class K { public int $p = 5; } function f(K $o) { static $x = null; try { $x = &$o->p; throw new Exception(); } catch (Exception $e) { return $x; } } echo f(new K);",
         "function g($v) { echo $v; } function h(&$v) { echo $v; } function f($c, int &$y, callable $g) { static $x = null; if ($c) { $x = &$y; } $g($x); } $n = 7; f(1, $n, $argc > 5 ? 'h' : 'g');",
         "class K { public int $p = 5; } function g($v) { echo $v; } function h(&$v) { echo $v; } function f(K $o, $c, callable $g) { static $x = null; if ($c) { $x = &$o->p; } $g($x); } f(new K, 1, $argc > 5 ? 'h' : 'g');",
-        "class K { public int $p = 5; } function f(K $o) { static $x = null; $x = &$o->p; $g = function () use (&$x) { return $x; }; return $g(); } echo f(new K);",
     ] {
         let error = compile_cli_file_with_flags_expect_failure(&format!("<?php {source}"), &[]);
         assert!(

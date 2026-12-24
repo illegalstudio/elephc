@@ -73,6 +73,8 @@ mod guarded_interface_mutations;
 mod large_unary_string_results;
 #[path = "runtime_gc/static_local_initializers.rs"]
 mod static_local_initializers;
+#[path = "runtime_gc/reference_local_retypes.rs"]
+mod reference_local_retypes;
 #[path = "runtime_gc/static_local_retypes.rs"]
 mod static_local_retypes;
 #[path = "runtime_gc/ini_lookup_arguments.rs"]
