@@ -351,7 +351,7 @@ pub(crate) use property_fetch_for_write::{
 pub(crate) use string_concat::string_value_needs_persistence;
 pub(crate) use string_concat::persist_pending_string;
 pub(super) use assoc_array_literals::{
-    array_access_expr_value_type_for_ir, method_call_expr_type_for_ir,
+    array_access_expr_value_type_for_ir, element_read_type_of_receiver, method_call_expr_type_for_ir,
     property_access_expr_type_for_ir,
 };
 pub(super) use call_return_types::call_return_type;
