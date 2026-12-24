@@ -870,6 +870,7 @@ class RdrBroken { public function __toString(): string { throw new Exception("br
 class RdrInts { public string $r = ''; public function __construct(int $h, int ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } $this->r = $h . ":"; foreach ($x as $k => $v) { $this->r .= "$k=$v,"; } } }
 class RdrStrings { public string $r = ''; public function __construct(string ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } foreach ($x as $k => $v) { $this->r .= "$k=$v,"; } } }
 class RdrItems { public string $r = ''; public function __construct(RdrItem ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } foreach ($x as $k => $i) { $this->r .= "$k=" . $i->v . ","; } } }
+class RdrAny { public string $r = ''; public function __construct(object ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } foreach ($x as $k => $o) { $this->r .= "$k=" . get_class($o) . ","; } } }
 class RdrMethods {
     public static function s(float ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count(array_unique($x)); }
 }
@@ -890,6 +891,10 @@ rdr_new('RdrItems', [2 => new RdrItem(1), 5 => new RdrItem(2)]);
 rdr_new('RdrItems', ['k' => new RdrItem(1)]);
 rdr_new('RdrItems', [new RdrItem(1), new RdrOther]);
 rdr_new('RdrItems', [2 => new RdrItem(1), 5 => 11]);
+rdr_new('RdrAny', [new RdrItem(1), new RdrOther]);
+rdr_new('RdrAny', [2 => new RdrOther]);
+rdr_new('RdrAny', [new RdrOther, 11]);
+rdr_new('RdrAny', [2 => $t]);
 rdr_call([$t, 12]); rdr_call([4 => $t, 9 => 12]); rdr_call(['k' => $t]);
 rdr_static([1.5, 2]); rdr_static([4 => 1.5, 9 => "2.5"]); rdr_static(['k' => 1.5]);
 "#);
@@ -905,6 +910,10 @@ Error\n\
 0=1,1=2,\n\
 0=1,1=2,\n\
 Error\n\
+TypeError\n\
+TypeError\n\
+0=RdrItem,1=RdrOther,\n\
+0=RdrOther,\n\
 TypeError\n\
 TypeError\n\
 0=71,1=12,2\n\

@@ -117,7 +117,9 @@ pub(super) fn emit_eval_runtime_bridge_entry(
         php_return_status: true,
         defaults: &defaults,
         scalar_guards: None,
-        collector_class: None,
+        collector_check: crate::codegen::runtime_callable_invoker::list_collector::class_check(
+            ctx.module, sig,
+        ),
     };
     // See `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
     let scope = ctx.emitter.begin_out_of_line();
