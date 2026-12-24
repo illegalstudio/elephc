@@ -18,15 +18,20 @@
 //! - The runtime object is shared between programs, so a call site passes its resolver's address
 //!   to `__rt_assert` instead of the runtime naming it.
 //! - The resolvers exist only when the program can have a callback: a startup `assert.callback`,
-//!   compiled code that stores one (`AssertCallbackTake`), or a callable invoked by name or by
-//!   value, or evaluated code, any of which may call `assert_options()` or `ini_set()`.
+//!   compiled code that stores one (`AssertCallbackTake`, a call left to `assert_options()`),
+//!   evaluated code, or a builtin named by a string known only at run time, which may be
+//!   `assert_options()` or `ini_set()`. Invoking a `Closure` names no builtin, so a program that
+//!   only calls closures gets no resolver.
 //! - A callable wrapper's `assert()` uses the global resolver, and only for a callback no compiled
 //!   code bound, so it resolves in the global scope as the ini wrappers do (#2824).
 //! - The resolvers are synthetic functions, which PHP code cannot name or list.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ir::{CoreBuiltinOp, Function, Immediate, Instruction, Module, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{
+    CoreBuiltinOp, Function, Immediate, Instruction, Module, Op, RuntimeCallTarget, RuntimeFnId, ValueDef,
+};
+use crate::names::php_symbol_key;
 use crate::parser::ast::ExprKind;
 use crate::types::{CheckResult, FunctionSig, PhpType};
 
@@ -73,22 +78,104 @@ pub(crate) fn is_direct_assert(inst: &Instruction) -> bool {
         )
 }
 
-/// Returns whether the program can have an `assert.callback` callback when an assertion fails.
+/// The builtins a callable wrapper can run to fail an assertion or store a callback.
+const ASSERTION_BUILTINS: [&str; 4] = ["assert", "assert_options", "ini_alter", "ini_set"];
+
+/// Returns whether the program can have an `assert.callback` callback when an assertion fails:
+/// a startup callback, compiled code that stores one, evaluated code, or a builtin the program
+/// can call by a name or value known only at run time.
 fn may_have_callback(module: &Module) -> bool {
     let startup = crate::codegen_support::startup_assertion_texts()[4]
         .as_ref()
         .is_some_and(|text| !text.is_empty());
-    let features = &module.required_runtime_features;
-    if startup || features.descriptor_invoker || features.eval_bridge {
+    if startup || module.required_runtime_features.eval_bridge {
         return true;
     }
     let take = Some(Immediate::I64(CoreBuiltinOp::AssertCallbackTake.as_i64()));
     crate::ir_lower::program::all_lowered_functions(module).any(|function| {
-        function
-            .instructions
-            .iter()
-            .any(|inst| inst.op == Op::CoreBuiltin && inst.immediate == take)
+        function.instructions.iter().any(|inst| {
+            (inst.op == Op::CoreBuiltin && inst.immediate == take)
+                || runtime_target(inst) == Some(RuntimeFnId::AssertOptions)
+                || names_a_builtin(module, function, inst)
+        })
     })
+}
+
+/// Returns whether a callable wrapper can run `assert()`: evaluated code, a call the compiler
+/// left to the runtime function, or a builtin named at run time.
+fn may_assert_through_a_wrapper(module: &Module) -> bool {
+    module.required_runtime_features.eval_bridge
+        || crate::ir_lower::program::all_lowered_functions(module).any(|function| {
+            function.instructions.iter().any(|inst| {
+                (runtime_target(inst) == Some(RuntimeFnId::Assert) && !is_direct_assert(inst))
+                    || names_a_builtin(module, function, inst)
+            })
+        })
+}
+
+/// Returns the runtime function an instruction calls, if it is a typed runtime call.
+fn runtime_target(inst: &Instruction) -> Option<RuntimeFnId> {
+    match inst.immediate {
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(target)))
+        | Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { target, .. }))
+            if inst.op == Op::RuntimeCall =>
+        {
+            Some(target)
+        }
+        _ => None,
+    }
+}
+
+/// Returns whether an instruction can call one of `ASSERTION_BUILTINS` through a callable.
+///
+/// A callable made from a literal, or a literal string callback, names its target in the data
+/// pool. Any other string or `mixed` value turned into a callable, invoked, or passed as a
+/// builtin's callback can name any builtin. A `Closure|null` value, or a callable already made,
+/// names none of its own.
+fn names_a_builtin(module: &Module, function: &Function, inst: &Instruction) -> bool {
+    let may_name = |index: usize| {
+        let Some(value) = inst.operands.get(index).and_then(|value| function.value(*value)) else {
+            return false;
+        };
+        let literal = match value.def {
+            ValueDef::Instruction { inst, .. } => function
+                .instruction(inst)
+                .filter(|definition| definition.op == Op::ConstStr),
+            ValueDef::BlockParam { .. } => None,
+        };
+        match literal {
+            Some(literal) => literal_names_an_assertion_builtin(module, literal),
+            None => may_hold_a_name(&value.php_type),
+        }
+    };
+    match inst.op {
+        Op::FirstClassCallableNew | Op::CallableValueNew => literal_names_an_assertion_builtin(module, inst),
+        Op::NormalizeCallable | Op::CallableDescriptorInvoke | Op::ExprCall => may_name(0),
+        Op::RuntimeCall => runtime_target(inst)
+            .is_some_and(|target| target.string_callback_operand_indices().any(may_name)),
+        _ => false,
+    }
+}
+
+/// Returns whether a literal's data-pool name is one of `ASSERTION_BUILTINS`, answering yes when
+/// the instruction carries no name.
+fn literal_names_an_assertion_builtin(module: &Module, inst: &Instruction) -> bool {
+    let data = match inst.immediate {
+        Some(Immediate::Data(data)) | Some(Immediate::ProfiledData { data, .. }) => data,
+        _ => return true,
+    };
+    module.data.strings.get(data.as_raw() as usize).is_none_or(|name| {
+        ASSERTION_BUILTINS.contains(&php_symbol_key(name.trim_start_matches('\\')).as_str())
+    })
+}
+
+/// Returns whether a value of this type can be a string naming a function.
+fn may_hold_a_name(php_type: &PhpType) -> bool {
+    match php_type {
+        PhpType::Str | PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().any(may_hold_a_name),
+        _ => false,
+    }
 }
 
 /// Lowers the resolvers this program needs into `module.functions`.
@@ -101,11 +188,9 @@ pub(crate) fn lower(
     if !may_have_callback(module) {
         return;
     }
-    let features = &module.required_runtime_features;
-    let wrappers = features.descriptor_invoker || features.eval_bridge;
     // The scopes by class id, so the order and the names are deterministic.
     let mut scopes: BTreeMap<Option<u64>, Option<String>> = BTreeMap::new();
-    if wrappers {
+    if may_assert_through_a_wrapper(module) {
         scopes.insert(None, None);
     }
     for function in crate::ir_lower::program::all_lowered_functions(module) {
@@ -150,5 +235,30 @@ mod tests {
         assert!(!is_resolver_name(&format!("{}x", resolver_name(None))));
         assert!(!is_resolver_name(&crate::names::internal_generated_function_name("clone_apply", &[1])));
         assert!(resolver_name(None).starts_with(crate::names::INTERNAL_SYMBOL_SEPARATOR));
+    }
+
+    /// Lowers `source` for the host target and lists the assertion resolvers it generated.
+    fn resolvers_of(source: &str) -> Vec<String> {
+        let module = crate::ir_lower::tests::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse("linux-x86_64").unwrap(),
+        );
+        module.functions.iter().filter(|function| is_resolver_name(&function.name)).map(|function| function.name.clone()).collect()
+    }
+
+    /// A resolver exists only when the program can have a callback: invoking closures, or
+    /// passing a literal callback naming another builtin, names no assertion builtin, so none is
+    /// lowered; a name known only at run time, or a direct install, can store a callback.
+    #[test]
+    fn resolvers_follow_what_can_store_a_callback() {
+        let class = "class A { public function m(): void { assert(false); } }";
+        assert!(resolvers_of(&format!("<?php {class} $f = fn(): int => 1; echo $f();")).is_empty());
+        assert!(resolvers_of(&format!("<?php {class} $a = ['b', 'a']; usort($a, 'strcmp');")).is_empty());
+        let opaque = resolvers_of(&format!("<?php {class} $f = trim(' assert_options '); $f(ASSERT_ACTIVE);"));
+        assert_eq!(opaque.len(), 2, "{opaque:?}");
+        let direct = resolvers_of(&format!("<?php {class} function cb() {{}} assert_options(ASSERT_CALLBACK, 'cb');"));
+        assert!(direct.iter().any(|name| *name != resolver_name(None)), "{direct:?}");
     }
 }
