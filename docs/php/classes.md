@@ -131,7 +131,11 @@ or property holding it. This holds for variables, `$this`, instance and static
 properties declared with an `ArrayAccess` class type, and call results; a nullable
 receiver holding `null` is empty without either call. A nullable static
 property (`static ?Box $box`) is read as a plain value, so `empty()` on it goes
-straight to `offsetGet()`.
+straight to `offsetGet()`. `$obj[$key] ?? $default`, `$obj[$key] ??= $value` and
+the inner subscripts of an `isset()`, `empty()` or `??` chain
+(`$obj['a']['b'] ?? $default`) read the offset the same way: `offsetExists()`
+first, and `offsetGet()` only when it answers `true`, so a missing `WeakMap` key
+gives the default instead of throwing.
 
 `Serializable` supports legacy opaque `C:` serialization payloads. Modern
 `__serialize` / `__unserialize` hooks take precedence when present. See
@@ -983,7 +987,7 @@ Pure and backed enums. Every case exposes the read-only `->name` property (the c
 
 As in PHP 8.2+, a backed case value may be a constant expression rather than a literal: a global `const` (also one declared later in the file or in a `require_once`d file), a class or interface constant (including one inherited from a parent class or implemented interface), and concatenation, arithmetic, bitwise shifts, or a constant ternary over them, for example `case Orders = API_PREFIX . "orders";` or `case NotFound = HttpCodes::BASE_ERROR + 4;`. The value is folded at compile time and must produce the backing type: an `int` constant cannot back a `string` enum (`Enum case type int does not match enum backing type string`, as in PHP), and folded duplicates are rejected like literal duplicates (`Duplicate value in enum E for cases A and B`). Not yet folded, and reported as `Enum case value E::A cannot be evaluated at compile time`: the enum's own constants (`self::X`), constants of an enum declared later in the file, runtime `define()` constants, float operands in a concatenation, and enum-case property reads such as `Other::Case->value`.
 
-Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing.
+Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing, and so does a numeric string outside the `int` range (`"9223372036854775808"`, `"1e999"`).
 
 A dynamically-typed (`mixed`) argument — such as a `foreach` value or an untyped parameter — is also accepted and coerced on its runtime type: an integer or numeric string resolves (or throws `ValueError`), a float truncates, a bool/null coerces, and an array/object/resource/closure throws `TypeError` naming the given type (objects report `object` rather than the class name).
 

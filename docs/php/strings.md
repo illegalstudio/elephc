@@ -61,6 +61,10 @@ echo "Sum: ${1 + 2}\n";         // deprecated ${expr}
 The `${var}` and `${expr}` forms behave like PHP 8.x: they still work, but are
 deprecated. Prefer `$var` or `{$expr}` in new code.
 
+As in PHP, a `$` interpolates only when an identifier start (a letter, `_` or a
+non-ASCII byte) follows it. Anything else leaves the `$` as literal text, so
+`"$5.00"` and a `preg_replace()` replacement such as `"[$1]"` keep their `$`.
+
 Variable and identifier names may contain non-ASCII letters, matching PHP:
 
 ```php
