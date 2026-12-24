@@ -148,6 +148,18 @@ fn desugar_on_compiler_stack(program: Program) -> Result<Program, CompileError> 
     }
 }
 
+/// Returns PHP's "Cannot call ...() dynamically" message when `name` is one of the three
+/// introspection constructs.
+///
+/// This pass only rewrites literal spellings. Callable lowering can still fold a local holding
+/// `"func_num_args"` into a builtin binding; that call must throw PHP's `Error` instead of
+/// reaching the backend, which has no body for these constructs.
+pub(crate) fn dynamic_call_error_message(name: &str) -> Option<String> {
+    let segment = name.trim_start_matches('\\');
+    IntrospectionCall::from_segment(segment)
+        .map(|call| format!("Cannot call {}() dynamically", call.php_name()))
+}
+
 /// Removes the compiler-added surplus-argument collector from a signature used at a C
 /// callback boundary.
 ///
