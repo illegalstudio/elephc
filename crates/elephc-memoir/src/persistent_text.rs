@@ -104,3 +104,79 @@ pub fn clear_time_limit(a: &mut Asm<'_, impl Emitter>) {
     abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[0], 0);
     abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[1], 0);
 }
+
+/// Writable highlight directives, stored as owned pointer and byte length.
+pub const HIGHLIGHT_TEXTS: &str = "_highlight_texts";
+const ROW_SHIFT: u32 = 4;
+
+/// Returns storage for one pair per directive.
+pub const fn highlight_bytes(count: usize) -> usize {
+    count * (1 << ROW_SHIFT)
+}
+
+/// Borrows the active row, falling back to the startup table for an unset entry.
+pub fn load_highlight(a: &mut Asm<'_, impl Emitter>, startup: &str) {
+    let [t0, t1, ..] = a.t;
+    let [pointer, length] = a.text;
+    let index = a.arg(0);
+    a.mov(t1, index);
+    a.shl(t1, ROW_SHIFT);
+    a.symbol(t0, HIGHLIGHT_TEXTS);
+    a.add(t0, t1);
+    a.load_word(pointer, t0, 0);
+    a.bri(Cond::Ne, pointer, 0, "set");
+    a.symbol(t0, startup);
+    a.add(t0, t1);
+    a.load_word(pointer, t0, 0);
+    a.label("set");
+    a.load_word(length, t0, 8);
+}
+
+/// Copies the replacement before releasing the old text, including for self-assignment.
+pub fn replace_highlight(a: &mut Asm<'_, impl Emitter>, index: usize, value: usize, length: usize) {
+    let [t0, t1, t2, t3, t4, t5] = a.t;
+    let ret = a.ret;
+    a.note("-- an owned copy of the new text, one byte longer so its pointer is never zero --");
+    a.load(ret, length);
+    a.addi(ret, 1);
+    crate::buffers::owned_bytes::emit_allocate(a.e);
+    a.li(t1, 0);
+    a.load(t2, value);
+    a.load(t3, length);
+    a.append_bytes(ret, t1, t2, t3, [t4, t5]);
+    a.note("-- the row takes the copy; the text it held before is freed --");
+    a.load(t0, index);
+    a.shl(t0, ROW_SHIFT);
+    a.symbol(t1, HIGHLIGHT_TEXTS);
+    a.add(t1, t0);
+    a.load_word(t2, t1, 0);
+    a.store_word(ret, t1, 0);
+    a.load(t3, length);
+    a.store_word(t3, t1, 8);
+    a.mov(ret, t2);
+    crate::buffers::owned_bytes::emit_release_safe_result(a.e);
+}
+
+/// Clears each row before retiring its previous owner during request teardown.
+pub fn clear_highlights(a: &mut Asm<'_, impl Emitter>, count: usize) {
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    a.li(t0, 0);
+    a.store(t0, 8);
+    a.label("next");
+    a.load(t0, 8);
+    a.bri(Cond::Hs, t0, count as i64, "done");
+    a.shl(t0, ROW_SHIFT);
+    a.symbol(t1, HIGHLIGHT_TEXTS);
+    a.add(t1, t0);
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.store_word(t0, t1, 8);
+    crate::buffers::owned_bytes::emit_release_safe_result(a.e);
+    a.load(t0, 8);
+    a.addi(t0, 1);
+    a.store(t0, 8);
+    a.jmp("next");
+    a.label("done");
+}

@@ -244,3 +244,60 @@ pub fn emit_grow_preserving_prefix(
     }
     emitter.emit_call_label("__rt_heap_free");
 }
+
+/// Frame slots shared by the normal and exceptional exits of a temporary byte owner.
+pub struct GuardedBlock {
+    guard: usize,
+    block: usize,
+}
+
+impl GuardedBlock {
+    /// Binds the unwind record and its separate nullable block slot.
+    pub const fn new(guard: usize, block: usize) -> Self {
+        assert!(guard >= GUARD_BYTES && block > 0 && guard % 8 == 0 && block % 8 == 0);
+        assert!(block <= guard - GUARD_BYTES || block > guard);
+        Self { guard, block }
+    }
+
+    /// Arms the guard with no allocation yet.
+    pub fn guard(&self, a: &mut crate::portable::Asm<'_, impl Emitter>, callback: &str) {
+        let scratch = a.t[0];
+        a.li(scratch, 0);
+        a.store(scratch, self.block);
+        emit_reader_guard(a.e, self.guard, callback);
+    }
+
+    /// Records the new block before any callback can throw.
+    pub fn allocate(&self, a: &mut crate::portable::Asm<'_, impl Emitter>) {
+        emit_allocate(a.e);
+        a.store(a.ret, self.block);
+    }
+
+    /// Retires a successfully written block after detaching its guard.
+    pub fn release(&self, a: &mut crate::portable::Asm<'_, impl Emitter>) {
+        emit_detach_reader(a.e, self.guard);
+        a.load(a.ret, self.block);
+        emit_release(a.e, a.ret);
+    }
+
+    /// Releases the nullable owner in the interrupted frame.
+    pub fn unwind(&self, a: &mut crate::portable::Asm<'_, impl Emitter>) {
+        let base = a.t[0];
+        a.mov(base, a.arg(0));
+        a.subi(base, self.block as u32);
+        a.load_word(a.ret, base, 0);
+        emit_release_safe_result(a.e);
+    }
+}
+
+/// Publishes both words of a successfully detached reader result.
+pub fn emit_reader_result(
+    a: &mut crate::portable::Asm<'_, impl Emitter>, out: usize, buffer: usize, size: usize,
+) {
+    let [record, pointer, length, ..] = a.t;
+    a.load(record, out);
+    a.load(pointer, buffer);
+    a.load(length, size);
+    a.store_word(pointer, record, 0);
+    a.store_word(length, record, 8);
+}

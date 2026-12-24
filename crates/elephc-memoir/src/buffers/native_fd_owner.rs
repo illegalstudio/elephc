@@ -214,6 +214,13 @@ impl NativeHandleOwner {
 
     /// Transfers the same handle to its descriptor table on the success path.
     pub fn emit_transfer_at(&self, emitter: &mut impl Emitter) {
+        let (table, fd, source, address) = match (self.kind, emitter.arch()) {
+            (NativeHandleKind::PopenFile, Arch::AArch64) => (FdTable::PopenFiles, "x9", "x11", "x10"),
+            (NativeHandleKind::PopenFile, Arch::X86_64) => (FdTable::PopenFiles, "r9", "r11", "r10"),
+            (NativeHandleKind::DirectoryStream, Arch::AArch64) => (FdTable::DirHandles, "x0", "x10", "x9"),
+            (NativeHandleKind::DirectoryStream, Arch::X86_64) => (FdTable::DirHandles, "rax", "r9", "r10"),
+        };
+        fd_tables::emit_publish_fd_word(emitter, table, fd, source, address);
         emit_unlink(emitter, self.slot.bytes());
     }
 

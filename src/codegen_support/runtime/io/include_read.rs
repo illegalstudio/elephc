@@ -508,15 +508,10 @@ fn grow_buffer(a: &mut Asm<'_>) {
 /// Releases the name copy, unlinks the record and hands the buffer over through the out
 /// record.
 fn done(a: &mut Asm<'_>) {
-    let [t0, t1, t2, ..] = a.t;
     let ret = a.ret;
     a.label("done");
     unlink_and_release(a);
-    a.load(t0, OUT_RECORD);
-    a.load(t1, BUF);
-    a.load(t2, SIZE);
-    a.store_word(t1, t0, 0);
-    a.store_word(t2, t0, 8);
+    owned_bytes::emit_reader_result(a, OUT_RECORD, BUF, SIZE);
     a.li(ret, READ_DONE);
     a.jmp("return");
 }

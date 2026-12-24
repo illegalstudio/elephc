@@ -478,7 +478,11 @@ mod handler_reset_tests {
                     emit_web_reset(&mut emitter, &module, &DataSection::new());
                     let mut labels = emitter.take_internal_labels().into_iter().collect::<Vec<_>>();
                     labels.sort();
-                    let hash = Sha256::digest(format!("{}\n{labels:?}", emitter.output()));
+                    let assembly = emitter.output();
+                    let teardown = assembly.find("__rt_highlight_release").unwrap();
+                    let reset = assembly.find("__rt_heap_bins_clear").unwrap();
+                    assert!(teardown < reset, "{name} {mode} {application}");
+                    let hash = Sha256::digest(format!("{assembly}\n{labels:?}"));
                     fingerprints.push(format!("{name} {mode} {application} {hash:x}"));
                 }
             }

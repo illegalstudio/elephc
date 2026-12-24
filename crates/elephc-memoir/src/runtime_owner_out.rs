@@ -90,7 +90,8 @@ pub struct RuntimeOwnerInOut {
 impl RuntimeOwnerInOut {
     /// Moves an optional owner into the slot without retaining it.
     pub fn new(owner: Option<RuntimeCellHandle>) -> Self {
-        debug_assert!(owner.is_none_or(|owner| !owner.is_borrowed()));
+        assert!(owner.is_none_or(|cell| !cell.is_null() && !cell.is_borrowed()),
+                "an in/out slot requires a non-null owned cell");
         Self { owner: owner.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr), caught: false }
     }
 
@@ -170,6 +171,21 @@ mod tests {
     #[test]
     fn owner_output_rejects_null_slot() {
         assert!(unsafe { RuntimeOwnerOut::prepare(std::ptr::null_mut()) }.is_none());
+    }
+
+    /// Initial in/out cells must remain owned in optimized builds too.
+    #[test]
+    #[should_panic(expected = "non-null owned cell")]
+    fn owner_slot_rejects_borrowed_input() {
+        let handle = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let _ = RuntimeOwnerInOut::new(Some(handle.borrowed()));
+    }
+
+    /// An empty slot uses None rather than a null owner.
+    #[test]
+    #[should_panic(expected = "non-null owned cell")]
+    fn owner_slot_rejects_null_input() {
+        let _ = RuntimeOwnerInOut::new(Some(RuntimeCellHandle::from_raw(std::ptr::null_mut())));
     }
 
     /// An earlier pending owner alone does not count as a newly caught exception.

@@ -319,16 +319,16 @@ opt-level = 3
 [workspace.dependencies]
 # The published crates, with the exact version of this release: a published compiler always
 # builds with the crates it was released with.
-elephc-builtin-contract = { path = "crates/elephc-builtin-contract", version = "=0.27.12" }
-elephc-chopper = { path = "crates/elephc-chopper", version = "=0.27.12" }
-elephc-generics = { path = "crates/elephc-generics", version = "=0.27.12" }
-elephc-memoir = { path = "crates/elephc-memoir", version = "=0.27.12", default-features = false }
-elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract", version = "=0.27.12" }
-elephc-pcntl = { path = "crates/elephc-pcntl", version = "=0.27.12" }
-elephc-phar = { path = "crates/elephc-phar", version = "=0.27.12" }
-elephc-probe = { path = "crates/elephc-probe", version = "=0.27.12" }
-elephc-process-context = { path = "crates/elephc-process-context", version = "=0.27.12" }
-elephc-reference = { path = "crates/elephc-reference", version = "=0.27.12" }
+elephc-builtin-contract = { path = "crates/elephc-builtin-contract", version = "=0.27.13" }
+elephc-chopper = { path = "crates/elephc-chopper", version = "=0.27.13" }
+elephc-generics = { path = "crates/elephc-generics", version = "=0.27.13" }
+elephc-memoir = { path = "crates/elephc-memoir", version = "=0.27.13", default-features = false }
+elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract", version = "=0.27.13" }
+elephc-pcntl = { path = "crates/elephc-pcntl", version = "=0.27.13" }
+elephc-phar = { path = "crates/elephc-phar", version = "=0.27.13" }
+elephc-probe = { path = "crates/elephc-probe", version = "=0.27.13" }
+elephc-process-context = { path = "crates/elephc-process-context", version = "=0.27.13" }
+elephc-reference = { path = "crates/elephc-reference", version = "=0.27.13" }
 elephc-sysv = { path = "crates/elephc-sysv" }
 elephc-fileinfo = { path = "crates/elephc-fileinfo" }
 elephc-pgsql = { path = "crates/elephc-pgsql" }
