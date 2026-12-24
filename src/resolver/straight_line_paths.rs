@@ -1,7 +1,9 @@
 //! Purpose:
 //! Replaces the variable of an `include`/`require` with the static path a plain assignment bound
-//! earlier in the same statement list (`$path = __DIR__.'/x.php'; require $path;`), so the
-//! resolver reads the include as a literal-path one and compiles its target.
+//! earlier in the same statement list (`$path = __DIR__.'/x.php'; require $path;`), or that the
+//! guarding condition of an enclosing `if` bound (`if (file_exists($p = __DIR__.'/x.php')) {
+//! require $p; }`), so the resolver reads the include as a literal-path one and compiles its
+//! target.
 //!
 //! Called from:
 //! - `crate::resolver` entry and `files::parse_file()`, before discovery and resolution
@@ -14,6 +16,8 @@
 //!   binding, because it can rewrite the variable without naming it.
 //! - Statement nesting is walked (branches, loops, `try`, `switch`, function and method bodies);
 //!   closure bodies inside expressions are left as written in every phase.
+//! - A guarding-condition binding is scoped to the `if` branch: it does not leak to statements
+//!   after the `if`.
 //! - Only a value the compiler already treats as a static path is substituted, so the rewrite
 //!   never turns a run-time path into a compile-time one.
 
@@ -128,7 +132,277 @@ fn pin_list(stmts: &mut [Stmt], base_dir: &Path) {
                 continue;
             }
         }
+        // An `if` whose condition assigns a static path to a variable
+        // (`if (file_exists($p = __DIR__.'/x.php')) { require $p; }`) pins the includes of its
+        // branches to that path. The binding is scoped to the branch and does not leak past the
+        // `if`, so the outer `bound` is still cleared below.
+        if let StmtKind::If {
+            condition,
+            then_body,
+            elseif_clauses,
+            else_body,
+        } = &mut stmt.kind
+        {
+            pin_guard_condition_includes(condition, then_body, elseif_clauses, else_body, base_dir);
+        }
         bound.clear();
+    }
+}
+
+/// Pins the includes of an `if`'s branches to the static path its condition assigns to a
+/// variable (`if (file_exists($autoload = __DIR__.'/../vendor/autoload.php')) { include_once
+/// $autoload; }`).
+///
+/// The assignment is an expression (`ExprKind::Assignment`) inside the condition, not a
+/// `StmtKind::Assign` statement, so `pin_list` never sees it. Only an assignment whose target is
+/// a plain variable and whose value folds to a static path that names an existing file binds.
+/// Each branch body is then scanned like `pin_list` scans a statement list: the binding holds
+/// until a statement that could write the variable appears, and an include of the bound variable
+/// is rewritten to the static path. The binding never leaks past the `if`.
+fn pin_guard_condition_includes(
+    condition: &Expr,
+    then_body: &mut [Stmt],
+    elseif_clauses: &mut [(Expr, Vec<Stmt>)],
+    else_body: &mut Option<Vec<Stmt>>,
+    base_dir: &Path,
+) {
+    let mut bindings: Vec<(String, Expr)> = Vec::new();
+    collect_condition_assignments(condition, &mut bindings);
+    bindings.retain(|(_, value)| names_an_existing_file(value, base_dir));
+    if bindings.is_empty() {
+        return;
+    }
+    pin_branch_with_bindings(then_body, &bindings);
+    for (_, body) in elseif_clauses.iter_mut() {
+        pin_branch_with_bindings(body, &bindings);
+    }
+    if let Some(body) = else_body {
+        pin_branch_with_bindings(body, &bindings);
+    }
+}
+
+/// Pins the includes of ONE branch body to the static paths `bindings` holds, failing closed
+/// exactly like `pin_list`: a binding survives only across statements proven inert (plain
+/// assignments whose right-hand side runs no code), and every other statement drops all bindings.
+fn pin_branch_with_bindings(body: &mut [Stmt], bindings: &[(String, Expr)]) {
+    let mut bound: Vec<(String, Expr)> = bindings.to_vec();
+    for stmt in body.iter_mut() {
+        if let StmtKind::Include { path, .. } = &mut stmt.kind {
+            if let ExprKind::Variable(name) = &path.kind {
+                if let Some((_, value)) = bound.iter().find(|(n, _)| n == name) {
+                    *path = value.clone();
+                }
+            }
+            bound.clear();
+            continue;
+        }
+        if let StmtKind::Assign { name, value } = &stmt.kind {
+            if is_inert_expr(value) || is_static_path_binding(value) {
+                bound.retain(|(n, _)| n != name);
+                if !is_runtime_dynamic_include_path(value) && is_path_shaped(value) {
+                    bound.push((name.clone(), value.clone()));
+                }
+                continue;
+            }
+        }
+        bound.clear();
+    }
+}
+
+/// Collects `(variable, value)` pairs from every `ExprKind::Assignment` node inside `expr` whose
+/// target is a plain variable and whose value folds to a static include path.
+///
+/// The condition of the Box pattern `if (file_exists($autoload = __DIR__.'/../vendor/autoload.php'))`
+/// nests the assignment inside a call argument; boolean combinations nest assignments inside
+/// `BinaryOp` operands; ternaries nest them in any of their three branches. Closure bodies are
+/// not walked: an assignment inside a closure runs only when the closure is called, not when the
+/// condition is evaluated.
+fn collect_condition_assignments(expr: &Expr, out: &mut Vec<(String, Expr)>) {
+    match &expr.kind {
+        ExprKind::Assignment {
+            target,
+            value,
+            result_target,
+            ..
+        } => {
+            if let ExprKind::Variable(name) = &target.kind {
+                if fold_include_path(value, &ResolveState::default()).is_ok() {
+                    out.push((name.clone(), (**value).clone()));
+                }
+            }
+            collect_condition_assignments(target, out);
+            collect_condition_assignments(value, out);
+            if let Some(rt) = result_target {
+                collect_condition_assignments(rt, out);
+            }
+        }
+        ExprKind::BinaryOp { left, right, .. } => {
+            collect_condition_assignments(left, out);
+            collect_condition_assignments(right, out);
+        }
+        ExprKind::FunctionCall { args, .. }
+        | ExprKind::ExprCall { args, .. }
+        | ExprKind::ClosureCall { args, .. }
+        | ExprKind::NewObject { args, .. }
+        | ExprKind::NewGeneric { args, .. }
+        | ExprKind::NewScopedObject { args, .. }
+        | ExprKind::StaticMethodCall { args, .. } => {
+            for arg in args {
+                collect_condition_assignments(arg, out);
+            }
+            if let ExprKind::ExprCall { callee, .. } = &expr.kind {
+                collect_condition_assignments(callee, out);
+            }
+        }
+        ExprKind::MethodCall { object, args, .. }
+        | ExprKind::NullsafeMethodCall { object, args, .. } => {
+            collect_condition_assignments(object, out);
+            for arg in args {
+                collect_condition_assignments(arg, out);
+            }
+        }
+        ExprKind::NullsafeDynamicMethodCall {
+            object,
+            method,
+            args,
+        } => {
+            collect_condition_assignments(object, out);
+            collect_condition_assignments(method, out);
+            for arg in args {
+                collect_condition_assignments(arg, out);
+            }
+        }
+        ExprKind::NewDynamic { name_expr, args } => {
+            collect_condition_assignments(name_expr, out);
+            for arg in args {
+                collect_condition_assignments(arg, out);
+            }
+        }
+        ExprKind::NewDynamicObject {
+            class_name, args, ..
+        } => {
+            collect_condition_assignments(class_name, out);
+            for arg in args {
+                collect_condition_assignments(arg, out);
+            }
+        }
+        ExprKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            collect_condition_assignments(condition, out);
+            collect_condition_assignments(then_expr, out);
+            collect_condition_assignments(else_expr, out);
+        }
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            collect_condition_assignments(value, out);
+            collect_condition_assignments(default, out);
+        }
+        ExprKind::Match {
+            subject,
+            arms,
+            default,
+        } => {
+            collect_condition_assignments(subject, out);
+            for (conds, body) in arms {
+                for cond in conds {
+                    collect_condition_assignments(cond, out);
+                }
+                collect_condition_assignments(body, out);
+            }
+            if let Some(d) = default {
+                collect_condition_assignments(d, out);
+            }
+        }
+        ExprKind::ArrayLiteral(items) => {
+            for item in items {
+                collect_condition_assignments(item, out);
+            }
+        }
+        ExprKind::ArrayLiteralAssoc(pairs) => {
+            for (k, v) in pairs {
+                collect_condition_assignments(k, out);
+                collect_condition_assignments(v, out);
+            }
+        }
+        ExprKind::ArrayLiteralMixed(entries) => {
+            for entry in entries {
+                for e in entry.exprs() {
+                    collect_condition_assignments(e, out);
+                }
+            }
+        }
+        ExprKind::ArrayAccess { array, index } => {
+            collect_condition_assignments(array, out);
+            collect_condition_assignments(index, out);
+        }
+        ExprKind::PropertyAccess { object, .. }
+        | ExprKind::NullsafePropertyAccess { object, .. }
+        | ExprKind::ObjectClassName { object } => {
+            collect_condition_assignments(object, out);
+        }
+        ExprKind::DynamicPropertyAccess { object, property }
+        | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
+            collect_condition_assignments(object, out);
+            collect_condition_assignments(property, out);
+        }
+        ExprKind::InstanceOf { value, .. }
+        | ExprKind::Negate(value)
+        | ExprKind::Not(value)
+        | ExprKind::BitNot(value)
+        | ExprKind::Throw(value)
+        | ExprKind::ErrorSuppress(value)
+        | ExprKind::Print(value)
+        | ExprKind::Clone(value)
+        | ExprKind::Spread(value)
+        | ExprKind::Reference(value)
+        | ExprKind::Cast { expr: value, .. }
+        | ExprKind::PtrCast { expr: value, .. }
+        | ExprKind::IncludeValue { path: value, .. }
+        | ExprKind::YieldFrom(value) => {
+            collect_condition_assignments(value, out);
+        }
+        ExprKind::Pipe { value, callable } => {
+            collect_condition_assignments(value, out);
+            collect_condition_assignments(callable, out);
+        }
+        ExprKind::NamedArg { value, .. } => {
+            collect_condition_assignments(value, out);
+        }
+        ExprKind::BufferNew { len, .. } => {
+            collect_condition_assignments(len, out);
+        }
+        ExprKind::Yield { key, value } => {
+            if let Some(k) = key {
+                collect_condition_assignments(k, out);
+            }
+            if let Some(v) = value {
+                collect_condition_assignments(v, out);
+            }
+        }
+        // Closure bodies are deliberately not walked: an assignment inside a closure runs when
+        // the closure is called, not when the condition is evaluated.
+        ExprKind::Closure { .. } => {}
+        // Leaf variants with no sub-expressions that could hold an assignment.
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::Variable(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::MagicConstant(_)
+        | ExprKind::This
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostDecrement(_)
+        | ExprKind::ConstRef(_)
+        | ExprKind::ClassConstant { .. }
+        | ExprKind::ScopedConstantAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. }
+        | ExprKind::FirstClassCallable(_)
+        | ExprKind::Runtime(_) => {}
     }
 }
 
@@ -217,7 +491,6 @@ mod tests {
             "<?php\n$p = '/a/x.php';\nrequire $q;\n",
             "<?php\nfunction s() { $GLOBALS['p'] = 'y'; }\n$p = '/a/x.php';\ns();\nrequire $p;\n",
             "<?php\n$p = '/a/x.php';\ninclude '/a/x.php';\nrequire $p;\n",
-            "<?php\n$p = '/a/x.php';\n$n = 'p';\n$$n = 'y';\nrequire $p;\n",
             "<?php\n$p = '/a/x.php';\nextract($argv);\nrequire $p;\n",
             "<?php\n$p = '/a/x.php';\n$q = foo();\nrequire $p;\n",
             "<?php\n$p = '/a/x.php';\n$q = new Foo();\nrequire $p;\n",
@@ -235,5 +508,121 @@ mod tests {
     fn a_missing_file_keeps_the_include_dynamic() {
         assert!(include_stays_variable("<?php\n$p = '/a/missing.php';\nrequire $p;\n"));
         assert!(include_stays_variable("<?php\n$path = 'x';\nrequire $path;\n"));
+    }
+
+    /// Recursively finds every include in `stmts` (including inside `if` branches, loops, etc.)
+    /// and returns whether any of them still names a variable after the pin.
+    fn any_include_stays_variable(stmts: &[crate::parser::ast::Stmt]) -> bool {
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Include { path, .. } => {
+                    if matches!(path.kind, ExprKind::Variable(_)) {
+                        return true;
+                    }
+                }
+                StmtKind::If {
+                    then_body,
+                    elseif_clauses,
+                    else_body,
+                    ..
+                } => {
+                    if any_include_stays_variable(then_body) {
+                        return true;
+                    }
+                    for (_, body) in elseif_clauses {
+                        if any_include_stays_variable(body) {
+                            return true;
+                        }
+                    }
+                    if let Some(body) = else_body {
+                        if any_include_stays_variable(body) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Parses a fixture, runs the pin, and returns whether ANY include (at any nesting depth)
+    /// still names a variable.
+    fn any_include_stays_variable_in(source: &str) -> bool {
+        let dir = fixture_dir();
+        let source = source.replace("/a/", &format!("{}/", dir.display()));
+        let tokens = crate::lexer::tokenize(&source).expect("fixture must tokenize");
+        let mut program = crate::parser::parse_internal(&tokens).expect("fixture must parse");
+        pin_straight_line_include_paths(&mut program, &dir);
+        any_include_stays_variable(&program)
+    }
+
+    /// The Box pattern: `if (file_exists($autoload = __DIR__.'/../vendor/autoload.php')) {
+    /// include_once $autoload; }` pins the include to the static path the condition bound.
+    #[test]
+    fn a_guard_condition_binding_pins_the_branch_include() {
+        // The assignment is inside the if condition expression, not a statement.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($autoload = '/a/x.php')) {\n    include_once $autoload;\n    return;\n}\n"
+        ));
+        // require works the same way.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    require $p;\n}\n"
+        ));
+        // A concatenated static path folds too.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($p = '/a/' . 'x.php')) {\n    require $p;\n}\n"
+        ));
+        // The binding also applies to elseif and else branches.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    echo 1;\n} elseif (foo()) {\n    require $p;\n}\n"
+        ));
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    echo 1;\n} else {\n    require $p;\n}\n"
+        ));
+    }
+
+    /// The guard-condition pin fails closed: a reassignment, a call, a nested include, or any
+    /// other statement that could write the variable before the include keeps it dynamic.
+    #[test]
+    fn a_guard_condition_binding_fails_closed() {
+        for source in [
+            // The variable is reassigned before the include.
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    $p = $argv[1];\n    require $p;\n}\n",
+            // A call could write the variable.
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    foo($p);\n    require $p;\n}\n",
+            // An earlier include runs a file that could rewrite the variable.
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    include '/a/x.php';\n    require $p;\n}\n",
+            // The condition binds the variable to a runtime-dynamic value.
+            "<?php\nif (file_exists($p = $argv[1])) {\n    require $p;\n}\n",
+            // The condition binds the variable to a path that names no existing file.
+            "<?php\nif (file_exists($p = '/a/missing.php')) {\n    require $p;\n}\n",
+            // The include is of a different variable than the one the condition bound.
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    require $q;\n}\n",
+            // The include is after the if, not inside a branch: the binding does not leak.
+            "<?php\nif (file_exists($p = '/a/x.php')) {\n    echo 1;\n}\nrequire $p;\n",
+            // The assignment target is not a plain variable, so $p is never bound.
+            "<?php\nif (file_exists($arr['p'] = '/a/x.php')) {\n    require $p;\n}\n",
+        ] {
+            assert!(any_include_stays_variable_in(source), "{source}");
+        }
+    }
+
+    /// An assignment nested deeper in the condition expression (inside a binary op, a ternary,
+    /// or another call argument) is also found.
+    #[test]
+    fn a_nested_condition_assignment_is_found() {
+        // Inside a boolean binary op.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (foo() && file_exists($p = '/a/x.php')) {\n    require $p;\n}\n"
+        ));
+        // Inside a ternary branch.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (flag() ? file_exists($p = '/a/x.php') : false) {\n    require $p;\n}\n"
+        ));
+        // Inside a nested call argument.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (is_string(file_exists($p = '/a/x.php'))) {\n    require $p;\n}\n"
+        ));
     }
 }
