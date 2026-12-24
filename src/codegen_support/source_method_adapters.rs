@@ -516,13 +516,13 @@ pub(crate) fn emit_method_adapter(
         abi::emit_pop_call_operand_owner(emitter);
         abi::load_at_offset(emitter, abi::int_result_reg(emitter), owner_offset);
         abi::emit_store_zero_to_local_slot(emitter, owner_offset);
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
     }
     for &offset in boxed_offsets.iter().rev() {
         abi::emit_pop_call_operand_owner(emitter);
         abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
         abi::emit_store_zero_to_local_slot(emitter, offset);
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
     }
     restore_return_value(emitter, &stored_return, return_offset);
     abi::emit_load_php_return_status(emitter, return_status_offset);

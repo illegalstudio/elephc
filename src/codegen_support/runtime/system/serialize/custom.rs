@@ -203,7 +203,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_serializable_invalid");
     emitter.label("__rt_serializable_invalid_heap");
     abi::load_at_offset(emitter, result, 72);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     emitter.label("__rt_serializable_invalid");
     abi::load_at_offset(emitter, arg0, 8);
     abi::emit_call_label(emitter, "__rt_throw_serializable_result");

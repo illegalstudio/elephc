@@ -90,7 +90,7 @@ pub(super) fn lower_array_map_identity(
     {
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_push_reg(ctx.emitter, result_reg);
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(ctx.emitter);
         abi::emit_pop_reg(ctx.emitter, result_reg);
         return store_if_result(ctx, inst);
     }

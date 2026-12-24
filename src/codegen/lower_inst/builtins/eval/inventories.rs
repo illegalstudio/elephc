@@ -37,7 +37,7 @@ pub(in crate::codegen::lower_inst::builtins) fn append_eval_inventory(ctx: &mut 
     abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
     if constants {
         abi::emit_load_temporary_stack_slot(ctx.emitter, result, INVENTORY_ENTRY_OFFSET + EvalInventoryWords::VALUE_CELL);
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(ctx.emitter);
     }
     for (arg, offset) in [
         (0, 32),

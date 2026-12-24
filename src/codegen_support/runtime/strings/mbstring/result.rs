@@ -59,7 +59,7 @@ fn aarch64(emitter: &mut Emitter) {
     mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #24]");                                   // retain the fresh cell while consuming its source heap value
     emitter.instruction("ldr x0, [sp, #16]");                                   // load optional native heap ownership
-    emitter.instruction("bl __rt_decref_any");                                  // release the source owner after the cell owns its required storage
+    elephc_memoir::reference_count::release(emitter);                                  // release the source owner after the cell owns its required storage
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the fresh cell to AOT or eval
     emitter.instruction("ldp x29, x30, [sp], #32");                             // release ownership slots and restore caller linkage
     emitter.instruction("ret");                                                 // transfer exactly one owned Mixed cell
@@ -107,7 +107,7 @@ fn x86_64(emitter: &mut Emitter) {
     mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // retain the fresh cell while consuming its source heap value
     emitter.instruction("mov rax, QWORD PTR [rsp]");                            // load optional native heap ownership
-    emitter.instruction("call __rt_decref_any");                                // release the source owner after the cell owns its required storage
+    elephc_memoir::reference_count::release(emitter);                                // release the source owner after the cell owns its required storage
     emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                        // return the fresh cell to AOT or eval
     emitter.instruction("mov rsp, rbp");                                        // release both ownership slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

@@ -352,7 +352,7 @@ pub(super) fn publish_reference_cell_result_then_release_previous(
         if matches!(prop_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
             abi::emit_unary_cleanup_preserving_exception(
                 ctx.emitter,
-                "__rt_decref_any",
+                elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry(),
                 abi::int_result_reg(ctx.emitter),
             );
         } else {

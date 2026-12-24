@@ -81,7 +81,7 @@ fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.label("__rt_mbstring_input_fatal");
     emitter.instruction("ldr x10, [sp, #24]");                                  // locate any dynamic class-name owner acquired before failure
     frame_owners::emit_take_addressed(emitter, "x10", RecordOffset::new(0));
-    emitter.instruction("bl __rt_decref_any");                                  // release only optional metadata, never the borrowed argument
+    elephc_memoir::reference_count::release(emitter);                                  // release only optional metadata, never the borrowed argument
     EvalResultWords::emit_discard_stack_error_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("ldr x10, [sp, #16]");                                  // clear stale borrowed class bytes after releasing their owner
     emitter.instruction("stp xzr, xzr, [x10]");                                 // failure publishes no concrete descriptor kind or payload
@@ -161,7 +161,7 @@ fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.label("__rt_mbstring_input_fatal");
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover optional class-name ownership acquired before failure
     frame_owners::emit_take_addressed(emitter, "r10", RecordOffset::new(0));
-    emitter.instruction("call __rt_decref_any");                                // release metadata without touching the borrowed source argument
+    elephc_memoir::reference_count::release(emitter);                                // release metadata without touching the borrowed source argument
     EvalResultWords::emit_discard_stack_error_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // clear dangling class bytes after metadata cleanup
     for offset in [0, 8, 16, 24, 32] {

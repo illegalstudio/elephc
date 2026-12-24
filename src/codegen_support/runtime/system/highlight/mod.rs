@@ -203,27 +203,12 @@ pub(crate) fn emit_highlight(emitter: &mut Emitter) {
 /// Links the cleanup record at `guard` into the exception activation chain, with `callback`
 /// and this frame's pointer as its data.
 fn link_guard(a: &mut Asm<'_>, guard: usize, callback: &str) {
-    let [t0, t1, t2, ..] = a.t;
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.area(t0, guard);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, callback);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    elephc_memoir::buffers::owned_bytes::emit_reader_guard(a.e, guard, callback);
 }
 
 /// Unlinks the cleanup record at `guard`.
 fn unlink_guard(a: &mut Asm<'_>, guard: usize) {
-    let record = a.arg(0);
-    a.area(record, guard);
-    a.call("__rt_exception_unguard_owned");
+    elephc_memoir::buffers::owned_bytes::emit_detach_reader(a.e, guard);
 }
 
 /// Writes `count` bytes of the data symbol `symbol` as one output write.

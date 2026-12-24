@@ -54,7 +54,7 @@ fn close(e: &mut Emitter) {
         Arch::X86_64 => coroutine_storage::emit_clear_force_close(e, "r10"),
     }
     restore(e, 8);
-    abi::emit_call_label(e, "__rt_decref_any");
+    elephc_memoir::reference_count::release(e);
     restore(e, 16);
     abi::emit_branch_if_int_result_zero(e, "__rt_coroutine_close_return");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(e, abi::int_result_reg(e));
@@ -70,7 +70,7 @@ fn close(e: &mut Emitter) {
         Arch::X86_64 => coroutine_storage::emit_borrow_force_close(e, "rdi", "rsi"),
     }
     abi::emit_call_label(e, "__rt_fiber_throw");
-    abi::emit_call_label(e, "__rt_decref_any");
+    elephc_memoir::reference_count::release(e);
     abi::emit_frame_restore(e, 16);
     abi::emit_return(e);
 }
@@ -83,7 +83,7 @@ fn absorb(e: &mut Emitter) {
     op(e, "ldr x10, [x0]", "cmp QWORD PTR [rax], -3", "an internal unwind marker must never become a PHP-visible exception");
     if e.target.arch == Arch::AArch64 { op(e, "cmn x10, #3", "", "recognize the private class sentinel without consulting PHP metadata"); }
     op(e, "b.ne __rt_coroutine_unwind_real", "jne __rt_coroutine_unwind_real", "transfer real finally or destructor exceptions unchanged");
-    abi::emit_call_label(e, "__rt_decref_any");
+    elephc_memoir::reference_count::release(e);
     op(e, "mov x0, #0", "xor eax, eax", "normal forced termination has no pending PHP Throwable");
     e.label("__rt_coroutine_unwind_real");
     abi::emit_frame_restore(e, 16);
@@ -108,7 +108,7 @@ fn error(e: &mut Emitter) {
     e.label_global("__rt_coroutine_close_error");
     abi::emit_frame_prologue(e, 48);
     if e.target.arch == Arch::X86_64 { op(e, "", "mov rax, rdi", "release the consumed suspension argument through the native GC ABI"); }
-    abi::emit_call_label(e, "__rt_decref_any");
+    elephc_memoir::reference_count::release(e);
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(
         e, if e.target.arch == Arch::AArch64 { "x9" } else { "r10" },
     );

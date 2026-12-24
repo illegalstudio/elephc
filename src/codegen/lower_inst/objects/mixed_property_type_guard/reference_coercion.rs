@@ -152,7 +152,7 @@ fn emit_candidate(
 ) -> Result<()> {
     let coerced = emit_guard_for_actions(ctx, value, slot, actions)?;
     ctx.load_value_to_result(value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     if let Some(label) = coerced { ctx.emitter.label(&label); }
     Ok(())
 }

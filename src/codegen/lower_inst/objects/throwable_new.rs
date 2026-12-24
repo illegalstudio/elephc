@@ -398,7 +398,7 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "x9");
         ctx.emitter.instruction("cmp x0, x9");                                  // is previous the in-band null sentinel?
         ctx.emitter.instruction(&format!("b.eq {}", null_label));               // treat sentinel as null payload
-        abi::emit_call_label(ctx.emitter, "__rt_incref"); // retain previous for the Throwable payload
+        elephc_memoir::reference_count::retain(ctx.emitter); // retain previous for the Throwable payload
         ctx.emitter.instruction(&format!("b {}", store_label));                 // keep the retained previous pointer
         ctx.emitter.label(&null_label);
         ctx.emitter.instruction("mov x0, xzr");                                 // compact payload stores raw null, not the in-band sentinel
@@ -436,7 +436,7 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, "r10");
         ctx.emitter.instruction("cmp rax, r10");                                // is previous the in-band null sentinel?
         ctx.emitter.instruction(&format!("je {}", null_label));                 // treat sentinel as null payload
-        abi::emit_call_label(ctx.emitter, "__rt_incref"); // retain previous for the Throwable payload
+        elephc_memoir::reference_count::retain(ctx.emitter); // retain previous for the Throwable payload
         ctx.emitter.instruction(&format!("jmp {}", store_label));               // keep the retained previous pointer
         ctx.emitter.label(&null_label);
         ctx.emitter.instruction("xor rax, rax");                                // compact payload stores raw null, not the in-band sentinel

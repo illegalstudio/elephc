@@ -269,7 +269,7 @@ pub(super) fn lower_throwable_get_previous(
                     .instruction(&format!("mov x0, {}", result_reg)); // move previous into incref arg
             }
             if !result_is_mixed {
-                abi::emit_call_label(ctx.emitter, "__rt_incref"); // raw-object results acquire their owner here; boxing acquires its own
+                elephc_memoir::reference_count::retain(ctx.emitter); // raw-object results acquire their owner here; boxing acquires its own
             }
             if result_reg != "x0" {
                 ctx.emitter
@@ -305,7 +305,7 @@ pub(super) fn lower_throwable_get_previous(
                     .instruction(&format!("mov rax, {}", result_reg)); // move previous into incref arg
             }
             if !result_is_mixed {
-                abi::emit_call_label(ctx.emitter, "__rt_incref"); // raw-object results acquire their owner here; boxing acquires its own
+                elephc_memoir::reference_count::retain(ctx.emitter); // raw-object results acquire their owner here; boxing acquires its own
             }
             if result_reg != "rax" {
                 ctx.emitter

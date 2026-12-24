@@ -637,18 +637,18 @@ src/codegen_support/runtime/io/ob_handler.rs
     emit_ob_notice_named output::emit_load_slot_field output::emit_load_slot_field
     emit_ob_notice_named_x86_64 output::emit_load_slot_field output::emit_load_slot_field
 src/codegen_support/runtime/io/ob_process.rs
-    aarch64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
-    x86_64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
     apply_request emit_load_process_field emit_load_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_store_process_field emit_store_process_field emit_store_process_field
     write_request emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field emit_load_process_field
+    aarch64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
+    x86_64 emit_store_process_field emit_store_process_field emit_store_process_field emit_store_process_field emit_load_process_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_load_slot_field emit_load_process_field emit_store_slot_field_entry emit_load_process_field emit_load_process_field emit_load_process_field output::emit_retire_process_replacement emit_load_process_field emit_load_process_field emit_load_process_field
 src/codegen_support/runtime/io/ob_status.rs
     emit_ob_status_entry output::emit_load_slot_field output::emit_load_slot_field hash_payload::emit_persist_string_for_insert output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
     emit_ob_status_entry_x86_64 output::emit_load_slot_field output::emit_load_slot_field hash_payload::emit_persist_string_for_insert output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
     emit_ob_list_handlers output::emit_load_slot_field output::emit_load_slot_field
     emit_ob_list_handlers_x86_64 output::emit_load_slot_field output::emit_load_slot_field
 src/codegen_support/runtime/io/opendir.rs
-    emit_opendir NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
-    emit_opendir_linux_x86_64 NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+    emit_opendir NativeHandleOwner::emit_adopt_at owner.emit_transfer_at owner.emit_close_at owner.emit_cleanup
+    emit_opendir_linux_x86_64 NativeHandleOwner::emit_adopt_at owner.emit_transfer_at owner.emit_close_at owner.emit_cleanup
 src/codegen_support/runtime/io/opendir_glob.rs
     emit_opendir_glob NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_close_at
     emit_opendir_glob_linux_x86_64 NativeFdOwner::emit_adopt_at NativeFdOwner::emit_transfer_at NativeFdOwner::emit_close_at
@@ -659,8 +659,8 @@ src/codegen_support/runtime/io/pclose.rs
     emit_pclose fd_tables::emit_clear_pclosed_fd_state
     emit_pclose_linux_x86_64 fd_tables::emit_clear_pclosed_fd_state
 src/codegen_support/runtime/io/popen.rs
-    emit_popen NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
-    emit_popen_linux_x86_64 NativeHandleOwner::emit_adopt_at NativeHandleOwner::emit_transfer_at NativeHandleOwner::emit_close_at NativeHandleOwner::emit_cleanup
+    emit_popen NativeHandleOwner::emit_adopt_at owner.emit_transfer_at owner.emit_close_at owner.emit_cleanup
+    emit_popen_linux_x86_64 NativeHandleOwner::emit_adopt_at owner.emit_transfer_at owner.emit_close_at owner.emit_cleanup
 src/codegen_support/runtime/io/print_r_walk.rs
     emit_print_r_indexed packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
     emit_print_r_indexed_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_word layout::emit_load_mixed_tag
@@ -873,10 +873,13 @@ src/codegen_support/runtime/strings/vsprintf.rs
 src/codegen_support/runtime/system/assertions.rs
     call_callback take_exception take_exception
     emit_assert release_description release_description release_description release_description release_description release_description
-src/codegen_support/runtime/system/ini_parse/file.rs
-    read native_fd_owner::emit_close_transferred_fd
-    fail native_fd_owner::emit_close_transferred_fd
+src/codegen_support/runtime/io/include_read.rs
     emit_unwind native_fd_owner::emit_close_transferred_fd
+    fail owned_bytes::emit_release_safe_result native_fd_owner::emit_close_transferred_fd
+    php_open owned_bytes::emit_allocate
+    read owned_bytes::emit_allocate owned_bytes::emit_allocate native_fd_owner::emit_close_transferred_fd
+    setup owned_bytes::emit_allocate
+    unlink_and_release owned_bytes::emit_release_safe_result
 src/codegen_support/runtime/system/json_encode_array_dynamic.rs
     emit_json_encode_array_dynamic packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_f64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
     emit_json_encode_array_dynamic_linux_x86_64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_pair packed_slots::emit_load_indexed_f64 packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word packed_slots::emit_load_indexed_word
@@ -1004,3 +1007,16 @@ src/phpext/objects_host.c
     ep_objects_sweep ep_object_index_discard_empty ep_object_index_discard_empty
     ep_objects_finish_broken ep_stage_object_wrapper_root
     ep_objects_shutdown ep_stage_object_wrapper_root
+src/codegen_support/runtime/system/highlight/entry.rs
+    emit_unwind output::emit_control_address owned_bytes::emit_release_safe_result output::emit_depth_address owned_bytes::emit_release_safe_result
+    flush_level output::emit_depth_address owned_bytes::emit_release_safe_result
+    push_level output::emit_control_address output::emit_depth_address output::emit_depth_address
+    release_held output::emit_control_address
+    rendered output::emit_control_address owned_bytes::emit_release_safe_result output::emit_depth_address
+    results mixed_boxing::emit_prepared owned_bytes::emit_release_safe_result mixed_boxing::emit_prepared
+    scan output::emit_control_address
+src/codegen_support/runtime/system/highlight/ini.rs
+    emit_release owned_bytes::emit_release_safe_result
+    emit_set owned_bytes::emit_release_safe_result
+src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs
+    emit EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell

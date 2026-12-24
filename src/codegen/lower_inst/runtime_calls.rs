@@ -360,7 +360,7 @@ fn lower_mixed_cell_resolve_for_write(ctx: &mut FunctionContext<'_>, inst: &Inst
     }
     ctx.emitter.label(&retain);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     store_if_result(ctx, inst)
 }
 
@@ -730,7 +730,7 @@ fn lower_auto_vivify_array(
     // The caller owns the returned result. An existing bound array is borrowed from its slot,
     // so retain it here; the freshly allocated arm already owns its one reference.
     ctx.emitter.label(&existing);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }

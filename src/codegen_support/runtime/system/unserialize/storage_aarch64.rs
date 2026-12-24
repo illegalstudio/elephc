@@ -170,7 +170,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_obj_store_prop_object_done");            // a null payload owns no object
     emitter.instruction("stp x30, x3, [sp, #-16]!");                            // preserve the return address and parsed box across a throwing destructor
     emitter.instruction("mov x0, x10");                                         // pass the previous object to the release helper
-    emitter.instruction("bl __rt_decref_any");                                  // release the old owner after the slot points at the replacement
+    elephc_memoir::reference_count::release(emitter);                                  // release the old owner after the slot points at the replacement
     emitter.instruction("ldp x30, x3, [sp], #16");                              // recover the return address and parsed box
     emitter.label("__rt_obj_store_prop_object_done");
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher

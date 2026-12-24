@@ -401,7 +401,7 @@ pub(super) fn lower_stream_copy_loop_aarch64(
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
     ctx.emitter.instruction("str x0, [sp, #40]");                               // keep the write result across the chunk release
     ctx.emitter.instruction("ldr x0, [sp, #24]");                               // reload the owned chunk pointer
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(ctx.emitter);
     ctx.emitter.instruction("ldr x0, [sp, #40]");                               // reload the write result
     ctx.emitter.instruction("cmp x0, #0");                                      // did the destination write fail?
     ctx.emitter.instruction(&format!("b.lt {}", write_failed));                 // PHP stops the copy and returns false
@@ -464,7 +464,7 @@ pub(super) fn lower_stream_copy_loop_x86_64(
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
     ctx.emitter.instruction("mov QWORD PTR [rsp + 40], rax");                   // keep the write result across the chunk release
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]");                   // reload the owned chunk pointer
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(ctx.emitter);
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 40]");                   // reload the write result
     ctx.emitter.instruction("test rax, rax");                                   // did the destination write fail?
     ctx.emitter.instruction(&format!("js {}", write_failed));                   // PHP stops the copy and returns false

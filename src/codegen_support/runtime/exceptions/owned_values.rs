@@ -58,7 +58,7 @@ fn release_wrapper_fd_body(emitter: &mut Emitter) {
 
 /// Consumes the guard's owner while the shared protected callback restores handler and GC state.
 fn release_body(emitter: &mut Emitter) {
-    emit_release_body(emitter, "__rt_decref_any");
+    emit_release_body(emitter, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry());
 }
 
 /// Releases callable descriptors and their captures through the dedicated ownership protocol.
@@ -72,7 +72,7 @@ fn release_unconstructed_object_body(emitter: &mut Emitter) {
     elephc_memoir::values::destructor_header::emit_suppress_unconstructed(
         emitter, "__rt_exception_release_unconstructed_object_drop",
     );
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
 }
 
 /// Adapts protected callback layout facts to the shared take-before-release primitive.

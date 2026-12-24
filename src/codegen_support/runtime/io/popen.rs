@@ -64,7 +64,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
     emitter.instruction("cbz x0, __rt_popen_fail");                             // a NULL FILE* means popen failed
     emitter.instruction("str x0, [sp, #24]");                                   // save the FILE* across the fileno call
-    NativeHandleOwner::emit_adopt_at(emitter, 64, NativeHandleKind::PopenFile);
+    let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(64), NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the guarded FILE* for fileno
@@ -77,20 +77,20 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
     fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "x9", "x11", "x10");
-    NativeHandleOwner::emit_transfer_at(emitter, 64);
+    owner.emit_transfer_at(emitter);
     emitter.instruction("ldr x0, [sp, #56]");                                   // return the published pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #128");                                    // release the frame
     emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_popen_bad_fd");
-    NativeHandleOwner::emit_close_at(emitter, 64, NativeHandleKind::PopenFile);
+    owner.emit_close_at(emitter);
     emitter.label("__rt_popen_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 reports a popen failure
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #128");                                    // release the frame
     emitter.instruction("ret");                                                 // return the failure result
-    NativeHandleOwner::emit_cleanup(emitter, NativeHandleKind::PopenFile);
+    owner.emit_cleanup(emitter);
 }
 
 /// Emits the Linux x86_64 stream runtime helper for popen.
@@ -138,7 +138,7 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("test rax, rax");                                       // a NULL FILE* means popen failed
     emitter.instruction("jz __rt_popen_fail_x86");                              // bail out on a popen failure
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the FILE* across the fileno call
-    NativeHandleOwner::emit_adopt_at(emitter, 0, NativeHandleKind::PopenFile);
+    let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(0), NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
     emitter.instruction("mov rdi, rax");                                        // FILE* argument for fileno
@@ -151,7 +151,7 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
     fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "r9", "r11", "r10");
-    NativeHandleOwner::emit_transfer_at(emitter, 0);
+    owner.emit_transfer_at(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the published pipe descriptor
     emitter.instruction("add rsp, 112");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -159,11 +159,11 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_popen_bad_fd_x86");
-    NativeHandleOwner::emit_close_at(emitter, 0, NativeHandleKind::PopenFile);
+    owner.emit_close_at(emitter);
     emitter.label("__rt_popen_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 reports a popen failure
     emitter.instruction("add rsp, 112");                                        // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
-    NativeHandleOwner::emit_cleanup(emitter, NativeHandleKind::PopenFile);
+    owner.emit_cleanup(emitter);
 }

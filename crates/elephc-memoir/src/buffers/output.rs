@@ -109,6 +109,10 @@ pub enum ControlField {
     Flushing,
     /// Compatibility state set by `ob_implicit_flush`.
     ImplicitFlush,
+    /// Number of active highlighting bodies.
+    Hold,
+    /// First exception parked by an output callback.
+    HeldException,
 }
 
 /// One protected output-buffer operation shared with its callback adapters.
@@ -180,6 +184,8 @@ impl ControlField {
         match self {
             Self::InHandler => "_ob_in_handler",
             Self::Flushing => "_ob_flushing",
+            Self::Hold => "_ob_hold",
+            Self::HeldException => "_ob_held_exc",
             Self::ImplicitFlush => "_ob_implicit_flush",
         }
     }
@@ -393,6 +399,8 @@ pub fn append_control_storage(out: &mut String, target: &impl crate::data::DataT
     for field in [
         ControlField::InHandler,
         ControlField::Flushing,
+        ControlField::Hold,
+        ControlField::HeldException,
         ControlField::ImplicitFlush,
     ] {
         out.push_str(&target.common(field.symbol(), 8));
@@ -1141,5 +1149,51 @@ mod tests {
         assert_eq!(initial_capacity_for_chunk(1), 4_096);
         assert_eq!(initial_capacity_for_chunk(4_095), 4_096);
         assert_eq!(initial_capacity_for_chunk(4_096), 8_192);
+    }
+}
+
+/// Emits `__rt_ob_hold_exception`: moves the exception a callback just threw from `_exc_value`
+/// to `_ob_held_exc`. A second one, which cannot arise while user handlers are skipped, is
+/// released instead.
+pub fn hold_exception(emitter: &mut impl Emitter) {
+    emitter.label_global("__rt_ob_hold_exception");
+    if emitter.arch() == Arch::AArch64 {
+        emitter.emit_load_symbol_to_reg("x0", "_exc_value", 0);
+        emitter.emit_store_zero_to_symbol("_exc_value", 0);
+        emitter.emit_load_symbol_to_reg("x9", "_ob_held_exc", 0);
+        emitter.instruction("cbnz x9, __rt_ob_hold_exception_drop");            // one is held already: php has only one pending exception
+        emitter.emit_store_reg_to_symbol("x0", "_ob_held_exc", 0);
+        emitter.instruction("ret");                                             // held until the highlight body ends
+        emitter.label("__rt_ob_hold_exception_drop");
+        emitter.instruction("b __rt_decref_any");                               // release the newer exception and return to the caller
+    } else {
+        emitter.emit_load_symbol_to_reg("rax", "_exc_value", 0);
+        emitter.emit_store_zero_to_symbol("_exc_value", 0);
+        emitter.emit_load_symbol_to_reg("r9", "_ob_held_exc", 0);
+        emitter.instruction("test r9, r9");                                     // is one held already?
+        emitter.instruction("jnz __rt_ob_hold_exception_drop");                 // php has only one pending exception
+        emitter.emit_store_reg_to_symbol("rax", "_ob_held_exc", 0);
+        emitter.instruction("ret");                                             // held until the highlight body ends
+        emitter.label("__rt_ob_hold_exception_drop");
+        emitter.instruction("jmp __rt_decref_any");                             // release the newer exception and return to the caller
+    }
+}
+
+/// Parks a protected callback failure before forwarding bytes to the parent buffer.
+pub fn emit_hold_process_exception(emitter: &mut impl Emitter) {
+    let (frame, flag) = if emitter.arch() == Arch::AArch64 { ("sp", "x9") } else { ("rsp", "r9") };
+    emit_load_process_field(emitter, flag, frame, ProcessField::Pending);
+    emitter.emit_branch_if_zero_wide(flag, "__rt_ob_process_forward");
+    emit_load_control(emitter, flag, ControlField::Hold);
+    emitter.emit_branch_if_zero_wide(flag, "__rt_ob_process_forward");
+    emit_clear_process_field(emitter, frame, ProcessField::Pending);
+    emitter.emit_call_label("__rt_ob_hold_exception");
+    emitter.label("__rt_ob_process_forward");
+}
+
+/// Discards all open output state on the non-returning handler fatal path.
+pub fn emit_clear_fatal_state(emitter: &mut impl Emitter) {
+    for word in ["_print_r_mode", "_ob_in_handler", "_ob_level", "_ob_hold", "_ob_held_exc"] {
+        emitter.emit_store_zero_to_symbol(word, 0);
     }
 }

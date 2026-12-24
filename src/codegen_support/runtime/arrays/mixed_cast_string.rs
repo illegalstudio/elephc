@@ -115,8 +115,7 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("ldr x10, [x10, x11, lsl #3]");                         // resolve the concrete or inherited __toString symbol
     emitter.instruction("cbz x10, __rt_mixed_cast_string_object_empty");        // a class without __toString keeps the empty-string result
     emitter.instruction("blr x10");                                             // call __toString with the borrowed receiver in x0
-    crate::codegen_support::abi::emit_own_borrowed_string_return(emitter);
-    emitter.instruction("b __rt_mixed_cast_string_owned");                      // publish the independent object conversion result
+    owned_handoff::emit_persist_object_cast(emitter);
 
     emitter.label("__rt_mixed_cast_string_object_empty");
     emitter.instruction("mov x1, xzr");                                         // no reachable __toString produces an empty string pointer
@@ -209,6 +208,21 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool)
 
     // -- object elements: the same dense `__toString` table `__rt_sprintf_mixed_string` uses --
     emitter.label("__rt_mixed_cast_string_from_object");
+    emitter.instruction("sub rsp, 16");                                         // scratch for the method result across nested helper calls
+    if eval_bridge {
+        emitter.instruction("mov QWORD PTR [rsp], rdi");                        // preserve the borrowed receiver across the bridge probe
+        crate::codegen_support::abi::emit_eval_object_has_to_string(emitter, "rdi");
+        emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // reload the borrowed receiver for either conversion
+        emitter.instruction("test rax, rax");                                   // does an eval class provide this object's conversion?
+        emitter.instruction("jz __rt_mixed_cast_string_native_object");         // only native classes may use the table below
+        emitter.instruction("mov rsi, rdi");                                    // pass the borrowed raw object payload
+        emitter.instruction("mov edi, 6");                                      // select the formatter's raw object record
+        emitter.instruction("xor edx, edx");                                    // let the bridge recover the object's own eval context
+        emitter.instruction("call __rt_sprintf_mixed_to_string");               // return an owned conversion or throw its exception
+        emitter.instruction("add rsp, 16");                                     // release the object-arm scratch
+        emitter.instruction("jmp __rt_mixed_cast_string_owned");                // publish the owner returned by the formatter
+        emitter.label("__rt_mixed_cast_string_native_object");
+    }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_mixed_cast_string_object_empty");              // synthetic ids index no native metadata
@@ -219,10 +233,10 @@ fn emit_mixed_cast_string_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool)
     emitter.instruction("test r10, r10");                                       // did the class publish a conversion method?
     emitter.instruction("jz __rt_mixed_cast_string_object_empty");              // a class without __toString keeps the empty-string result
     emitter.instruction("call r10");                                            // call __toString with the borrowed receiver in rdi
-    crate::codegen_support::abi::emit_own_borrowed_string_return(emitter);
-    emitter.instruction("jmp __rt_mixed_cast_string_owned");                    // publish the independent object conversion result
+    owned_handoff::emit_persist_object_cast(emitter);
 
     emitter.label("__rt_mixed_cast_string_object_empty");
+        emitter.instruction("add rsp, 16");                                     // release the object-arm scratch
     emitter.instruction("xor rax, rax");                                        // no reachable __toString produces an empty string pointer
     emitter.instruction("xor rdx, rdx");                                        // no reachable __toString produces an empty string length
     emitter.instruction("jmp __rt_mixed_cast_string_borrowed");                 // the normalized empty result has no owner
@@ -366,6 +380,15 @@ mod tests {
                 "the resource arm must not touch the heap allocator ({target:?}):\n{arm}"
             );
         }
+    }
+
+    /// The empty object path returns through pop rbp and must discard its two scratch words.
+    #[test]
+    fn mixed_cast_missing_method_retires_x86_scratch() {
+        let asm = emit_for(Target::new(Platform::Linux, Arch::X86_64));
+        let (_, empty) = asm.split_once("__rt_mixed_cast_string_object_empty:").unwrap();
+        let (empty, _) = empty.split_once("jmp __rt_mixed_cast_string_borrowed").unwrap();
+        assert_eq!(empty.matches("add rsp, 16").count(), 1);
     }
 
     /// Publishes owned status for persisted string payloads on both architectures.

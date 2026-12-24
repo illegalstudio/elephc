@@ -255,7 +255,7 @@ pub(super) fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_throw_state_ok");
     emitter.instruction("mov rax, r13");                                        // move the Throwable into the retain helper input register
-    emitter.instruction("call __rt_incref");                                    // retain an owned reference for the Fiber pending-throw slot
+    elephc_memoir::reference_count::retain(emitter);                                    // retain an owned reference for the Fiber pending-throw slot
     coroutine_storage::emit_publish_pending_throw(emitter, "r12", "rax");
     elephc_memoir::coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");          // r10 = current execution context
     coroutine_storage::emit_store_field(emitter, "r10", "r12", coroutine_storage::CoroutineField::Caller);
@@ -320,7 +320,7 @@ pub(super) fn emit_get_return_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_get_return_state_ok");
     coroutine_storage::emit_borrow_transfer(emitter, "r12", "rax");
-    emitter.instruction("call __rt_incref");                                    // retain the return Mixed so the caller owns it independently of the Fiber
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the return Mixed so the caller owns it independently of the Fiber
     emitter.instruction("jmp __rt_fiber_get_return_done");                      // skip the NULL-receiver fallback once the value is loaded
     emitter.label("__rt_fiber_get_return_null");
     emitter.instruction("xor eax, eax");                                        // safe default when a NULL receiver bypassed type checking

@@ -29,10 +29,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
 fn release_body(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::AArch64 {
         ProtectedCallbackFrame::emit_load_argument(emitter, 1, "x0");
-        emitter.instruction("bl __rt_decref_any");                              // consume native string or boxed-value ownership
+        elephc_memoir::reference_count::release(emitter);                              // consume native string or boxed-value ownership
     } else {
         ProtectedCallbackFrame::emit_load_argument(emitter, 1, "rax");
-        emitter.instruction("call __rt_decref_any");                            // consume native string or boxed-value ownership
+        elephc_memoir::reference_count::release(emitter);                            // consume native string or boxed-value ownership
     }
 }
 

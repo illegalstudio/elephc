@@ -413,7 +413,7 @@ fn emit_capture_exception(emitter: &mut Emitter) {
             emitter.instruction("bl __rt_cdylib_set_error");                    // copy the diagnostic into stable boundary storage
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-            emitter.instruction("bl __rt_decref_any");                          // release the consumed escaping Throwable object
+            elephc_memoir::reference_count::release(emitter);                          // release the consumed escaping Throwable object
         }
         Arch::X86_64 => {
             elephc_memoir::values::throwable_storage::emit_load_message_pair(
@@ -422,7 +422,7 @@ fn emit_capture_exception(emitter: &mut Emitter) {
             emitter.instruction("call __rt_cdylib_set_error");                  // copy the diagnostic into stable boundary storage
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-            emitter.instruction("call __rt_decref_any");                        // release the consumed escaping Throwable object
+            elephc_memoir::reference_count::release(emitter);                        // release the consumed escaping Throwable object
         }
     }
 }

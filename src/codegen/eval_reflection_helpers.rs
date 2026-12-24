@@ -292,7 +292,7 @@ fn emit_set_args_property_aarch64(
     emitter.label(args_ok_label);
     emitter.instruction("str x1, [sp, #32]");                                   // save the unboxed argument array across incref
     emitter.instruction("mov x0, x1");                                          // move the array payload into the incref argument register
-    emitter.instruction("bl __rt_incref");                                      // retain the argument array for ReflectionAttribute ownership
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the argument array for ReflectionAttribute ownership
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload the retained argument array payload
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the ReflectionAttribute object pointer
     abi::emit_store_to_address(emitter, "x1", "x9", layout.args_lo);
@@ -318,7 +318,7 @@ fn emit_set_args_property_x86_64(
     emitter.label(args_ok_label);
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // save the unboxed argument array across incref
     emitter.instruction("mov rax, rdi");                                        // move the array payload into the incref argument register
-    emitter.instruction("call __rt_incref");                                    // retain the argument array for ReflectionAttribute ownership
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the argument array for ReflectionAttribute ownership
     emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // reload the retained argument array payload
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the ReflectionAttribute object pointer
     abi::emit_store_to_address(emitter, "rdi", "r10", layout.args_lo);

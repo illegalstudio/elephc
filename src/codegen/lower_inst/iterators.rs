@@ -1641,14 +1641,14 @@ fn emit_clear_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
 /// Releases both existing anchor owners before clearing the published pairs.
 fn emit_release_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
     let done = std::array::from_fn(|_| ctx.next_label("iter_anchor_release_done"));
-    iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, "__rt_decref_any");
+    iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, iterator_storage::KeyOwnership::Release);
     emit_clear_successor_keys(ctx, offset);
 }
 
 /// Acquires both upcoming string-key owners while integer keys remain inline.
 fn emit_retain_successor_keys(ctx: &mut FunctionContext<'_>, offset: usize) {
     let done = std::array::from_fn(|_| ctx.next_label("iter_anchor_retain_done"));
-    iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, "__rt_incref");
+    iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, iterator_storage::KeyOwnership::Retain);
 }
 
 /// Snapshots the indexed-array length into the iterator state so `IterNext` compares
@@ -2404,7 +2404,7 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
     ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
     ctx.emitter.label(&ordinary_box);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.instruction(&format!("b {done}"));                              // skip marker dereferencing for ordinary Mixed boxes
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x0");
@@ -2446,7 +2446,7 @@ fn box_tagged_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_REF_CELL_TAG}"));   // descriptor marker tag aliases caller reference storage
     ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
     ctx.emitter.label(&ordinary_box);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip marker dereferencing for ordinary Mixed boxes
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rax");
@@ -2487,7 +2487,7 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "x9", "x0");
     ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
     ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.instruction(&format!("b {done}"));                              // skip marker dereferencing for ordinary Mixed boxes
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x0");
@@ -2529,7 +2529,7 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     elephc_memoir::layout::emit_load_mixed_tag(ctx.emitter, "r11", "rax");
     ctx.emitter.instruction(&format!("cmp r11, {INVOKER_ARG_REF_CELL_TAG}"));   // descriptor marker tag aliases caller reference storage
     ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip marker dereferencing for ordinary Mixed boxes
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rax");

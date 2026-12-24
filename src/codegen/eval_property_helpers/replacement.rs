@@ -46,7 +46,7 @@ pub(super) fn emit_owned_slot_replacement(emitter: &mut Emitter, slot: &EvalProp
             }
         },
     );
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
 }
 
 #[cfg(test)]

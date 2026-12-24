@@ -2579,7 +2579,7 @@ fn emit_box_method_result(
 /// Promotes one borrowed compiled-PHP method result into an owned eval result cell.
 fn emit_box_borrowed_method_result(emitter: &mut Emitter, return_ty: &PhpType) {
     if matches!(return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
-        abi::emit_call_label(emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(emitter);
     } else {
         emit_box_current_value_as_mixed(emitter, return_ty);
     }

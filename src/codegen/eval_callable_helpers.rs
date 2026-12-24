@@ -262,7 +262,7 @@ fn emit_eval_callback_wrapper(module: &Module, emitter: &mut Emitter, descriptor
             emitter.instruction("str x0, [sp, #0]");                            // save the eval context capture
             emitter.instruction("str x1, [sp, #8]");                            // save the boxed callback capture
             emitter.instruction("mov x0, x1");                                  // retain the callback owned by the descriptor capture
-            emitter.instruction("bl __rt_incref");                              // the descriptor's release retires this owner
+            elephc_memoir::reference_count::retain(emitter);                              // the descriptor's release retires this owner
             storage::emit_callback_adapter(emitter, descriptor_label, "x9", CaptureSlot::Stack(0), CaptureSlot::Stack(8));
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller frame
             emitter.instruction("add sp, sp, #32");                             // release the wrapper slots
@@ -275,7 +275,7 @@ fn emit_eval_callback_wrapper(module: &Module, emitter: &mut Emitter, descriptor
             emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the eval context capture
             emitter.instruction("mov QWORD PTR [rbp - 16], rsi");               // save the boxed callback capture
             emitter.instruction("mov rax, rsi");                                // retain the callback owned by the descriptor capture
-            emitter.instruction("call __rt_incref");                            // the descriptor's release retires this owner
+            elephc_memoir::reference_count::retain(emitter);                            // the descriptor's release retires this owner
             storage::emit_callback_adapter(emitter, descriptor_label, "r10", CaptureSlot::Frame(8), CaptureSlot::Frame(16));
             emitter.instruction("mov rsp, rbp");                                // release the wrapper slots
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
@@ -1432,7 +1432,7 @@ fn emit_aarch64_eval_dynamic_callable_descriptor(
     emitter.instruction("cmp w0, #0");                                          // check whether magician accepts the callback value
     emitter.instruction(&format!("b.eq {}", fail_label));                       // reject non-callable eval values
     emitter.instruction("ldr x0, [x29, #-16]");                                 // reload the boxed callback value to retain it
-    emitter.instruction("bl __rt_incref");                                      // retain the callback for descriptor capture ownership
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the callback for descriptor capture ownership
     abi::emit_push_reg(emitter, "x0");
     storage::emit_callback_adapter(emitter, descriptor_label, "x10", CaptureSlot::Frame(shared_cast::CONTEXT_SLOT), CaptureSlot::Top);
     abi::emit_release_temporary_stack(emitter, 16);
@@ -1466,7 +1466,7 @@ fn emit_x86_64_eval_dynamic_callable_descriptor(
     emitter.instruction("test eax, eax");                                       // check whether magician accepts the callback value
     emitter.instruction(&format!("jz {}", fail_label));                         // reject non-callable eval values
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed callback value to retain it
-    emitter.instruction("call __rt_incref");                                    // retain the callback for descriptor capture ownership
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the callback for descriptor capture ownership
     abi::emit_push_reg(emitter, "rax");
     storage::emit_callback_adapter(emitter, descriptor_label, "r10", CaptureSlot::Frame(context_frame_offset), CaptureSlot::Top);
     abi::emit_release_temporary_stack(emitter, 16);

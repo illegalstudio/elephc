@@ -470,3 +470,35 @@ impl EvalStringResult {
         emitter.label(done);
     }
 }
+
+/// Persists an object conversion and releases the previous result only when copied.
+/// The caller provides two scratch words and the shared owned-return label.
+pub fn emit_persist_object_cast(emitter: &mut impl Emitter) {
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction("str x1, [sp]");                                    // remember the method's own result pointer
+        emitter.instruction("bl __rt_str_persist");                             // own the bytes independently of the method's storage
+        emitter.instruction("ldr x9, [sp]");                                    // reload the method's own result pointer
+        emitter.instruction("cmp x1, x9");                                      // did persist adopt that very block?
+        emitter.instruction("b.eq __rt_mixed_cast_string_owned");               // yes, there is nothing left to release
+        emitter.instruction("stp x1, x2, [sp]");                                // save the persisted pair across the release
+        emitter.instruction("mov x0, x9");                                      // release the independently owned method result
+        emitter.instruction("bl __rt_heap_free_safe");                          // borrowed and static pointers are ignored by contract
+        emitter.instruction("ldp x1, x2, [sp]");                                // restore the persisted pair as the result
+        emitter.instruction("b __rt_mixed_cast_string_owned");                  // return the owned __toString text
+    } else {
+        emitter.instruction("mov QWORD PTR [rsp], rax");                        // remember the method's own result pointer
+        emitter.instruction("call __rt_str_persist");                           // own the bytes independently of the method's storage
+        emitter.instruction("cmp rax, QWORD PTR [rsp]");                        // did persist adopt that very block?
+        emitter.instruction("je __rt_mixed_cast_string_object_owned");          // yes, there is nothing left to release
+        emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                    // save the persisted length across the release
+        emitter.instruction("mov rcx, QWORD PTR [rsp]");                        // the method's own result pointer
+        emitter.instruction("mov QWORD PTR [rsp], rax");                        // keep the persisted pointer for the return
+        emitter.instruction("mov rax, rcx");                                    // release the independently owned method result
+        emitter.instruction("call __rt_heap_free_safe");                        // borrowed and static pointers are ignored by contract
+        emitter.instruction("mov rax, QWORD PTR [rsp]");                        // restore the persisted pointer as the result
+        emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // restore the persisted length as the result
+        emitter.label("__rt_mixed_cast_string_object_owned");
+        emitter.instruction("add rsp, 16");                                     // release the object-arm scratch
+        emitter.instruction("jmp __rt_mixed_cast_string_owned");                // return the owned __toString text
+    }
+}

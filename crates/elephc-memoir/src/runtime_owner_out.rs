@@ -7,7 +7,7 @@
 //! Key details:
 //! - Construction clears the slot before any fallible operation begins.
 //! - Publication transfers an existing cleanup obligation without changing refcounts.
-//! - Borrowed handles are rejected in debug builds.
+//! - Only non-null, independently owned cells can cross an output slot.
 
 use std::ptr::NonNull;
 
@@ -63,8 +63,8 @@ impl RuntimeOwnerOut {
 
     /// Publishes one independently owned cell without changing its reference count.
     pub fn publish(self, owner: RuntimeCellHandle) {
-        debug_assert!(!owner.is_null(), "an owned output cannot publish a null cell");
-        debug_assert!(!owner.is_borrowed(), "an owned output cannot publish a borrowed cell");
+        assert!(!owner.is_null(), "an owned output cannot publish a null cell");
+        assert!(!owner.is_borrowed(), "an owned output cannot publish a borrowed cell");
         unsafe { self.slot.as_ptr().write(owner.as_ptr()); }
     }
 
@@ -146,6 +146,24 @@ mod tests {
             });
             assert_eq!(raw, next);
         }
+    }
+
+    /// Publishing an observation would give the caller a nonexistent release obligation.
+    #[test]
+    #[should_panic(expected = "cannot publish a borrowed cell")]
+    fn owner_output_rejects_borrowed_handles() {
+        let mut raw = std::ptr::null_mut();
+        let out = unsafe { RuntimeOwnerOut::prepare(&mut raw) }.unwrap();
+        out.publish(RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell).borrowed());
+    }
+
+    /// Missing results use publish_optional, never a null owner.
+    #[test]
+    #[should_panic(expected = "cannot publish a null cell")]
+    fn owner_output_rejects_null_handles() {
+        let mut raw = std::ptr::null_mut();
+        let out = unsafe { RuntimeOwnerOut::prepare(&mut raw) }.unwrap();
+        out.publish(RuntimeCellHandle::from_raw(std::ptr::null_mut()));
     }
 
     /// A null ABI slot is rejected without dereferencing it.

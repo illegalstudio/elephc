@@ -112,10 +112,10 @@ fn emit_run(emitter: &mut Emitter) {
     a.note("-- the call consumes its own owners of the descriptor and the arguments --");
     a.store(node, RUN_NODE);
     a.load_word(ret, node, NODE_DESCRIPTOR);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.load(node, RUN_NODE);
     a.load_word(ret, node, NODE_ARGUMENTS);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.load(node, RUN_NODE);
     for (index, field) in [NODE_DESCRIPTOR, NODE_ARGUMENTS, NODE_SCOPE].into_iter().enumerate() {
         let argument = a.arg(index);

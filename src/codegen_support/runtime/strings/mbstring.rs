@@ -193,7 +193,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.bl_c("elephc_mbstring_native_string_bind_v1");
     emitter.instruction("cbz x0, __rt_mbstring_status_ini_string_ready");       // normalize successful INI results only after acquiring native ownership
     emitter.instruction("ldr x0, [sp, #48]");                                   // recover the unbound string owner after metadata rejection
-    emitter.instruction("bl __rt_decref_any");                                  // release the failed native allocation before wire cleanup
+    elephc_memoir::reference_count::release(emitter);                                  // release the failed native allocation before wire cleanup
     emitter.instruction("b __rt_mbstring_status_fatal");                        // preserve a recoverable fatal status for a broken wire identity
     emitter.label("__rt_mbstring_status_ini_string_ready");
     emitter.instruction(&format!("mov x9, #{}", RESULT_STRING));                // expose ordinary string ownership to the shared result boxer
@@ -318,7 +318,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test eax, eax");                                       // distinguish successful binding from rejected identity metadata
     emitter.instruction("jz __rt_mbstring_status_ini_string_ready");            // normalize successful INI values after native ownership is retained
     emitter.instruction("mov rax, QWORD PTR [rsp + 48]");                       // recover the unbound string owner after metadata rejection
-    emitter.instruction("call __rt_decref_any");                                // release failed native storage before consuming the wire result
+    elephc_memoir::reference_count::release(emitter);                                // release failed native storage before consuming the wire result
     emitter.instruction("jmp __rt_mbstring_status_fatal");                      // report a recoverable fatal status for a broken identity
     emitter.label("__rt_mbstring_status_ini_string_ready");
     emitter.instruction(&format!("mov QWORD PTR [rsp + 72], {}", RESULT_STRING)); // normalize boxed ownership while retaining the wire INI kind for release

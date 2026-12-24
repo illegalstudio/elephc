@@ -103,7 +103,7 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             elephc_memoir::emit_compare_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::BOOL);                             // tag 3 means PHP false from url_stat
             ctx.emitter.instruction("cset x10, ne");                            // file exists when url_stat returned a non-false value
             ctx.emitter.instruction("str x10, [sp, #0]");                       // preserve the boolean result across boxed-result release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+            elephc_memoir::reference_count::release(ctx.emitter);
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // restore the boolean file_exists result
             ctx.emitter.instruction(&format!("b {}", done));                    // skip filesystem stat after wrapper handling
             ctx.emitter.label(&fallback);
@@ -133,7 +133,7 @@ pub(super) fn emit_file_exists_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("movzx eax, al");                           // widen the boolean into the result register
             ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");            // preserve the boolean result across boxed-result release
             ctx.emitter.instruction("mov rax, rdi");                            // pass the boxed result pointer to decref
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+            elephc_memoir::reference_count::release(ctx.emitter);
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the boolean file_exists result
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip filesystem stat after wrapper handling
             ctx.emitter.label(&fallback);
@@ -632,7 +632,7 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             ctx.emitter.label(&wrapper);
             ctx.emitter.instruction("mov x0, x1");                              // pass the wrapper path pointer
             ctx.emitter.instruction("mov x1, x2");                              // pass the wrapper path length
-            ctx.emitter.instruction(&format!("mov x2, #{}", method.slot()));   // pass the wrapper vtable slot
+            ctx.emitter.instruction(&format!("mov x2, #{}", method.slot()));    // pass the wrapper vtable slot
             ctx.emitter.instruction("mov x3, #0");                              // pass default mode/options argument
             ctx.emitter.instruction("mov x4, #0");                              // pass default value/options argument
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");
@@ -655,7 +655,7 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             ctx.emitter.label(&wrapper);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the wrapper path pointer
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the wrapper path length
-            ctx.emitter.instruction(&format!("mov rdx, {}", method.slot()));   // pass the wrapper vtable slot
+            ctx.emitter.instruction(&format!("mov rdx, {}", method.slot()));    // pass the wrapper vtable slot
             ctx.emitter.instruction("xor ecx, ecx");                            // pass default mode/options argument
             ctx.emitter.instruction("xor r8d, r8d");                            // pass default value/options argument
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_path_op");

@@ -75,7 +75,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter) {
     abi::load_at_offset(emitter, scratch, OUTPUT);
     abi::emit_store_to_address(emitter, result, scratch, 0);
     abi::load_at_offset(emitter, result, THROWN);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     emitter.label("__rt_eval_unset_return");
     abi::load_at_offset(emitter, result, RESULT);
     abi::emit_frame_restore(emitter, FRAME);

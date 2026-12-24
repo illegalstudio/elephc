@@ -129,7 +129,7 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
                 idx, 0,
             );
             abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             continue;
         }
         ctx.load_value_to_result(*operand)?;

@@ -42,7 +42,7 @@ fn emit_object_retain(emitter: &mut Emitter) {
     emitter.label_global_c_entry(&symbol, 0);
     abi::emit_frame_prologue(emitter, 16);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), abi::int_arg_reg_name(emitter.target, 0));
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
 }
@@ -204,7 +204,7 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     emitter.label(&copied_previous);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     abi::emit_jump(emitter, &record_error);
     // -- defer partial native allocation cleanup to request-image rollback --
     emitter.label(&rollback);

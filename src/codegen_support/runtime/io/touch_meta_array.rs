@@ -99,7 +99,7 @@ pub fn emit_touch_meta_array(emitter: &mut Emitter) {
 
     // -- drop our own array reference so the Mixed cell is the sole owner --
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the array pointer
-    abi::emit_call_label(emitter, "__rt_decref_any");                           // array refcount 2 -> 1 (owned by the Mixed)
+    elephc_memoir::reference_count::release(emitter);                           // array refcount 2 -> 1 (owned by the Mixed)
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the boxed Mixed(array) pointer
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -170,7 +170,7 @@ fn emit_touch_meta_array_linux_x86_64(emitter: &mut Emitter) {
 
     // -- drop our own array reference so the Mixed cell is the sole owner --
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the array pointer
-    abi::emit_call_label(emitter, "__rt_decref_any");                           // array refcount 2 -> 1 (owned by the Mixed)
+    elephc_memoir::reference_count::release(emitter);                           // array refcount 2 -> 1 (owned by the Mixed)
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the boxed Mixed(array) pointer
     emitter.instruction("add rsp, 48");                                         // release the helper frame

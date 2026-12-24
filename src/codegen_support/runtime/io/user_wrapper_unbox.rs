@@ -38,7 +38,7 @@ fn emit_discarder(emitter: &mut Emitter, entry: &str, string: bool) {
         mixed_transfer::emit_move_string_owner_to_result(emitter);
         elephc_memoir::buffers::owned_bytes::emit_tail_release_safe_result(emitter);
     } else {
-        abi::emit_jump(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::tail_release(emitter);
     }
 }
 
@@ -67,7 +67,7 @@ pub(super) fn emit_own_wrapper_box(emitter: &mut Emitter, owned: &str) {
     abi::emit_branch_if_php_return_owned(emitter, owned);
     let source = abi::int_result_reg(emitter);
     abi::emit_push_reg(emitter, source);
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     abi::emit_pop_reg(emitter, source);
     emitter.label(owned);
 }

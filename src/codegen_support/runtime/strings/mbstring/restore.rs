@@ -33,7 +33,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction(&format!("{} {symbol}", if arm { "b" } else { "jmp" })); // preserve graph length as the third argument of the identity-aware restorer
     emitter.label_global("__rt_mbstring_drop_array");
     emitter.instruction(if arm { "mov x0, x1" } else { "mov rax, rsi" });       // adapt the owned callback handle to the native release convention
-    abi::emit_jump(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::tail_release(emitter);
     if arm { aarch64(emitter); } else { x86_64(emitter); }
 }
 
@@ -78,7 +78,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.hi __rt_mbstring_build_value_ready");                // immediate values above the array tags carry no child ownership
     emitter.instruction("cmp x10, #4");                                         // accept completed indexed and associative children
     emitter.instruction("b.lo __rt_mbstring_build_value_ready");                // immediate scalars require no ownership acquisition
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     emitter.instruction("b __rt_mbstring_build_value_ready");                   // retain children independently from the restorer arena
     emitter.label("__rt_mbstring_build_string");
     emitter.instruction("mov x1, x0");                                          // adapt the borrowed byte pointer to the native string convention
@@ -167,7 +167,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("ja __rt_mbstring_build_value_ready");                  // values above array tags carry no child ownership
     emitter.instruction("cmp r11, 4");                                          // accept completed indexed and associative children
     emitter.instruction("jb __rt_mbstring_build_value_ready");                  // immediate scalars require no ownership acquisition
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     emitter.instruction("jmp __rt_mbstring_build_value_ready");                 // retain children independently from the restorer arena
     emitter.label("__rt_mbstring_build_string");
     abi::emit_call_label(emitter, "__rt_str_persist");
@@ -180,8 +180,8 @@ fn x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_indexed_mixed_cell_address(emitter, "r10", "r11", "r10", "r9");
     elephc_memoir::layout::emit_load_mixed_pair(emitter, "rsi", "rdx", "r10");
     elephc_memoir::layout::emit_load_mixed_tag(emitter, "r11", "r10");
-    emitter.instruction("cmp r11, 0");                                         // distinguish integer keys from numeric string keys
-    emitter.instruction("mov r11, -1");                                        // prepare the native integer-key sentinel without changing comparison flags
+    emitter.instruction("cmp r11, 0");                                          // distinguish integer keys from numeric string keys
+    emitter.instruction("mov r11, -1");                                         // prepare the native integer-key sentinel without changing comparison flags
     emitter.instruction("cmove rdx, r11");                                      // retain exact integer or string key identity
     emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");                       // load the still uniquely owned destination table
     emitter.instruction("mov rcx, QWORD PTR [rsp + 48]");                       // transfer the acquired low value payload to insertion

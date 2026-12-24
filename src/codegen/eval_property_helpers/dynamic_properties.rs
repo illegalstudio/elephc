@@ -129,7 +129,7 @@ pub(super) fn emit_dynamic_property_set_fallback(emitter: &mut Emitter, fail: &s
             emitter.instruction(&format!("cbz x0, {fail}"));                    // reject writes without a permitted property hash
             emitter.instruction("str x0, [sp, #32]");                           // reuse the no-longer-needed boxed receiver slot
             emitter.instruction("ldr x0, [sp, #24]");                           // acquire a hash owner for the borrowed value
-            abi::emit_call_label(emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(emitter);
             emitter.instruction("ldr x0, [sp, #32]");                           // pass the owning hash-slot address
             emitter.instruction("ldr x1, [sp]");                                // recover the requested property-name pointer
             emitter.instruction("ldr x2, [sp, #8]");                            // recover its byte length
@@ -142,7 +142,7 @@ pub(super) fn emit_dynamic_property_set_fallback(emitter: &mut Emitter, fail: &s
             emitter.instruction(&format!("jz {fail}"));                         // reject writes without fallback storage
             emitter.instruction("mov QWORD PTR [rbp - 40], rax");               // reuse the no-longer-needed boxed receiver slot
             emitter.instruction("mov rax, QWORD PTR [rbp - 32]");               // acquire a hash owner for the borrowed value
-            abi::emit_call_label(emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(emitter);
             emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");               // pass the owning hash-slot address
             emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                // recover the requested property-name pointer
             emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");               // recover its byte length

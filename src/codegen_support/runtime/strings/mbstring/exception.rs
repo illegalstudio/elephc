@@ -77,7 +77,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mbstring_exception_done");                      // return after transferring chain ownership to the runtime
     emitter.label("__rt_mbstring_exception_invalid");
     emitter.instruction("ldr x0, [sp, #16]");                                   // recover any partial native chain for balanced failure cleanup
-    emitter.instruction("bl __rt_decref_any");                                  // release all compact error objects and their copied messages
+    elephc_memoir::reference_count::release(emitter);                                  // release all compact error objects and their copied messages
     emitter.instruction("mov x0, #1");                                          // malformed transport reports a runtime fatal status
     emitter.label("__rt_mbstring_exception_done");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the caller after every native and Rust frame has returned
@@ -140,7 +140,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mbstring_exception_done");                    // return after native ownership publication
     emitter.label("__rt_mbstring_exception_invalid");
     emitter.instruction("mov rax, QWORD PTR [rsp + 16]");                       // recover any partial chain after a transport failure
-    emitter.instruction("call __rt_decref_any");                                // balance all copied messages and compact Throwable owners
+    elephc_memoir::reference_count::release(emitter);                                // balance all copied messages and compact Throwable owners
     emitter.instruction("mov eax, 1");                                          // report malformed transport as a runtime fatal status
     emitter.label("__rt_mbstring_exception_done");
     emitter.instruction("leave");                                               // release temporary views and restore the original caller frame

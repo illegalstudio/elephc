@@ -96,8 +96,8 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_pdo_call_scalar_null_result");            // no invoker → NULL result, nothing to release
 
     // -- push a setjmp firewall handler around the invoke --
-    emitter.instruction("str xzr, [sp, #288]");                            // initialize the optional result owner
-    emitter.instruction("stp xzr, xzr, [sp, #272]");                       // initialize both optional argument owners
+    emitter.instruction("str xzr, [sp, #288]");                                 // initialize the optional result owner
+    emitter.instruction("stp xzr, xzr, [sp, #272]");                            // initialize both optional argument owners
     cleanup.emit_enter(emitter);
     cleanup.emit_install_callback(emitter, "__rt_pdo_call_scalar_threw");
 
@@ -235,7 +235,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then the argument container --
     emitter.label("__rt_pdo_call_scalar_release_return");
-    emitter.instruction("b __rt_pdo_call_scalar_restore");                    // leave the invocation boundary after success
+    emitter.instruction("b __rt_pdo_call_scalar_restore");                      // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_scalar_threw");
     super::emit_out_status(emitter, 72, -1);
     emitter.label("__rt_pdo_call_scalar_restore");
@@ -243,7 +243,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
     emitter.instruction("b __rt_pdo_call_scalar_retire");                       // enter contained ownership retirement
     emitter.label("__rt_pdo_call_scalar_retire");
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(48, "__rt_decref_mixed"), (56, "__rt_decref_mixed"), (64, "__rt_decref_any")]);
+    cleanup.emit_retire(emitter, &[(48, "__rt_decref_mixed"), (56, "__rt_decref_mixed"), (64, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry())]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_scalar", |emitter| {
         super::emit_out_status(emitter, 72, -1);
     });
@@ -253,7 +253,7 @@ pub fn emit_pdo_call_scalar(emitter: &mut Emitter) {
 
     emitter.label("__rt_pdo_call_scalar_null_result");
     emitter.instruction("ldr x11, [sp, #264]");                                 // recover the SQLite result out pointer
-    emitter.instruction("str xzr, [x11]");                                     // publish SQL NULL
+    emitter.instruction("str xzr, [x11]");                                      // publish SQL NULL
     emitter.instruction("ldp x29, x30, [sp, #336]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #352");                                    // release the adapter frame
     emitter.instruction("ret");                                                 // return to the bridge dispatcher
@@ -294,9 +294,9 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_pdo_call_scalar_null_result_x86");             // no invoker → NULL result, nothing to release
 
     // -- push a setjmp firewall handler around the invoke --
-    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                     // initialize the optional result owner
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                     // initialize an optional argument owner
-    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                     // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // initialize the optional result owner
+    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize an optional argument owner
     cleanup.emit_enter(emitter);
     cleanup.emit_install_callback(emitter, "__rt_pdo_call_scalar_threw_x86");
 
@@ -427,15 +427,15 @@ fn emit_pdo_call_scalar_linux_x86_64(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then the argument container --
     emitter.label("__rt_pdo_call_scalar_release_return_x86");
-    emitter.instruction("jmp __rt_pdo_call_scalar_restore_x86");                    // leave the invocation boundary after success
+    emitter.instruction("jmp __rt_pdo_call_scalar_restore_x86");                // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_scalar_threw_x86");
     super::emit_out_status(emitter, 32, -1);
     emitter.label("__rt_pdo_call_scalar_restore_x86");
     cleanup.emit_restore_callback(emitter);
-    emitter.instruction("jmp __rt_pdo_call_scalar_retire_x86");                       // enter contained ownership retirement
+    emitter.instruction("jmp __rt_pdo_call_scalar_retire_x86");                 // enter contained ownership retirement
     emitter.label("__rt_pdo_call_scalar_retire_x86");
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (48, "__rt_decref_mixed"), (40, "__rt_decref_any")]);
+    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (48, "__rt_decref_mixed"), (40, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry())]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_scalar_x86", |emitter| {
         super::emit_out_status(emitter, 32, -1);
     });

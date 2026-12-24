@@ -1359,9 +1359,9 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/popen.rs": {
         "required": (
             "NativeHandleOwner::emit_adopt_at(",
-            "NativeHandleOwner::emit_close_at(",
-            "NativeHandleOwner::emit_transfer_at(",
-            "NativeHandleOwner::emit_cleanup(",
+            "owner.emit_close_at(",
+            "owner.emit_transfer_at(",
+            "owner.emit_cleanup(",
         ),
         "required_before_each": (
             ("NativeHandleOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_word("),
@@ -1370,9 +1370,9 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/opendir.rs": {
         "required": (
             "NativeHandleOwner::emit_adopt_at(",
-            "NativeHandleOwner::emit_close_at(",
-            "NativeHandleOwner::emit_transfer_at(",
-            "NativeHandleOwner::emit_cleanup(",
+            "owner.emit_close_at(",
+            "owner.emit_transfer_at(",
+            "owner.emit_cleanup(",
         ),
         "required_before_each": (
             ("NativeHandleOwner::emit_adopt_at(", "fd_tables::emit_publish_fd_word("),
@@ -2664,6 +2664,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerBatch",),
     },
     "crates/elephc-magician/src/ffi/context.rs": {
+        "function_sequences": (
+            ("eval_native_frame_called_class_override_inner", "BorrowedBytesOut::prepare(out_ptr, out_len)",
+             "native_frame_called_class_override_bytes(", "output.publish(called_ptr, called_len)"),
+        ),
         "required": (
             "RuntimeOwnerBatch",
             "runtime_opaque_owner::OpaqueOwner<ElephcEvalContext>",
@@ -2707,6 +2711,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/ffi/mbstring_array_references.rs": {
         "required": (
+            "ReleaseOrder::Reverse", "CleanupErrorPolicy::Ignore",
             "StagedRuntimeOwners",
             "with_runtime_owners(",
             ".release_with_policy(",
@@ -4080,7 +4085,41 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/system/ini_parse/file.rs": {
+        "required": ("a.call(READ)", "mixed_boxing::emit_false("),
+    },
+    "src/codegen_support/runtime/system/highlight/mod.rs": {
+        "required": ("owned_bytes::emit_reader_guard(", "owned_bytes::emit_detach_reader("),
+    },
+    "src/codegen_support/runtime/system/highlight/entry.rs": {
+        "required": ("owned_bytes::emit_release_safe_result(", "mixed_boxing::emit_prepared(",
+                     "output::emit_control_address(", "output::emit_depth_address("),
+    },
+    "src/codegen_support/runtime/system/highlight/ini.rs": {
+        "required": ("owned_bytes::emit_allocate(", "owned_bytes::emit_release_safe_result("),
+    },
+    "src/codegen_support/runtime/system/highlight/output.rs": {
+        "required": ("owned_bytes::emit_allocate(", "owned_bytes::emit_release(",
+                     "owned_bytes::emit_release_safe_result("),
+    },
+    "src/codegen/lower_inst/builtins/highlight.rs": {
+        "required": ("owned_bytes::emit_release_safe_result(",),
+    },
+    "crates/elephc-memoir/src/runtime_owner_out.rs": {
+        "function_sequences": (
+            ("replace_pending", "RuntimeCellHandle::from_raw(*slot)", "Self::prepare(slot)",
+             "output.publish_optional(cleanup(earlier))"),
+            ("publish", "assert!(!owner.is_null()", "assert!(!owner.is_borrowed()",
+             "self.slot.as_ptr().write(owner.as_ptr())"),
+        ),
+    },
+    "src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs": {
+        "required": ("EvalResultWords::emit_initialize_stack(", "EvalResultWords::emit_borrow_stack_cell(",
+                     "EvalResultWords::emit_release_stack_cell("),
+    },
+    "src/codegen_support/runtime/io/include_read.rs": {
         "required": (
+            "owned_bytes::emit_double_full_buffer(", "owned_bytes::emit_allocate(",
+            "owned_bytes::emit_release_safe_result(",
             "owned_bytes::emit_reader_guard(",
             "owned_bytes::emit_detach_reader(",
             "owned_bytes::emit_reader_unwind(",
@@ -4210,6 +4249,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("add x10, x10, #32", "add r11, 32"),
     },
     "src/codegen_support/runtime/io/ob_process.rs": {
+        "function_sequences": (
+            ("aarch64", "output::emit_hold_process_exception(", "output::emit_retire_process_replacement("),
+            ("x86_64", "output::emit_hold_process_exception(", "output::emit_retire_process_replacement("),
+        ),
         "required": (
             "ProcessField",
             "emit_load_process_field(",
@@ -5124,6 +5167,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/ffi/dynamic_destructors.rs": {
         "required": (
+            "outcome, [&receiver], CleanupErrorPolicy::First, values",
             "RuntimeOwnerOut::prepare(", "EvalPropertyWriteWords::prepare(",
             "throwable_out.publish_optional(thrown)", "target.publish_optional(output)",
             "with_runtime_owners(", "finish_owner_cleanup(",
@@ -5567,6 +5611,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/phpext/objects_host.c": {
         "required": (
+            "ep_object_index_discard_empty(&request->native)", "ep_object_index_discard_empty(&request->wrappers)",
             "ep_state_drop_image(", "ep_object_index_discard_empty(", "ep_push_object_value(",
             "ep_retire_object_values(", "ep_drop_object_request(", "ep_swap_staged_object_value(",
             "ep_bind_object_wrapper(", "ep_unbind_object_wrapper(", "ep_retain_object_wrapper_root(",
@@ -5828,6 +5873,23 @@ def decode_escape(match: re.Match) -> str:
     return {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}.get(token, token)
 
 
+def concat_exits(prefix: str) -> int | None:
+    """Count nested closing delimiters followed by a comma in one linear pass."""
+    closed = 0
+    comma = False
+    for ch in prefix:
+        if ch.isspace():
+            continue
+        if ch == "," and not comma:
+            comma = True
+        elif ch in ")}]":
+            closed += 1
+            comma = False
+        else:
+            return None
+    return closed if comma else None
+
+
 def rust_string_literals(source: str) -> list[tuple[str, int]]:
     """Fold static nested concat! operands, retaining the first literal's source offset."""
     parsed = scan_rust(source)
@@ -5845,9 +5907,8 @@ def rust_string_literals(source: str) -> list[tuple[str, int]]:
         prefix = gap[:nested.start()] if nested else gap
         entered = nested.group().count("concat") if nested else 0
         # A comma may separate sibling nested invocations inside the same concat!.
-        between = re.fullmatch(r"\s*(?:,?\s*[)}\]]\s*)*,\s*", prefix) if depth else None
-        exited = sum(prefix.count(ch) for ch in ")}]") if between else 0
-        if between and depth > exited:
+        exited = concat_exits(prefix) if depth else None
+        if exited is not None and depth > exited:
             previous, offset = result.pop()
             result.append((previous + body, offset))
             depth += entered - exited
@@ -5897,13 +5958,21 @@ def without_cfg_test_items(source: str) -> str:
         if tokens[index].text != "#":
             index += 1
             continue
-        if tuple(t.text for t in tokens[index:index + 3]) not in (("#", "[", "cfg"), ("#", "[", "test")):
+        if tuple(t.text for t in tokens[index:index + 3]) not in (("#", "[", "cfg"), ("#", "[", "test"), ("#", "[", "cfg_attr")):
             index += 1
             continue
         close = index + 3
         while close < len(tokens) and tokens[close].text != "]":
             close += 1
         attr = tuple(t.text for t in tokens[index + 2:close])
+        if attr[:2] == ("cfg_attr", "("):
+            depth = 0
+            for j in range(2, len(attr) - 1):
+                if attr[j] == "," and not depth:
+                    if disabled_in_production(("not", "(") + attr[2:j] + (")",)):
+                        attr = attr[j + 1:-1]
+                    break
+                depth += (attr[j] == "(") - (attr[j] == ")")
         if attr != ("test",) and not (attr[:2] == ("cfg", "(") and disabled_in_production(attr[2:-1])):
             index += 1
             continue
@@ -6087,14 +6156,172 @@ def hosted_functions(code: str):
                 break
 
 
+@lru_cache(maxsize=8)
+def executable_source(source: str) -> str:
+    """Exclude obvious dead branches, unevaluated macros and tails after unconditional exits."""
+    source = without_cfg_test_items(source)
+    if not any(marker in source for marker in ("if", "return", "continue", "break", "!")):
+        return source
+    tokens = rust_tokens(source)
+    words = [token.text for token in tokens]
+    pairs = {}
+    stack = []
+    for i, word in enumerate(words):
+        if word in ("(", "[", "{"):
+            stack.append(i)
+        elif word in (")", "]", "}") and stack:
+            pairs[stack.pop()] = i
+    ranges = []
+    i = 0
+    while i < len(words):
+        start = i
+        word = words[i]
+        end = None
+        if word in ("stringify", "debug_assert", "debug_assert_eq", "debug_assert_ne",
+                    "debug_assert_matches") and words[i+1:i+2] == ["!"]:
+            end = pairs.get(i + 2)
+        elif word == "if":
+            cursor = i + 1
+            negated = words[cursor:cursor + 1] == ["!"]
+            cursor += int(negated)
+            if words[cursor:cursor + 1] == ["("] and cursor in pairs:
+                cursor = pairs[cursor] + 1
+            elif words[cursor:cursor + 3] == ["cfg", "!", "("] and cursor + 2 in pairs:
+                cursor = pairs[cursor + 2] + 1
+            else:
+                cursor += 1
+            predicate = words[i + 1 + int(negated):cursor]
+            while predicate[:1] == ["("] and predicate[-1:] == [")"]:
+                predicate = predicate[1:-1]
+            disabled = (predicate == (["true"] if negated else ["false"]) or
+                        (not negated and predicate[:3] == ["cfg", "!", "("] and
+                         disabled_in_production(tuple(predicate[3:-1]))))
+            if disabled and words[cursor:cursor + 1] == ["{"]:
+                end = pairs.get(cursor)
+        elif word in ("return", "break", "continue") and i and words[i-1] in ("{", ";"):
+            # Preserve ownership calls in the returned expression itself.
+            cursor = i + 1
+            while cursor < len(tokens) and words[cursor] not in (";", "}"):
+                cursor = pairs.get(cursor, cursor) + 1
+            if cursor == len(tokens) or words[cursor] != ";":
+                i += 1
+                continue
+            start = cursor + 1
+            cursor = start
+            while cursor < len(tokens) and words[cursor] != "}":
+                cursor = pairs.get(cursor, cursor) + 1
+            if cursor > start:
+                end = cursor - 1
+        if end is None:
+            i += 1
+            continue
+        ranges.append((tokens[start].start, tokens[end].end))
+        i = end + 1
+    return mask_ranges(source, ranges)
+
+
+# Record only operations whose operands encode a physical ownership decision.
+# This inventory is independent of the broad file-level delegation requirements.
+OWNER_OPERATION = re.compile(
+    r"(?<!\w)(?:reference_count::(?:tail_)?(?:retain|release)"
+    r"|(?:Native\w*Owner|frame_owners|incref|packed_slots|owned_bytes|native_words)::"
+    r"emit_(?:adopt_at|close_at|transfer_at|retire_runtime_slot|retain_staged_pointer|"
+    r"release_frame_vector|release_safe|release|retire_spill|reader_guard|reader_unwind|detach_reader)"
+    r"|owner\.emit_(?:close_at|transfer_at|cleanup)"
+    r"|output::emit_hold_process_exception|EvalResultWords::emit_(?:borrow|release)_stack_cell"
+    r"|iterator_storage::emit_change_key_owners)\s*\("
+)
+
+
+def ownership_operations(source: str) -> list[str]:
+    """Associate each operation with its enclosing function, branch and exact arguments."""
+    source = executable_source(source)
+    parsed = scan_rust(source)
+    code = mask_ranges(source, sorted(parsed.comments + parsed.literals))
+    clean = mask_ranges(source, parsed.comments)
+    matches = list(OWNER_OPERATION.finditer(code))
+    if not matches:
+        return []
+    tokens = parsed.tokens
+    functions = {tokens[i + 1].text for i, t in enumerate(tokens[:-1])
+                 if t.text == "fn" and tokens[i + 1].text != "("}
+    spans = sorted((end - start, start, end, name) for name in functions
+                   for start, end in function_bodies(tokens, name))
+    result = []
+    stack = []
+    cursor = 0
+    boundary = 0
+    for match in matches:
+        while cursor < len(tokens) and tokens[cursor].start < match.end() - 1:
+            t = tokens[cursor]
+            if t.text == "{":
+                header = code[boundary:t.start].strip()
+                if re.match(r"(?:if|else|match|while|for|loop)\b", header) or header.endswith("=>"):
+                    stack.append(" ".join(clean[boundary:t.start].split()))
+                else:
+                    stack.append("")
+            elif t.text == "}" and stack:
+                stack.pop()
+            if t.text in (";", "{", "}"):
+                boundary = t.end
+            cursor += 1
+        depth = 0
+        for j in range(cursor, len(tokens)):
+            depth += (tokens[j].text == "(") - (tokens[j].text == ")")
+            if depth == 0:
+                break
+        if depth:
+            raise ValueError("unbalanced ownership call")
+        name = next((name for _, start, end, name in spans if start <= match.start() < end), "<outside>")
+        guards = " / ".join(filter(None, stack))
+        call = " ".join(clean[match.start():tokens[j].end].split())
+        result.append(f"{name} | {guards} | {call}")
+    return result
+
+
+@lru_cache(maxsize=1)
+def owner_operands() -> dict[str, list[str]]:
+    """Load the reviewed host decisions independently of the files being checked."""
+    inventory = Path(__file__).with_name("ci") / "memoir_operands.txt"
+    data = {}
+    location = None
+    for index, line in enumerate(inventory.read_text().splitlines(), 1):
+        if line.startswith("#") or not line:
+            continue
+        if line.startswith("    ") and location and " | " in line:
+            data[location].append(line.strip())
+        elif line.startswith("src/") and line.endswith(".rs") and line not in data:
+            location = line
+            data[location] = []
+        else:
+            raise ValueError(f"{inventory}:{index}: invalid ownership contract")
+    if not data or not all(data.values()):
+        raise ValueError("missing owner operands")
+    return data
+
+
+def audit_owner_operands(location: str, source: str) -> list[Finding]:
+    """Detect a dropped call, a different owner or moving cleanup to another arm."""
+    expected = owner_operands().get(location, [])
+    if not expected and not OWNER_OPERATION.search(source):
+        return []
+    observed = ownership_operations(source)
+    if observed == expected:
+        return []
+    index = next((i for i, pair in enumerate(zip(expected, observed)) if pair[0] != pair[1]),
+                 min(len(expected), len(observed)))
+    return [Finding("owner-operands", location, f"operation {index + 1}: "
+                    f"expected {(expected + ['<end>'])[index]}, found {(observed + ['<end>'])[index]}")]
+
+
 def audit_repeated_calls(location: str, source: str) -> list[Finding]:
     """Check order and multiplicity per backend, including repeated cleanup exits."""
     expected = repeated_call_contracts().get(location, {})
     required = MIGRATED_SOURCE_CONTRACTS[location].get("required", ())
-    calls = {step[:-1] for step in required if re.fullmatch(r"\.?\w+(?:::\w+)*\(", step)}
+    calls = {step[:-1] for step in required if re.fullmatch(r"(?:owner\.)?\.?\w+(?:::\w+)*\(", step)}
     if not calls and not expected:
         return []
-    src = without_cfg_test_items(source)
+    src = executable_source(source)
     parsed = scan_rust(src)
     code = mask_ranges(src, sorted(parsed.comments + parsed.literals))
     positions = {}
@@ -6132,7 +6359,11 @@ def audit_migrated_source_contract(
 ) -> list[Finding]:
     """Keep migrated consumers on Memoir APIs instead of restoring physical policy locally."""
     findings = []
-    source = without_cfg_test_items(source)
+    production = without_cfg_test_items(source)
+    source = executable_source(source)
+    # Disabled calls cannot satisfy a requirement. Keep forbidden operations
+    # visible even when the caller puts them inside a dead branch.
+    production = mask_ranges(production, scan_rust(production).comments)
     parsed = scan_rust(source)
     literals = parsed.literals
     source = mask_ranges(source, parsed.comments)
@@ -6171,7 +6402,7 @@ def audit_migrated_source_contract(
                 f"migrated consumer must delegate through {required}",
             ))
     for forbidden in (*contract.get("forbidden", ()), *contract.get("production_forbidden", ())):
-        if forbidden in source:
+        if forbidden in production:
             findings.append(Finding(
                 "consumer-policy",
                 location,
@@ -6196,7 +6427,7 @@ def audit_migrated_source_contract(
                 f"migrated consumer must place {before} before each {after}",
             ))
     for forbidden in contract.get("forbidden_regex", ()):
-        if re.search(forbidden, source) is not None:
+        if re.search(forbidden, production) is not None:
             findings.append(Finding(
                 "consumer-policy",
                 location,
@@ -6207,8 +6438,16 @@ def audit_migrated_source_contract(
 
 def rust_aliases(tokens: tuple[Token, ...], name: str) -> set[str]:
     """Recognize ordinary and grouped use paths with an explicit alias."""
-    return {name} | {tokens[i + 2].text for i, t in enumerate(tokens[:-2])
-                     if t.text == name and tokens[i + 1].text == "as"}
+    aliases = {name} | {tokens[i + 2].text for i, t in enumerate(tokens[:-2])
+                        if t.text == name and tokens[i + 1].text == "as"}
+    for i, token in enumerate(tokens[:-3]):
+        if token.text == "type" and tokens[i + 2].text == "=":
+            j = i + 3
+            while j + 1 < len(tokens) and tokens[j + 1].text == "::":
+                j += 2
+            if j < len(tokens) and tokens[j].text in aliases:
+                aliases.add(tokens[i + 1].text)
+    return aliases
 
 
 def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
@@ -6219,6 +6458,9 @@ def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
         return [Finding("rust-source", location, str(error))]
     findings = []
     aliases = rust_aliases(tokens, "Box")
+    magician = location.startswith("crates/elephc-magician/src/")
+    if magician:
+        aliases |= rust_aliases(tokens, "CString") | rust_aliases(tokens, "Vec")
     for index, token in enumerate(tokens[:-2]):
         if token.text not in aliases or tokens[index + 1].text != "::":
             continue
@@ -6233,7 +6475,9 @@ def audit_raw_ffi_box_ownership(location: str, source: str) -> list[Finding]:
                 continue
             cursor += 1
         operation = tokens[cursor]
-        if operation.text not in {"into_raw", "from_raw", "into_raw_with_allocator", "from_raw_in"}:
+        if operation.text not in {"into_raw", "from_raw", "into_raw_with_allocator", "from_raw_in"} and not (
+            magician and operation.text in {"leak", "into_raw_parts", "into_raw_parts_with_alloc"}
+        ):
             continue
         findings.append(Finding(
             "raw-box-owner",
@@ -6318,6 +6562,39 @@ def audit_raw_pointer_access(location: str, source: str) -> list[Finding]:
             tokens = rust_tokens(without_cfg_test_items(source))
         except ValueError as error:
             return [Finding("rust-source", location, str(error))]
+        production = without_cfg_test_items(source)
+        parsed = scan_rust(production)
+        code = mask_ranges(production, sorted(parsed.comments + parsed.literals))
+        # Method syntax on file and lock types shares read/write names with pointers.
+        # Restrict those matches to explicit unsafe blocks or declared pointer receivers.
+        if "unsafe" in code:
+            pointer_names = set(re.findall(r"\b(\w+)\s*:\s*\*\s*(?:mut|const)\b", code))
+            unsafe = []
+            for i, token in enumerate(tokens):
+                if token.text == "{":
+                    unsafe.append((i and tokens[i - 1].text == "unsafe") or bool(unsafe and unsafe[-1]))
+                elif token.text == "}" and unsafe:
+                    unsafe.pop()
+                elif token.text == "." and i and i + 2 < len(tokens):
+                    method = tokens[i + 1].text
+                    receiver = tokens[i - 1].text
+                    raw = (method in {"copy_to", "copy_from"} or
+                           (method in {"read", "write"} and (receiver in pointer_names or any(unsafe))) or
+                           (method in {"alloc", "dealloc", "realloc", "alloc_zeroed"} and receiver == "System"))
+                    if raw and tokens[i + 2].text == "(":
+                        findings.append(Finding("raw-pointer-access", f"{location}:{token.line}",
+                                                f"native {method} must use a Memoir operation"))
+                elif (token.text == "*" and any(unsafe) and i + 2 < len(tokens)
+                      and tokens[i + 2].text == "=" and tokens[i + 1].text.isidentifier()):
+                    # A destructuring binding from &mut is already a Rust reference.
+                    name = tokens[i + 1].text
+                    prefix = code[max(0, token.start - 512):token.start]
+                    if re.search(r"\blet\s+[\w:]+\s*\{\s*" + re.escape(name)
+                                 + r"\s*,\s*\.\.\s*\}\s*=\s*&mut\s+\w+\s+else\s*"
+                                   r"\{\s*return\s+\w+\s*;\s*\}\s*;\s*$", prefix):
+                        continue
+                    findings.append(Finding("raw-pointer-access", f"{location}:{token.line}",
+                                            "native slot write must use a Memoir operation"))
         modules = {
             "ptr": {"read", "write", "copy", "replace", "swap", "swap_nonoverlapping", "drop_in_place"},
             "alloc": {"alloc", "alloc_zeroed", "dealloc", "realloc"},
@@ -6447,6 +6724,7 @@ PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
     "__rt_hash_write_guard_pop",
     "__rt_hash_grow_owned",
 })
+REFCOUNT_SYMBOLS = {"__rt_incref", "__rt_decref_any"}
 RAW_HEAP_CALL_SYMBOLS = frozenset({
     "__rt_heap_alloc",
     "__rt_heap_free",
@@ -6459,7 +6737,7 @@ RAW_HEAP_CALL_SYMBOLS = frozenset({
 RAW_ARRAY_OWNER_CALLS = re.compile(
     r"__rt_(?:heap_(?:alloc|free)\w*|(?:incref|decref)\w*|str_persist|reference_cell_clone\w*)"
 )
-RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(", "frame_owners::emit_release(")
+RAW_HEAP_EMITTERS = (".call(", ".emit_call_label(", "emit_call_label(", "emit_jump(", "frame_owners::emit_release(")
 NATIVE_ALLOCATOR = r"(?:malloc|calloc|realloc|reallocarray|aligned_alloc|posix_memalign|free|strdup|strndup)"
 BRANCH = r"(?i:bl|callq?|b|jmpq?)"
 NATIVE_CALL = re.compile(r"\b" + BRANCH + r"\s+_?" + NATIVE_ALLOCATOR + r"\b")
@@ -6510,7 +6788,7 @@ def audit_centralized_memory_access(
                     f"hash lifetime operation {symbol} must use a Memoir transaction",
                 ))
                 continue
-            owner_call = symbol in RAW_HEAP_CALL_SYMBOLS or (
+            owner_call = symbol in RAW_HEAP_CALL_SYMBOLS or symbol in REFCOUNT_SYMBOLS or (
                 array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol) is not None
             )
             if symbol not in symbols and not owner_call:
@@ -6531,7 +6809,7 @@ def audit_centralized_memory_access(
                 # Inline assembly templates and direct call emitters bypass the buffer owner API.
                 inline_call = re.search(r"\b" + BRANCH + r"[ \t]+$", body[:match.start()])
                 # A standalone helper literal also covers an alias passed to an emitter later.
-                alias = symbol in RAW_HEAP_CALL_SYMBOLS and body == symbol
+                alias = (symbol in RAW_HEAP_CALL_SYMBOLS or symbol in REFCOUNT_SYMBOLS) and body == symbol
                 # Standalone test fixtures can compare expected assembly. An actual emitter
                 # invocation remains a boundary crossing regardless of the file name.
                 emitted = any(primitive in direct for primitive in RAW_HEAP_EMITTERS)
@@ -6596,7 +6874,7 @@ def audit_memory_assembly_template(location: str, source: str) -> list[Finding]:
                                     "libc allocation and release must use a Memoir owner"))
         for match in RAW_MEMORY_TEMPLATE_CALL.finditer(line):
             symbol = match["symbol"]
-            if symbol in RAW_HEAP_CALL_SYMBOLS or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol)):
+            if symbol in RAW_HEAP_CALL_SYMBOLS or symbol in REFCOUNT_SYMBOLS or (array_runtime and RAW_ARRAY_OWNER_CALLS.fullmatch(symbol)):
                 findings.append(Finding("raw-heap-call", f"{location}:{number}",
                                         f"{symbol} in an assembly template must use a Memoir fragment"))
     return findings
@@ -7030,6 +7308,9 @@ def audit_checkout(root: Path) -> list[Finding]:
         findings.extend(audit_repeated_calls(location, source))
     for path in sorted((root / "src/phpext").rglob("*.c")):
         findings.extend(audit_hosted_c_allocators(path.relative_to(root).as_posix(), path.read_text()))
+    for location in owner_operands():
+        if not (root / location).is_file():
+            findings.append(Finding("owner-operands", location, "ownership consumer is missing"))
     for source_root in (root / "src", root / "crates/elephc-magician/src"):
         for path in sorted(source_root.rglob("*")):
             if path.suffix in (".s", ".S", ".asm"):
@@ -7038,6 +7319,8 @@ def audit_checkout(root: Path) -> list[Finding]:
         for path in sorted(source_root.rglob("*.rs")):
             location = path.relative_to(root).as_posix()
             source = path.read_text()
+            if location.startswith("src/"):
+                findings.extend(audit_owner_operands(location, source))
             findings.extend(audit_centralized_memory_access(location, source, centralized_symbols))
             findings.extend(audit_mutable_storage_declarations(location, source))
             findings.extend(audit_exception_abi_symbols(location, source))

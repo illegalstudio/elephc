@@ -323,7 +323,7 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fiber_throw_state_error");                     // raise FiberError; this call does not return
     emitter.label("__rt_fiber_throw_state_ok");
     emitter.instruction("mov x0, x20");                                         // move the Throwable into the retain helper input register
-    emitter.instruction("bl __rt_incref");                                      // retain an owned reference for the Fiber pending-throw slot
+    elephc_memoir::reference_count::retain(emitter);                                      // retain an owned reference for the Fiber pending-throw slot
     emitter.instruction("mov x1, x0");                                          // restore the retained Throwable into the second argument register
     emitter.instruction("ldp x20, x21, [sp], #16");                             // restore caller's x20/x21 now that the state check is done
 
@@ -403,7 +403,7 @@ pub(super) fn emit_get_return(emitter: &mut Emitter) {
 
     emitter.label("__rt_fiber_get_return_state_ok");
     coroutine_storage::emit_borrow_transfer(emitter, "x19", "x0");
-    emitter.instruction("bl __rt_incref");                                      // retain the return Mixed so the caller owns it independently of the Fiber
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the return Mixed so the caller owns it independently of the Fiber
     emitter.instruction("b __rt_fiber_get_return_done");                        // skip the NULL-receiver fallback once the return value is loaded
 
     emitter.label("__rt_fiber_get_return_null");

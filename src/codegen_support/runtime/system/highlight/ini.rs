@@ -14,6 +14,7 @@
 //! - Both routines answer a fresh copy (`__rt_str_persist`) in the string result pair: the
 //!   current text, and for a set the text it replaced.
 
+use elephc_memoir::buffers::owned_bytes;
 use super::output::COLOUR;
 use super::TEXTS_STORE;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
@@ -81,7 +82,7 @@ fn emit_set(emitter: &mut Emitter) {
     a.note("-- an owned copy of the new text, one byte longer so its pointer is never zero --");
     a.load(ret, VALUE_LEN);
     a.addi(ret, 1);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.li(t1, 0);
     a.load(t2, VALUE);
     a.load(t3, VALUE_LEN);
@@ -96,7 +97,7 @@ fn emit_set(emitter: &mut Emitter) {
     a.load(t3, VALUE_LEN);
     a.store_word(t3, t1, 8);
     a.mov(ret, t2);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     let [pointer, length] = a.text;
     a.load(length, PREVIOUS_LEN);
     a.load(pointer, PREVIOUS);
@@ -126,7 +127,7 @@ fn emit_release(emitter: &mut Emitter) {
     a.li(t0, 0);
     a.store_word(t0, t1, 0);
     a.store_word(t0, t1, 8);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     a.load(t0, 8);
     a.addi(t0, 1);
     a.store(t0, 8);

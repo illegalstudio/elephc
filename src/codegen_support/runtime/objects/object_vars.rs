@@ -296,7 +296,7 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ls __rt_object_to_hash_copy_value");                 // avoid creating an alias after its last external owner disappeared
     emitter.label("__rt_object_to_hash_shared_reference");
     emitter.instruction("mov x0, x1");                                          // give the projected entry the original PHP reference
-    emitter.instruction("bl __rt_incref");                                      // acquire the entry's independent wrapper owner
+    elephc_memoir::reference_count::retain(emitter);                                      // acquire the entry's independent wrapper owner
     emitter.instruction("b __rt_object_to_hash_value_ready");                   // transfer the retained reference to the result hash
     emitter.label("__rt_object_to_hash_copy_value");
     emitter.instruction("mov x0, x1");                                          // copy the actual value box rather than wrapping its address
@@ -601,7 +601,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jbe __rt_object_to_hash_copy_value_x");                // avoid creating an alias after its last external owner disappeared
     emitter.label("__rt_object_to_hash_shared_reference_x");
     emitter.instruction("mov rax, rdi");                                        // give the projected entry the original PHP reference
-    emitter.instruction("call __rt_incref");                                    // acquire the entry's independent wrapper owner
+    elephc_memoir::reference_count::retain(emitter);                                    // acquire the entry's independent wrapper owner
     emitter.instruction("jmp __rt_object_to_hash_value_ready_x");               // transfer the retained reference to the result hash
     emitter.label("__rt_object_to_hash_copy_value_x");
     emitter.instruction("mov rax, rdi");                                        // copy the actual value box rather than wrapping its address

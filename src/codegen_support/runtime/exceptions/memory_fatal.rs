@@ -42,7 +42,7 @@
 
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{HEAP_FATAL_CLOSE, HEAP_FATAL_MIDDLE, HEAP_FATAL_PREFIX};
-use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::emit::Emitter;
 
 use super::fatal_site::{write_number_aarch64, write_number_x86_64, write_symbol_aarch64, write_symbol_x86_64};
 use super::UNCAUGHT_EXIT_STATUS;

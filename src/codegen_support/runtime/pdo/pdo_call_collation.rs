@@ -82,7 +82,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
     emitter.label("__rt_pdo_call_collation_retire");
     cleanup.emit_restore_callback(emitter);
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(RETURN, "__rt_decref_mixed"), (ARGUMENTS, "__rt_decref_any")]);
+    cleanup.emit_retire(emitter, &[(RETURN, "__rt_decref_mixed"), (ARGUMENTS, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry())]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_collation", emit_abort_comparison);
     abi::load_at_offset(emitter, result, COMPARISON);
     emitter.label("__rt_pdo_call_collation_return");

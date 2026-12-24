@@ -182,8 +182,56 @@ pub fn copy_sized_output(mut fill: impl FnMut(*mut u8, usize, &mut usize) -> boo
     bytes
 }
 
+/// Writable ABI slots for a borrowed byte range. Empty until publication succeeds.
+pub struct BorrowedBytesOut<'a> {
+    pointer: &'a mut *const u8,
+    length: &'a mut u64,
+}
+
+impl<'a> BorrowedBytesOut<'a> {
+    /// Clears both outputs together after checking that neither slot is missing.
+    ///
+    /// # Safety
+    /// The two non-null addresses must be aligned, disjoint and exclusively writable for 'a.
+    #[allow(unsafe_code)]
+    pub unsafe fn prepare(pointer: *mut *const u8, length: *mut u64) -> Option<Self> {
+        if pointer.is_null() || length.is_null() {
+            return None;
+        }
+        let output = Self { pointer: unsafe { &mut *pointer }, length: unsafe { &mut *length } };
+        *output.pointer = std::ptr::null();
+        *output.length = 0;
+        Some(output)
+    }
+
+    /// Publishes a caller-managed range without extending the lifetime of the bytes.
+    pub fn publish(self, pointer: *const u8, length: u64) {
+        *self.pointer = pointer;
+        *self.length = length;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// An absent slot leaves its peer untouched, a valid pair starts empty.
+    #[test]
+    #[allow(unsafe_code)]
+    fn borrowed_bytes_output_requires_both_slots() {
+        let bytes = b"name";
+        let mut pointer = bytes.as_ptr();
+        let mut length = 9;
+        unsafe {
+            assert!(super::BorrowedBytesOut::prepare(&mut pointer, std::ptr::null_mut()).is_none());
+            assert!(super::BorrowedBytesOut::prepare(std::ptr::null_mut(), &mut length).is_none());
+            assert_eq!((pointer, length), (bytes.as_ptr(), 9));
+            super::BorrowedBytesOut::prepare(&mut pointer, &mut length).unwrap();
+            assert!(pointer.is_null());
+            assert_eq!(length, 0);
+            super::BorrowedBytesOut::prepare(&mut pointer, &mut length).unwrap().publish(bytes.as_ptr(), 4);
+        }
+        assert_eq!((pointer, length), (bytes.as_ptr(), 4));
+    }
+
     use super::*;
 
     /// Null and empty strings stay distinct and the result owns the original non-UTF-8 bytes.

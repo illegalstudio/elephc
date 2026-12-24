@@ -86,7 +86,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rsp + 48], 0");                     // begin without a pending cleanup exception
         emitter.instruction("mov rax, rsi");                                    // retain only the reference cell for the writer
     }
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     if arm {
         emitter.instruction("ldr x9, [sp, #16]");                               // recover the result before allocation can execute further runtime work
         capture_publish::emit_publish_writer(emitter, "x9", WRITER);

@@ -135,7 +135,7 @@ fn emit_unset_slot(emitter: &mut Emitter, slot: &EvalPropertySlot) {
     abi::emit_load_int_immediate(emitter, marker, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     abi::emit_store_to_address(emitter, marker, receiver, slot.offset + 8);
     if slot.ty == PhpType::Str {
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
     } else {
         abi::emit_decref_if_refcounted(emitter, &slot.ty);
     }

@@ -844,10 +844,7 @@ fn emit_generator_constructor(
             _ if converted == Some(idx) => abi::load_at_offset(emitter, gen_reg, slot),
             GenParamKind::Mixed => {
                 abi::load_at_offset(emitter, gen_reg, slot);
-                match target.arch {
-                    Arch::AArch64 => emitter.instruction("bl __rt_incref"),     // own a reference to the forwarded Mixed cell
-                    Arch::X86_64 => emitter.instruction("call __rt_incref"),    // own a reference to the forwarded Mixed cell
-                }
+                elephc_memoir::reference_count::retain(emitter);
             }
             GenParamKind::Float => {
                 let freg = match target.arch {
@@ -907,7 +904,7 @@ fn emit_generator_constructor(
             emitter.instruction("mov x0, x19");                                 // return the Generator object to the caller
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("mov r10, {}", n));                  // number of boxed start arguments forwarded to the body
+            emitter.instruction(&format!("mov r10, {}", n));                    // number of boxed start arguments forwarded to the body
             elephc_memoir::coroutine_storage::emit_store_field(
                 emitter,
                 "r10",

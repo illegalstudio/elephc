@@ -168,7 +168,7 @@ pub(super) fn lower_mixed_array_slice_aarch64(
         ctx.emitter.instruction(&format!("cbnz x9, {}", keep_keys_label));      // a key-preserving list slice builds a hash instead
     }
     ctx.emitter.instruction("mov x0, x1");                                      // pass the unboxed indexed-array payload to the Mixed conversion helper
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
     elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
@@ -223,7 +223,7 @@ pub(super) fn lower_mixed_array_slice_x86_64(
         ctx.emitter.instruction(&format!("jne {}", keep_keys_label));           // a key-preserving list slice builds a hash instead
     }
     ctx.emitter.instruction("mov rax, rdi");                                    // retain an independent source owner before consuming conversion
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.instruction("mov rdi, rax");                                    // pass the retained array to the consuming conversion helper
     elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
     elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");

@@ -96,7 +96,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
                 "x9",
                 &indexed_empty,
             );
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x1", "x0");
             elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x1", "x1");
             abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
@@ -124,7 +124,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_boxed_array_values(
                 "r10",
                 &indexed_empty,
             );
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             ctx.emitter.instruction("mov rdi, rax");                            // pass an independent owner to the consuming conversion helper
             elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "rsi", "rdi");
             elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "rsi", "rsi");
@@ -335,7 +335,7 @@ fn emit_assoc_array_converted_append_aarch64(ctx: &mut FunctionContext<'_>, targ
     ctx.emitter.instruction(&format!("b {have_box}"));                          // continue with the freshly boxed temporary cell
     ctx.emitter.label(&boxed);
     ctx.emitter.instruction("mov x0, x3");                                      // move the borrowed mixed cell into the incref input register
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.label(&have_box);
     ctx.emitter.instruction("sub sp, sp, #32");                                 // reserve slots for the temporary cell and the converted value
     ctx.emitter.instruction("str x0, [sp]");                                    // keep the owned temporary cell until the cast is done
@@ -394,14 +394,14 @@ fn emit_assoc_array_native_append_aarch64(ctx: &mut FunctionContext<'_>, value_t
             ctx.emitter.instruction(&format!("b {}", store_box));               // skip the mixed-box reuse path once boxing is done
             ctx.emitter.label(&reuse_box);
             ctx.emitter.instruction("mov x0, x3");                              // move the existing mixed box pointer into the incref helper input register
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             ctx.emitter.label(&store_box);
             elephc_memoir::values::packed_slots::emit_append_word_value_aarch64(ctx.emitter, "x0");
         }
         other => {
             if other.is_refcounted() {
                 ctx.emitter.instruction("mov x0, x3");                          // move the borrowed heap pointer into the incref helper input register
-                abi::emit_call_label(ctx.emitter, "__rt_incref");
+                elephc_memoir::reference_count::retain(ctx.emitter);
                 elephc_memoir::values::packed_slots::emit_append_word_value_aarch64(ctx.emitter, "x0");
             } else if is_supported_assoc_array_value(other) {
                 elephc_memoir::values::packed_slots::emit_append_word_value_aarch64(ctx.emitter, "x3");
@@ -449,7 +449,7 @@ fn emit_assoc_array_converted_append_x86_64(ctx: &mut FunctionContext<'_>, targe
     ctx.emitter.instruction(&format!("jmp {have_box}"));                        // continue with the freshly boxed temporary cell
     ctx.emitter.label(&boxed);
     ctx.emitter.instruction("mov rax, rcx");                                    // move the borrowed mixed cell into the incref input register
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     ctx.emitter.label(&have_box);
     ctx.emitter.instruction("sub rsp, 32");                                     // reserve slots for the temporary cell and the converted value
     ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                        // keep the owned temporary cell until the cast is done
@@ -510,14 +510,14 @@ fn emit_assoc_array_native_append_x86_64(ctx: &mut FunctionContext<'_>, value_ty
             ctx.emitter.instruction(&format!("jmp {}", store_box));             // skip the mixed-box reuse path once boxing is done
             ctx.emitter.label(&reuse_box);
             ctx.emitter.instruction("mov rax, rcx");                            // move the existing mixed box pointer into the incref helper input register
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             ctx.emitter.label(&store_box);
             elephc_memoir::values::packed_slots::emit_append_word_value_x86_64(ctx.emitter, "rax");
         }
         other => {
             if other.is_refcounted() {
                 ctx.emitter.instruction("mov rax, rcx");                        // move the borrowed heap pointer into the incref helper input register
-                abi::emit_call_label(ctx.emitter, "__rt_incref");
+                elephc_memoir::reference_count::retain(ctx.emitter);
                 elephc_memoir::values::packed_slots::emit_append_word_value_x86_64(ctx.emitter, "rax");
             } else if is_supported_assoc_array_value(other) {
                 elephc_memoir::values::packed_slots::emit_append_word_value_x86_64(ctx.emitter, "rcx");

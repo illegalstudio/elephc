@@ -125,7 +125,7 @@ fn prepare_multisort_receivers(
     // Retire that second old lease before replacing its cached pointer with the first result.
     if detached_second && arr1 != arr2 {
         ctx.load_value_to_result(arr2)?;
-        abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(ctx.emitter);
     }
     ctx.load_value_to_result(arr1)?;
     ctx.store_result_value(arr2)?;

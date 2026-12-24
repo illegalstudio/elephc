@@ -23,7 +23,7 @@ impl FunctionContext<'_> {
         abi::load_at_offset(self.emitter, result, offset);
         abi::emit_call_label(self.emitter, "__rt_reference_cell_canonical");
         abi::emit_branch_if_int_result_zero(self.emitter, &raw);
-        abi::emit_call_label(self.emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(self.emitter);
         abi::emit_jump(self.emitter, &done);
         self.emitter.label(&raw);
         self.load_ref_cell_payload_to_result(slot, payload_ty)?;

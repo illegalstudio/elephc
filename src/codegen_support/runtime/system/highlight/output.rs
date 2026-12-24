@@ -16,6 +16,7 @@
 //! - `__rt_highlight_colour(index)` borrows a directive's live text; `__rt_highlight_same(i, j)`
 //!   answers 1 when two directives hold equal text.
 
+use elephc_memoir::buffers::owned_bytes;
 use super::{link_guard, text_len, unlink_guard, STARTUP_TEXTS, TEXTS_STORE};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -143,7 +144,7 @@ fn emit_tag(emitter: &mut Emitter) {
     a.add(ret, t0);
     a.addi(ret, text_len("_highlight_tag_end") as u32);
     a.store(ret, TAG_LENGTH);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.store(ret, TAG_BLOCK);
     a.li(t1, 0);
     a.load(t0, TAG_KIND);
@@ -163,7 +164,7 @@ fn emit_tag(emitter: &mut Emitter) {
     a.call("__rt_stdout_write");
     unlink_guard(&mut a, TAG_GUARD);
     a.load(ret, TAG_BLOCK);
-    a.call("__rt_heap_free");
+    owned_bytes::emit_release(a.e, a.ret);
     abi::emit_frame_restore(a.e, TAG_FRAME);
     abi::emit_return(a.e);
 }
@@ -181,7 +182,7 @@ fn emit_tag_unwind(emitter: &mut Emitter) {
     a.mov(t0, frame);
     a.subi(t0, TAG_BLOCK as u32);
     a.load_word(ret, t0, 0);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
 }

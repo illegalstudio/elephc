@@ -33,6 +33,7 @@
 //!   internal output buffer, which it flushes to the parent as `php_output_end()` would, when an
 //!   error handler or an output callback throws outside the body.
 
+use elephc_memoir::buffers::owned_bytes;
 use super::*;
 use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol, send_url};
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
@@ -47,9 +48,9 @@ const UNWIND: &str = "__rt_highlight_unwind";
 const UNWIND_FRAME: usize = 48;
 
 /// The boxed `Mixed` tag of a boolean.
-const TAG_BOOL: i64 = 3;
+const TAG_BOOL: i64 = elephc_memoir::ValueTag::BOOL.abi_i64();
 /// The boxed `Mixed` tag of a string.
-const TAG_STRING: i64 = 1;
+const TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.abi_i64();
 
 /// Emits the entry point and its cleanup callback.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -98,15 +99,15 @@ fn setup(a: &mut Asm<'_>) {
 fn push_level(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
-    a.symbol(t0, "_ob_in_handler");
+    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::InHandler);
     a.load_word(t0, t0, 0);
     a.bri(Cond::Ne, t0, 0, "in_handler");
-    a.symbol(t0, "_ob_level");
+    elephc_memoir::buffers::output::emit_depth_address(a.e, t0);
     a.load_word(t0, t0, 0);
     a.bri(Cond::Ge, t0, OB_MAX_LEVELS, "no_buffer");
     a.call("__rt_ob_start");
     a.bri(Cond::Eq, ret, 0, "no_buffer");
-    a.symbol(t0, "_ob_level");
+    elephc_memoir::buffers::output::emit_depth_address(a.e, t0);
     a.load_word(t0, t0, 0);
     a.store(t0, LEVEL);
 }
@@ -286,7 +287,7 @@ fn scan(a: &mut Asm<'_>) {
     a.store(t1, WARNINGS);
     a.label("scanned");
     a.note("-- the body: an output callback's exception is held, then discarded at its end --");
-    a.symbol(t0, "_ob_hold");
+    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
     a.load_word(t1, t0, 0);
     a.addi(t1, 1);
     a.store_word(t1, t0, 0);
@@ -304,7 +305,7 @@ fn rendered(a: &mut Asm<'_>) {
     let ret = a.ret;
     a.label("rendered");
     a.note("-- zend_clear_exception(): the body's held exception is discarded --");
-    a.symbol(t0, "_ob_hold");
+    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
     a.load_word(t1, t0, 0);
     a.subi(t1, 1);
     a.store_word(t1, t0, 0);
@@ -321,7 +322,7 @@ fn rendered(a: &mut Asm<'_>) {
     a.store(t0, SWAPPED);
     a.label("reporting_kept");
     a.load(ret, BUFFER);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     a.li(t0, 0);
     a.store(t0, BUFFER);
     a.load(t0, FLAGS);
@@ -330,7 +331,7 @@ fn rendered(a: &mut Asm<'_>) {
     a.note("-- php_output_get_contents() then php_output_discard() --");
     a.load(t0, LEVEL);
     a.bri(Cond::Eq, t0, 0, "contents_empty");
-    a.symbol(t1, "_ob_level");
+    elephc_memoir::buffers::output::emit_depth_address(a.e, t1);
     a.load_word(t1, t1, 0);
     a.br(Cond::Ne, t0, t1, "contents_empty");
     a.call("__rt_ob_contents");
@@ -368,12 +369,12 @@ fn release_held(a: &mut Asm<'_>) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
     let done = a.fresh("held_released");
-    a.symbol(t0, "_ob_held_exc");
+    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::HeldException);
     a.load_word(ret, t0, 0);
     a.branch_const(Cond::Eq, ret, 0, &done);
     a.li(t1, 0);
     a.store_word(t1, t0, 0);
-    a.call("__rt_decref_any");
+    elephc_memoir::reference_count::release(a.e);
     a.bind(&done);
 }
 
@@ -470,7 +471,7 @@ fn flush_level(a: &mut Asm<'_>) {
     let done = a.fresh("flushed");
     a.load(t0, LEVEL);
     a.branch_const(Cond::Eq, t0, 0, &done);
-    a.symbol(t1, "_ob_level");
+    elephc_memoir::buffers::output::emit_depth_address(a.e, t1);
     a.load_word(t1, t1, 0);
     let gone = a.fresh("level_gone");
     a.branch(Cond::Ne, t0, t1, &gone);
@@ -487,7 +488,7 @@ fn flush_level(a: &mut Asm<'_>) {
     a.load(bytes, RESULT);
     a.call("__rt_stdout_write");
     a.load(ret, RESULT);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     a.li(t0, 0);
     a.store(t0, RESULT);
     abi::emit_jump(a.e, &done);
@@ -517,10 +518,10 @@ fn results(a: &mut Asm<'_>) {
     a.load(high, RESULT_LEN);
     a.load(low, RESULT);
     a.li(tag, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, RESULT_LEN);
     a.load(ret, RESULT);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     a.load(ret, RESULT_LEN);
     a.jmp("return");
 
@@ -549,7 +550,7 @@ fn results(a: &mut Asm<'_>) {
     a.mov(low, t1);
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.jmp("return");
     a.bind(&unboxed);
     a.mov(ret, t1);
@@ -583,7 +584,7 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.note("-- a body that did not end: its count in _ob_hold, and a held exception --");
     dead_slot(&mut a, t0, HOLD);
     a.bri(Cond::Eq, t0, 0, "hold_kept");
-    a.symbol(t0, "_ob_hold");
+    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
     a.load_word(t1, t0, 0);
     a.subi(t1, 1);
     a.store_word(t1, t0, 0);
@@ -598,12 +599,12 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.label("reporting_kept");
     for slot in [BUFFER, RESULT] {
         dead_slot(&mut a, ret, slot);
-        a.call("__rt_heap_free_safe");
+        owned_bytes::emit_release_safe_result(a.e);
     }
     a.note("-- php_output_end(): the internal buffer's bytes reach the parent level --");
     dead_slot(&mut a, t0, LEVEL);
     a.bri(Cond::Eq, t0, 0, "done");
-    a.symbol(t1, "_ob_level");
+    elephc_memoir::buffers::output::emit_depth_address(a.e, t1);
     a.load_word(t1, t1, 0);
     a.br(Cond::Ne, t0, t1, "done");
     a.call("__rt_ob_contents");
@@ -617,7 +618,7 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.load(bytes, 16);
     a.call("__rt_stdout_write");
     a.load(ret, 16);
-    a.call("__rt_heap_free_safe");
+    owned_bytes::emit_release_safe_result(a.e);
     a.label("done");
     abi::emit_frame_restore(a.e, UNWIND_FRAME);
     abi::emit_return(a.e);

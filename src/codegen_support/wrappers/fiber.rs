@@ -392,11 +392,11 @@ fn retain_refcounted_capture_for_closure_frame(
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("mov x0, {}", value_reg));             // pass the descriptor capture to the retain helper
-            emitter.instruction("bl __rt_incref");                              // retain it for the closure frame's normal parameter cleanup
+            elephc_memoir::reference_count::retain(emitter);                              // retain it for the closure frame's normal parameter cleanup
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov rax, {}", value_reg));            // pass the descriptor capture to the retain helper
-            emitter.instruction("call __rt_incref");                            // retain it for the closure frame's normal parameter cleanup
+            elephc_memoir::reference_count::retain(emitter);                            // retain it for the closure frame's normal parameter cleanup
         }
     }
 }

@@ -290,7 +290,7 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the normalized key low word
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save the normalized key high word
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the value so the array consumes a retained owner
-    emitter.instruction("call __rt_incref");                                    // retain the boxed value for Mixed array storage
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the boxed value for Mixed array storage
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the boxed array receiver to the Mixed array setter
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass the normalized key low word to the setter
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // pass the normalized key high word to the setter

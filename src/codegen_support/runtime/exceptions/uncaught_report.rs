@@ -338,6 +338,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("add x29, sp, #16");                                    // establish the frame pointer
     emitter.instruction("mov x19, x0");                                         // keep the throwable across the writes
 
+    if eval_bridge {
+        emitter.instruction("bl __rt_uncaught_write_eval_class_name");          // an eval class writes its own name; x0 = 1 when it did
+        emitter.instruction("cbnz x0, __rt_uncaught_no_name");                  // the class name is already on the output
+    }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x19");
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x11"); // number of named class ids
     emitter.instruction("cmp x10, x11");                                        // is the class id inside the name table?
@@ -799,6 +803,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("push r13");                                            // second push keeps the stack 16-byte aligned for calls
     emitter.instruction("mov r12, rax");                                        // keep the throwable across the writes
 
+    if eval_bridge {
+        emitter.instruction("call __rt_uncaught_write_eval_class_name");        // an eval class writes its own name; rax = 1 when it did
+        emitter.instruction("test rax, rax");                                   // did the eval bridge know this class?
+        emitter.instruction("jnz __rt_uncaught_no_name");                       // the class name is already on the output
+    }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r12");
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10"); // number of named class ids
     emitter.instruction("cmp r9, r10");                                         // is the class id inside the name table?

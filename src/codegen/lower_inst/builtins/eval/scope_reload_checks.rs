@@ -34,21 +34,21 @@ pub(super) fn guard_heap_replacement(
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::INDEXED_ARRAY);         // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed array pointer
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed array pointer
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);         // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("b.eq {accepted}"));          // accept the unboxed hash pointer
+                ctx.emitter.instruction(&format!("b.eq {accepted}"));           // accept the unboxed hash pointer
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));   // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("b {invalid}"));              // reject every scalar and callable tag
+                ctx.emitter.instruction(&format!("b.eq {iterable_object}"));    // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("b {invalid}"));               // reject every scalar and callable tag
             }
             Arch::X86_64 => {
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::INDEXED_ARRAY);          // indexed arrays satisfy the physical iterable payload ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed array pointer
+                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed array pointer
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);          // associative arrays share the raw iterable pointer ABI
-                ctx.emitter.instruction(&format!("je {accepted}"));            // accept the unboxed hash pointer
+                ctx.emitter.instruction(&format!("je {accepted}"));             // accept the unboxed hash pointer
                 elephc_memoir::emit_compare_value_tag(ctx.emitter, result, elephc_memoir::ValueTag::OBJECT); // objects need a Traversable contract check
-                ctx.emitter.instruction(&format!("je {iterable_object}"));     // validate the concrete object before replacing the cell
-                ctx.emitter.instruction(&format!("jmp {invalid}"));            // reject every scalar and callable tag
+                ctx.emitter.instruction(&format!("je {iterable_object}"));      // validate the concrete object before replacing the cell
+                ctx.emitter.instruction(&format!("jmp {invalid}"));             // reject every scalar and callable tag
             }
         }
         ctx.emitter.label(&iterable_object);
@@ -116,7 +116,7 @@ pub(super) fn detach_missing_local(
     elephc_memoir::reference_cells::local_state::LocalState::emit_branch_if_uncounted(
         ctx.emitter, result, &owner,
     );
-    scope_reload::retire_eval_owner_with_entry(ctx.emitter, "__rt_decref_any", pending_throw);
+    scope_reload::retire_eval_owner_with_entry(ctx.emitter, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry(), pending_throw);
     abi::emit_jump(ctx.emitter, &owner);
     ctx.emitter.label(&raw);
     abi::load_at_offset(ctx.emitter, result, offset);
