@@ -679,9 +679,14 @@ fn check_types_pass(
     checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
+    let exact_collectors_in_methods = checker.exact_collectors_wanted.len();
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);
 
     let (final_global_env, final_top_level_errors) = checker.check_top_level_program(program);
+    // A call only the final walk could type may have promoted a method's collector.
+    if errors.is_empty() && checker.exact_collectors_wanted.len() != exact_collectors_in_methods {
+        checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    }
     for (initial_errors, final_errors) in initial_top_level_errors
         .into_iter()
         .zip(final_top_level_errors.into_iter())

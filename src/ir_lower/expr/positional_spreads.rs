@@ -83,6 +83,12 @@ pub(super) fn lower_positional_spread_args_with_signature(
     {
         return None;
     }
+    // A collector forwarded as `...$rest` may hold names behind its `array<mixed>` type.
+    let may_hold_names = builtin_name.is_none()
+        && sig.variadic.is_some()
+        && matches!(&known_spread_type, Some(PhpType::Array(element))
+            if element.codegen_repr() == PhpType::Mixed)
+        && !matches!(&inner.kind, ExprKind::ArrayLiteral(items) if !items.iter().any(is_spread_arg));
     let (spread, known_spread_type) =
         match lower_converted_hash_values(ctx, sig, inner, spread_idx, regular_param_count) {
             Some((spread, list)) => (spread, Some(list)),
@@ -92,6 +98,8 @@ pub(super) fn lower_positional_spread_args_with_signature(
                     ctx, sig, spread, inner.span, spread_idx, regular_param_count,
                 ) {
                     Some((values, list)) => (values, Some(list)),
+                    // Staged boxed, the tail is cut by the layout the block really has.
+                    None if may_hold_names && spread_idx >= regular_param_count => (spread, None),
                     None => (spread, known_spread_type),
                 }
             }
@@ -101,6 +109,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
+    if may_hold_names && spread_idx < regular_param_count {
+        // The fixed parameters are read by position, which a hash cannot answer.
+        super::dynamic_spreads::require_no_unpacked_names(ctx, &spread_expr, args[spread_idx].span);
+    }
     let spread_value = lower_expr(ctx, &spread_expr);
     // The prefix parameters come before the unpacked ones, so their checks run before the
     // unpacked count is checked, as PHP's parameter-order binding does.

@@ -121,6 +121,9 @@ impl Checker {
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
             let view_denials_before_pass = self.promotable_view_denied.len();
+            // Likewise a collector promoted by a call in a later body: `mixed ...$x` keeps its
+            // stored type, so `self.classes` does not show that its body must be walked again.
+            let exact_collectors_before_pass = self.exact_collectors_wanted.len();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -343,9 +346,11 @@ impl Checker {
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // A pass that denied a view or promoted a collector is never the kept one, and it does
+            // not spend the class stability budget: both only grow, so these passes are bounded.
+            if self.promotable_view_denied.len() != view_denials_before_pass
+                || self.exact_collectors_wanted.len() != exact_collectors_before_pass
+            {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

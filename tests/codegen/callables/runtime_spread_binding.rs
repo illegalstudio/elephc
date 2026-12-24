@@ -720,3 +720,31 @@ Error: Unpacking string keys into this variadic parameter is not supported yet\n
 Error: Unpacking string keys into this variadic parameter is not supported yet\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A forwarded collector (`...$rest`) that received names is cut by its real layout, a method
+/// that keeps list storage still takes integer keys with gaps, and a `mixed ...$x` method is
+/// checked again when a later class unpacks a keyed array into it.
+#[test]
+fn test_runtime_spread_binding_forwarded_names_and_integer_gaps() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class RsgMixed { public function m(mixed ...$x): string { return json_encode(array_map(fn($v) => $v, $x)) . json_encode(array_slice($x, 0, 1)); } }
+class RsgLater { public function go(array $a): string { return (new RsgMixed)->m(...$a); } }
+class RsgBase { public function f(string ...$x): string { if (count($x) > 99) { echo count(array_unique($x)); } return "B" . count($x); } }
+class RsgChild extends RsgBase { public function f(string ...$x): string { return "C" . count($x); } }
+function rsg_gen(array ...$x) { yield from $x; }
+function rsg_show(iterable $g): string { $o = ""; foreach ($g as $k => $v) { $o .= $k . count($v) . ","; } return $o; }
+function rsg_forward(...$rest): string { return rsg_show(rsg_gen(...$rest)); }
+function rsg_call(array $a): void { echo call_user_func_array('rsg_forward', $a), "\n"; }
+function rsg_method(RsgBase $o, array $a): void {
+    try { echo $o->f(...$a), "\n"; } catch (Error $e) { echo get_class($e), "\n"; }
+}
+rsg_call([[1], [2, 3]]);
+rsg_call(["a" => [1], "b" => [2, 3]]);
+rsg_method(new RsgBase, [4 => "x", 9 => "y"]);
+rsg_method(new RsgChild, [4 => "x"]);
+echo (new RsgLater)->go(["a" => 1, "b" => "t"]), "\n";
+"#);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "01,12,\na1,b2,\nB2\nC1\n{\"a\":1,\"b\":\"t\"}{\"a\":1}\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
