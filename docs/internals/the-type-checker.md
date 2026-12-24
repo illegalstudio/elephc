@@ -1237,6 +1237,38 @@ Each consumer reads the map that matches its question:
 | eval reflection rows (`eval_reflection_instance_method_declaring_class`, `eval_reflection_static_method_declaring_class`) and eval attribute registration (`eval_native_method_declaring_class`) | declaring first, implementing as a fallback | eval must report the same owner as AOT, and attributes are keyed by that owner |
 | dispatch tables, `_class_*_ptrs` hook tables | implementing | the body that runs |
 
+### Property declaration order in reflection
+
+Physical property layout is parent-first, and redeclaring an inherited property
+can update its existing slot in place. Reflection order must not use that slot
+position as the child's declaration position. `ClassInfo::property_initialization_order`
+records the order php-src binds property defaults: the class's own declarations in
+source order (recorded from the declaration itself in
+`src/types/checker/schema/classes/mod.rs`, so a compatible redeclaration lists at the
+child's position even though flattening kept the parent's slot and span), then the
+trait-imported properties in binding order.
+
+`reflection_property_rank_table` in `src/ir/module.rs` walks the reflected
+class's parent chain once per listing and records each class's depth and own
+name-to-declaration-position map built from that order, resolving class names
+case-insensitively through the shared `resolve_reflection_class_info`. The
+declaring-class metadata selects the appropriate map for each property via the
+shared `reflection_property_rank`. `getDefaultProperties()` sorts static
+properties before instance properties; within either group, the class's own
+properties precede its ancestors', in declaration order. `getStaticProperties()`
+uses the same depth/declaration-position ranking for its visible static slots,
+excluding an ancestor's private statics. A name absent from its declaring
+class's order sorts after recorded names, with storage position as the stable
+fallback. This changes listing order, not object offsets or static-slot owners.
+
+Both listing paths — the codegen `getDefaultProperties()` in
+`src/codegen/lower_inst/objects/reflection/class_members.rs` and the EIR
+static-property map in `src/ir_lower/expr/reflection_static_properties.rs` — call
+the same shared helpers in `src/ir/module.rs`, so their orderings cannot drift
+apart. For example, when a parent declares static `$a`, then `$b`, and the child
+declares static `$z`, then redeclares `$a`, reflection lists `z,a,b`, even though
+the inherited storage slot for `$a` precedes `$z`.
+
 ### Constructor ownership
 
 A PRIVATE method is not inherited, so `ClassInfo::methods` deliberately carries no

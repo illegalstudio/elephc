@@ -280,22 +280,43 @@ pub(super) fn reflection_class_constant_members(
 }
 
 /// Returns materializable property defaults for `ReflectionClass::getDefaultProperties()`.
+///
+/// PHP lists the static properties first, then the instance ones; each group has the class's
+/// own properties before its ancestors', in declaration order.
 pub(super) fn reflection_class_default_property_members(
     ctx: &FunctionContext<'_>,
+    class_name: &str,
     info: &crate::types::ClassInfo,
     property_names: &[String],
 ) -> Vec<ReflectionDefaultPropertyMember> {
-    property_names
+    let table = crate::ir::reflection_property_rank_table(&ctx.module.class_infos, class_name);
+    let mut ranked: Vec<(bool, (usize, usize), usize, ReflectionDefaultPropertyMember)> = property_names
         .iter()
-        .filter_map(|property_name| {
+        .enumerate()
+        .filter_map(|(position, property_name)| {
+            let is_static = info.static_properties.iter().any(|(name, _)| name == property_name);
+            let declaring_class = if is_static {
+                info.static_property_declaring_classes.get(property_name)
+            } else {
+                info.property_declaring_classes.get(property_name)
+            };
+            let rank = crate::ir::reflection_property_rank(
+                &table,
+                class_name,
+                declaring_class.map(String::as_str),
+                property_name,
+            );
             reflection_property_default_value(ctx, info, property_name).map(|value| {
-                ReflectionDefaultPropertyMember {
+                let member = ReflectionDefaultPropertyMember {
                     name: property_name.clone(),
                     value,
-                }
+                };
+                (!is_static, rank, position, member)
             })
         })
-        .collect()
+        .collect();
+    ranked.sort_by_key(|(instance, rank, position, _)| (*instance, *rank, *position));
+    ranked.into_iter().map(|(_, _, _, member)| member).collect()
 }
 
 /// Returns materializable interface constant values for ReflectionClass metadata.
