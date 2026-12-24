@@ -189,6 +189,10 @@ pub(super) fn root_evaluated_param_argument(
     } else {
         variadic_param_is_by_ref(sig)
     };
+    // The load names the place the callee binds: a rooted copy would take its writes instead.
+    if by_ref && ctx.builder.value_defining_op(value.value) == Some(Op::LoadRefCell) {
+        return value;
+    }
     let boxed = matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union));
     if boxed && !by_ref && (later_can_write || binds_through_scalar_check(sig, index)) {
         pin_evaluated_call_argument(ctx, value, span)

@@ -377,3 +377,45 @@ echo "\n";
 "#,
     );
 }
+
+/// A named by-reference argument keeps naming its variable when an omitted `new` default runs
+/// between its evaluation and the call.
+#[test]
+fn test_named_by_ref_argument_is_written_through_beside_an_omitted_object_default() {
+    assert_output_and_clean_heap(
+        r#"<?php
+final class Omitted {}
+final class Box {
+    public array $kept = [];
+    public function fill(mixed &$p = new Omitted, $o = new Omitted) { $p = [3, 4]; return 2; }
+    public static function put(&$p = new Omitted, $o = new Omitted) { $p = "put"; return 1; }
+}
+function fill(string $h, &$p = new Omitted, $o = new Omitted) { $p = [0, 1, 2]; return 3; }
+function checked(int $n, &$p = null, $o = new Omitted) { $p = $n; return $n; }
+function both(&$p, &$q = null, $o = new Omitted) { $p .= "!"; $q = $p; return $o instanceof Omitted; }
+function locals(mixed $n) {
+    $a = []; echo fill("a", p: $a), " ", implode(",", $a), "\n";
+    $b = "old"; echo fill("a", p: $b, o: 1), " ", implode(",", $b), "\n";
+    $c = "x"; echo checked($n, p: $c), " ", var_export($c, true), "\n";
+    $d = "d"; $e = "e"; var_dump(both(q: $e, p: $d)); echo $d, $e, "\n";
+    $f = []; echo (new Box)->fill(p: $f), " ", implode(",", $f), "\n";
+    $g = []; echo Box::put(p: $g), " ", $g, "\n";
+}
+locals("7");
+$h = []; echo fill("a", p: $h), " ", implode(",", $h), "\n";
+$i = ["k" => 1]; echo fill("a", p: $i["k"]), " ", json_encode($i), "\n";
+$j = new Box; echo fill("a", p: $j->kept), " ", json_encode($j->kept), "\n";
+"#,
+        r#"3 0,1,2
+3 0,1,2
+7 7
+bool(true)
+d!d!
+2 3,4
+1 put
+3 0,1,2
+3 {"k":[0,1,2]}
+3 [0,1,2]
+"#,
+    );
+}
