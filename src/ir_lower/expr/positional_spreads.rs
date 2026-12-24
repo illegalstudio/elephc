@@ -213,6 +213,11 @@ pub(super) fn lower_positional_spread_args_with_signature(
             );
             lower_expr(ctx, &tail)
         } else {
+            if builtin_name.is_none() {
+                super::dynamic_spreads::require_list_for_typed_tail(
+                    ctx, sig, &spread_expr, args[spread_idx].span,
+                );
+            }
             lower_positional_spread_tail(
                 ctx,
                 &variadic_array_type(sig),

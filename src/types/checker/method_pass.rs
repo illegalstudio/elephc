@@ -249,6 +249,11 @@ impl Checker {
                             .and_then(|p| p.get(method.params.len()))
                             .map(|(_, t)| t.clone())
                             .unwrap_or(fallback_ty);
+                        let ty = if method.variadic_by_ref {
+                            ty
+                        } else {
+                            self.exact_collector_body_type(&format!("{}::{method_key}", class.name), ty)
+                        };
                         method_env.insert(variadic_name.clone(), ty);
                     }
                     if method_key == "__construct" {
@@ -320,10 +325,14 @@ impl Checker {
                     self.end_promotable_walk(&method_scope);
                     body_walk?;
                     let method_has_errors = !method_errors.is_empty();
+                    let errors_before_method = pass_errors.len();
                     pass_errors.extend(method_errors);
 
                     if !method_has_errors {
                         self.update_method_return_type(class, method, &method_env, &mut pass_errors);
+                    }
+                    if pass_errors.len() != errors_before_method {
+                        self.note_exact_collector_error(&format!("{}::{method_key}", class.name));
                     }
                     self.current_class = None;
                     self.current_method = None;

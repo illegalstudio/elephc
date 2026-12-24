@@ -328,17 +328,18 @@ fn scalar_element_member(ty: &PhpType) -> Option<&PhpType> {
     }
 }
 
-/// Whether a closure's declared variadic element type is converted on entry. Wider unions keep
+/// Whether a declared variadic element type is converted on entry when its storage is boxed. Wider unions keep
 /// the value unconverted, as every other scalar-union parameter does.
-pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
+pub(crate) fn is_declared_scalar_element(ty: &PhpType) -> bool {
     scalar_element_member(ty).is_some()
 }
 
-/// Converts every element a closure's `T ...$name` collected to the declared scalar, on entry.
+/// Converts every element a `T ...$name` with boxed storage collected to the declared scalar,
+/// on entry.
 ///
 /// The collector's storage is `array<mixed>` whoever fills it, so an `int` passed to
 /// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`; the
-/// closure's own file decides whether `strict_types` applies.
+/// callee's own file decides whether `strict_types` applies.
 pub(crate) fn bind_declared_scalar_variadic_entry(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,

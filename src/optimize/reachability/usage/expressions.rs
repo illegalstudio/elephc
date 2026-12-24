@@ -273,6 +273,7 @@ impl Scanner<'_> {
             ExprKind::StringLiteral(name) => {
                 if let Some((class, method)) = name.rsplit_once("::") {
                     let class = self.record_class(class);
+                    self.record_indirect_function_name(name);
                     self.usage
                         .methods
                         .insert((class, php_symbol_key(method), true));
@@ -786,11 +787,12 @@ impl Scanner<'_> {
     /// Records a function name that is spelled where it is not a direct call: a string
     /// literal, a literal callable argument or a first-class callable. The callee can then be
     /// reached by a path the call-site scan cannot see, so its callers are not exhaustive.
+    /// A static method spelled `C::m` is recorded the same way.
     pub(super) fn record_indirect_function_name(&mut self, name: &str) {
         let name = name.trim_start_matches('\\');
         if name.is_empty()
             || name.len() > 192
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\\' || b >= 0x80)
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'\\' | b':') || b >= 0x80)
         {
             return;
         }
@@ -852,6 +854,7 @@ impl Scanner<'_> {
             Some(ExprKind::StringLiteral(name)) if name.contains("::") => {
                 if let Some((class, method)) = name.rsplit_once("::") {
                     let class = self.record_class(class);
+                    self.record_indirect_function_name(name);
                     self.record_named_callable_method(class, method);
                 }
             }

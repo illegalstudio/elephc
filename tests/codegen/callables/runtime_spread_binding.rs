@@ -1,6 +1,7 @@
 //! Purpose:
 //! End-to-end tests for argument unpacking of a source known only at run time: builtin
-//! variadics, builtin defaults and arity messages, typed user variadics and `Traversable`s.
+//! variadics, builtin defaults and arity messages, typed user variadics (values and unpacked
+//! names) and `Traversable`s.
 //!
 //! Called from:
 //! - `cargo test --test codegen_tests_core test_runtime_spread_binding_`.
@@ -474,5 +475,248 @@ for ($i = 0; $i < 20; $i++) {
 rs_fw([5000000, "7"]);
 "#);
     assert_eq!(out.stdout, "rs_ints(): Argument #2 must be of type int, string given\n5000007\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A string key known only at run time reaches the variadic of every kind of callee: the body
+/// iterates, indexes, counts, copies, returns and passes on the collector as PHP does, and each
+/// value is converted to the declared scalar.
+#[test]
+fn test_runtime_spread_binding_unpacked_names_bundle() {
+    assert_bundle(&[
+        BundleCase {
+            name: "names_in_function_bodies",
+            source: r#"<?php
+function rsn_int(int ...$x) {
+    foreach ($x as $k => $v) echo $k, "=", $v, ",";
+    echo count($x), "|", $x["a"] ?? "none", "|", isset($x["b"]) ? "b" : "-", "\n";
+    $copy = $x;
+    $copy["n"] = 9;
+    unset($copy["a"]);
+    echo json_encode([$x, $copy, array_slice($x, 0, 1), array_map(fn($v) => $v + 1, $x)]), "\n";
+}
+function rsn_ret(int ...$x): array { return $x; }
+function rsn_float(float ...$x) { foreach ($x as $k => $v) { echo $k, ":"; var_dump($v); } }
+function rsn_string(string ...$x) { foreach ($x as $k => $v) { echo $k, ":"; var_dump($v); } }
+function rsn_bool(bool ...$x) { foreach ($x as $k => $v) { echo $k, ":"; var_dump($v); } }
+function rsn_array(array ...$x) { foreach ($x as $k => $v) echo $k, "=", count($v), ","; echo "\n"; }
+function rsn_functions(array $a) {
+    rsn_int(...$a);
+    rsn_int(7, ...$a);
+    foreach (rsn_ret(...$a) as $k => $v) echo $k, "=", $v, ",";
+    echo count(rsn_ret(...$a)), "\n";
+    rsn_float(...$a);
+    rsn_float(1, 2.5);
+    rsn_string(...$a);
+    rsn_bool(...$a);
+    rsn_array(...["p" => $a], ...["q" => []]);
+}
+rsn_functions(["a" => 12, "b" => "13"]);
+rsn_functions([4, 5]);
+rsn_functions([1, "a" => 2]);
+rsn_functions([]);
+"#,
+            expected: "a=12,b=13,2|12|b\n\
+[{\"a\":12,\"b\":13},{\"b\":13,\"n\":9},{\"a\":12},{\"a\":13,\"b\":14}]\n\
+0=7,a=12,b=13,3|12|b\n\
+[{\"0\":7,\"a\":12,\"b\":13},{\"0\":7,\"b\":13,\"n\":9},[7],{\"0\":8,\"a\":13,\"b\":14}]\n\
+a=12,b=13,2\n\
+a:float(12)\n\
+b:float(13)\n\
+0:float(1)\n\
+1:float(2.5)\n\
+a:string(2) \"12\"\n\
+b:string(2) \"13\"\n\
+a:bool(true)\n\
+b:bool(true)\n\
+p=2,q=0,\n\
+0=4,1=5,2|none|-\n\
+[[4,5],{\"0\":4,\"1\":5,\"n\":9},[4],[5,6]]\n\
+0=7,1=4,2=5,3|none|-\n\
+[[7,4,5],{\"0\":7,\"1\":4,\"2\":5,\"n\":9},[7],[8,5,6]]\n\
+0=4,1=5,2\n\
+0:float(4)\n\
+1:float(5)\n\
+0:float(1)\n\
+1:float(2.5)\n\
+0:string(1) \"4\"\n\
+1:string(1) \"5\"\n\
+0:bool(true)\n\
+1:bool(true)\n\
+p=2,q=0,\n\
+0=1,a=2,2|2|-\n\
+[{\"0\":1,\"a\":2},{\"0\":1,\"n\":9},[1],{\"0\":2,\"a\":3}]\n\
+0=7,1=1,a=2,3|2|-\n\
+[{\"0\":7,\"1\":1,\"a\":2},{\"0\":7,\"1\":1,\"n\":9},[7],{\"0\":8,\"1\":2,\"a\":3}]\n\
+0=1,a=2,2\n\
+0:float(1)\n\
+a:float(2)\n\
+0:float(1)\n\
+1:float(2.5)\n\
+0:string(1) \"1\"\n\
+a:string(1) \"2\"\n\
+0:bool(true)\n\
+a:bool(true)\n\
+p=2,q=0,\n\
+0|none|-\n\
+[[],{\"n\":9},[],[]]\n\
+0=7,1|none|-\n\
+[[7],{\"0\":7,\"n\":9},[7],[8]]\n\
+0\n\
+0:float(1)\n\
+1:float(2.5)\n\
+p=0,q=0,\n",
+        },
+        BundleCase {
+            name: "names_in_methods",
+            source: r#"<?php
+function rsn_show(array $x) { foreach ($x as $k => $v) echo $k, "=", $v, ","; echo count($x), "\n"; }
+interface RsnShape { public function m(int ...$x); }
+class RsnBase implements RsnShape {
+    public array $kept;
+    public function __construct(int ...$x) { $this->kept = $x; }
+    public function m(int ...$x) { echo "base "; rsn_show($x); }
+    public static function s(string ...$x) { echo "static "; rsn_show($x); }
+    public function inherited(int ...$x) { echo "inherited "; rsn_show($x); }
+}
+class RsnChild extends RsnBase {
+    public function m(int ...$x) { echo "child "; rsn_show($x); parent::m(...$x); }
+}
+function rsn_pick(int $i): RsnShape { return $i > 1 ? new RsnChild() : new RsnBase(); }
+function rsn_methods(array $a) {
+    rsn_show((new RsnChild(...$a))->kept);
+    rsn_pick(1)->m(...$a);
+    rsn_pick(2)->m(...$a);
+    RsnBase::s(...$a);
+    RsnChild::s(...$a);
+    (new RsnChild())->inherited(...$a);
+}
+rsn_methods(["a" => 12, "b" => 13]);
+rsn_methods([4, 5]);
+"#,
+            expected: "a=12,b=13,2\n\
+base a=12,b=13,2\n\
+child a=12,b=13,2\n\
+base a=12,b=13,2\n\
+static a=12,b=13,2\n\
+static a=12,b=13,2\n\
+inherited a=12,b=13,2\n\
+0=4,1=5,2\n\
+base 0=4,1=5,2\n\
+child 0=4,1=5,2\n\
+base 0=4,1=5,2\n\
+static 0=4,1=5,2\n\
+static 0=4,1=5,2\n\
+inherited 0=4,1=5,2\n",
+        },
+        BundleCase {
+            name: "names_in_overridable_methods",
+            source: r#"<?php
+class RsnFixed { public function g(int $n, int ...$x) { echo "f", $n; foreach ($x as $k => $v) echo " ", $k, "=", $v; echo "\n"; } }
+class RsnOverride extends RsnFixed { public function g(int $n, int ...$x) { echo "o", $n, json_encode($x), "\n"; } }
+function rsn_fixed(int $i): RsnFixed { return $i > 1 ? new RsnOverride() : new RsnFixed(); }
+function rsn_override(array $a) {
+    foreach ([1, 2] as $i) {
+        try { rsn_fixed($i)->g(3, ...$a); } catch (Error $e) { echo get_class($e), " ", explode(", called", explode("(): ", $e->getMessage())[1] ?? $e->getMessage())[0], "\n"; }
+    }
+}
+rsn_override(["a" => 4, "b" => "5"]);
+rsn_override(["n" => 4]);
+rsn_override([1, "bad"]);
+rsn_override(["a" => "bad"]);
+"#,
+            expected: "f3 a=4 b=5\n\
+o3{\"a\":4,\"b\":5}\n\
+Error Named parameter $n overwrites previous argument\n\
+Error Named parameter $n overwrites previous argument\n\
+TypeError Argument #3 must be of type int, string given\n\
+TypeError Argument #3 must be of type int, string given\n\
+TypeError Argument #2 must be of type int, string given\n\
+TypeError Argument #2 must be of type int, string given\n",
+        },
+        BundleCase {
+            name: "names_through_other_calls",
+            source: r#"<?php
+function rsn_print(array $x) { foreach ($x as $k => $v) echo $k, "=", $v, ","; echo count($x), "\n"; }
+function rsn_rec(int $n, int ...$x) { if ($n > 0) { rsn_rec($n - 1, ...$x); return; } rsn_print($x); }
+function rsn_ping(int ...$x) { rsn_print($x); if (count($x) > 1) { array_pop($x); rsn_pong(...$x); } }
+function rsn_pong(int ...$x) { rsn_ping(...$x); }
+function rsn_gen(int ...$x) { foreach ($x as $k => $v) yield $k => $v * 2; }
+function rsn_named(string $h = "d", int ...$x) { echo $h, " "; rsn_print($x); }
+function rsn_by_string(int ...$x) { rsn_print($x); }
+class RsnStatic { public static function m(int ...$x) { rsn_print($x); } }
+function rsn_others(array $a) {
+    rsn_rec(2, ...$a);
+    rsn_pong(...$a);
+    foreach (rsn_gen(...$a) as $k => $v) echo $k, "=", $v, ",";
+    echo "\n";
+    rsn_named(...$a, extra: 7);
+    $first = rsn_rec(...);
+    $first(0, ...$a);
+    $closure = function (int ...$x) { rsn_print($x); };
+    $closure(...$a);
+    $name = "rsn_by_string";
+    $name(...$a);
+    $method = "RsnStatic::m";
+    $method(...$a);
+}
+rsn_others(["a" => 12, "b" => 13]);
+rsn_others([4, 5]);
+"#,
+            expected: "a=12,b=13,2\n\
+a=12,b=13,2\n\
+a=12,1\n\
+a=24,b=26,\n\
+d a=12,b=13,extra=7,3\n\
+a=12,b=13,2\n\
+a=12,b=13,2\n\
+a=12,b=13,2\n\
+a=12,b=13,2\n\
+0=4,1=5,2\n\
+0=4,1=5,2\n\
+0=4,1\n\
+0=8,1=10,\n\
+4 0=5,extra=7,2\n\
+0=4,1=5,2\n\
+0=4,1=5,2\n\
+0=4,1=5,2\n\
+0=4,1=5,2\n",
+        },
+    ]);
+}
+
+/// A named value that the declared element refuses throws PHP's `TypeError`, a body that does
+/// not check with string keys throws for one instead of misreading it, and neither the collected
+/// hash nor its copies leak.
+#[test]
+fn test_runtime_spread_binding_unpacked_names_release_and_refuse() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function rsn_sum(int ...$x): array { $t = 0; foreach ($x as $k => $v) $t += $v + strlen((string) $k); return [$t, $x]; }
+function rsn_join(string ...$x): string { $o = ""; foreach ($x as $k => $v) $o .= $k . $v; return $o; }
+function rsn_unique(int ...$x): int { return count(array_unique($x)); }
+class RsnHeap { public function m(string ...$x): array { $y = $x; $y["z"] = "q"; return $y; } }
+function rsn_heap(array $a) {
+    $n = 0;
+    for ($i = 0; $i < 40; $i++) {
+        $n += rsn_sum(...$a)[0] + strlen(rsn_join(...$a)) + count((new RsnHeap())->m("p", ...$a));
+    }
+    echo $n, "\n";
+}
+function rsn_refused(array $a) {
+    try { rsn_sum(1, ...$a); } catch (TypeError $e) { echo explode(", called", $e->getMessage())[0], "\n"; }
+    try { echo rsn_unique(...$a), "\n"; } catch (Error $e) { echo get_class($e), ": ", explode(", called", $e->getMessage())[0], "\n"; }
+}
+rsn_heap(["a" => 12, "b" => "13"]);
+rsn_refused([3, 3]);
+rsn_refused(["a" => "bad"]);
+rsn_refused(["a" => 3]);
+"#);
+    assert!(out.success, "program failed: {}", out.stderr);
+    // PHP accepts the names in rsn_unique(); array_unique() does not take an exact `array` here,
+    // so its variadic keeps list storage.
+    assert_eq!(out.stdout, "1480\n1\n\
+rsn_sum(): Argument #2 must be of type int, string given\n\
+Error: Unpacking string keys into this variadic parameter is not supported yet\n\
+Error: Unpacking string keys into this variadic parameter is not supported yet\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
