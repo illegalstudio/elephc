@@ -1732,3 +1732,47 @@ $k->viaName();
         )
     );
 }
+
+/// `call_user_func('assert')` with named arguments or a spread, and `call_user_func_array('assert')`
+/// with a run-time array, reach `assert()` through the callable wrapper and keep the installing
+/// binding: a private callback installed globally is refused inside its class, where PHP 8.5.10
+/// calls it (#3156), while a binding made inside the class is kept. A variable holding `'assert'`
+/// called with named arguments stays a direct call and resolves in the caller's scope.
+#[test]
+fn test_core_assert_wrapper_reached_call_user_func_forms_keep_the_installing_binding() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class K {
+    private function priv($file, $line, $code, $description = null) { echo "K::priv ", $description, "\n"; }
+    public function named() { call_user_func('assert', assertion: false, description: 'named'); }
+    public function spread() { call_user_func('assert', ...[false, 'spread']); }
+    public function runtimeArray() { $args = [false, 'runtime array']; call_user_func_array('assert', $args); }
+    public function callbackNamed() { call_user_func(callback: 'assert', assertion: false, description: 'callback named'); }
+    public function variableNamed() { $f = 'assert'; $f(assertion: false, description: 'variable named'); }
+    public function install() { assert_options(ASSERT_CALLBACK, [$this, 'priv']); }
+}
+$k = new K;
+$forms = ['named', 'spread', 'runtimeArray', 'callbackNamed', 'variableNamed'];
+assert_options(ASSERT_CALLBACK, [$k, 'priv']);
+foreach ($forms as $m) {
+    try { $k->$m(); } catch (Error $e) { echo $m, ": ", $e->getMessage(), "\n"; }
+}
+$k->install();
+foreach ($forms as $m) {
+    try { $k->$m(); } catch (Error $e) { echo $m, ": ", $e->getMessage(), "\n"; }
+}
+"##,
+    );
+    let refused = "Invalid callback K::priv, class K does not have a method \"priv\"";
+    assert_eq!(
+        out,
+        format!(
+            "named: {refused}\nspread: {refused}\nruntimeArray: {refused}\ncallbackNamed: {refused}\n\
+             K::priv variable named\nK::priv named\nK::priv spread\nK::priv runtime array\n\
+             K::priv callback named\nK::priv variable named\n"
+        )
+    );
+}
