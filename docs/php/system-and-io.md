@@ -14,8 +14,8 @@ sidebar:
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
 | `hrtime()` | `hrtime($as_number = false): array\|int` | High-resolution monotonic time (`CLOCK_MONOTONIC`). Returns `[seconds, nanoseconds]`, or the total nanoseconds as an int when `$as_number` is true — for benchmarking elapsed time. |
-| `sleep()` | `sleep($seconds): int` | Sleep for seconds |
-| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
+| `sleep()` | `sleep($seconds): int` | Sleep for seconds; a negative value throws `ValueError` (`must be greater than or equal to 0`), as in PHP |
+| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds; a negative value throws the same `ValueError` |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
 | `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
@@ -39,7 +39,7 @@ sidebar:
 | `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
 | `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
-| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive changes only where `parse_ini_file()`, `highlight_file()`, `show_source()` and `php_strip_whitespace()` look for a file |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
 | `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. The description binds first, so an array, a resource, a Closure or an object without `__toString()` (under `strict_types`, anything but a string, a Throwable or null) throws `TypeError` even when the assertion holds. See the assertion directives below |
 | `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
@@ -181,24 +181,11 @@ global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'
 removes the binding, and `global $name` creates it with a `null` payload.
 
 A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes
-such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
-write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
-engine role rather than a normal variable.
-
-#### Known limitation
-
-Reading an **element** of the nested `$_SERVER['argv']` does not work: the index
-returns a raw pointer as an `int` and `foreach` over it iterates zero times, while
-`count($_SERVER['argv'])` is correct. This is a general limitation of a typed
-array held inside a `mixed` value rather than anything specific to `argv`, and it
-predates the CLI superglobals. Read `$argv` directly, which is unaffected:
-
-```php
-foreach ($argv as $i => $arg) {   // correct
-    echo $i, ": ", $arg, "\n";
-}
-```
+program-global symbols are selected by compile-time name. Nested element writes,
+appends, compound assignments and `unset()` through a literal key
+(`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
+listed by `get_defined_vars()`, matching its special engine role rather than a
+normal variable.
 
 ### `getopt()`
 
@@ -1037,7 +1024,7 @@ matching PHP.
 | `ob_get_status()` | `ob_get_status(bool $full_status = false): array` | Status of the active buffer (or an empty array without one): `name`, `type`, `flags`, `level`, `chunk_size`, `buffer_size`, `buffer_used`. With `$full_status = true`, one entry per nesting level |
 | `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does, and a later `header()` reports headers already sent (the default `worker` model buffers the whole response). Like PHP's, it leaves the `ob_*` buffers alone |
 | `ob_implicit_flush()` | `ob_implicit_flush(bool $enable = true): bool` | Stores the flag and returns `true`. Semantically inert: elephc terminal writes are unbuffered syscalls, so implicit flushing is always effectively on |
-| `ob_list_handlers()` | `ob_list_handlers(): array` | One `"default output handler"` entry per active buffer level |
+| `ob_list_handlers()` | `ob_list_handlers(): array` | One entry per active buffer level: the handler's name as `ob_get_status()` reports it (`C::m` for a method-backed closure such as `(new C)->m(...)`), or `"default output handler"` for a buffer started without a callback |
 
 ```php
 <?php

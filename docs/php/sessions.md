@@ -226,10 +226,11 @@ The layer also carries the compile-time-baked `opcache.*` block (see
 [OPcache](opcache.md)):
 `ini_get('opcache.enable')` reports its raw INI string,
 `ini_set()` on an `opcache.*` key reports failure because the value is baked
-into the binary, and the unfiltered `ini_get_all()` returns both blocks —
-`session.*` first, in registration order, then `opcache.*`, sorted ascending.
-Any directive outside those two blocks still returns `false` from
-`ini_get()`/`ini_set()`.
+into the binary, and the unfiltered `ini_get_all()` returns both blocks together
+with the Core, `standard` and mbstring directives elephc models (`memory_limit`,
+`include_path`, `max_execution_time`, `zend.assertions`, `assert.*`,
+`highlight.*`, `mbstring.*`), all sorted ascending by name. A directive elephc
+does not model still returns `false` from `ini_get()`/`ini_set()`.
 
 `ini_get_all($extension)` filters by module name the way php-src does: the name
 is matched VERBATIM against the lowercase module registry with no case folding,

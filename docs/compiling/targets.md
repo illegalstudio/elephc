@@ -64,6 +64,13 @@ linker and any target libraries available for that platform; the elephc test
 suite uses the Docker scripts under `scripts/` to build and run the Linux
 targets from a macOS host.
 
+Bridge archives (the libraries behind the `--with-<name>` capabilities) are
+built per target, and the ones next to the `elephc` binary are host archives.
+For another target, a released compiler installs that target's bridge bundle
+with `elephc bridges fetch --target TARGET`, and `build --target TARGET` then
+searches it first; see
+[Bridge bundle commands](cli-reference.md#bridge-bundle-commands).
+
 iOS output is a native library consumed by an application host, not a complete
 signed `.app` bundle. Select `--emit staticlib` (the usual Xcode delivery form)
 or `--emit cdylib`; standalone `--emit executable` output is rejected for both

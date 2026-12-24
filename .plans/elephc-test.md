@@ -11,7 +11,7 @@ design, and this document is its single source of truth. Code Journal plan
 ## Tasks
 
 - [x] 0. Design: this document
-- [ ] 1. Runtime library: `Elephc\Testing\TestCase`, `Elephc\Testing\Runner`, the
+- [x] 1. Runtime library: `Elephc\Testing\TestCase`, `Elephc\Testing\Runner`, the
       `PHPUnit\Framework\TestCase` alias, usable from a hand-written entry; Ivory's
       suite ported onto it as the acceptance test
 - [x] 2. `elephc test` subcommand: test-file discovery, synthesized entry, project
@@ -278,7 +278,8 @@ in that mode by construction.
 
 ### Output and docs (task 6)
 
-`--junit FILE` (JUnit XML, the format every CI reader consumes) and `--tap`.
+`--junit FILE` (JUnit XML, the format every CI reader consumes). `--tap` was
+dropped (see task 6) and is not implemented.
 Docs: `docs/beyond-php/testing.md` (the runtime API and the subcommand),
 `docs/compiling/cli-reference.md` (the subcommand synopsis and flags), `README.md`
 mention, `examples/testing/` with a two-class suite and a `Makefile`-free

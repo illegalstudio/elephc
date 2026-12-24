@@ -533,6 +533,13 @@ A local passed to a **nullable typed** by-reference parameter (`?array &$items`,
 store `null`, an array of any shape, or any object the parameter admits, and the local holds it
 after the call. A local that only ever holds `null` gets the same boxed storage.
 
+An `int` local binds to a `?int &$v` parameter too: the callee reads its value and may write
+an `int` or `null` back, and the local reads as `?int` after the call. A local holding an
+array or an object is rejected at compile time, where PHP throws `TypeError`. Four shapes PHP
+accepts are rejected at compile time as well: a `bool` local (PHP converts it at the bind), a
+`foreach` key, a local read earlier in the same loop as the call, and
+`call_user_func_array('f', [&$a])`.
+
 A local declared with an explicit type (`array<Item> $items = ...`, `Item $item = ...`,
 `float $f = ...`) keeps its declared storage instead: the parameter's boxed cell is written
 back into the typed variable when the call returns. An array the callee built from `mixed`

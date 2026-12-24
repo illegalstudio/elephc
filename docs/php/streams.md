@@ -454,8 +454,10 @@ Differences from PHP:
   runs.
 - `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
   is not supported.
-- Only `file_get_contents()` and `fopen()` read through this layer so far: `file()`,
-  `readfile()`, `hash_file()` and the other path readers do not decode these URLs.
+- Only `file_get_contents()`, `fopen()` and the include-style open of `parse_ini_file()`,
+  `highlight_file()`, `show_source()` and `php_strip_whitespace()` read through this layer so
+  far: `file()`, `readfile()`, `hash_file()` and the other path readers do not decode these
+  URLs.
 
 ## Stream contexts
 
@@ -468,7 +470,7 @@ Differences from PHP:
 | `stream_context_set_params()` | `stream_context_set_params(resource $context, array $params): bool` | Captures a literal `notification` closure or first-class callable into the global notification slot and returns `true`. |
 | `stream_context_get_options()` | `stream_context_get_options(resource $context): array` | Return the persisted options hash, or an empty hash when no context has been created. |
 | `stream_context_get_params()` | `stream_context_get_params(resource $context): array` | v1 stub: returns an empty associative array. |
-| `stream_resolve_include_path()` | `stream_resolve_include_path(string $filename): string\|false` | elephc has no runtime `include_path`, so this is equivalent to `realpath($filename)`: canonical path on success, `false` otherwise. |
+| `stream_resolve_include_path()` | `stream_resolve_include_path(string $filename): string\|false` | The `include_path` directive is not consulted, so this is equivalent to `realpath($filename)`: canonical path on success, `false` otherwise. |
 
 Active stream-context consumers:
 
@@ -703,10 +705,6 @@ Differences from PHP:
   collect the pipes in a variable and assign them afterwards.
 - A `file` spec naming an `http(s)://`, `ftp(s)://`, `phar://`, `zip://` or
   `compress.bzip2://` URL is opened as a plain file path rather than through that wrapper.
-- `STDIN`/`STDOUT`/`STDERR` written directly inside an array literal that also holds
-  arrays (`[0 => ['pipe', 'r'], 2 => STDERR]`) currently lose their resource type, so
-  pass them through a variable there (`$err = STDERR;`). A spec made only of streams
-  (`[STDIN, STDOUT, STDERR]`) works as written.
 - An open `php://memory` stream passed as a descriptor reaches the child with its
   contents, where PHP warns `Cannot represent a stream of type MEMORY as a File Descriptor`
   and returns `false`: elephc backs `php://memory` and `php://temp` with the same temp
@@ -714,10 +712,8 @@ Differences from PHP:
 - Resource ids keep PHP's creation order (the `$pipes` streams, then the process), but
   a process opened before the program's first `fopen()` reports an id one higher than
   PHP's, because elephc's ids always start after the default stream context's.
-- elephc programs do not ignore `SIGPIPE`, so children inherit its default action: a
-  child writing to a closed pipe dies of `SIGPIPE` (and `proc_close()` reports it), where
-  under the PHP CLI it inherits `SIG_IGN` and gets `EPIPE`. `popen()` behaves the same.
-- `get_resources('process')` does not list process resources yet.
+- `get_resources()` lists process resources, but the `'process'` type filter is not accepted
+  yet: `get_resources('process')` throws `ValueError`.
 - The family is not available inside `eval()` yet, and process spawning is refused at
   compile time on the iOS targets.
 

@@ -171,7 +171,8 @@ var_dump(["a" => null] == ["b" => null]);               // false — different k
 **Objects.** Two objects are loosely equal when they are the same instance, or
 when they share a class and every property compares loosely. `===` keeps meaning
 instance identity. Enum cases are singletons, so they compare by identity in both
-forms.
+forms, and a case is never loosely equal to a number: a case backed by `1`
+compared with `== 1` is `false`, without the object conversion warning.
 
 ```php
 <?php

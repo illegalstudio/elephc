@@ -864,8 +864,11 @@ $all = ini_get_all('core');           // the unfiltered surface
 `'core'` selects the unfiltered surface, reproducing php-src's rule that Core's
 module number is 0 so the per-module filter is skipped. `ini_get_all()` is
 therefore `array|false` — narrow with `is_array()` before counting or indexing.
-The unfiltered surface is 54 entries on CLI and 87 under `--web` (33 `session.*`
-in registration order, then 54 `opcache.*` sorted). Pinned by
+The unfiltered surface joins the 54 `opcache.*` entries with the Core, `standard`
+and mbstring directives elephc models (`memory_limit`, `include_path`,
+`max_execution_time`, `zend.assertions`, `assert.*`, `highlight.*`, `mbstring.*`
+and the shared Core rows): 86 entries on CLI and 119 under `--web`, which adds
+the 33 `session.*` entries, all sorted ascending by name. Pinned by
 `tests/opcache_ini_tests.rs` and
 `tests/web_session_tests.rs::session_ini_surface_is_pinned`.
 
@@ -1400,7 +1403,7 @@ on macOS arm64.
 | `version.version` | The running patch release (`8.5.6`) | The targeted language version (`8.5.0`) | elephc targets a PHP minor, not a patch. Understating is the safe direction — a caller gating on `>= 8.5.6` applies a redundant workaround rather than skipping a fix elephc may not have. See [System and I/O](system-and-io.md) for the full rationale and its cost |
 | Diagnostics | `Warning: … in <file> on line <n>` | Same text, no ` in <file> on line <n>` suffix | elephc does not synthesize the call-site suffix |
 | `opcache.max_accelerated_files` / `opcache.interned_strings_buffer` out of range | Refuses the store and logs through `zend_accel_error`, which is silent below `opcache.log_verbosity_level = 2` | Refuses the store, silently | The refusal is exact, and it happens at COMPILE time, where there is no running process to log from. The `zend_accel_error` channel itself now exists — it is what carries the [`opcache.file_cache`](#opcachefile_cache) fatals — but only at run time. At reference PHP's default verbosity these two lines are not printed either |
-| `ini_get_all()` unfiltered | Every directive of every loaded module (403 on the reference build) | Only the blocks elephc owns — 54 on CLI, 87 under `--web` | The filter *rule* is reproduced; the population is elephc's |
+| `ini_get_all()` unfiltered | Every directive of every loaded module (403 on the reference build) | Only the blocks elephc owns — 86 on CLI, 119 under `--web` | The filter *rule* is reproduced; the population is elephc's |
 | `ini_get_all('pdo')` in a `--with-pdo` build | `[]` (known module) | `false` + `E_WARNING` | The known-module list is rendered before codegen decides the link set |
 | Per-directive environment override | Does not exist (`PHP_INI_opcache_jit`, `opcache_jit`, `opcache.jit` in the environment all do nothing) | `ELEPHC_INI_*` re-points 36 of the 54 directives at run time | An elephc extension, not parity: an AOT binary has no `php.ini` to edit |
 | `extension_loaded()` under `eval()` | n/a | Reports only the core set, so `extension_loaded('PDO')` is `false` under `eval()` even in a `--with-pdo` build | The eval interpreter runs at compile time with no link step |
