@@ -8,9 +8,11 @@
 - [x] Codegen tests cross-checked against PHP 8.5, error tests, example, generated docs.
 - [ ] Follow-up PR: `['pty']` descriptors (currently PHP's "not supported" warning).
 - [ ] Follow-up PR: Magician (eval) support; today the family is AOT-only.
-- [ ] Follow-up PR: `STDIN`/`STDOUT`/`STDERR` inside a heterogeneous array literal lose
-      their resource type (pre-existing); homogeneous `[STDIN, STDOUT, STDERR]` works.
-- [ ] Follow-up PR: `get_resources('process')`.
+- [x] Follow-up PR: `STDIN`/`STDOUT`/`STDERR` inside a heterogeneous array literal keep
+      their resource type. Shipped in PR #2835; `[0 => ['pipe', 'r'], 2 => STDERR]` was
+      checked against PHP 8.5.10 on the 0.27.13 candidate.
+- [ ] Follow-up PR: `get_resources('process')`. The unfiltered `get_resources()` lists
+      process resources; the `'process'` filter throws `ValueError`.
 - [ ] Follow-up PR: track `php://memory` vs `php://temp` so a memory stream descriptor
       warns like php-src (both are temp files today).
 - [x] Follow-up PR: ignore `SIGPIPE` in the runtime like the PHP CLI (affects `popen()`
