@@ -255,6 +255,9 @@ fn expr_refs_testing(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_testing)
                 || prelude.iter().any(stmt_refs_testing)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_testing(value) || prelude.iter().any(stmt_refs_testing)
+        }
         // The prelude declares no functions, so a call is walked only for the class names
         // its arguments may carry.
         ExprKind::FunctionCall { args, .. } => args.iter().any(expr_refs_testing),

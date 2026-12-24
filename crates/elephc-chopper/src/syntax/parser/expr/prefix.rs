@@ -285,6 +285,15 @@ pub(super) fn parse_prefix(
         Token::Function => parse_closure(tokens, pos, span, false),
         Token::Fn => parse_arrow_closure(tokens, pos, span, false),
         Token::AttrOpen => parse_attributed_closure(tokens, pos, span),
+        // `list(...) = expr` in expression context (e.g., `while (list($a, $b) = ...)`).
+        // `list` is a reserved construct in PHP, never a function name, so `list(` in
+        // expression position always starts a destructuring assignment.
+        Token::Identifier(name)
+            if name.eq_ignore_ascii_case("list")
+                && matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::LParen)) =>
+        {
+            crate::syntax::parser::stmt::parse_list_destructuring_expr(tokens, pos, span)
+        }
         Token::Identifier(_) | Token::Enum | Token::Backslash => {
             parse_named_expr(tokens, pos, span)
         }

@@ -285,6 +285,7 @@ impl Scanner<'_> {
                     self.usage.classes.insert(php_symbol_key(name));
                 }
             }
+            ExprKind::ListDestructuring { value, .. } => self.scan_expr(value),
             ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)
             | ExprKind::Variable(_) | ExprKind::BoolLiteral(_) | ExprKind::Null
             | ExprKind::ConstRef(_) | ExprKind::This

@@ -188,6 +188,9 @@ fn expr_refs_ve(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_ve)
                 || prelude.iter().any(stmt_refs_ve)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_ve(value) || prelude.iter().any(stmt_refs_ve)
+        }
         ExprKind::ClosureCall { args, .. } => args.iter().any(expr_refs_ve),
         ExprKind::ArrayLiteral(items) => items.iter().any(expr_refs_ve),
         ExprKind::ArrayLiteralAssoc(pairs) => pairs

@@ -566,6 +566,9 @@ fn collect_condition_assignments(expr: &Expr, out: &mut Vec<(String, Expr)>) {
                 collect_condition_assignments(v, out);
             }
         }
+        ExprKind::ListDestructuring { value, .. } => {
+            collect_condition_assignments(value, out);
+        }
         // Closure bodies are deliberately not walked: an assignment inside a closure runs when
         // the closure is called, not when the condition is evaluated.
         ExprKind::Closure { .. } => {}

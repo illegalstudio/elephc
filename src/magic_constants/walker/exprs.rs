@@ -342,6 +342,11 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             value: value.map(|v| Box::new(walk_expr(*v, pass))),
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(walk_expr(*inner, pass))),
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp,
+            value: Box::new(walk_expr(*value, pass)),
+            prelude: prelude.into_iter().map(|stmt| walk_stmt(stmt, pass)).collect(),
+        },
     };
     pass.transform_expr(Expr { kind, span: pass.transform_expr_span(span) })
 }

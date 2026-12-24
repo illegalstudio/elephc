@@ -248,6 +248,9 @@ pub(super) fn discover_expr(
         ExprKind::YieldFrom(inner) => {
             discover_expr(inner, base_dir, loaded_paths, include_chain, state, output)?;
         }
+        ExprKind::ListDestructuring { value, .. } => {
+            discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
+        }
     }
     Ok(())
 }

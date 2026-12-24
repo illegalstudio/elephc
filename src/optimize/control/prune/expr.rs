@@ -283,6 +283,11 @@ pub(crate) fn prune_expr(expr: Expr) -> Expr {
             value: value.map(|v| Box::new(prune_expr(*v))),
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(prune_expr(*inner))),
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp,
+            value: Box::new(prune_expr(*value)),
+            prelude: prelude.into_iter().flat_map(prune_stmt).collect(),
+        },
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before optimizer passes")
         }

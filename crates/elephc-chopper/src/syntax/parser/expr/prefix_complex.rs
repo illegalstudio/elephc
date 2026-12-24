@@ -651,6 +651,12 @@ pub(super) fn collect_arrow_expr_captures(
                 collect_arrow_expr_captures(value, bound, seen, captures);
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            for statement in prelude {
+                super::arrow_preludes::collect(statement, bound, seen, captures);
+            }
+            collect_arrow_expr_captures(value, bound, seen, captures);
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

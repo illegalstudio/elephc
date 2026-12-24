@@ -252,6 +252,7 @@ fn expr_any(expr: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
             key.as_ref().is_some_and(|key| expr_any(key, pred))
                 || value.as_ref().is_some_and(|value| expr_any(value, pred))
         }
+        ExprKind::ListDestructuring { value, .. } => expr_any(value, pred),
         ExprKind::Closure { .. }
         | ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)

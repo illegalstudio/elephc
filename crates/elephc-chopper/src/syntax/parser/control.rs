@@ -975,6 +975,9 @@ fn expr_has_include_value(expr: &Expr) -> bool {
             key.as_deref().is_some_and(expr_has_include_value)
                 || value.as_deref().is_some_and(expr_has_include_value)
         }
+        // The prelude holds parser-generated destructuring statements, not user-written
+        // expressions, so only the RHS value is checked for includes.
+        ExprKind::ListDestructuring { value, .. } => expr_has_include_value(value),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

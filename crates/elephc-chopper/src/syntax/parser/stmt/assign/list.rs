@@ -11,7 +11,7 @@
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt};
+use crate::syntax::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
@@ -20,6 +20,7 @@ use super::super::{expect_semicolon, expect_token};
 mod lower;
 
 use lower::lower_list_unpack;
+use lower::{ListLowerer, simple_local_positional_vars};
 pub(crate) use lower::lower_assignment_target;
 
 /// Parses a `list([]) = $x;` destructuring assignment statement.
@@ -108,6 +109,76 @@ pub fn starts_destructuring_pattern(
         ),
         _ => false,
     }
+}
+
+/// Parses `list(...) = expr` in EXPRESSION context (e.g., `while (list($a, $b) = ...)`).
+///
+/// Consumes `list`, the parenthesized pattern, `=`, and the RHS expression.
+/// Returns an `ExprKind::ListDestructuring` node where the RHS is bound to a hidden
+/// temporary, the pattern is lowered into prelude statements reading from that
+/// temporary, and the expression evaluates to the temporary (matching PHP where
+/// `list(...) = expr` yields the RHS array).
+///
+/// Called from `parse_prefix` when `list(` is detected in expression position.
+pub(crate) fn parse_list_destructuring_expr(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+) -> Result<Expr, CompileError> {
+    let pattern = parse_list_construct_pattern(tokens, pos, span)?;
+
+    expect_token(
+        tokens,
+        pos,
+        &Token::Assign,
+        "Expected '=' after list pattern",
+    )?;
+
+    let value = parse_assignment_value_expr(tokens, pos)?;
+
+    Ok(lower_list_destructuring_expr(pattern, value, span))
+}
+
+/// Lowers a parsed `ListPattern` and RHS `value` into an `ExprKind::ListDestructuring`
+/// expression node for expression-context destructuring.
+///
+/// Generates a hidden temporary name, then:
+/// - For simple positional patterns (all bare `$var`): emits a single
+///   `StmtKind::ListUnpack` reading from the temporary.
+/// - For complex patterns: uses `ListLowerer` to generate individual assignment
+///   statements reading from the temporary.
+///
+/// The RHS `value` is stored as the expression's `value` field; the EIR lowering
+/// binds it to `temp` before running the prelude statements.
+fn lower_list_destructuring_expr(pattern: ListPattern, value: Expr, span: Span) -> Expr {
+    let temp_name = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_list_expr_{}_{}",
+        span.line, span.col
+    ));
+    let source = Expr::new(ExprKind::Variable(temp_name.clone()), span);
+
+    let prelude = if let Some(vars) = simple_local_positional_vars(&pattern) {
+        vec![Stmt::new(
+            StmtKind::ListUnpack {
+                vars,
+                value: source,
+            },
+            span,
+        )]
+    } else {
+        let mut lowerer = ListLowerer::new(span);
+        lowerer.lower_pattern(&pattern, source);
+        lowerer.stmts
+    };
+
+    Expr::new(
+        ExprKind::ListDestructuring {
+            temp: temp_name,
+            value: Box::new(value),
+            prelude,
+        },
+        span,
+    )
 }
 
 /// Represents a list destructuring pattern with ordered entries.

@@ -302,6 +302,12 @@ pub(super) fn collect_expr_scope_access(expr: &Expr, access: &mut EvalScopeAcces
                 collect_assignment_target_scope_access(result_target, access);
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            for stmt in prelude {
+                collect_stmt_scope_access(stmt, access);
+            }
+            collect_expr_scope_access(value, access);
+        }
         ExprKind::FunctionCall { name, args }
             if matches!(
                 name.trim_start_matches('\\'),
