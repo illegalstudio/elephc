@@ -6,8 +6,8 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` through
 //!   `crate::codegen_support::runtime::system`.
 //! - The `getopt()` lowering (`crate::codegen::lower_inst::builtins::getopt`), which takes
-//!   `GETOPT_DEFERRED_THROW` and reads `GETOPT_REST_INDEX` right after the call, then calls
-//!   `__rt_getopt_settle` once `$rest_index` holds the final index.
+//!   `GETOPT_DEFERRED_THROW` and `GETOPT_LONG_OPTIONS` and reads `GETOPT_REST_INDEX` right
+//!   after the call, then calls `__rt_getopt_settle` once `$rest_index` holds the final index.
 //!
 //! Key details:
 //! - A port of php-src `PHP_FUNCTION(getopt)` (`ext/standard/basic_functions.c`) and of
@@ -30,15 +30,21 @@
 //! - That conversion runs PHP code that can reassign the variable the borrowed cell came
 //!   from, which would free its array: the walk holds its own reference to the long options
 //!   (an indexed array's projection, or the hash retained), as php-src's by-value parameter
-//!   does.
+//!   does. Like that parameter, the reference outlives the call: `__rt_getopt` hands it to its
+//!   caller through `GETOPT_LONG_OPTIONS`, and the settle releases it after the `$rest_index`
+//!   store, so a destructor it runs sees the final index and runs no earlier than in php.
 //! - The conversion can also throw. php-src goes on with the exception pending: the later
 //!   conversions run no PHP code, the arguments are parsed to the end, `$rest_index` takes the
 //!   final index, and only then does the exception leave. So the conversion runs below its own
 //!   exception boundary (`__rt_getopt_cast`) and the first throwable waits in
 //!   `GETOPT_DEFERRED_THROW`. The caller takes it out of the word right after the call, so a
 //!   `getopt()` that a destructor runs during the `$rest_index` store finds the word clear, and
-//!   hands it to `__rt_getopt_settle` after that store, which releases the result and throws
-//!   it. Nothing unwinds through `__rt_getopt` itself.
+//!   hands it to `__rt_getopt_settle` after that store. The settle releases the long options
+//!   below an exception boundary (`__rt_getopt_release`): a destructor that throws there
+//!   throws in place of the waiting throwable, which becomes its previous one, as php-src's
+//!   destructor call chains a pending exception. Then the settle releases the result and
+//!   throws. Nothing unwinds through `__rt_getopt` itself, which runs no PHP code once a
+//!   conversion threw.
 //! - The table of options lives in one heap block of 32-byte entries: the option byte (0 for
 //!   a long option), how much value it takes (0 none, 1 required, 2 optional), and the
 //!   long name's heap copy and length. The block and the copies are freed before returning.
@@ -124,15 +130,23 @@ const OLD_TAG: usize = OWNED_TEXT;
 /// conversion that threw until the caller takes it, right after `__rt_getopt` returns. The
 /// word is clear whenever `__rt_getopt` is entered.
 pub(crate) const GETOPT_DEFERRED_THROW: &str = "_rt_getopt_deferred_throw";
+/// The data word where `__rt_getopt` leaves its own reference to the long options (a hash,
+/// or 0 without any) for its caller to take right after the call and release in the settle.
+pub(crate) const GETOPT_LONG_OPTIONS: &str = "_rt_getopt_long_options";
 /// php-src's string form of an array (`ZSTR_KNOWN(ZEND_STR_ARRAY_CAPITALIZED)`).
 pub(crate) const GETOPT_ARRAY_TEXT: &str = "_rt_getopt_array_text";
 /// The conversion of one long option below its own exception boundary.
 const CAST: &str = "__rt_getopt_cast";
+/// The release of the long options below its own exception boundary.
+const RELEASE: &str = "__rt_getopt_release";
 /// The settle the caller runs after its `$rest_index` store.
 const SETTLE: &str = "__rt_getopt_settle";
-// Frame slots of the settle.
-const SETTLE_FRAME: usize = 32;
-const SETTLE_THROWN: usize = 8;
+// Frame slots of the settle, below its frame pointer: the call's result, the throwable to
+// throw, and one a destructor threw while the long options were released.
+const SETTLE_FRAME: usize = 48;
+const SETTLE_RESULT: usize = 8;
+const SETTLE_THROWN: usize = 16;
+const SETTLE_RAISED: usize = 24;
 
 // The box being converted and its runtime tag: the parser's key slots, which only the
 // parser uses, after the long option pass.
@@ -169,6 +183,7 @@ pub fn emit_getopt(emitter: &mut Emitter) {
     parse_arguments(&mut a);
     finish(&mut a);
     emit_cast(emitter);
+    emit_release(emitter);
     emit_settle(emitter);
 }
 
@@ -201,21 +216,78 @@ fn cast_body(emitter: &mut Emitter) {
     }
 }
 
-/// Emits `__rt_getopt_settle(result, thrown)`, which the caller runs once `$rest_index`
-/// holds the final index, with the call's result (the box in the result register) and the
-/// throwable it took right after the call (in the second argument register, 0 when nothing
-/// threw): with none it returns, else it releases the result and throws the throwable.
+/// The registers `__rt_getopt_settle` takes the taken throwable and long options in, besides
+/// the result register. The register allocator never hands them out, so the caller can load
+/// the three operands one after another without one load overwriting another operand's home.
+pub(crate) fn getopt_settle_input_regs(arch: Arch) -> [&'static str; 2] {
+    match arch {
+        Arch::AArch64 => ["x1", "x2"],
+        Arch::X86_64 => ["rdx", "rcx"],
+    }
+}
+
+/// Emits `__rt_getopt_release(hash)`: `__rt_decref_hash` of the long options below an
+/// exception boundary. It answers 0, or 2 with what a destructor threw left in `_exc_value`.
+fn emit_release(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: getopt long options release ---");
+    crate::codegen_support::runtime::exceptions::emit_protected(emitter, RELEASE, release_body);
+}
+
+/// Releases the hash the boundary kept.
+fn release_body(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, result, 224);
+    abi::emit_call_label(emitter, "__rt_decref_hash");
+}
+
+/// Emits `__rt_getopt_settle(result, thrown, long)`, which the caller runs once `$rest_index`
+/// holds the final index, with the call's result (the box in the result register), and in
+/// `getopt_settle_input_regs` the throwable and the long options it took right after the call
+/// (0 for none). The long options go first, below their own boundary: what a destructor
+/// throws there takes the place of the throwable, with it as its previous. With nothing to
+/// throw it returns, else it releases the result and throws.
 fn emit_settle(emitter: &mut Emitter) {
+    // The frame's top sixteen bytes hold the saved frame pointer and return address.
+    assert!(SETTLE_FRAME - 16 >= SETTLE_RAISED && SETTLE_FRAME % 16 == 0);
     emitter.blank();
     emitter.comment("--- runtime: getopt settle ---");
     emitter.label_global(SETTLE);
     abi::emit_frame_prologue(emitter, SETTLE_FRAME);
+    let [thrown, long] = getopt_settle_input_regs(emitter.target.arch);
+    let older = match emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
     let mut a = Asm::new(emitter, SETTLE);
     let [t0, t1, ..] = a.t;
-    let thrown = a.arg(1);
-    a.bri(Cond::Eq, thrown, 0, "none");
-    a.note("-- $rest_index holds the final index: the result goes and the throwable leaves --");
+    let ret = a.ret;
+    a.store(ret, SETTLE_RESULT);
     a.store(thrown, SETTLE_THROWN);
+    a.bri(Cond::Eq, long, 0, "released");
+    a.note("-- the long options go now, as php frees a by-value argument after the call --");
+    let hash = a.arg(0);
+    a.mov(hash, long);
+    a.call(RELEASE);
+    a.bri(Cond::Eq, ret, 0, "released");
+    a.note("-- a destructor threw: it leaves instead, with the waiting throwable as previous --");
+    a.symbol(t1, "_exc_value");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.store(ret, SETTLE_RAISED);
+    a.load(older, SETTLE_THROWN);
+    a.bri(Cond::Eq, older, 0, "chained");
+    a.load(ret, SETTLE_RAISED);
+    a.call("__rt_exception_chain");
+    a.label("chained");
+    a.load(t0, SETTLE_RAISED);
+    a.store(t0, SETTLE_THROWN);
+    a.label("released");
+    a.load(t0, SETTLE_THROWN);
+    a.bri(Cond::Eq, t0, 0, "none");
+    a.note("-- $rest_index holds the final index: the result goes and the throwable leaves --");
+    a.load(ret, SETTLE_RESULT);
     a.call("__rt_decref_mixed");
     a.load(t0, SETTLE_THROWN);
     a.symbol(t1, "_exc_value");
@@ -230,7 +302,7 @@ fn emit_settle(emitter: &mut Emitter) {
 /// Turns the `$long_options` cell into a hash this frame owns, and counts its entries into
 /// `CURSOR`. The cell is borrowed, and converting an entry runs PHP code that can reassign the
 /// variable it came from, so the walk keeps its own reference: an indexed array's projection,
-/// or a retained hash. `LONG_OWNED` holds it until the pass releases it or a throw unwinds.
+/// or a retained hash. `LONG_OWNED` holds it until the pass hands it to the caller.
 fn load_long_options(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
@@ -441,10 +513,11 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.jmp("long_next");
 
     a.label("long_done");
+    a.note("-- the caller releases the long options after its $rest_index store, as php --");
+    a.note("-- frees a by-value argument once the call returned --");
     take_owner(a, ret, LONG_OWNED);
-    a.bri(Cond::Eq, ret, 0, "long_released");
-    a.call("__rt_decref_hash");
-    a.label("long_released");
+    a.symbol(t1, GETOPT_LONG_OPTIONS);
+    a.store_word(ret, t1, 0);
 }
 
 /// Turns the box in the result register into the long option's string form in `TEXT` /
@@ -1004,9 +1077,10 @@ mod tests {
     use crate::codegen_support::platform::Target;
 
     /// Verifies every target emits the routine with the helpers its contract relies on: the
-    /// long option conversion behind its own exception boundary, the deferred throwable, the
-    /// quiet conversion's handler check, and the settle that throws the throwable its caller
-    /// took after the store, so no entry releases a waiting one.
+    /// long option conversion behind its own exception boundary, the deferred throwable and
+    /// long options handed to the caller, the quiet conversion's handler check, and the settle
+    /// that releases the long options behind their own boundary, chains what a destructor threw
+    /// there, and throws what its caller took, so no entry finds a waiting throwable.
     #[test]
     fn getopt_is_emitted_for_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -1017,16 +1091,28 @@ mod tests {
             assert!(!assembly.contains("__rt_getopt_unwind"), "{name}: nothing unwinds through it");
             let entry = assembly.find("__rt_getopt:").expect("routine");
             let cast = assembly.find("__rt_getopt_cast:").expect("protected conversion");
+            let release = assembly.find("__rt_getopt_release:").expect("protected release");
             let settle = assembly.find("__rt_getopt_settle:").expect("settle");
-            assert!(entry < cast && cast < settle, "{name}");
-            let boundary = &assembly[cast..settle];
+            assert!(entry < cast && cast < release && release < settle, "{name}");
+            let released = &assembly[release..settle];
+            assert!(released.contains("_exc_handler_top"), "{name}: the release is protected");
+            assert!(released.contains("__rt_decref_hash"), "{name}: it releases the hash");
+            let boundary = &assembly[cast..release];
             assert!(boundary.contains("_exc_handler_top"), "{name}: the boundary is published");
             assert!(boundary.contains("__rt_implode_cast_string"), "{name}: it converts");
             let settled = &assembly[settle..];
-            for helper in ["__rt_decref_mixed", "_exc_value", "__rt_throw_current"] {
+            for helper in [
+                RELEASE,
+                "__rt_exception_chain",
+                "__rt_decref_mixed",
+                "_exc_value",
+                "__rt_throw_current",
+            ] {
                 assert!(settled.contains(helper), "{name}: settle {helper}");
             }
-            assert!(!settled.contains(GETOPT_DEFERRED_THROW), "{name}: the caller took the throwable");
+            for word in [GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS] {
+                assert!(!settled.contains(word), "{name}: the caller took {word}");
+            }
             assert!(
                 !assembly[entry..cast].contains("__rt_decref_object"),
                 "{name}: an entry never finds a throwable waiting"
@@ -1044,6 +1130,7 @@ mod tests {
                 "_php_error_handler_mask",
                 GETOPT_ARRAY_TEXT,
                 GETOPT_DEFERRED_THROW,
+                GETOPT_LONG_OPTIONS,
                 GETOPT_REST_INDEX,
             ] {
                 assert!(assembly[entry..cast].contains(helper), "{name}: {helper}");

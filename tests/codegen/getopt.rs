@@ -505,3 +505,79 @@ foreach ([false, true] as $nestedThrows) {
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `getopt()` keeps its own reference to `$long_options`, and like php's by-value parameter
+/// it outlives the call: it is released after the final `$rest_index` store, so a destructor
+/// it runs sees the final index. A `getopt()` that such a destructor calls converts normally
+/// and settles its own throwable, the outer one still leaves, and a destructor that throws
+/// there throws in place of the waiting exception, with that one as its previous. The objects
+/// die where they do under `php -n -d zend.exception_ignore_args=1`, the oracle elephc's trace
+/// model follows (see "the-runtime.md").
+#[test]
+fn test_getopt_releases_long_options_after_storing_the_rest_index() {
+    let source = r#"<?php
+class Loud { function __toString(): string { throw new LogicException("inner"); } }
+class Reader {
+    function __toString(): string { return "r"; }
+    function __destruct() { echo "dtor sees ", $GLOBALS['rest'], "\n"; }
+}
+class Nested {
+    function __toString(): string { return "n"; }
+    function __destruct() {
+        try {
+            getopt("a", [new Loud()]);
+            echo "nested returned\n";
+        } catch (LogicException $e) {
+            echo "nested ", $e->getMessage(), "\n";
+        }
+    }
+}
+class Thrower {
+    function __toString(): string { return "t"; }
+    function __destruct() { echo "thrower\n"; throw new LogicException("dtor"); }
+}
+class Outer {
+    function __toString(): string { $GLOBALS['long'] = null; throw new RuntimeException("outer"); }
+}
+class Clear {
+    function __toString(): string { $GLOBALS['long'] = null; return "c"; }
+}
+function make(int $i): array {
+    return match ($i) {
+        0 => [new Outer(), new Reader()],
+        1 => [new Clear(), new Reader()],
+        2 => [new Outer(), new Nested()],
+        3 => [new Outer(), new Thrower()],
+        default => [new Clear(), new Thrower()],
+    };
+}
+for ($i = 0; $i < 5; $i++) {
+    $rest = 99;
+    $long = make($i);
+    try {
+        getopt("a", $long, $rest);
+        echo "returned | ", $rest, "\n";
+    } catch (Exception $e) {
+        $previous = $e->getPrevious();
+        echo get_class($e), " ", $e->getMessage(), " prev=", $previous ? $previous->getMessage() : "none", " | ", $rest, "\n";
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "dtor sees 2\n\
+         RuntimeException outer prev=none | 2\n\
+         dtor sees 2\n\
+         returned | 2\n\
+         nested inner\n\
+         RuntimeException outer prev=none | 2\n\
+         thrower\n\
+         LogicException dtor prev=outer | 2\n\
+         thrower\n\
+         LogicException dtor prev=none | 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
