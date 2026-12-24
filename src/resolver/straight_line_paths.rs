@@ -1,9 +1,10 @@
 //! Purpose:
 //! Replaces the variable of an `include`/`require` with the static path a plain assignment bound
-//! earlier in the same statement list (`$path = __DIR__.'/x.php'; require $path;`), or that the
+//! earlier in the same statement list (`$path = __DIR__.'/x.php'; require $path;`), that the
 //! guarding condition of an enclosing `if` bound (`if (file_exists($p = __DIR__.'/x.php')) {
-//! require $p; }`), so the resolver reads the include as a literal-path one and compiles its
-//! target.
+//! require $p; }`), or that a `foreach` over a static array literal with a `file_exists` guard
+//! iterates (`foreach (['/a/x.php', '/a/y.php'] as $f) { if (file_exists($f)) { require_once $f;
+//! break; } }`), so the resolver reads the include as a literal-path one and compiles its target.
 //!
 //! Called from:
 //! - `crate::resolver` entry and `files::parse_file()`, before discovery and resolution
@@ -18,6 +19,10 @@
 //!   closure bodies inside expressions are left as written in every phase.
 //! - A guarding-condition binding is scoped to the `if` branch: it does not leak to statements
 //!   after the `if`.
+//! - A `foreach` pin applies only when every array element is a static path and the body guards
+//!   the include with `file_exists($value_var)`; the include is pinned to the first array path
+//!   that names an existing file (matching PHP's "first match wins, then break"), or replaced
+//!   with a no-op when no path exists.
 //! - Only a value the compiler already treats as a static path is substituted, so the rewrite
 //!   never turns a run-time path into a compile-time one.
 
@@ -198,6 +203,19 @@ fn pin_list(stmts: &mut [Stmt], base_dir: &Path) {
         {
             pin_guard_condition_includes(condition, then_body, elseif_clauses, else_body, base_dir);
         }
+        // A `foreach` over a static array literal with a `file_exists` guard
+        // (`foreach (['/a/x.php', '/a/y.php'] as $file) { if (file_exists($file)) { require_once
+        // $file; break; } }`) pins the guarded include to the first array path that exists.
+        if let StmtKind::Foreach {
+            array,
+            value_var,
+            value_by_ref,
+            body,
+            ..
+        } = &mut stmt.kind
+        {
+            pin_foreach_static_array_includes(array, value_var, *value_by_ref, body, base_dir);
+        }
         bound.clear();
     }
 }
@@ -274,6 +292,105 @@ fn pin_branch_with_bindings(body: &mut [Stmt], bindings: &[(String, Expr)], base
             }
         }
         bound.clear();
+    }
+}
+
+/// Whether `expr` is a `file_exists($var)` call where `$var` is the named variable.
+fn is_file_exists_call_on_var(expr: &Expr, var_name: &str) -> bool {
+    if let ExprKind::FunctionCall { name, args } = &expr.kind {
+        if name.is_unqualified()
+            && name.last_segment() == Some("file_exists")
+            && args.len() == 1
+        {
+            if let ExprKind::Variable(arg_name) = &args[0].kind {
+                return arg_name == var_name;
+            }
+        }
+    }
+    false
+}
+
+/// Pins the includes of a `foreach` loop that iterates over a static array literal with a
+/// `file_exists` guard, the Box pattern:
+///
+/// ```php
+/// foreach (['/a/x.php', '/a/y.php'] as $file) {
+///     if (file_exists($file)) {
+///         require_once $file;
+///         break;
+///     }
+/// }
+/// ```
+///
+/// PHP semantics: iterate, check `file_exists`, require the first that exists, `break`. At compile
+/// time we replicate this by finding the first path in the array that names an existing file and
+/// pinning the include to it. If no path exists, the include never executes at run time, so it is
+/// replaced with a no-op. The `foreach` loop structure itself is left intact: the run-time
+/// `file_exists` check still gates the (now literal) include, matching PHP when the compile-time
+/// and run-time file sets agree.
+///
+/// Fails closed: the pin applies only when every array element folds to a static path, the body
+/// contains an `if (file_exists($value_var))` guard, and the guarded include names `$value_var`.
+/// Anything else leaves the loop as written.
+fn pin_foreach_static_array_includes(
+    array: &Expr,
+    value_var: &str,
+    value_by_ref: bool,
+    body: &mut [Stmt],
+    base_dir: &Path,
+) {
+    // A by-ref foreach aliases each element; the value variable is not a simple copy.
+    if value_by_ref {
+        return;
+    }
+    // The iterated expression must be a plain array literal of static path expressions.
+    let items = match &array.kind {
+        ExprKind::ArrayLiteral(items) => items,
+        _ => return,
+    };
+    if items.is_empty() {
+        return;
+    }
+    let mut paths: Vec<Expr> = Vec::with_capacity(items.len());
+    for item in items {
+        if fold_include_path(item, &ResolveState::default()).is_ok() {
+            paths.push(item.clone());
+        } else {
+            // A non-static element makes the iteration value dynamic; fail closed.
+            return;
+        }
+    }
+    // Find the first path that names an existing file; PHP requires the first match and breaks.
+    let pinned_path: Option<Expr> = paths
+        .iter()
+        .find(|path| names_an_existing_file(path, base_dir))
+        .cloned();
+    // Walk the body for `if (file_exists($value_var)) { require $value_var; }`.
+    for stmt in body.iter_mut() {
+        if let StmtKind::If {
+            condition,
+            then_body,
+            ..
+        } = &mut stmt.kind
+        {
+            if !is_file_exists_call_on_var(condition, value_var) {
+                continue;
+            }
+            for then_stmt in then_body.iter_mut() {
+                if let StmtKind::Include { path, .. } = &mut then_stmt.kind {
+                    if let ExprKind::Variable(name) = &path.kind {
+                        if name == value_var {
+                            match &pinned_path {
+                                Some(pinned) => *path = pinned.clone(),
+                                // No path exists: the guard is always false at run time, so the
+                                // include is dead code. Replace it with a no-op.
+                                None => then_stmt.kind = StmtKind::Synthetic(Vec::new()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -692,5 +809,153 @@ mod tests {
         assert!(!any_include_stays_variable_in(
             "<?php\nif (is_string(file_exists($p = '/a/x.php'))) {\n    require $p;\n}\n"
         ));
+    }
+
+    /// A directory holding an existing `x.php` and `y.php` for foreach-array fixtures.
+    fn foreach_fixture_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join("elephc_foreach_paths_fixture");
+        std::fs::create_dir_all(&dir).expect("fixture directory");
+        std::fs::write(dir.join("x.php"), "<?php\n").expect("fixture file x.php");
+        std::fs::write(dir.join("y.php"), "<?php\n").expect("fixture file y.php");
+        dir
+    }
+
+    /// Parses a foreach fixture, runs the pin, and returns whether ANY include still names a
+    /// variable. Also returns whether any include was replaced with a no-op (Synthetic).
+    fn foreach_pin_result(source: &str) -> (bool, bool) {
+        let dir = foreach_fixture_dir();
+        let source = source.replace("/a/", &format!("{}/", dir.display()));
+        let tokens = crate::lexer::tokenize(&source).expect("fixture must tokenize");
+        let mut program = crate::parser::parse_internal(&tokens).expect("fixture must parse");
+        pin_straight_line_include_paths(&mut program, &dir);
+        let mut stays_variable = false;
+        let mut became_noop = false;
+        collect_include_states(&program, &mut stays_variable, &mut became_noop);
+        (stays_variable, became_noop)
+    }
+
+    /// Recursively collects whether any include still names a variable or became a no-op.
+    fn collect_include_states(stmts: &[crate::parser::ast::Stmt], stays_variable: &mut bool, became_noop: &mut bool) {
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Include { path, .. } => {
+                    if matches!(path.kind, ExprKind::Variable(_)) {
+                        *stays_variable = true;
+                    }
+                }
+                StmtKind::Synthetic(body) => {
+                    if body.is_empty() {
+                        *became_noop = true;
+                    }
+                    collect_include_states(body, stays_variable, became_noop);
+                }
+                StmtKind::If {
+                    then_body,
+                    elseif_clauses,
+                    else_body,
+                    ..
+                } => {
+                    collect_include_states(then_body, stays_variable, became_noop);
+                    for (_, body) in elseif_clauses {
+                        collect_include_states(body, stays_variable, became_noop);
+                    }
+                    if let Some(body) = else_body {
+                        collect_include_states(body, stays_variable, became_noop);
+                    }
+                }
+                StmtKind::Foreach { body, .. }
+                | StmtKind::While { body, .. }
+                | StmtKind::DoWhile { body, .. }
+                | StmtKind::For { body, .. } => {
+                    collect_include_states(body, stays_variable, became_noop);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The Box pattern: `foreach (['/a/x.php', '/a/y.php'] as $file) { if (file_exists($file)) {
+    /// require_once $file; break; } }` pins the include to the first existing path.
+    #[test]
+    fn a_foreach_over_static_array_with_file_exists_guard_pins_the_include() {
+        // Both files exist: the first one wins.
+        let (stays_variable, became_noop) = foreach_pin_result(
+            "<?php\nforeach (['/a/x.php', '/a/y.php'] as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "include should be pinned to a literal path");
+        assert!(!became_noop, "include should not become a no-op when a file exists");
+
+        // Only the second file exists: it wins.
+        let dir = foreach_fixture_dir();
+        std::fs::remove_file(dir.join("x.php")).expect("remove x.php");
+        let (stays_variable, became_noop) = foreach_pin_result(
+            "<?php\nforeach (['/a/x.php', '/a/y.php'] as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "include should be pinned to the second path");
+        assert!(!became_noop, "include should not become a no-op when a file exists");
+        // Restore x.php for other tests.
+        std::fs::write(dir.join("x.php"), "<?php\n").expect("restore fixture file x.php");
+
+        // require (not require_once) works the same way.
+        let (stays_variable, _) = foreach_pin_result(
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($file)) {\n        require $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "require should be pinned too");
+
+        // include and include_once work the same way.
+        let (stays_variable, _) = foreach_pin_result(
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($file)) {\n        include $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "include should be pinned too");
+
+        let (stays_variable, _) = foreach_pin_result(
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($file)) {\n        include_once $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "include_once should be pinned too");
+
+        // A concatenated static path folds too.
+        let (stays_variable, _) = foreach_pin_result(
+            "<?php\nforeach (['/a/' . 'x.php'] as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "concatenated paths should fold and pin");
+    }
+
+    /// When no path in the foreach array exists, the guarded include is replaced with a no-op:
+    /// PHP would never execute it because `file_exists` is always false.
+    #[test]
+    fn a_foreach_with_no_existing_path_replaces_the_include_with_a_noop() {
+        let (stays_variable, became_noop) = foreach_pin_result(
+            "<?php\nforeach (['/a/missing1.php', '/a/missing2.php'] as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+        );
+        assert!(!stays_variable, "include should not stay a variable");
+        assert!(became_noop, "include should become a no-op when no file exists");
+    }
+
+    /// The foreach pin fails closed: a non-static array element, a missing file_exists guard,
+    /// a guard on a different variable, an include of a different variable, a by-ref foreach,
+    /// or a non-literal array expression all keep the include dynamic.
+    #[test]
+    fn a_foreach_pin_fails_closed() {
+        for source in [
+            // A non-static array element makes the iteration value dynamic.
+            "<?php\nforeach (['/a/x.php', $argv[1]] as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+            // The array is not a literal.
+            "<?php\n$files = ['/a/x.php'];\nforeach ($files as $file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+            // No file_exists guard at all.
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    require_once $file;\n}\n",
+            // The guard checks a different function.
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (is_file($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+            // The guard checks a different variable.
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($other)) {\n        require_once $file;\n        break;\n    }\n}\n",
+            // The include is of a different variable than the foreach value.
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($file)) {\n        require_once $other;\n        break;\n    }\n}\n",
+            // A by-ref foreach aliases elements; the value is not a simple copy.
+            "<?php\nforeach (['/a/x.php'] as &$file) {\n    if (file_exists($file)) {\n        require_once $file;\n        break;\n    }\n}\n",
+            // The guard has extra arguments.
+            "<?php\nforeach (['/a/x.php'] as $file) {\n    if (file_exists($file, true)) {\n        require_once $file;\n        break;\n    }\n}\n",
+        ] {
+            let (stays_variable, _) = foreach_pin_result(source);
+            assert!(stays_variable, "{source}");
+        }
     }
 }
