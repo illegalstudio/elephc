@@ -645,3 +645,27 @@ fn test_parse_nested_reference_assignment_with_dynamic_keys() {
     );
     assert!(matches!(&value.kind, ExprKind::Reference(_)));
 }
+
+/// `self::$prop = &$this->other` parses to a StaticPropertyAssign whose value is a
+/// Reference wrapping a PropertyAccess, not just a bare Variable.
+#[test]
+fn test_parse_static_property_reference_assignment_from_property_access() {
+    let stmts = parse_source("<?php class C { public static mixed $a; public mixed $b; function f() { self::$a = &$this->b; } }");
+    let StmtKind::ClassDecl { methods, .. } = &stmts[0].kind else {
+        panic!("expected ClassDecl, got {:?}", stmts[0].kind);
+    };
+    let method = methods.iter().find(|m| m.name == "f").expect("method f not found");
+    let StmtKind::StaticPropertyAssign { receiver, property, value } = &method.body[0].kind else {
+        panic!("expected StaticPropertyAssign, got {:?}", method.body[0].kind);
+    };
+    assert!(matches!(receiver, StaticReceiver::Self_));
+    assert_eq!(property, "a");
+    let ExprKind::Reference(source) = &value.kind else {
+        panic!("expected Reference value, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&source.kind, ExprKind::PropertyAccess { property: p, .. } if p == "b"),
+        "expected PropertyAccess source, got {:?}",
+        source.kind
+    );
+}

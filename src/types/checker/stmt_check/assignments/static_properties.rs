@@ -75,12 +75,37 @@ pub(super) fn check_static_property_assign(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     if let ExprKind::Reference(source) = &value.kind {
-        let ExprKind::Variable(_) = &source.kind else {
+        if !matches!(source.kind, ExprKind::Variable(_) | ExprKind::PropertyAccess { .. }) {
             return Err(CompileError::new(
                 source.span,
-                "Reference assignment source must be a local variable",
+                "Reference assignment source must be a local variable or property access",
             ));
-        };
+        }
+        // A property-access source (`self::$s = &$this->p`) must be promoted to a reference
+        // property so the lowering can rebind its slot to the static slot's cell.
+        if let ExprKind::PropertyAccess { object, property: src_property } = &source.kind {
+            let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
+            if let Some(class) = crate::types::checker::single_object_class_name(&obj_ty)
+                .filter(|class| !class.trim_start_matches('\\').is_empty())
+            {
+                let normalized = class.trim_start_matches('\\').to_string();
+                checker
+                    .reference_property_promotions
+                    .insert((normalized.clone(), src_property.clone()));
+                if let Some(info) = checker.classes.get_mut(&normalized) {
+                    if let Some(index) = info.visible_property_index(src_property) {
+                        if !info.property_slot_is_declared(index, src_property) {
+                            info.properties[index].1 = PhpType::Mixed;
+                        }
+                        info.property_reference_slots.resize(info.properties.len(), false);
+                        info.property_reference_slots[index] = true;
+                        info.owned_reference_property_slots.insert(index);
+                        info.reference_properties.insert(src_property.clone());
+                        info.owned_reference_properties.insert(src_property.clone());
+                    }
+                }
+            }
+        }
         let key = static_reference_key(checker, receiver, property);
         if key.as_ref().is_some_and(|key| {
             checker

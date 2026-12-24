@@ -46,18 +46,39 @@ pub(super) fn lower_static_property_assign(
     span: Span,
 ) {
     if let ExprKind::Reference(source) = &value.kind {
-        if let ExprKind::Variable(name) = &source.kind {
-            let target = Expr::new(
-                ExprKind::StaticPropertyAccess {
-                    receiver: receiver.clone(),
-                    property: property.to_string(),
-                },
-                span,
-            );
-            let source_expr = Expr::new(ExprKind::Variable(name.clone()), span);
-            lower_static_property_assign(ctx, receiver, property, &source_expr, span);
-            crate::ir_lower::expr::lower_ref_assign_static_property(ctx, name, &target, span);
-            return;
+        match &source.kind {
+            ExprKind::Variable(name) => {
+                let target = Expr::new(
+                    ExprKind::StaticPropertyAccess {
+                        receiver: receiver.clone(),
+                        property: property.to_string(),
+                    },
+                    span,
+                );
+                let source_expr = Expr::new(ExprKind::Variable(name.clone()), span);
+                lower_static_property_assign(ctx, receiver, property, &source_expr, span);
+                crate::ir_lower::expr::lower_ref_assign_static_property(ctx, name, &target, span);
+                return;
+            }
+            ExprKind::PropertyAccess { object, property: src_property } => {
+                // `self::$static = &$this->instance` shares the static slot's reference cell
+                // with the instance property, mirroring the `Reference(Variable)` arm above:
+                // store the current value, then bind the instance property to the static
+                // slot's cell so writes through either side are observed by the other.
+                let source_expr = Expr::new(
+                    ExprKind::PropertyAccess {
+                        object: object.clone(),
+                        property: src_property.clone(),
+                    },
+                    span,
+                );
+                lower_static_property_assign(ctx, receiver, property, &source_expr, span);
+                lower_static_property_ref_bind_property(
+                    ctx, receiver, property, object, src_property, span,
+                );
+                return;
+            }
+            _ => {}
         }
     }
     let source = match static_property_type(ctx, receiver, property) {
@@ -139,6 +160,41 @@ pub(super) fn lower_static_property_assign(
     if stores_a_string && source_is_owning_temporary && !provisional_load {
         crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
     }
+}
+
+/// Binds an instance property to a static property's reference cell.
+///
+/// Used for `self::$static = &$this->instance`: after the current value is stored into the
+/// static slot, the instance property's slot is rebound to the static slot's reference cell,
+/// so writes through either side are observed by the other. The static slot owns its payload,
+/// so the instance property becomes a borrowed alias of the static storage.
+fn lower_static_property_ref_bind_property(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    static_property: &str,
+    object: &Expr,
+    instance_property: &str,
+    span: Span,
+) {
+    let name = format!("{}::{}", receiver_name(receiver), static_property);
+    let data = ctx.intern_string(&name);
+    let cell_ptr = ctx.emit_value(
+        Op::LoadStaticPropertyRefCell,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        PhpType::Pointer(None),
+        Op::LoadStaticPropertyRefCell.default_effects(),
+        Some(span),
+    );
+    let object_value = lower_expr(ctx, object);
+    let property_data = ctx.intern_string(instance_property);
+    ctx.emit_void(
+        Op::BindPropertyRefCell,
+        vec![object_value.value, cell_ptr.value],
+        Some(Immediate::Data(property_data)),
+        Op::BindPropertyRefCell.default_effects(),
+        Some(span),
+    );
 }
 
 /// Returns true when codegen gives the static-property slot an independently retained value.

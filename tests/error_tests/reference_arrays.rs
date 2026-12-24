@@ -73,12 +73,13 @@ fn property_reference_assignment_requires_a_variable_source() {
     );
 }
 
-/// A static property can join a local's reference set, but only through a variable source.
+/// A static property can join a local's reference set, but only through a variable or
+/// property-access source.
 #[test]
 fn static_property_reference_assignment_requires_a_variable_source() {
     expect_error(
         "<?php class Box { public static mixed $value; } Box::$value = &1;",
-        "Static property reference assignment requires a local variable source",
+        "Reference assignment source must be a local variable or property access",
     );
 }
 

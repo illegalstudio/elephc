@@ -2150,3 +2150,30 @@ echo $a['x']['k'], "\n";
     );
     assert_eq!(out, "42\n");
 }
+
+/// `self::$static = &$this->instance` shares the static slot's reference cell with the
+/// instance property: writes through either side are observed by the other.
+#[test]
+fn test_static_property_reference_assignment_from_property_access() {
+    let out = compile_and_run(
+        r#"<?php
+class C {
+    public static mixed $shared = null;
+    public mixed $instance = 'initial';
+
+    public function bind(): void {
+        self::$shared = &$this->instance;
+    }
+}
+
+$c = new C();
+$c->bind();
+echo C::$shared, "|";
+C::$shared = 'via-static';
+echo $c->instance, "|";
+$c->instance = 'via-instance';
+echo C::$shared, "\n";
+"#,
+    );
+    assert_eq!(out, "initial|via-static|via-instance\n");
+}

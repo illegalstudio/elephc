@@ -571,23 +571,18 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
     *pos = assign_pos + 1;
     // `C::$property =& $local` rebinds the static slot to the local's reference cell. The
     // checker rejects it when the property already has an alias, which the store-then-alias
-    // lowering cannot detach.
+    // lowering cannot detach. The source can also be a property access (`self::$p = &$this->q`),
+    // which the lowering binds through the static slot's reference cell.
     if op == AssignmentOperator::Assign
         && !is_append
         && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
     {
         if let ExprKind::StaticPropertyAccess { receiver, property } = &lhs_expr.kind {
             *pos += 1; // consume '&'
-            let Some((Token::Variable(source), _)) = tokens.get(*pos).cloned() else {
-                return Err(CompileError::new(
-                    span,
-                    "Static property reference assignment requires a local variable source",
-                ));
-            };
-            *pos += 1;
+            let source = parse_assignment_value_expr(tokens, pos)?;
             expect_semicolon(tokens, pos)?;
             let value = Expr::new(
-                ExprKind::Reference(Box::new(Expr::new(ExprKind::Variable(source), span))),
+                ExprKind::Reference(Box::new(source)),
                 span,
             );
             return Ok(Some(Stmt::new(
@@ -977,13 +972,14 @@ fn lower_postfix_reference_assignment(
 ) -> Result<Stmt, CompileError> {
     // `Class::$property =& $local` joins the static storage; the checker refuses it when the
     // property already has an alias because the two-step lowering cannot detach that alias.
+    // The source can be a local variable or a property access (`self::$p =& $this->q`).
     if let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind {
-        let ExprKind::Variable(_) = &source.kind else {
+        if !matches!(source.kind, ExprKind::Variable(_) | ExprKind::PropertyAccess { .. }) {
             return Err(CompileError::new(
                 source.span,
-                "Reference assignment source must be a variable",
+                "Reference assignment source must be a variable or property access",
             ));
-        };
+        }
         return Ok(Stmt::new(
             StmtKind::StaticPropertyAssign {
                 receiver: receiver.clone(),
