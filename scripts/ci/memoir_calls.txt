@@ -1015,8 +1015,5 @@ src/codegen_support/runtime/system/highlight/entry.rs
     rendered output::emit_control_address owned_bytes::emit_release_safe_result output::emit_depth_address
     results mixed_boxing::emit_prepared owned_bytes::emit_release_safe_result mixed_boxing::emit_prepared
     scan output::emit_control_address
-src/codegen_support/runtime/system/highlight/ini.rs
-    emit_release owned_bytes::emit_release_safe_result
-    emit_set owned_bytes::emit_release_safe_result
 src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs
     emit EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell
