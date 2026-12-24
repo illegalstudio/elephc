@@ -490,3 +490,62 @@ fn test_assignment_to_non_variable_still_rejected() {
     assert!(parse_fails("<?php $x = (1 + 2) = 3;"));
     assert!(parse_fails("<?php $x = foo() = 3;"));
 }
+
+/// Chained property reference assignment: `$a->x = $a->y = &$z;` parses the inner
+/// `= &` as a reference assignment expression, not a bitwise AND.
+#[test]
+fn test_parse_chained_property_reference_assignment() {
+    let stmts = parse_source("<?php $this->defaultChunkSize = $this->chunkSize = &$chunkSize;");
+    let StmtKind::PropertyAssign { value, .. } = &stmts[0].kind else {
+        panic!("expected PropertyAssign, got {:?}", stmts[0].kind);
+    };
+    // The outer value is the inner assignment expression.
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    // The inner assignment's value is a Reference wrapping the source variable.
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "chunkSize")),
+        "expected Reference(Variable(chunkSize)), got {:?}",
+        inner_value.kind
+    );
+}
+
+/// Chained plain-variable reference assignment: `$a = $b = &$c;` parses the inner
+/// `= &` as a reference assignment expression.
+#[test]
+fn test_parse_chained_variable_reference_assignment() {
+    let stmts = parse_source("<?php $a = $b = &$c;");
+    let StmtKind::Assign { name, value } = &stmts[0].kind else {
+        panic!("expected Assign, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(name, "a");
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "c")),
+        "expected Reference(Variable(c)), got {:?}",
+        inner_value.kind
+    );
+}
+
+/// Array-element reference assignment as the inner expression of a chained assignment.
+#[test]
+fn test_parse_chained_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $x = $arr['k'] = &$v;");
+    let StmtKind::Assign { value, .. } = &stmts[0].kind else {
+        panic!("expected Assign, got {:?}", stmts[0].kind);
+    };
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "v")),
+        "expected Reference(Variable(v)), got {:?}",
+        inner_value.kind
+    );
+}
