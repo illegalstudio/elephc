@@ -169,10 +169,11 @@ fn literal_names_an_assertion_builtin(module: &Module, inst: &Instruction) -> bo
     })
 }
 
-/// Returns whether a value of this type can be a string naming a function.
+/// Returns whether a value of this type can be a string naming a function: a declared
+/// `callable` can (lowering erases it only after the resolvers are lowered), a `Closure` cannot.
 fn may_hold_a_name(php_type: &PhpType) -> bool {
     match php_type {
-        PhpType::Str | PhpType::Mixed => true,
+        PhpType::Str | PhpType::Mixed | PhpType::DeclaredCallable => true,
         PhpType::Union(members) => members.iter().any(may_hold_a_name),
         _ => false,
     }
@@ -258,6 +259,12 @@ mod tests {
         assert!(resolvers_of(&format!("<?php {class} $a = ['b', 'a']; usort($a, 'strcmp');")).is_empty());
         let opaque = resolvers_of(&format!("<?php {class} $f = trim(' assert_options '); $f(ASSERT_ACTIVE);"));
         assert_eq!(opaque.len(), 2, "{opaque:?}");
+        for parameter in ["callable", "?callable", "callable|false"] {
+            let declared = resolvers_of(&format!(
+                "<?php {class} function call({parameter} $f): void {{ if ($f) {{ $f(ASSERT_ACTIVE); }} }} call('assert_options');"
+            ));
+            assert_eq!(declared.len(), 2, "{parameter}: {declared:?}");
+        }
         let direct = resolvers_of(&format!("<?php {class} function cb() {{}} assert_options(ASSERT_CALLBACK, 'cb');"));
         assert!(direct.iter().any(|name| *name != resolver_name(None)), "{direct:?}");
     }
