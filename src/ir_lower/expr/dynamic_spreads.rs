@@ -154,6 +154,13 @@ fn bind_boxed_spread_args(
         names_parameters: hidden || user_call,
         span,
     };
+    // The unwinder releases the last published owner first, and PHP releases the arguments bound
+    // before a throw from the first one on: publish the last parameter's slot first, and the
+    // sources, which alone hold a builtin's surplus arguments, before every parameter.
+    let mut staged = plan.source_args.iter()
+        .map(|_| initialize_owned_slot(ctx, PhpType::Mixed, &Expr::new(ExprKind::Null, span)))
+        .collect::<Vec<_>>();
+    staged.reverse();
     for _ in 0..crate::types::call_args::regular_param_count(sig) {
         state
             .slots
@@ -164,38 +171,34 @@ fn bind_boxed_spread_args(
             ));
         state.filled.push(initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span)));
     }
+    state.slots.reverse();
     // PHP binds each argument as soon as it is evaluated: a duplicate or unknown name throws
     // before the next argument runs.
-    let mut staged = Vec::with_capacity(plan.source_args.len());
-    for arg in &plan.source_args {
-        staged.push(match &arg.kind {
+    for (arg, slot) in plan.source_args.iter().zip(&staged) {
+        match &arg.kind {
             ExprKind::Spread(source) => {
-                let source = root_value(ctx, source);
-                lower_source(ctx, sig, &state, &source);
-                source
+                fill_source_slot(ctx, slot, source);
+                lower_source(ctx, sig, &state, slot);
             }
             ExprKind::NamedArg { name, value } => {
                 let index = crate::types::call_args::named_param_index(sig, crate::types::call_args::regular_param_count(sig), name);
-                let value = root_value(ctx, value);
+                fill_source_slot(ctx, slot, value);
                 match index {
                     Some(index) => {
-                        bind_named(ctx, sig, &state, index, &value);
-                        value
+                        bind_named(ctx, sig, &state, index, slot);
                     }
                     None if variadic => {
                         let key = Expr::new(ExprKind::StringLiteral(name.to_string()), span);
-                        collect_extra_named(ctx, &state, &key, &value);
-                        value
+                        collect_extra_named(ctx, &state, &key, slot);
                     }
                     None => unreachable!("shared planner validated fixed named argument"),
                 }
             }
             _ => {
-                let value = root_value(ctx, arg);
-                bind_positional(ctx, &state, &value);
-                value
+                fill_source_slot(ctx, slot, arg);
+                bind_positional(ctx, &state, slot);
             }
-        });
+        }
     }
     if !hidden && !user_call {
         let count = ctx.load_local(&state.next, Some(span));
@@ -340,8 +343,9 @@ fn bind_boxed_spread_args(
     }
     // Each retirement restores the owner record published before it, so the order is exactly the
     // reverse of publication; any other leaves the unwind chain on a retired record.
-    let published = state.collector.into_iter().chain(state.tail).chain(state.slots)
-        .chain(staged).chain(string_slots.into_iter().flatten()).collect::<Vec<_>>();
+    let published = state.collector.into_iter().chain(state.tail)
+        .chain(staged.into_iter().rev()).chain(state.slots.into_iter().rev())
+        .chain(string_slots.into_iter().flatten()).collect::<Vec<_>>();
     for slot in published.iter().rev() {
         retire_slot(ctx, slot, span);
     }
@@ -470,9 +474,9 @@ fn nested_spread_assoc_literal(source: &Expr) -> bool {
     matches!(source.kind, ExprKind::ArrayLiteralMixed(_))
 }
 
-/// Stores an expression in a rooted slot whose boxed layout does not depend on its current value.
-fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
-    initialize_owned_slot(ctx, PhpType::Mixed, expr)
+/// Evaluates a source argument into its published slot, whose boxed layout fits any value.
+fn fill_source_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, expr: &Expr) {
+    store_expr_into_temp(ctx, slot, PhpType::Mixed, expr, expr.span);
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.

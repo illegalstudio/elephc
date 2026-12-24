@@ -383,3 +383,30 @@ a["old",{"0":"n","z":"n"}]
 "#);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A throw while a later unpack is evaluated releases the arguments bound before it from the
+/// first one on, as PHP does, in functions, builtins and static methods.
+#[test]
+fn test_throw_during_unpack_releases_bound_arguments_in_order() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class D { function __construct(public string $n) {} function __destruct() { echo $this->n, " "; } }
+class M { static function s($a, $b = 1, $c = 2) {} }
+function boom(): array { throw new RuntimeException("x"); }
+function two(string $p): array { return [new D($p . "1"), new D($p . "2")]; }
+function u($a, $b, ...$rest) {}
+$calls = [
+    fn() => mb_strlen(...two("a"), ...boom()),
+    fn() => u(...two("b"), ...boom()),
+    fn() => u(new D("c"), ...two("d"), ...boom()),
+    fn() => M::s(...two("e"), ...boom()),
+];
+foreach ($calls as $call) {
+    try { $call(); } catch (RuntimeException $e) { unset($e); echo "caught\n"; }
+}
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "a1 a2 caught\nb1 b2 caught\nc d1 d2 caught\ne1 e2 caught\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

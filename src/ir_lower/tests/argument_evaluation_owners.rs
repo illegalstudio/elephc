@@ -878,7 +878,13 @@ function exerciseOwnedSpread(string $text): void {
         };
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
-        let release = owner_op(Op::ReleaseLocalSlot);
+        // Storing the source first releases the slot's initial null; only a later release counts.
+        let release = function.instructions.iter().enumerate().skip(store).find_map(|(index, inst)| {
+            (inst.op == Op::ReleaseLocalSlot && inst.immediate == Some(Immediate::LocalSlot(slot)))
+                .then_some(index)
+        }).unwrap_or_else(|| panic!("{target}: the spread source must be released"));
+        // The empty slot is published before its source runs, below every parameter slot, so an
+        // unwind releases the bound arguments first.
         // A source holding a converted `Stringable` is released early, before its owner record
         // is popped, so a throwing destructor still finds the converted string owned; every
         // release still comes after the later arguments are evaluated.
@@ -890,14 +896,16 @@ function exerciseOwnedSpread(string $text): void {
             })
             .unwrap();
         assert!(
-            source_call < acquire
+            push < source_call
+                && source_call < acquire
                 && acquire < store
-                && store < push
-                && push < later_call
+                && store < later_call
                 && later_call < release
                 && later_call < pop
                 && pop < last_release,
-            "{target}: the spread source stays unwind-visible through later argument evaluation",
+            "{target}: the spread source stays unwind-visible through later argument evaluation: \
+             push {push}, source {source_call}, acquire {acquire}, store {store}, later {later_call}, \
+             release {release}, pop {pop}, last release {last_release}",
         );
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
