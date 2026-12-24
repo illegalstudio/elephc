@@ -69,6 +69,13 @@ pub(super) fn discover_include(
         return Ok(());
     }
 
+    // Function-parameter variable include (e.g. `include $requirementsPhar`) is also
+    // runtime-dynamic. Skip during discovery — the resolution phase replaces it with
+    // a runtime error throw.
+    if super::super::engine_includes::is_function_param_variable(path, state) {
+        return Ok(());
+    }
+
     let path_str = fold_include_path(path, state).map_err(|msg| CompileError::new(span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());

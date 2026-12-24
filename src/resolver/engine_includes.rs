@@ -66,6 +66,18 @@ pub(super) fn is_superglobal_array_access(expr: &Expr) -> bool {
     )
 }
 
+/// Returns true when `expr` is a bare variable reference (`$name`) whose name matches
+/// a function/method parameter in the current scope. After `straight_line_paths` pinning
+/// has run, any surviving bare-variable include whose variable is a function parameter
+/// is provably runtime-dynamic: the parameter's value is only known at call time and
+/// no compile-time technique can resolve it.
+pub(super) fn is_function_param_variable(expr: &Expr, state: &ResolveState) -> bool {
+    let ExprKind::Variable(name) = &expr.kind else {
+        return false;
+    };
+    state.function_params.contains(name)
+}
+
 /// Builds a `throw new \Error(message)` statement for a runtime-dynamic include that
 /// cannot be resolved at compile time. The error only fires if the code path is actually
 /// executed at runtime — in an AOT binary, vendor child-process bootstrap code never runs.
@@ -77,6 +89,28 @@ fn runtime_dynamic_include_throw(span: Span, detail: &str) -> Stmt {
         detail
     );
     // Build: throw new \Error("message");
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
+/// Builds a `throw new \Error(message)` statement for a function-parameter include.
+/// Unlike the superglobal case (dead code in AOT), this code path DOES execute when
+/// the function is called — but an AOT binary cannot load and execute PHP files at
+/// runtime, so the include is fundamentally unresolvable. The message is honest about this.
+fn runtime_dynamic_param_include_throw(span: Span, param_name: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include via function parameter `${}` is not supported in AOT compilation. \
+         AOT binaries cannot load and execute PHP files at runtime. \
+         This code path executes but the include cannot be resolved at compile time.",
+        param_name
+    );
     let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
     let new_expr = Expr::new(
         ExprKind::NewObject {
@@ -114,6 +148,20 @@ pub(super) fn resolve_include_stmt(
         return Ok(Some(vec![runtime_dynamic_include_throw(
             stmt.span,
             "superglobal array access (e.g. $argv[0])",
+        )]));
+    }
+
+    // Bare-variable include via a function parameter (e.g. `include $requirementsPhar`).
+    // After straight_line_paths pinning, any surviving bare-variable include whose variable
+    // is a function parameter is provably runtime-dynamic. Unlike the superglobal case,
+    // this code path DOES execute — but an AOT binary cannot load PHP files at runtime.
+    if is_function_param_variable(path, state) {
+        let ExprKind::Variable(name) = &path.kind else {
+            unreachable!()
+        };
+        return Ok(Some(vec![runtime_dynamic_param_include_throw(
+            stmt.span,
+            name,
         )]));
     }
 

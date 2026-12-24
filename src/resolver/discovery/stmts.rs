@@ -278,14 +278,16 @@ fn discover_stmt(
                 )?;
             }
         }
-        StmtKind::FunctionDecl { params, body, .. } => {
+        StmtKind::FunctionDecl { params, variadic, body, .. } => {
+            let mut fn_state = state.clone();
+            fn_state.function_params = super::super::engine::extract_param_names(params, variadic);
             discover_params(params, base_dir, loaded_paths, include_chain, state, output)?;
             discover_isolated(
                 body,
                 base_dir,
                 loaded_paths,
                 include_chain,
-                state,
+                &fn_state,
                 output,
             )?;
         }
