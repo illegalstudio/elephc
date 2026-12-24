@@ -748,3 +748,45 @@ echo (new RsgLater)->go(["a" => 1, "b" => "t"]), "\n";
     assert_eq!(out.stdout, "01,12,\na1,b2,\nB2\nC1\n{\"a\":1,\"b\":\"t\"}{\"a\":1}\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A callee that keeps raw storage never reads boxed cells as raw values: a scalar variadic of an
+/// overridable method gets converted values, an object one throws, and a builtin refuses the
+/// string keys of a forwarded collector.
+#[test]
+fn test_runtime_spread_binding_raw_storage_is_never_misread() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+interface RsuShape { public function f(string ...$x): string; public function n(int ...$x): string; }
+class RsuBase implements RsuShape {
+    public function f(string ...$x): string { return "base"; }
+    public function n(int ...$x): string { return "base"; }
+}
+class RsuChild extends RsuBase {
+    public function f(string ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count(array_unique($x)); }
+    public function n(int ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count(array_unique($x)); }
+}
+class RsuItem { public function __construct(public int $v) {} }
+function rsu_items(RsuItem ...$x): string { if (count($x) > 9) { foreach (array_pad($x, 20, $x[0]) as $i) { echo "z"; } } $t = 0; foreach ($x as $i) { $t += $i->v; } return "t" . $t; }
+function rsu_format(...$a): string { return sprintf("%s-%s", ...$a); }
+function rsu_try(callable $call): void {
+    try { echo $call(), "\n"; } catch (Error $e) { echo get_class($e), "\n"; }
+}
+function rsu_all(RsuShape $o, array $strings, array $ints): void {
+    rsu_try(fn() => $o->f(...$strings));
+    rsu_try(fn() => $o->n(...$ints));
+}
+rsu_all(new RsuChild, ["xx", "yy", "yy"], [11, 12, 12]);
+rsu_all(new RsuChild, [4 => 5, 9 => "yy"], [4 => "11", 9 => 12]);
+rsu_all(new RsuChild, ["k" => "v"], ["bad"]);
+rsu_all(new RsuBase, ["a"], []);
+function rsu_objects(array $a): void { rsu_try(fn() => rsu_items(...$a)); }
+rsu_objects([]);
+rsu_objects([new RsuItem(1), new RsuItem(2)]);
+rsu_try(fn() => call_user_func_array('rsu_format', ["p", "q"]));
+rsu_try(fn() => call_user_func_array('rsu_format', json_decode('{"b":"p","c":"q"}', true)));
+"#);
+    assert!(out.success, "program failed: {}", out.stderr);
+    // PHP prints `k=v,1` for the string key and `t3` for the objects: both are refused here.
+    assert_eq!(out.stdout, "0=xx,1=yy,2=yy,2\n0=11,1=12,2=12,2\n0=5,1=yy,2\n0=11,1=12,2\n\
+Error\nTypeError\nbase\nbase\nt0\nError\np-q\nArgumentCountError\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
