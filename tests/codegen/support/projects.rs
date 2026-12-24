@@ -1037,3 +1037,70 @@ pub(crate) fn compile_and_run_in_dir(source: &str) -> (String, TestDir) {
     );
     (elephc_out, dir)
 }
+
+/// Runs a multi-file PHP project through the full pipeline up to the type check and returns
+/// the checker's diagnostic message, for fixtures that must be REFUSED at compile time.
+/// Mirrors `compile_and_run_files_with_defines_per_argv` exactly (same include resolution,
+/// prelude injections and target) and stops before codegen, so a refusal here is the same
+/// refusal the CLI binary reports (#2700 review R7: the include-rebind fixture must refuse
+/// like clean main instead of compiling to silent wrong output).
+pub(crate) fn check_files_error_message(files: &[(&str, &str)], main_file: &str) -> String {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+
+    for (path, content) in files {
+        let full_path = dir.join(path);
+        if let Some(parent) = full_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full_path, content).unwrap();
+    }
+
+    let php_path = dir.join(main_file);
+    let source = fs::read_to_string(&php_path).unwrap();
+    let base_dir = php_path.parent().unwrap();
+    elephc::span::Span::register_source_path(0, php_path.display().to_string());
+
+    let tokens = elephc::lexer::tokenize(&source).expect("tokenize failed");
+    let ast = elephc::parser::parse(&tokens).expect("parse failed");
+    let ast = elephc::magic_constants::substitute_file_and_scope_constants(ast, &php_path);
+    let define_set: HashSet<String> = HashSet::new();
+    let ast = elephc::conditional::apply(ast, &define_set);
+    let ast = elephc::goto_lowering::lower_program(ast, &php_path.display().to_string())
+        .expect("goto lowering failed");
+    let (autoload_registry, ast) = elephc::autoload::Registry::build(base_dir, ast);
+    elephc::codegen::set_autoload_rule_count(autoload_registry.rule_count());
+    let (resolved, _included_files) = elephc::resolver::resolve_collecting_includes_with_defines(
+        ast,
+        base_dir,
+        &define_set,
+    )
+    .expect("resolve failed");
+    let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
+    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
+    let resolved = elephc::filter_prelude::inject_if_used_with_ini_for_sapi(
+        resolved,
+        &[],
+        false,
+        &mut prelude_inventory,
+    );
+    let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
+    let resolved =
+        elephc::autoload::run(resolved, base_dir, &autoload_registry).expect("autoload failed");
+    let resolved = elephc::dom_html_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
+        .expect("autoload DOM prelude injection failed");
+    let resolved = elephc::testing_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
+        .expect("testing prelude post-autoload injection failed");
+    let resolved = elephc::object_cast_prelude::inject_if_used(resolved, &mut prelude_inventory)
+        .expect("object-cast prelude injection failed");
+    let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    let resolved = elephc::assertions::apply(resolved);
+    let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
+    match elephc::types::check_with_target(&resolved, target()) {
+        Ok(_) => panic!("expected the type check to refuse the program"),
+        Err(error) => error.message,
+    }
+}

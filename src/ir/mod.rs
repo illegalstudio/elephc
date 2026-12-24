@@ -38,6 +38,7 @@ pub use runtime_fn::{
 pub use builder::Builder;
 pub(crate) use builder::local_load_types_share_storage;
 pub(crate) use builder::local_load_coercion_owns_result;
+pub(crate) use builder::widened_local_storage_type_pub;
 pub use effects::Effects;
 pub use function::{
     Function, FunctionFlags, FunctionId, FunctionParam, LocalKind, LocalSlot,

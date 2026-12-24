@@ -204,36 +204,54 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
             then_body,
             elseif_clauses,
             else_body,
-        } => lower_if(
-            ctx,
-            condition,
-            then_body,
-            elseif_clauses,
-            else_body.as_deref(),
-            stmt.span,
-        ),
+        } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_if(
+                ctx,
+                condition,
+                then_body,
+                elseif_clauses,
+                else_body.as_deref(),
+                stmt.span,
+            );
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
         StmtKind::IfDef {
             symbol,
             then_body,
             else_body,
-        } => lower_ifdef(ctx, symbol, then_body, else_body.as_deref(), stmt.span),
-        StmtKind::While { condition, body } => lower_while(ctx, condition, body, stmt.span),
+        } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_ifdef(ctx, symbol, then_body, else_body.as_deref(), stmt.span);
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
+        StmtKind::While { condition, body } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_while(ctx, condition, body, stmt.span);
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
         StmtKind::DoWhile { body, condition } => {
+            let alias_members = ctx.ref_alias_group_members();
             lower_do_while(ctx, body, condition, stmt.span);
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
         }
         StmtKind::For {
             init,
             condition,
             update,
             body,
-        } => lower_for(
-            ctx,
-            init.as_deref(),
-            condition.as_ref(),
-            update.as_deref(),
-            body,
-            stmt.span,
-        ),
+        } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_for(
+                ctx,
+                init.as_deref(),
+                condition.as_ref(),
+                update.as_deref(),
+                body,
+                stmt.span,
+            );
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
         StmtKind::ArrayAssign {
             array,
             index,
@@ -256,20 +274,28 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
             value_var,
             value_by_ref,
             body,
-        } => lower_foreach(
-            ctx,
-            array,
-            key_var.as_deref(),
-            value_var,
-            *value_by_ref,
-            body,
-            stmt.span,
-        ),
+        } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_foreach(
+                ctx,
+                array,
+                key_var.as_deref(),
+                value_var,
+                *value_by_ref,
+                body,
+                stmt.span,
+            );
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
         StmtKind::Switch {
             subject,
             cases,
             default,
-        } => lower_switch(ctx, subject, cases, default.as_deref()),
+        } => {
+            let alias_members = ctx.ref_alias_group_members();
+            lower_switch(ctx, subject, cases, default.as_deref());
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
+        }
         StmtKind::Include {
             path,
             once,
@@ -277,7 +303,9 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
         } => lower_include(ctx, path, *once, *required, stmt.span),
         StmtKind::IncludeOnceMark { label } => lower_include_once_mark(ctx, label, stmt.span),
         StmtKind::IncludeOnceGuard { label, body } => {
+            let alias_members = ctx.ref_alias_group_members();
             lower_include_once_guard(ctx, label, body, stmt.span);
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
         }
         StmtKind::Throw(expr) => lower_throw(ctx, expr),
         // Nested appends are parser-generated read/push/write-back groups. Fuse the recognized
@@ -305,8 +333,10 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
         } => {
             let callable_snapshot = ctx.static_callable_locals_snapshot();
             let callable_epochs = ctx.static_callable_local_epochs_snapshot();
+            let alias_members = ctx.ref_alias_group_members();
             lower_try(ctx, try_body, catches, finally_body.as_deref(), stmt.span);
             ctx.restore_unchanged_static_closure_locals(callable_snapshot, &callable_epochs);
+            ctx.widen_ref_alias_groups_for_control_flow(&alias_members);
         }
         StmtKind::Break(level) => lower_break(ctx, *level),
         StmtKind::Continue(level) => lower_continue(ctx, *level),

@@ -164,17 +164,16 @@ impl Checker {
         // function.
         //
         // The scope is `current_loop_storage_scope`, which lowering spells the same way for every
-        // body: `main` at top level, the function's name, `Class::method` in a method and a
+        // body: `#main` at top level, the function's name, `Class::method` in a method and a
         // nested scope in a closure. `current_function` names free functions only, so keying on
         // it filed every call inside a method or closure under `main`, lowering looked it up
         // under its own scope, and the call reached codegen naming the stripped template.
         let site = (self.current_loop_storage_scope.clone(), span);
-        // What the enclosing function cannot separate is two calls at the same position inside
-        // same-named functions in two included files: a `Span` carries no file identity, and
-        // include resolution splices without rebasing line numbers. Lowering reads this map by
-        // that key, so a collision would make one call silently invoke the other's function
-        // with arguments of the wrong type. It is a hard error instead — the same "no silent
-        // wrong output" invariant `binding_decision_ambiguity` enforces for local bindings.
+        // Span source identity separates same-named functions in distinct physical files. Two
+        // different answers for one `(scope, span)` key can still come from duplicated or cloned
+        // AST nodes within one body; lowering reads this map by that key, so the collision is a
+        // hard error rather than a silent wrong call — the same invariant
+        // `binding_decision_ambiguity` enforces for local bindings.
         //
         // The checker re-walks a body once per call-site specialization, so the same key being
         // re-recorded with the SAME answer is normal and must not be flagged.
@@ -183,11 +182,11 @@ impl Checker {
                 return Err(CompileError::new(
                     span,
                     &format!(
-                        "Two different generic instantiations, '{}' and '{}', resolve at the same \
-                         position inside the same function. A source position carries no file \
-                         identity, so the two calls cannot be told apart; move one of them to a \
-                         different line",
-                        previous, instantiated
+                        "Two different generic instantiations, '{}' and '{}', resolve at source \
+                         identity {}, line {} column {} in one body scope. Distinct physical files \
+                         have distinct source identities; duplicated or cloned AST nodes can still \
+                         share one `(scope, span)` key, so elephc refuses to choose between them",
+                        previous, instantiated, span.source_id(), span.line, span.col
                     ),
                 ));
             }

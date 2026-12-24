@@ -455,3 +455,99 @@ $e = [1,2,3]; $f = &$e; $spare = [0]; $f = &$spare; $f = &$e; array_splice($e, 1
         )
     );
 }
+
+/// Verifies a named-argument `$replacement` inserts the value PHP evaluated for it, not a
+/// later value a subsequent argument wrote into the same ref cell.
+///
+/// Named arguments evaluate in SOURCE order, so `replacement: $b` snapshots `$b` before
+/// `length: ($x = 1)` writes the cell `$b` aliases. The materialized replacement must come
+/// from that snapshot: re-loading the cell when the call is built would insert the later
+/// value. Every expected value is verbatim host PHP 8.5.10 output for the same fixture.
+#[test]
+fn test_array_splice_named_replacement_inserts_the_evaluated_snapshot() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [1,2,3]; $b = &$a; echo $b[0], "|"; $x = 9; $b = &$x;
+array_splice(replacement: $b, array: $a, offset: 1, length: ($x = 1));
+echo implode(",", $a), "\n";
+echo "x=$x b=$b\n";
+$c = [1,2,3]; $d = &$c; echo $d[0], "|"; $y = 9; $d = &$y;
+array_splice(replacement: $d, array: $c, offset: ($y = 7) - 6, length: 1);
+echo implode(",", $c), "\n";
+echo "y=$y d=$d\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "1|1,9,3\n",
+            "x=1 b=1\n",
+            "1|1,9,3\n",
+            "y=7 d=7\n",
+        )
+    );
+}
+
+/// Verifies the boxed ref-cell snapshot a scalar `$replacement` unboxes is released rather
+/// than leaked: the unbox reads the snapshot, so the box itself must be freed at
+/// materialization. A single call leaks one 40-byte box, which the heap-debug summary
+/// reports instead of hiding in a loop total.
+#[test]
+fn test_array_splice_scalar_replacement_snapshot_is_released() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = [1,2,3]; $b = &$a; echo $b[0], "|"; $x = 9; $b = &$x;
+array_splice($a, 1, 1, $b);
+echo implode(",", $a), "\n";
+"#,
+    );
+    assert_eq!(out.stdout, "1|1,9,3\n", "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "scalar replacement snapshot leaked: {}",
+        out.stderr
+    );
+}
+
+/// Verifies a float `$replacement` read through a rebound reference is extracted into the
+/// FLOAT result register, not the integer one.
+///
+/// `Op::MixedUnbox`'s backend only moves the payload into the integer result register, so
+/// a Float result was stored from a stale d0/xmm0: a float operation in a later named
+/// argument clobbers the register and the splice inserted that stale value (0 instead of
+/// 9.5, measured). The extraction now casts through `__rt_mixed_cast_float`, which answers
+/// in the float result register. Every expected value is verbatim host PHP 8.5.10 output.
+#[test]
+fn test_array_splice_float_replacement_reads_the_float_result_register() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [1.0, 2.0, 3.0]; $b =& $a; echo $b[0]; $x = 9.5; $b =& $x;
+array_splice($a, 1, 1, $b);
+echo implode(",", $a), "\n";
+$c = [1.0, 2.0, 3.0]; $d =& $c; echo $d[0]; $y = 9.5; $d =& $y;
+array_splice(replacement: $d, array: $c, offset: 1, length: ($z = 7.7) > 0 ? 1 : 1);
+echo implode(",", $c), "\n";
+"#,
+    );
+    assert_eq!(out, concat!("11,9.5,3\n", "11,9.5,3\n"));
+}
+
+/// Verifies a string `$replacement` read through a rebound reference is persisted before
+/// the snapshot box is released.
+///
+/// `Op::MixedUnbox` only borrows the box's bytes (its retain helper skips `Str`, which the
+/// backend does not refcount), so releasing the owned snapshot freed the string before the
+/// splice read it — the inserted text came back corrupted (measured). The extraction now
+/// casts through `__rt_mixed_cast_string`, which persists an independent allocation.
+/// Every expected value is verbatim host PHP 8.5.10 output for the same fixture.
+#[test]
+fn test_array_splice_string_replacement_is_persisted_before_snapshot_release() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ["a", "b", "c"]; $b =& $a; echo $b[0]; $x = "replacement"; $b =& $x;
+array_splice($a, 1, 1, $b);
+echo implode(",", $a), "\n";
+"#,
+    );
+    assert_eq!(out, "aa,replacement,c\n");
+}

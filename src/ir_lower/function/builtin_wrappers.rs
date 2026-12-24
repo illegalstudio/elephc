@@ -213,6 +213,8 @@ fn lower_callable_body_with_mode(
         // independent site tables to forward, and a builtin wrapper has neither.
         &Default::default(),
         &Default::default(),
+        &Default::default(), // conditional reference-alias store sites
+        &Default::default(), // reference-alias publication decisions
         &Default::default(), // sparse key write sites
         &Default::default(), // key-sort promotion sites
         &Default::default(), // promotable arrays

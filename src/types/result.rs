@@ -144,6 +144,80 @@ pub struct ArrayPushPropertyPlan {
     pub live_addressable: bool,
 }
 
+/// Checker-selected treatment of one plain-local `$target =& $source` site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefAliasGroupDecision {
+    /// Form the explicit alias group and publish stores without changing straight-line storage.
+    Publish,
+    /// Form the group and box eligible frame-owned members of this rebinding generation because
+    /// a conditional ordinary write needs one layout on every path. Each generation is decided
+    /// independently; an external member makes only its own generation Legacy.
+    PublishConditional,
+    /// Keep the legacy reference lowering without forming a publication group.
+    Legacy,
+    /// Legacy because the site sits inside a conditional (its scan depth is above zero), so the
+    /// binding may not execute on every path. Behaves exactly like `Legacy` everywhere; the
+    /// distinct value lets lowering skip whole-frame payload-metadata retypes that would be
+    /// unsound when the cell identity is path-dependent.
+    LegacyConditional,
+}
+
+/// Alias-publication state for plain-local reference-alias sites: the per-site publication
+/// decisions, plus the conditional-site inventory lowering consults to skip whole-frame
+/// payload-metadata retypes whose aliased cell identity would be path-dependent.
+#[derive(Debug, Default)]
+pub struct RefAliasGroupDecisions {
+    /// Publication mode per site, keyed by `(body scope, statement span, target name, source name)`.
+    pub decisions: HashMap<(String, Span, String, String), RefAliasGroupDecision>,
+    /// Every reference-assignment site sitting at a syntactic conditional depth above zero,
+    /// keyed by `(body scope, statement span, target name)` — deliberately WITHOUT the source
+    /// name: a non-variable source (array element, property, call) is staged through a synthetic
+    /// local at lowering time, so no per-site publication decision is recorded for it and its
+    /// source name is not reproducible there. Lowering consults this set to skip the whole-frame
+    /// payload-metadata retype inside a conditional arm for EVERY source shape. The consult is a
+    /// pure predicate — skipping a metadata retype is idempotent, unlike a kill or retype decision
+    /// that releases and re-binds — so an optimizer clone carrying the same span answers the same
+    /// skip on both copies, and this set is deliberately NOT chained into
+    /// `local_binding_decision_spans()`.
+    pub conditional_sites: HashSet<(String, Span, String)>,
+    /// Names passed to a REJECTS-NULL by-reference position in each body scope,
+    /// keyed by `(body scope, local name)`. The checker refuses to box these names
+    /// and routes their whole component Legacy (`component_passed_by_ref`), so
+    /// lowering must not force-box them either: a typed by-reference callee that
+    /// rejects null would read the box pointer as the payload (measured misread
+    /// and segfault where clean main prints the PHP output — review R10 GLM F-1).
+    /// Null-admitting and builtin in-place by-ref positions are deliberately NOT
+    /// exported: their storage is compiler-managed and boxable, so they stay in
+    /// the force-box set and keep publishing, matching the planner (review R16
+    /// deepseek P1 — the old broader export desynchronized the two sides).
+    pub passed_by_ref_locals: HashSet<(String, String)>,
+    /// Static locals of each body scope, keyed by `(body scope, local name)`. A static's
+    /// slot outlives the call and keeps its declared representation, so lowering must not
+    /// force-box an alias component holding one: the promotion would widen the static's
+    /// slot to Mixed while `init_static_local` still stores the raw payload (measured
+    /// segfault where PHP and clean main exit 0 — review R12 GLM F-1).
+    pub static_locals: HashSet<(String, String)>,
+    /// Names bound to a FOREIGN cell through a non-variable reference-assignment source
+    /// (property `& $o->v`, static property `& S::$sv`, by-ref call return `& cell()`),
+    /// keyed by `(body scope, local name)`. The cell belongs to another owner and keeps
+    /// its representation, so lowering must not force-box an alias component holding one:
+    /// the boxed store would write a box pointer into the foreign raw cell (measured
+    /// segfault exit 139 where PHP and clean main exit 0 — review R13 GLM F-1).
+    pub foreign_cell_locals: HashSet<(String, String)>,
+    /// By-reference closure captures of each body scope, keyed by `(body scope, local name)`.
+    /// A captured cell belongs to the enclosing frame and keeps its representation, so
+    /// lowering must not force-box an alias component holding one (measured segfault on
+    /// the multi-call conditional-rebind-onto-capture shape where clean main exits 0 —
+    /// review R13 deepseek F-1). The lowering's own `caller_owned_ref_locals` only sees
+    /// `function().params`, which never lists closure captures.
+    pub by_ref_capture_locals: HashSet<(String, String)>,
+}
+
+/// Ordinary stores boxed for a conditional alias generation, keyed by
+/// `(body scope, statement span, local name)`. This is separate from the span-keyed general
+/// mixed-storage map because generic clones preserve template spans but have distinct body scopes.
+pub type RefAliasMixedStorageStoreSites = HashSet<(String, Span, String)>;
+
 #[derive(Debug)]
 /// Aggregate result of type checking, carrying type environments, declarations,
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
@@ -164,10 +238,11 @@ pub struct CheckResult {
     /// Typed clones of user functions that direct calls handing on a promotable `array<int>`
     /// asked for; spliced like the instantiations above (`generics::promotable_clones`).
     pub requested_promotable_clones: Vec<crate::generics::promotable_clones::PromotableCloneRequest>,
-    /// Call site -> the instantiated function that call resolved to.
+    /// `(enclosing body scope, call span)` -> the instantiated function that call resolved to.
     ///
-    /// Keyed by `Span` exactly like `builtin_call_types`, and consumed by lowering the same
-    /// way. See `Checker::generic_call_sites` for why lowering cannot re-derive it.
+    /// Consumed by lowering with the same scope spelling. The scope is required because generic
+    /// clones preserve their template span; this differs from the optimizer's span-only clone
+    /// veto set. See `Checker::generic_call_sites` for why lowering cannot re-derive it.
     pub generic_call_sites: HashMap<(String, Span), String>,
     /// Every generic CLASS instantiation a `new` asked for, as (template key, type arguments).
     pub requested_class_instantiations: Vec<(String, crate::generics::Bindings)>,
@@ -300,30 +375,16 @@ pub struct CheckResult {
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.
     ///
-    /// The name is not decoration, it is half the key. A `Span` carries line/col and NOTHING
-    /// about which file they are in, and include resolution splices every included file's AST
-    /// into one program without rebasing line numbers, so line 4 column 1 of `main.php` and of
-    /// `lib.php` are the SAME `Span`. Lowering must therefore check that the decision it found
-    /// is about the variable in front of it; without that check a retype recorded in one file
-    /// re-binds an unrelated same-position assignment in another (measured: a conditional
-    /// `$w = …` in an included file lost its whole binding, printing `|s` where PHP prints
-    /// `a1|s`).
+    /// The name is half the key because parser-synthesized nodes and generic clones can give
+    /// different locals one span within a parsed source. `Span` already packs source identity, so
+    /// equal coordinates in distinct physical files are distinct keys. The value is a SET so one
+    /// local's decision cannot evict another local's decision at a shared span.
     ///
-    /// The value is a SET, exactly like [`CheckResult::mixed_storage_store_sites`], because two
-    /// DIFFERENT locals can be killed at the same (line, column) in two different files. With one
-    /// name per span the later insert silently EVICTED the earlier decision; the evicted site then
-    /// fell back to the pre-feature null store, which widens the abandoned slot to boxed `Mixed`
-    /// while every read already lowered above it keeps its narrower IR type — measured as `Fatal
-    /// error: heap memory exhausted` on a loop of `string` reads where PHP prints its sum.
-    ///
-    /// The name does NOT make the key unique: the same NAME at the same line and column in two
-    /// files is still one key for two sites, and that shape was measured printing `|s` where PHP
-    /// prints `a1|5` — in a program that was a plain compile error before this feature existed.
-    /// It is not left ambiguous. `checker::binding_decision_ambiguity` counts, per role, how many
-    /// nodes each recorded key actually names and REJECTS the program when a key names more than
-    /// one, so an ambiguous decision is a compile error and never a silent re-bind. Giving `Span`
-    /// file identity would remove the ambiguity outright, and every span-keyed map here would
-    /// want it.
+    /// The name does not make the key unique: duplicated or cloned AST nodes can carry the same
+    /// name and span. `checker::binding_decision_ambiguity` counts nodes per role and REJECTS a
+    /// key that names more than one, so an ambiguous decision is a compile error rather than a
+    /// silent re-bind. Ref-alias decisions additionally include body scope in both their key and
+    /// tally so generic monomorphizations remain distinct.
     pub local_bind_kill_sites: HashMap<Span, HashSet<String>>,
     /// Unconditional statement-form unsets allowed to detach an ordinary promoted reference.
     /// Unlike binding kills, these preserve the checker's escaped-reference type restrictions.
@@ -344,13 +405,22 @@ pub struct CheckResult {
     /// same statement-form-assignment tally the retype decisions use, because both roles name
     /// exactly that node kind.
     ///
-    /// The value is a SET because two DIFFERENT locals can be marked at the same (line, column) in
-    /// two different files, and a `Span` cannot tell them apart. With one name per span the later
-    /// body's decision evicted the earlier one silently — the evicted local dropped out of
-    /// [`CheckResult::mixed_storage_local_names`] while the checker still typed it `Mixed`, and the
-    /// compiler panicked (`strlen cannot lower checked operand type Int`) on valid PHP. Same-NAME
-    /// collisions remain genuinely ambiguous and are still rejected by the ambiguity pass.
+    /// The value is a SET because parser-synthesized nodes and clones can mark different locals at
+    /// one span within a parsed source; one name's insert must not evict another's. `Span` source
+    /// identity separates distinct physical files. Same-name nodes sharing a key remain genuinely
+    /// ambiguous and are rejected by the ambiguity pass.
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
+    /// Ordinary stores boxed for a conditional reference-alias generation. The body scope is
+    /// part of every key so monomorphized bodies that preserve one template span cannot retire
+    /// or authorize one another's stores.
+    pub ref_alias_mixed_storage_store_sites: RefAliasMixedStorageStoreSites,
+    /// Plain-local reference-alias sites whose publication mode was decided by the syntactic
+    /// pre-scan, plus the conditional-site inventory lowering consults to skip whole-frame
+    /// payload-metadata retypes for sources that record no publication decision. Absent sites,
+    /// including eval fragments with empty maps, keep the legacy reference lowering. The body
+    /// scope, target and source names are part of the key so one position or a same-named local
+    /// in another body cannot authorize a different alias pair.
+    pub ref_alias_group_decisions: RefAliasGroupDecisions,
     /// Local array writes promoted to hash storage because their integer key may skip a slot of
     /// a non-empty packed array, as span -> the SET of local NAMES written there. Keyed like
     /// `local_bind_kill_sites`; the decision is idempotent, so post-typecheck clones need no veto.
@@ -365,12 +435,15 @@ pub struct CheckResult {
 }
 
 impl CheckResult {
-    /// Every span carrying a local-binding decision: kills, reference detaches, retypes and stores.
+    /// Every span carrying a local-binding decision: kills, reference detaches, retypes, stores
+    /// and explicit reference-alias publication decisions.
     ///
-    /// Handed to the post-typecheck optimizer. These decisions are keyed BY SPAN and EIR lowering
-    /// consults them by span, so any pass that CLONES an AST node would hand one decision to two
-    /// syntactic sites — and abandoning a binding is not idempotent. The invariant is therefore on
-    /// the OPTIMIZER as a whole: no pass may clone a node carrying one of these spans, and a pass
+    /// Handed to the post-typecheck optimizer as a conservative span-only veto set. General
+    /// binding maps are consulted by span/name; alias decisions and derived stores additionally
+    /// include body scope at their lowering consult. Any pass that CLONES an AST node carrying one
+    /// of these spans could hand one decision to two syntactic sites — and abandoning a binding is
+    /// not idempotent. The invariant is therefore on the OPTIMIZER as a whole: no pass may clone a
+    /// node carrying one of these spans, and a pass
     /// that clones must consult this set and veto itself. Two passes clone today and both are
     /// guarded through `optimize::control::binding_decisions` — DCE's tail-sinking
     /// (`optimize::control::dce`) and the single-case switch rewrite reached from the prune and
@@ -393,6 +466,12 @@ impl CheckResult {
             .chain(self.local_retype_sites.keys())
             .chain(self.mixed_storage_store_sites.keys())
             .chain(
+                self.ref_alias_mixed_storage_store_sites
+                    .iter()
+                    .map(|(_, span, _)| span),
+            )
+            .chain(self.ref_alias_group_decisions.decisions.keys().map(|(_, span, _, _)| span))
+            .chain(
                 self.boxed_reference_promotion_sites
                     .keys()
                     .map(|(_, span)| span),
@@ -408,15 +487,34 @@ impl CheckResult {
     /// stores and reads it through that one type, so a literal of a concrete type hands lowering a
     /// view the checker never approved. See `optimize::binding_decisions`.
     ///
+    /// Names in a supported conditional alias component are included from their PublishConditional
+    /// decisions too, since a target boxed at its alias site need not have an ordinary assignment span.
     /// This is the NAMES, not the spans, because the consumer is name-keyed. It is also a
     /// program-wide union rather than per-body: the AST passes have no body identity to key on,
     /// and over-approximating only costs constant propagation on a name some other body boxed.
     pub fn mixed_storage_local_names(&self) -> HashSet<String> {
-        self.mixed_storage_store_sites
+        let mut names: HashSet<String> = self.mixed_storage_store_sites
             .values()
             .flatten()
             .cloned()
-            .collect()
+            .chain(
+                self.ref_alias_mixed_storage_store_sites
+                    .iter()
+                    .map(|(_, _, name)| name.clone()),
+            )
+            .collect();
+        // A conditional alias target can be boxed before its first ordinary assignment (or have
+        // no ordinary assignment at all), so its name need not occur in the store-site values.
+        // Only PublishConditional generations box eligible members from their ordinary stores;
+        // straight-line Publish decisions and Legacy/absent sites must not widen constant
+        // propagation. The general and scoped derived-store sets above cover those writes.
+        for ((_, _, target, source), decision) in &self.ref_alias_group_decisions.decisions {
+            if *decision == RefAliasGroupDecision::PublishConditional {
+                names.insert(target.clone());
+                names.insert(source.clone());
+            }
+        }
+        names
     }
 }
 

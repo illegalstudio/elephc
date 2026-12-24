@@ -128,6 +128,8 @@ pub(super) fn lower_interface_adapter(
         &Default::default(), // detached reference sites
         &Default::default(), // retyped binding sites
         &Default::default(), // mixed storage store sites
+        &Default::default(), // conditional reference-alias store sites
+        &Default::default(), // reference-alias publication decisions
         &Default::default(), // sparse key write sites
         &Default::default(), // key-sort promotion sites
         &Default::default(), // promotable arrays
