@@ -235,9 +235,27 @@ impl Checker {
         args: &[Expr],
         env: &TypeEnv,
     ) {
-        if !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
-            return;
+        if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+            self.promote_method_variadic(class_name, method_key, |checker| {
+                checker.unpacks_unknown_keys(args, env)
+            });
         }
+    }
+
+    /// Promotes them for `call_user_func_array([$object, 'm'], $args)`, whose array is only known
+    /// at run time.
+    pub(crate) fn promote_method_variadic_for_runtime_array(&mut self, class_name: &str, method: &str) {
+        self.promote_method_variadic(class_name, &php_symbol_key(method), |_| true);
+    }
+
+    /// Promotes the methods `class_name::method_key` can select, when one of them declares a
+    /// variadic, `receives_names` says that the call may pass names, and every body accepts them.
+    fn promote_method_variadic(
+        &mut self,
+        class_name: &str,
+        method_key: &str,
+        receives_names: impl FnOnce(&mut Self) -> bool,
+    ) {
         let family = self.method_family(class_name, method_key);
         let label = |name: &str| format!("{name}::{method_key}");
         let collects = family.iter().any(|name| {
@@ -251,7 +269,7 @@ impl Checker {
         });
         if !collects
             || family.iter().any(|name| self.unpacked_names_refused.contains(&label(name)))
-            || !self.unpacks_unknown_keys(args, env)
+            || !receives_names(self)
             || !self.admits_unpacked_names(&label(class_name))
         {
             return;
@@ -272,6 +290,23 @@ impl Checker {
                     table.get_mut(method_key).map(promote_variadic_to_descriptor_container);
                 }
             }
+        }
+    }
+
+    /// Promotes the declared variadic of every constructor when a construction whose class is only
+    /// known at run time unpacks unknown keys: any class can be the one it names.
+    pub(crate) fn promote_constructors_for_unpack(&mut self, args: &[Expr], env: &TypeEnv) {
+        if !self.unpacks_unknown_keys(args, env) {
+            return;
+        }
+        let mut names: Vec<String> = self.classes.iter()
+            .filter(|(_, info)| info.methods.get("__construct")
+                .is_some_and(|sig| sig.variadic.is_some()))
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        for name in names {
+            self.promote_method_variadic_for_unpack(&name, "__construct", args, env);
         }
     }
 

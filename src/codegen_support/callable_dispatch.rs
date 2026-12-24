@@ -74,9 +74,16 @@ pub(crate) fn runtime_builtin_wrapper_supported_at_arity(
 }
 
 /// Builds a static-method runtime wrapper signature that can receive keyed variadic tails.
+///
+/// The wrapper hands its collector to the method as it is, so a method whose body reads raw
+/// elements (`array<int>`) keeps that type: the invoker then converts the values for it.
 pub(crate) fn static_method_runtime_wrapper_sig(sig: &FunctionSig) -> FunctionSig {
     let mut wrapper_sig = callable_wrapper_sig(sig);
-    if wrapper_sig.variadic.is_some() {
+    let raw_elements = crate::types::signatures::variadic_param_index(sig).is_some_and(|index| {
+        !sig.ref_params.get(index).copied().unwrap_or(false)
+            && !crate::types::signatures::variadic_storage_accepts_named_entries(sig)
+    });
+    if wrapper_sig.variadic.is_some() && !raw_elements {
         if let Some((_, ty)) = wrapper_sig.params.last_mut() {
             *ty = PhpType::Iterable;
         }

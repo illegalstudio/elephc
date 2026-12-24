@@ -790,3 +790,128 @@ rsu_try(fn() => call_user_func_array('rsu_format', json_decode('{"b":"p","c":"q"
 Error\nTypeError\nbase\nbase\nt0\nError\np-q\nArgumentCountError\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A constructor whose class is only known at run time, `new static`, and the callbacks of
+/// `call_user_func_array()` collect lists, integer gaps and string keys of an unknown array.
+#[test]
+fn test_runtime_spread_binding_dynamic_callees_collect_unpacked_names() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class RdcItem { public function __construct(public int $v) {} }
+class RdcInts { public string $r = ''; public function __construct(int ...$x) { foreach ($x as $k => $v) { $this->r .= "$k=" . ($v + 1) . ","; } $this->r .= count($x); } }
+class RdcFloats { public string $r = ''; public function __construct(int $h, float ...$x) { $this->r = $h . ":"; foreach ($x as $k => $v) { $this->r .= "$k=" . ($v * 2) . ","; } $this->r .= count($x); } }
+class RdcStrings { public string $r = ''; public function __construct(string ...$x) { foreach ($x as $k => $v) { $this->r .= "$k=" . strtoupper($v) . ","; } $this->r .= count($x); } }
+class RdcItems { public string $r = ''; public function __construct(RdcItem ...$x) { foreach ($x as $k => $i) { $this->r .= "$k=" . $i->v . ","; } $this->r .= count($x); } }
+class RdcFamily { public string $r = ''; public function __construct(RdcItem ...$x) { foreach ($x as $k => $i) { $this->r .= "$k=" . $i->v . ","; } }
+    public static function make(array $a): static { return new static(...$a); }
+    public static function pair(int $n): static { $l = [new RdcItem($n), new RdcItem(2)]; return new static(...$l); } }
+class RdcFixed { public string $r; public function __construct(int $a, int $b = 7) { $this->r = "$a,$b"; }
+    public static function pair(int $n): static { $l = [$n, 2]; return new static(...$l); } }
+class RdcFamilyChild extends RdcFamily {}
+class RdcMethods {
+    public function m(string ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count($x); }
+    public static function s(int ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count($x); }
+}
+function rdc_sum(int ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . array_sum($x); }
+function rdc_new(string $class, array $a): void { echo (new $class(...$a))->r, "\n"; }
+function rdc_calls(string $f, array $a): void {
+    echo call_user_func_array([new RdcMethods, 'm'], $a), " ", call_user_func_array(['RdcMethods', 's'], $a), " ",
+        call_user_func_array('RdcMethods::s', $a), " ", call_user_func_array($f, $a), "\n";
+}
+$t = "7" . rand(1, 1);
+foreach (['RdcInts', 'RdcFloats', 'RdcStrings'] as $class) {
+    rdc_new($class, [3, $t]);
+    rdc_new($class, [4 => 3, 9 => $t]);
+    rdc_new($class, [3, 'k' => $t]);
+}
+rdc_new('RdcFloats', ['k' => 2.5, 'h' => 4]);
+rdc_new('RdcItems', [new RdcItem(1), new RdcItem(2)]);
+rdc_new('RdcItems', [4 => new RdcItem(1), 9 => new RdcItem(2)]);
+rdc_new('RdcItems', ['k' => new RdcItem(1), 'l' => new RdcItem(2)]);
+rdc_new('RdcItems', []);
+rdc_calls('rdc_sum', [3, $t]);
+rdc_calls('rdc_sum', [4 => 3, 9 => $t]);
+rdc_calls('rdc_sum', ['k' => 3, 'l' => $t]);
+foreach ([RdcFamily::make([4 => new RdcItem(1)]), RdcFamilyChild::make(['k' => new RdcItem(5)]), RdcFamilyChild::pair(6), RdcFixed::pair(8)] as $o) { echo get_class($o), " ", $o->r, "\n"; }
+"#);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "0=4,1=72,2\n\
+0=4,1=72,2\n\
+0=4,k=72,2\n\
+3:0=142,1\n\
+3:0=142,1\n\
+3:k=142,1\n\
+0=3,1=71,2\n\
+0=3,1=71,2\n\
+0=3,k=71,2\n\
+4:k=5,1\n\
+0=1,1=2,2\n\
+0=1,1=2,2\n\
+k=1,l=2,2\n\
+0\n\
+0=3,1=71,2 0=3,1=71,2 0=3,1=71,2 0=3,1=71,74\n\
+0=3,1=71,2 0=3,1=71,2 0=3,1=71,2 0=3,1=71,74\n\
+k=3,l=71,2 k=3,l=71,2 k=3,l=71,2 k=3,l=71,74\n\
+RdcFamily 0=1,\n\
+RdcFamilyChild k=5,\n\
+RdcFamilyChild 0=6,1=2,\n\
+RdcFixed 8,2\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The same callees with a body that keeps raw storage get converted values for a list or for
+/// integer keys, and throw for a string key or an object of another class.
+#[test]
+fn test_runtime_spread_binding_dynamic_callees_never_read_raw_storage() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class RdrItem { public function __construct(public int $v) {} }
+class RdrOther { public string $s = "other"; }
+class RdrText { public function __toString(): string { return "text" . rand(1, 1); } }
+class RdrBroken { public function __toString(): string { throw new Exception("broken"); } }
+class RdrInts { public string $r = ''; public function __construct(int $h, int ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } $this->r = $h . ":"; foreach ($x as $k => $v) { $this->r .= "$k=$v,"; } } }
+class RdrStrings { public string $r = ''; public function __construct(string ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } foreach ($x as $k => $v) { $this->r .= "$k=$v,"; } } }
+class RdrItems { public string $r = ''; public function __construct(RdrItem ...$x) { if (count($x) > 9) { echo count(array_unique($x)); } foreach ($x as $k => $i) { $this->r .= "$k=" . $i->v . ","; } } }
+class RdrMethods {
+    public static function s(float ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count(array_unique($x)); }
+}
+function rdr_strings(string ...$x): string { $o = ""; foreach ($x as $k => $v) { $o .= "$k=$v,"; } return $o . count(array_unique($x)); }
+function rdr_new(string $class, array $a): void { try { echo (new $class(...$a))->r, "\n"; } catch (Throwable $e) { echo get_class($e), "\n"; } }
+function rdr_call(array $a): void { try { echo call_user_func_array('rdr_strings', $a), "\n"; } catch (Throwable $e) { echo get_class($e), "\n"; } }
+function rdr_static(array $a): void { try { echo call_user_func_array(['RdrMethods', 's'], $a), "\n"; } catch (Throwable $e) { echo get_class($e), "\n"; } }
+$t = "7" . rand(1, 1);
+rdr_new('RdrInts', [1, $t, 8.0]);
+rdr_new('RdrInts', [2 => 1, 5 => $t, 9 => true]);
+rdr_new('RdrInts', ['h' => 4]);
+rdr_new('RdrInts', [1, 'k' => 5]);
+rdr_new('RdrStrings', [2 => $t, 5 => 12, 9 => new RdrText]);
+rdr_new('RdrStrings', [2 => $t, 5 => new RdrBroken]);
+rdr_new('RdrStrings', ['k' => $t]);
+rdr_new('RdrItems', [new RdrItem(1), new RdrItem(2)]);
+rdr_new('RdrItems', [2 => new RdrItem(1), 5 => new RdrItem(2)]);
+rdr_new('RdrItems', ['k' => new RdrItem(1)]);
+rdr_new('RdrItems', [new RdrItem(1), new RdrOther]);
+rdr_new('RdrItems', [2 => new RdrItem(1), 5 => 11]);
+rdr_call([$t, 12]); rdr_call([4 => $t, 9 => 12]); rdr_call(['k' => $t]);
+rdr_static([1.5, 2]); rdr_static([4 => 1.5, 9 => "2.5"]); rdr_static(['k' => 1.5]);
+"#);
+    assert!(out.success, "program failed: {}", out.stderr);
+    // PHP collects the string keys (`1:k=5,`, `k=71,`, `k=1,`, `k=71,1`, `k=1.5,1`).
+    assert_eq!(out.stdout, "1:0=71,1=8,\n\
+1:0=71,1=1,\n\
+4:\n\
+Error\n\
+0=71,1=12,2=text1,\n\
+Exception\n\
+Error\n\
+0=1,1=2,\n\
+0=1,1=2,\n\
+Error\n\
+TypeError\n\
+TypeError\n\
+0=71,1=12,2\n\
+0=71,1=12,2\n\
+Error\n\
+0=1.5,1=2,2\n\
+0=1.5,1=2.5,2\n\
+Error\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

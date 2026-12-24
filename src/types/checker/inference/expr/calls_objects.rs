@@ -318,6 +318,7 @@ impl Checker {
                         self.record_scalar_guard_arg_site(arg.span);
                     }
                 }
+                self.promote_constructors_for_unpack(args, env);
                 Ok(PhpType::Mixed)
             }
             ExprKind::NewDynamicObject {

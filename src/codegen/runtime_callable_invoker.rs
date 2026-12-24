@@ -34,6 +34,7 @@
 mod argument_owners;
 mod by_reference;
 mod defaults;
+mod list_collector;
 mod mbstring;
 mod owned_value_args;
 mod public_args;
@@ -146,6 +147,9 @@ pub(super) struct RuntimeCallableInvoker<'a> {
     /// Set for a user callable: boxed arguments bound to its declared non-nullable scalar
     /// parameters are checked like a direct call's (`scalar_param_args`).
     pub(super) scalar_guards: Option<InvokerScalarGuards>,
+    /// The metadata id and kind of the class whose raw objects the variadic stores, if any
+    /// (`list_collector::emit_class_check`).
+    pub(super) collector_class: Option<(u64, i64)>,
 }
 
 /// Reports whether regular or variadic callable parameters can require runtime normalization.
@@ -173,6 +177,10 @@ struct InvokerEmitContext {
     scalar_guards: Option<InvokerScalarGuards>,
     /// The declared scalar parameter currently being decoded, when it is checked.
     scalar_parameter: Option<scalar_param_args::ScalarParameter>,
+    /// See [`RuntimeCallableInvoker::collector_class`].
+    collector_class: Option<(u64, i64)>,
+    /// That class, while the values of the variadic are being converted.
+    element_class: Option<(u64, i64)>,
 }
 
 impl InvokerEmitContext {
@@ -197,6 +205,8 @@ impl InvokerEmitContext {
             literal_parameter: None,
             scalar_guards: None,
             scalar_parameter: None,
+            collector_class: None,
+            element_class: None,
         }
     }
 
@@ -208,6 +218,7 @@ impl InvokerEmitContext {
     /// Selects a declared false/null contract without narrowing inferred parameter defaults,
     /// and the declared scalar parameter a guarded invoker checks.
     fn select_literal_parameter(&mut self, sig: &FunctionSig, index: usize) {
+        self.element_class = None;
         self.literal_parameter = sig.params.get(index)
             .filter(|(_, ty)| sig.declared_params.get(index).copied().unwrap_or(false)
                 && matches!(ty, PhpType::False | PhpType::Void))
@@ -301,6 +312,7 @@ fn emit_runtime_callable_invoker_impl(
     );
     ctx.mbstring_operation = invoker.mbstring_operation;
     ctx.scalar_guards = invoker.scalar_guards.clone();
+    ctx.collector_class = invoker.collector_class;
     ctx.mbstring_variable_ref_warnings = invoker.mbstring_variable_ref_warnings;
 
     emitter.blank();
@@ -766,6 +778,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
+    ctx.element_class = ctx.collector_class;
 
     if shape.hidden_argc {
         // The invoker synthesizes argc from the container length; it never consumes a user slot.
@@ -982,6 +995,7 @@ fn emit_loaded_assoc_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
+    ctx.element_class = ctx.collector_class;
     if shape.hidden_argc {
         public_args::push_arg_count_from_reg(emitter, count_reg);
         arg_types.push(PhpType::Int);
@@ -3004,6 +3018,9 @@ fn coerce_current_value_to_target(
     target_ty: Option<&PhpType>,
 ) -> (PhpType, bool) {
     let source_repr = source_ty.codegen_repr();
+    if let Some(class) = ctx.element_class.filter(|_| source_repr == PhpType::Mixed) {
+        list_collector::emit_class_check(class, emitter, ctx, data);
+    }
     if target_ty.is_some_and(|target| target.codegen_repr() == PhpType::TaggedScalar) {
         tagged_args::coerce(emitter, ctx, source_ty);
         return (PhpType::TaggedScalar, false);
@@ -3458,6 +3475,11 @@ fn emit_loaded_assoc_variadic_array_arg(
     data: &mut DataSection,
 ) -> PhpType {
     let variadic_elem_ty = invoker_variadic_elem_ty(sig, elem_ty);
+    if list_collector::reads_raw_elements(sig, &variadic_elem_ty) {
+        return list_collector::emit_from_hash(
+            source_hash_reg, sig, shape, &variadic_elem_ty, emitter, ctx, data,
+        );
+    }
     let variadic_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(variadic_elem_ty.clone()),
@@ -3483,6 +3505,7 @@ fn emit_loaded_assoc_variadic_array_arg(
         shape.visible_regular,
         shape.collector_prefix(),
         variadic_param_is_by_ref(sig),
+        None,
         emitter,
         ctx,
         data,
@@ -3490,7 +3513,8 @@ fn emit_loaded_assoc_variadic_array_arg(
     variadic_ty
 }
 
-/// Copies unconsumed associative source entries into the variadic hash.
+/// Copies unconsumed associative source entries into the variadic hash, or appends them to a
+/// list of `list_element`s ([`list_collector`]).
 #[allow(clippy::too_many_arguments)]
 fn emit_loaded_assoc_variadic_entries(
     source_hash_reg: &str,
@@ -3499,6 +3523,7 @@ fn emit_loaded_assoc_variadic_entries(
     skip_param_names_before: usize,
     first_numeric_key: usize,
     preserve_references: bool,
+    list_element: Option<&PhpType>,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
@@ -3604,17 +3629,23 @@ fn emit_loaded_assoc_variadic_entries(
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
-    emit_insert_assoc_variadic_entry(
-        SCRATCH_BYTES,
-        KEY_PTR_OFF,
-        KEY_LEN_OFF,
-        VALUE_LO_OFF,
-        VALUE_HI_OFF,
-        VALUE_TAG_OFF,
-        &loop_label,
-        emitter,
-        ctx,
-    );
+    if let Some(element) = list_element {
+        list_collector::emit_append_entry(
+            SCRATCH_BYTES, [VALUE_LO_OFF, VALUE_HI_OFF, VALUE_TAG_OFF], element, emitter, ctx, data,
+        );
+    } else {
+        emit_insert_assoc_variadic_entry(
+            SCRATCH_BYTES,
+            KEY_PTR_OFF,
+            KEY_LEN_OFF,
+            VALUE_LO_OFF,
+            VALUE_HI_OFF,
+            VALUE_TAG_OFF,
+            &loop_label,
+            emitter,
+            ctx,
+        );
+    }
 
     emitter.label(&skip_label);
     abi::emit_jump(emitter, &loop_label);
@@ -3952,6 +3983,7 @@ mod tests {
                     mbstring_variable_ref_warnings: false, owns_string_return: false,
                     php_return_status: false, defaults: &defaults,
                     scalar_guards: None,
+                    collector_class: None,
                 };
                 emit_runtime_callable_invoker_impl(&mut emitter, &mut data, &invoker, true);
             }
@@ -4108,6 +4140,7 @@ mod tests {
             php_return_status: false,
             defaults: &[None],
             scalar_guards: None,
+            collector_class: None,
         };
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
@@ -4569,6 +4602,7 @@ mod tests {
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
+            collector_class: None,
         };
         emit_runtime_callable_invoker_impl(&mut emitter, &mut DataSection::new(), &invoker, false);
         emitter.output()

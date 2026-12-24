@@ -1201,6 +1201,15 @@ Some limits remain:
   catchable `Error` when an unpack passes it a string key.
   When it is declared with a class or `iterable`, it throws for any value unpacked from an array
   known only at run time.
+  Through `new $class(...$args)`, `new static(...$args)`, `call_user_func_array()` or a callable
+  value, such a variadic takes list values and integer keys: a scalar one converts each value as
+  a cast does, without PHP's `TypeError` for a value it refuses, and a class one checks each
+  object.
+- `$object->$name(...$args)`, and a class or object method chosen by a name the program never
+  spells as a callback, throw `Unknown named parameter` for a string key a typed variadic would
+  collect.
+- `$callback(...$args)` with a static method pair stored in `$callback` (`['C', 'm']`) passes the
+  array as one argument. Use `call_user_func_array()` or `C::m(...$args)`.
 
 ## echo
 
