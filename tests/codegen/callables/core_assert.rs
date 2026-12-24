@@ -1681,3 +1681,54 @@ try { K::run(); } catch (AssertionError $e) { echo get_class($e), ": ", $e->getM
     );
     assert_eq!(out, "cb in K\nAssertionError: in K\n");
 }
+
+/// `assert()` reached through `call_user_func('assert')`, `call_user_func_array('assert')` or a
+/// variable holding `'assert'` is compiled as a direct call, so it resolves the callback in the
+/// caller's scope and binds its description by the calling file, as PHP 8.5.10 does: a private
+/// callback installed globally is called inside its class, and `strict_types` refuses an int
+/// description. An `assert()` named only at run time keeps the installing binding, which here
+/// was made inside the class.
+#[test]
+fn test_core_assert_statically_named_wrapper_forms_resolve_in_the_caller_scope() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class K {
+    private function priv($file, $line, $code, $description = null) { echo "K::priv ", $description, "\n"; }
+    public function direct() { assert(false, 'direct'); }
+    public function viaLiteral() { call_user_func('assert', false, 'literal'); }
+    public function viaArray() { call_user_func_array('assert', [false, 'array']); }
+    public function viaVariable() { $f = 'assert'; $f(false, 'variable'); }
+    public function viaName() { $name = trim(' assert '); $name(false, 'run-time name'); }
+    public function install() { assert_options(ASSERT_CALLBACK, [$this, 'priv']); }
+    public function strict() {
+        try { call_user_func('assert', false, 1); } catch (TypeError $e) { echo "literal: ", $e->getMessage(), "\n"; }
+        try { call_user_func_array('assert', [false, 2]); } catch (TypeError $e) { echo "array: ", $e->getMessage(), "\n"; }
+        try { $f = 'assert'; $f(false, 3); } catch (TypeError $e) { echo "variable: ", $e->getMessage(), "\n"; }
+    }
+}
+$k = new K;
+assert_options(ASSERT_CALLBACK, [$k, 'priv']);
+$k->direct();
+$k->viaLiteral();
+$k->viaArray();
+$k->viaVariable();
+$k->strict();
+$k->install();
+$k->viaLiteral();
+$k->viaName();
+"##,
+    );
+    let refused = "assert(): Argument #2 ($description) must be of type Throwable|string|null, int given";
+    assert_eq!(
+        out,
+        format!(
+            "K::priv direct\nK::priv literal\nK::priv array\nK::priv variable\n\
+             literal: {refused}\narray: {refused}\nvariable: {refused}\n\
+             K::priv literal\nK::priv run-time name\n"
+        )
+    );
+}
