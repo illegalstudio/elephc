@@ -2030,10 +2030,27 @@ echo get_class($list), ":", count($list), "\n";
     assert_eq!(out, "DOMNodeList:0\n");
 }
 
+/// GdImage's compiler adapter requires a handle, so `new $c()` cannot run it: the missing
+/// argument is refused like any other constructor's instead of answering a handle-less image.
+#[test]
+fn test_dynamic_new_gd_image_without_arguments_is_argument_count_error() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+$keep = imagecreatetruecolor(1, 1);
+function make_image(string $c) { return new $c(); }
+make_image("GdImage");
+echo "unreachable\n";
+"#,
+    );
+    assert!(err.contains("Uncaught ArgumentCountError"), "{err}");
+    assert!(err.contains("GdImage::__construct()"), "{err}");
+}
+
 /// ZipArchive exposes no PHP constructor; its compiler adapter takes a filename, so surplus
 /// arguments to `new $c(...)` are ignored as PHP does.
 #[test]
 fn test_dynamic_new_surplus_arguments_to_zip_archive_are_ignored() {
+    if crate::support::skip_without_zip_native("test_dynamic_new_surplus_arguments_to_zip_archive_are_ignored") { return; }
     let out = compile_and_run(
         r#"<?php
 function accept_zip(ZipArchive $zip): void {}
@@ -2049,6 +2066,7 @@ echo get_class($zip), "\n";
 /// `new $c(...)` passes surplus arguments.
 #[test]
 fn test_dynamic_new_direct_instantiation_of_xml_parser_throws_guard_error() {
+    if crate::support::skip_without_xml_native("test_dynamic_new_direct_instantiation_of_xml_parser_throws_guard_error") { return; }
     let out = compile_and_run(
         r#"<?php
 function accept_parser(XMLParser $parser): void {}

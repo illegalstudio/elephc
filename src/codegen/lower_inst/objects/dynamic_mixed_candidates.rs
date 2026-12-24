@@ -233,9 +233,6 @@ pub(super) fn dynamic_new_mixed_refusals(
         };
         let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
             .map_or(constructor_class_name, String::as_str);
-        if constructor_is_compiler_only(declaring) {
-            continue;
-        }
         // SAME DEFINITION THE CHECKER USES for a static call — `checker::functions::
         // call_validation` — reusing its `regular_param_count` rather than restating it. Two
         // details make a hand-rolled count wrong, and both would REFUSE A CALL PHP ACCEPTS:
@@ -429,9 +426,6 @@ pub(super) fn dynamic_new_constrained_refusals(
         };
         let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
             .map_or(constructor_class_name, String::as_str);
-        if constructor_is_compiler_only(declaring) {
-            continue;
-        }
         let regular = crate::types::call_args::regular_param_count(constructor);
         let required = constructor
             .defaults
