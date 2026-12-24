@@ -26,11 +26,13 @@
 //!   nothing jumps to it. A label no `goto` targets is simply dropped, so after this pass no
 //!   `StmtKind::GotoLabel` exists either. Later passes still treat one as a no-op, for trees
 //!   that were built without this pass.
+//! - The same per-file scope walk rejects a static variable declared twice in one scope.
 
 mod analysis;
 mod build;
 mod plan;
 mod rewrite;
+mod static_decls;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +48,8 @@ use crate::span::Span;
 /// `scope_key` names the file (its path) and keeps the hidden state locals of different files
 /// distinct, because an included file's top-level code shares its includer's variable scope.
 ///
-/// Returns every jump diagnostic of the file at once when any jump or label is invalid.
+/// Returns every diagnostic of the file at once when a jump, a label or a repeated static
+/// declaration is invalid.
 pub fn lower_program(program: Program, scope_key: &str) -> Result<Program, CompileError> {
     let mut pass = GotoLowering::new(scope_key);
     let program = walk_program(program, &mut pass);
@@ -78,7 +81,7 @@ struct GotoLowering {
     file_key: u64,
     /// Number of hidden state locals minted so far in this file.
     next_state_local: Cell<usize>,
-    /// Jump diagnostics collected across every scope of the file.
+    /// Jump and static-declaration diagnostics collected across every scope of the file.
     errors: RefCell<Vec<CompileError>>,
 }
 
@@ -109,9 +112,12 @@ impl GotoLowering {
         ))
     }
 
-    /// Lowers one label scope: validates its jumps and rewrites them, or records diagnostics
-    /// and returns the body unchanged when a jump is invalid.
+    /// Lowers one label scope: validates its statics and jumps and rewrites the jumps, or
+    /// records diagnostics and returns the body unchanged when a jump is invalid.
     fn lower_scope(&self, body: Vec<Stmt>) -> Vec<Stmt> {
+        self.errors
+            .borrow_mut()
+            .extend(static_decls::duplicate_static_errors(&body));
         if !contains_goto_or_label(&body) {
             return body;
         }

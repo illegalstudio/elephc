@@ -70,6 +70,7 @@ impl Checker {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
         }
         self.strict_types = outer_strict_types;
+        self.observe_static_bindings(env);
         result
     }
 

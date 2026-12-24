@@ -299,6 +299,9 @@ impl Checker {
             // the parent's physical property or dimension storage.
             return Ok(());
         }
+        if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+            self.pin_static_reference(name, expected_ty);
+        }
         // Guards refine the current value, while a reference still addresses the original
         // slot. Coalescing assignments likewise keep nullable parameter storage alive.
         let storage_ty = self.guarded_local_storage_type(arg, env).unwrap_or(actual_ty).clone();

@@ -128,6 +128,8 @@ pub(super) fn bind_reference_literal_entry(
             // plain local to `int &$x`), which has no managed cell to share with the array.
             // Installing that word as a reference entry would later dereference invalid storage,
             // so refuse the shape until typed references carry managed cells end to end.
+            // A static's cell is always managed, so its payload only has to be widened.
+            ctx.widen_static_cell_local(name);
             let local_ty = ctx.local_type(name);
             if local_ty.codegen_repr() != PhpType::Mixed {
                 crate::ir_lower::diagnostics::refuse(

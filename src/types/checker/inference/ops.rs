@@ -604,6 +604,7 @@ impl Checker {
         );
         self.clear_loop_storage_scope(&loop_storage_scope);
         self.begin_promotable_walk(&loop_storage_scope);
+        self.alias_captured_statics(&loop_storage_scope, capture_refs);
         self.current_loop_storage_scope = loop_storage_scope;
         // The storage this closure's frame ALREADY holds on entry: its by-VALUE captures, each
         // with the type it arrives with, read from the ENCLOSING environment. Deliberately not

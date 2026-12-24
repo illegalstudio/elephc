@@ -1114,3 +1114,28 @@ fn test_error_lone_reserved_word_is_not_a_name() {
     expect_error("<?php Default::accent();", "Unexpected token");
     expect_error("<?php use Default\\{Palette};", "Expected imported name");
 }
+
+/// Verifies PHP's error for a static declared twice in one scope, whatever separates the two
+/// declarations, while a nested closure and another function keep their own statics.
+#[test]
+fn test_error_duplicate_static_declaration() {
+    for body in [
+        "static $x = 0; unset($x); static $x = 0;",
+        "static $x = 0; if ($argc > 5) { static $x = 1; }",
+        "static $x = 1, $x = 2;",
+        "for ($i = 0; $i < 2; $i++) { static $x = 0; } try { static $x = 0; } finally { }",
+    ] {
+        for source in [
+            format!("<?php {body}"),
+            format!("<?php function f($argc) {{ {body} }}"),
+            format!("<?php class K {{ function m($argc) {{ {body} }} }}"),
+            format!("<?php $f = function ($argc) {{ {body} }};"),
+        ] {
+            expect_error(&source, "Duplicate declaration of static variable $x");
+        }
+    }
+    expect_no_error(
+        "<?php static $x = 0; function f() { static $x = 0; \
+         $g = function () { static $x = 0; return $x; }; return $g() + $x; } echo f() + $x;",
+    );
+}
