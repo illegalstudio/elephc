@@ -13,7 +13,7 @@ use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{CallableTarget, Expr, ExprKind, StaticReceiver, Stmt, StmtKind, TypeExpr};
 use crate::span::Span;
-use crate::types::{FunctionSig, PhpType, TypeEnv};
+use crate::types::{is_unboxed_scalar_type, FunctionSig, PhpType, TypeEnv};
 
 use super::super::inference::syntactic::wider_type_syntactic;
 use super::super::Checker;
@@ -27,6 +27,26 @@ pub(crate) struct ClosureSignatureContext {
     pub defaults: Vec<Option<Expr>>,
     pub ref_params: Vec<bool>,
     pub declared_params: Vec<bool>,
+}
+
+/// Joins the types of two `return` statements of one closure body.
+///
+/// PHP converts neither value, so a scalar beside any other type is `Mixed`: letting `Str` or the
+/// first arm win made `array_map` store the int `3` of `return 3; ... return "none";` as `"3"`.
+/// Lowering already returns such a body boxed. Two container or object types, and one of them
+/// beside `null`, keep the [`wider_type_syntactic`] answer, which callers use as a receiver.
+fn closure_return_join(left: &PhpType, right: &PhpType) -> PhpType {
+    let same_family = left == right
+        || matches!(left, PhpType::Never)
+        || matches!(right, PhpType::Never)
+        || matches!(
+            (left, right),
+            (PhpType::Bool, PhpType::False) | (PhpType::False, PhpType::Bool)
+        );
+    if !same_family && (is_unboxed_scalar_type(left) || is_unboxed_scalar_type(right)) {
+        return PhpType::Mixed;
+    }
+    wider_type_syntactic(left, right)
 }
 
 impl Checker {
@@ -264,7 +284,7 @@ impl Checker {
 
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = closure_return_join(&inferred_return, &return_info.ty);
             }
 
             Ok((
@@ -276,7 +296,7 @@ impl Checker {
         } else {
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = closure_return_join(&inferred_return, &return_info.ty);
             }
             Ok((self.caller_visible_direct_call_return(body, inferred_return), false))
         }

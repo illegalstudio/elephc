@@ -9,7 +9,8 @@
 //! - Diagnostics should map shared planner errors back to source spans without duplicating call semantics.
 
 use crate::errors::CompileError;
-use crate::parser::ast::{Stmt, StmtKind, TypeExpr};
+use crate::names::php_symbol_key;
+use crate::parser::ast::{Expr, ExprKind, StaticReceiver, Stmt, StmtKind, TypeExpr};
 use crate::types::checker::type_compat::unions::normalize_union_members;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
@@ -21,6 +22,9 @@ use super::super::Checker;
 pub(crate) struct ReturnInfo {
     pub ty: PhpType,
     pub has_value: bool,
+    /// The statement is `return <this very function or method>(...);`, whose value is by
+    /// definition one of the values the other returns produce.
+    pub self_call: bool,
 }
 
 /// Adds one scalar member to an inferred return type, the way [`nullable_return_type`] adds
@@ -91,6 +95,7 @@ impl Checker {
                     returns.push(ReturnInfo {
                         ty,
                         has_value: true,
+                        self_call: self.is_call_to_current_body(expr),
                     });
                 }
             }
@@ -98,6 +103,7 @@ impl Checker {
                 returns.push(ReturnInfo {
                     ty: PhpType::Void,
                     has_value: false,
+                    self_call: false,
                 });
             }
             StmtKind::If {
@@ -619,9 +625,17 @@ impl Checker {
     /// - If equal, returns a clone.
     /// - `Never` is absorbed by the other type (it materializes no value).
     /// - `Void` (elephc's spelling of PHP `null`) makes the other type NULLABLE.
-    /// - Str + anything → Str; Float + anything → Float; otherwise → Mixed.
+    /// - A sentinel (`null`, `false`, `bool`) beside `Str`/`Float`, or a union → the union.
+    /// - Any other disagreement → `Mixed`.
     ///
-    /// The `Void` arm must be tested BEFORE `Str`/`Float`, and `Never` before `Void`.
+    /// `return` converts nothing in PHP, so no type may absorb another. `Str` and `Float` used
+    /// to: `if ($n > 1) { return 3; } return "none";` inferred `Str` and the caller read
+    /// `string(1) "3"`, and an int beside a float came back as a float. `Mixed` rather than
+    /// `int|string` is deliberate: a `string` parameter accepts a `mixed` argument through a
+    /// runtime conversion, as PHP does, but refuses a union with a non-string member, which
+    /// would reject programs such as `strlen(g(1))` that were already correct.
+    ///
+    /// `Never` must be tested before `Void`, and `Void` before the final arm.
     /// `Void` used to resolve to the other type outright, which silently deleted the null
     /// arm of a hint-less union return: `function f($x) { if ($x) { return "s"; } return null; }`
     /// inferred `Str`, so `return null` was lowered as `i_to_str(const_null)` and the caller
@@ -629,7 +643,7 @@ impl Checker {
     /// spelling of the same function already inferred `string|null` through
     /// `nullable_match_arm_type` — this makes the multi-`return` fold agree with both.
     /// `False` and `Bool` are subject to the SAME rule as `Void`, for the same reason, and
-    /// their arms must likewise precede `Str`/`Float` (issue #398).
+    /// their arms must likewise precede the final one (issue #398).
     ///
     /// `false` is a VALUE, not a width. A function that returns `false` on failure and a
     /// string otherwise returns `string|false`, and every PHP caller tests that with
@@ -658,18 +672,58 @@ impl Checker {
             | (other @ (PhpType::Str | PhpType::Float), PhpType::Bool) => {
                 union_return_type(other, PhpType::Bool)
             }
-            // A union already carries its members distinctly, so `Str`/`Float` below must
-            // not absorb one back into a single scalar. Without this the fold only survived
-            // TWO returns: a third collapsed the union the first two had correctly built.
-            // That applied to the `Void` arm above as well — `null`, `"one"`, `"two"`
-            // inferred plain `Str`, and the null arm came back as `""`.
+            // A union already carries its members distinctly, so a third return joins it
+            // instead of replacing it: `null`, `"one"`, `"two"` stays `string|null`.
             (PhpType::Mixed, _) | (_, PhpType::Mixed) => PhpType::Mixed,
             (PhpType::Union(_), _) | (_, PhpType::Union(_)) => {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
-            (PhpType::Str, _) | (_, PhpType::Str) => PhpType::Str,
-            (PhpType::Float, _) | (_, PhpType::Float) => PhpType::Float,
             _ => PhpType::Mixed,
+        }
+    }
+
+    /// Folds the collected returns of a body without a declared return type into one type.
+    ///
+    /// While a body is being checked, a call to itself has only a provisional type (`Int`, see
+    /// `provisional_return_type`). `return us($x . "a");` beside `return $x;` must not turn a
+    /// recursive `string` function into a boxed `mixed` one because of that placeholder, so a
+    /// direct self-call is left out when the other returns settle on `Str` or `Float`. Every
+    /// other fold keeps the self-call's own type. Returns `None` when nothing was collected.
+    pub(crate) fn fold_inferred_returns(returns: &[ReturnInfo]) -> Option<PhpType> {
+        let fold = |keep_self_calls: bool| {
+            returns
+                .iter()
+                .filter(|info| keep_self_calls || !info.self_call)
+                .map(|info| info.ty.clone())
+                .reduce(|widest, ty| Self::wider_type(&widest, &ty))
+        };
+        match fold(false) {
+            Some(settled @ (PhpType::Str | PhpType::Float)) => Some(settled),
+            _ => fold(true),
+        }
+    }
+
+    /// Returns true when `expr` calls the function or method whose body is being checked.
+    fn is_call_to_current_body(&self, expr: &Expr) -> bool {
+        let is_current_method = |method: &str| {
+            self.current_method
+                .as_deref()
+                .is_some_and(|current| current == php_symbol_key(method))
+        };
+        match &expr.kind {
+            ExprKind::FunctionCall { name, .. } => self
+                .current_function
+                .as_deref()
+                .is_some_and(|current| php_symbol_key(current) == php_symbol_key(name.as_str())),
+            ExprKind::MethodCall { object, method, .. } => {
+                matches!(object.kind, ExprKind::This) && is_current_method(method)
+            }
+            ExprKind::StaticMethodCall {
+                receiver: StaticReceiver::Self_ | StaticReceiver::Static,
+                method,
+                ..
+            } => is_current_method(method),
+            _ => false,
         }
     }
 

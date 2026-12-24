@@ -795,9 +795,16 @@ what**, and it is ordered deliberately:
 | `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
 | a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
-| otherwise | `mixed` | no honest narrower answer |
+| otherwise (`int` and `string`, `int` and `float`, `array` and `string`, ...) | `mixed` | `return` converts nothing, so neither type may absorb the other |
+
+`string` and `float` used to absorb every other type, so `if ($n > 1) { return 3; } return "none";`
+returned `string(1) "3"`. The result is `mixed` rather than `int|string` because a `string` or
+`int` parameter accepts a `mixed` argument through a runtime conversion but refuses a union with
+a member it cannot take.
+
+A returned self-call (`return pad($x . "a");`, `return $this->m($n - 1);`) has only a provisional
+`int` type while its own body is checked. `Checker::fold_inferred_returns` leaves it out when the
+other returns settle on `string` or `float`, so such a recursive function keeps an unboxed return.
 
 **Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
 `string`, so a function returning `false` on failure lowered that arm as a string and the
@@ -822,6 +829,15 @@ declared spelling produces.
 The result is that a hint-less union return is byte-identical to writing the hint out, and
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
+
+A closure folds its returns the same way for a scalar beside any other type
+(`closure_return_join` in `src/types/checker/callables/closures.rs`). EIR lowering types the closure
+itself: a body with several statements returns a boxed value, and a body that is one
+`return <expr>;` goes through `direct_closure_return_expr_type` (`src/ir_lower/function.rs`). That
+function must not fall back to `infer_expr_type_syntactic` for a shape the syntactic inference does
+not recognize, because its last arm answers `int`: `return $x++;` on a captured float returned
+`int(1)`. Steps, negations, assignments, and element, property and constant reads are typed from
+their operand, or boxed when the storage is not known.
 
 ### Return-to-argument alias summaries
 
