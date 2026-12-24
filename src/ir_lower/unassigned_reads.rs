@@ -82,7 +82,7 @@ pub(super) fn begin_lowering(ctx: &mut LoweringContext<'_, '_>) {
     ctx.builder.assignments_mut().begin(flags);
 }
 
-/// Clears at entry the `int`, `float` and `bool` slots some path loads before assigning them.
+/// Clears at entry the `int`, `float`, `bool` and pointer slots some path loads before assigning them.
 ///
 /// The prologue clears the slots it has to release, not these: a read left raw because its uses
 /// treat zero and `null` alike would see whatever the frame held before.
@@ -94,7 +94,7 @@ pub(super) fn clear_unassigned_scalars(
         .filter(|id| ctx.builder.assignments().is_value_load(*id)
             && loaded_slot(function, *id).is_some_and(|slot| !assigned_on_entry.contains(&slot)
                 && matches!(ctx.builder.local_php_type(slot).codegen_repr(),
-                    PhpType::Int | PhpType::Float | PhpType::Bool))).collect();
+                    PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Pointer(_)))).collect();
     if loads.is_empty() {
         return;
     }
@@ -299,9 +299,13 @@ fn copy_origin(function: &Function, mut value: ValueId) -> ValueId {
 }
 
 /// Returns whether storage of this PHP type has no representation for `null`.
+///
+/// A raw pointer counts as having one, address 0, so its reads are never guarded: an extern
+/// parameter or a packed field access needs the address itself, not a boxed value. `isset()` and
+/// `=== null` only test the address when the local's type includes `null`.
 fn lacks_null(ty: &PhpType) -> bool {
     !matches!(ty.codegen_repr(),
-        PhpType::Mixed | PhpType::TaggedScalar | PhpType::Void | PhpType::Never)
+        PhpType::Mixed | PhpType::TaggedScalar | PhpType::Void | PhpType::Never | PhpType::Pointer(_))
 }
 
 /// Returns whether a load of a PHP local reads or yields a type that cannot be `null`.

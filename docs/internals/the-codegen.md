@@ -341,7 +341,8 @@ instruction assigns or unsets the slot, or hands its address to a call
 value or `null`. A scalar read is guarded only for a use that can tell `null` from
 zero, and a read copied into storage whose address escapes stays raw. The frame
 prologue clears only slots it must release, so `clear_unassigned_scalars` zeroes
-the remaining `int`, `float` and `bool` slots in the entry block.
+the remaining `int`, `float`, `bool` and raw pointer slots in the entry block. Raw
+pointer reads are never boxed: packed fields and extern calls need the address itself.
 Code that predicts a local's type before lowering it, such as the element type of
 an array literal, asks `LoweringContext::local_read_type`, which answers `mixed`
 for a guarded read.

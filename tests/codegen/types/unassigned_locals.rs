@@ -677,3 +677,24 @@ full true full
 full true full empty false empty false
 "##);
 }
+
+/// Verifies a raw pointer local that some path skips is not boxed: its zeroed slot is falsy there,
+/// and on the other path it stays the address a typed pointer parameter reads through.
+#[test]
+fn test_skipped_pointer_assignment_stays_a_raw_address() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Cell { public int $v; }
+function value(ptr<Cell> $cell): int { return $cell->v; }
+function pick(int $n, ptr<Cell> $source): string {
+    if ($n > 1) { $cell = $source; }
+    return $cell ? "v" . value($cell) : "none";
+}
+$cells = buffer_new<Cell>(1);
+$cells[0]->v = 5;
+$first = $cells[0];
+echo pick($argc, $first), " ", pick($argc + 1, $first);
+"#,
+    );
+    assert_eq!(out, "none v5");
+}
