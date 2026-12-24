@@ -60,8 +60,8 @@ struct CheckedTail {
 /// signature-ordered lowering.
 ///
 /// The caller cannot name the callee of a method an override can replace, so it collects the
-/// values unchecked when the body checks a boxed collector on entry, and otherwise keeps the
-/// earlier lowering.
+/// values unchecked when the body checks a boxed collector on entry. Raw storage has to be
+/// converted here: a refused value then names the method the call was typed against.
 pub(super) fn user_variadic_element(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -93,6 +93,11 @@ pub(super) fn user_variadic_element(
         {
             Some(element)
         }
+        element @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+            if declared && !stored_boxed && ctx.call_description.is_some() =>
+        {
+            Some(element)
+        }
         // Boxed storage is converted by the body on entry, whichever override runs.
         PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool
             if declared && stored_boxed && *ty != PhpType::Iterable => Some(PhpType::Mixed),
@@ -118,15 +123,20 @@ pub(super) fn slices_untyped_tail(
 /// Message of the `Error` thrown for a name whose callee kept list storage.
 const NAMES_REFUSED: &str = "Unpacking string keys into this variadic parameter is not supported yet";
 
-/// Throws, before the positional lowering cuts a tail from it, when `source` turns out to be
-/// keyed and the callee's collector can only hold a list.
+/// Message of the `Error` thrown when raw storage would receive values nothing converts.
+const TAIL_REFUSED: &str = "Unpacking an array into this variadic parameter is not supported yet";
+
+/// Throws, before the positional lowering cuts a tail from a boxed `source`, when that tail
+/// would put values in a collector with raw elements (objects, iterables).
 ///
-/// The checker promotes the collector of a callee a keyed unpack can reach, so only one whose
-/// body refused the promotion gets here.
-pub(in crate::ir_lower::expr) fn require_list_for_typed_tail(
+/// The slice leaves boxed cells, or a hash, behind the raw element type, so the callee would
+/// read heap addresses. The binder converts the scalar ones, and the checker boxes the storage
+/// of every callee whose body allows it, so only the others get here.
+pub(in crate::ir_lower::expr) fn require_convertible_tail(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     source: &Expr,
+    offset: usize,
     span: Span,
 ) {
     let by_ref = crate::types::signatures::variadic_param_index(sig)
@@ -137,34 +147,38 @@ pub(in crate::ir_lower::expr) fn require_list_for_typed_tail(
     {
         return;
     }
-    // `array_slice()` renumbers integer keys, which PHP unpacks by position whatever their gaps,
-    // and keeps only the string ones.
-    let call = |name: &str, args: Vec<Expr>| Expr::new(ExprKind::FunctionCall {
-        name: Name::from_parts(crate::names::NameKind::FullyQualified, vec![name.to_string()]),
-        args,
-    }, span);
-    let zero = Expr::new(ExprKind::IntLiteral(0), span);
-    let positional = Expr::new(ExprKind::BinaryOp {
-        left: Box::new(call("array_is_list", vec![source.clone()])),
-        op: BinOp::Or,
-        right: Box::new(call("array_is_list", vec![call("array_slice", vec![source.clone(), zero])])),
-    }, span);
-    let positional = lower_expr(ctx, &positional);
-    require_expression(ctx, positional, "Error", Expr::string_lit(NAMES_REFUSED), span);
+    let empty = lower_expr(ctx, &Expr::new(ExprKind::BinaryOp {
+        left: Box::new(builtin_call("count", source, span)),
+        op: BinOp::LtEq,
+        right: Box::new(Expr::new(ExprKind::IntLiteral(offset as i64), span)),
+    }, span));
+    require_expression(ctx, empty, "Error", Expr::string_lit(TAIL_REFUSED), span);
 }
 
-/// Throws when `source`, typed `array<mixed>`, holds a hash. Only a collector that received
-/// names stores one behind that type.
+/// Throws when `source`, typed `array<mixed>`, holds a hash: only a collector that received
+/// names stores one behind that type, and the positional lowering reads it as a list. `builtin`
+/// names the internal callee, which refuses every unknown name as PHP does.
 pub(in crate::ir_lower::expr) fn require_no_unpacked_names(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
+    builtin: Option<&str>,
     span: Span,
 ) {
-    let is_list = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
-        name: Name::from_parts(crate::names::NameKind::FullyQualified, vec!["array_is_list".to_string()]),
-        args: vec![source.clone()],
-    }, span));
-    require_expression(ctx, is_list, "Error", Expr::string_lit(NAMES_REFUSED), span);
+    let is_list = lower_expr(ctx, &builtin_call("array_is_list", source, span));
+    let (class, message) = match builtin {
+        Some(name) => ("ArgumentCountError",
+            format!("{}() does not accept unknown named parameters", name.trim_start_matches('\\'))),
+        None => ("Error", NAMES_REFUSED.to_string()),
+    };
+    require_expression(ctx, is_list, class, Expr::string_lit(&message), span);
+}
+
+/// Builds a call of the global builtin `name` on `argument`.
+fn builtin_call(name: &str, argument: &Expr, span: Span) -> Expr {
+    Expr::new(ExprKind::FunctionCall {
+        name: Name::from_parts(crate::names::NameKind::FullyQualified, vec![name.to_string()]),
+        args: vec![argument.clone()],
+    }, span)
 }
 
 impl VariadicTail {

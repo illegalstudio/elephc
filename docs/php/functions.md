@@ -1199,6 +1199,8 @@ Some limits remain:
 - A variadic whose body does not compile once it may hold string keys (`array_unique($values)`,
   `array_pad($values, …)` and `yield from $values` do not accept such an array yet) throws a
   catchable `Error` when an unpack passes it a string key.
+  When it is declared with a class or `iterable`, it throws for any value unpacked from an array
+  known only at run time.
 
 ## echo
 
