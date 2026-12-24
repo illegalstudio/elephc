@@ -157,8 +157,7 @@ The managed native catalog has five target names:
 - `linux-aarch64`
 - `linux-x86_64`
 
-All eight current packages (PCRE2, zlib, OpenSSL, nghttp2, libssh2, curl,
-Oniguruma and libxml2) are catalogued for both iOS targets. The authoritative
+All 18 current packages are catalogued for both iOS targets. The authoritative
 package/target matrix is `src/native_deps/catalog.rs`. Cross compilation requires
 explicit `ELEPHC_NATIVE_CC`, `ELEPHC_NATIVE_AR`, and
 `ELEPHC_NATIVE_RANLIB` tools appropriate for the selected SDK. Device and
@@ -170,7 +169,9 @@ must therefore leave the manifest and lockfile unchanged.
 
 ## iOS capability diagnostics
 
-`system`, `passthru`, `exec`, `shell_exec`, `popen`, and `pclose` are rejected
+`system`, `passthru`, `exec`, `shell_exec`, `popen`, `pclose`, and the
+`proc_open` family (`proc_open`, `proc_get_status`, `proc_close`,
+`proc_terminate`, `proc_nice`) are rejected
 at type-check time for iOS device and Simulator targets because their process
 spawning model is unavailable in the application sandbox. The same calls remain
 available on supported host targets. The diagnostic comes from each builtin's

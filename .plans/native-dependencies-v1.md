@@ -11,8 +11,10 @@
 
 ## Shipped baseline
 
-Reviewed against release candidate `df57a9800f` on 2026-10-19. The catalog has
-PCRE2, zlib, OpenSSL, nghttp2, libssh2, curl, Oniguruma and libxml2. Package
+Reviewed against release candidate `c94c4bd0b9` on 2026-12-24. The catalog has
+18 packages: PCRE2, zlib, OpenSSL, openssl-crypto, nghttp2, libssh2, curl,
+Oniguruma, libxml2, GMP, libsodium, ICU, libtidy, bzip2, xz, libzip, libmagic
+and libpq. Package
 selection, dependencies and ordered outputs are typed catalog data, not
 project-supplied recipes. Each recipe declares its supported target set within
 the five-target policy; iOS toolchains require the matching Xcode SDK.

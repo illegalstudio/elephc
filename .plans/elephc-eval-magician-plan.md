@@ -13,9 +13,13 @@
 
 Reviewed against release candidate `df57a9800f` on 2026-10-19. Literal AOT
 reuses the compiler frontend and lowers eligible fragments through ordinary
-AST-to-EIR functions. Dynamic fragments use the separate
-`crates/elephc-magician` lexer/parser, EvalIR and interpreter, linked only when
-needed. Magician does not depend on the full compiler crate.
+AST-to-EIR functions. Dynamic fragments use `crates/elephc-magician`, with its
+own token layer, EvalIR and interpreter, linked only when needed. Since PR #2443
+(merged 2026-11-21) Magician scans with `elephc_chopper::scanner`, parses runtime
+fragments with the shared `elephc_chopper::syntax` parser
+(`parse_runtime_fragment_in_scope`), and lowers that shared AST to EvalIR in
+`crates/elephc-magician/src/lower.rs`. Magician does not depend on the full
+compiler crate.
 
 `src/eval_aot/` owns literal classification/lowering. The native integration is
 under `src/codegen/lower_inst/builtins/eval/` and
@@ -49,9 +53,10 @@ before changing code. General eval ownership work is coordinated with
 [Core ownership](core-final-review-fixes.md) and the retained
 [mbstring probes](mbstring-probes/README.md).
 
-A shared dependency-light PHP syntax crate is an option only if the corpus
-shows that maintaining two frontends remains too expensive. It is not a
-prerequisite for shipping unrelated eval fixes.
+The shared dependency-light PHP syntax crate now exists: `crates/elephc-chopper`
+serves both the compiler and Magician since PR #2443. The grammar-corpus items
+above were written before that consolidation, so re-check their scope before
+starting them. They are not a prerequisite for shipping unrelated eval fixes.
 
 ## Guardrails and acceptance
 
