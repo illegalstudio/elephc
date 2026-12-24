@@ -28,6 +28,18 @@ use std::path::{Path, PathBuf};
 pub use dev_packages::phpunit_closure;
 pub use registry::Registry;
 
+/// The project root a build's autoload index is read from: the nearest ancestor of
+/// `entry_dir` (itself included) holding a `composer.json`, or `None` when no ancestor has
+/// one (callers then fall back to `entry_dir` itself).
+///
+/// The entry point of a project often lives in a subdirectory (`bin/box`), so the entry
+/// file's directory is not necessarily the project root. The autoload registry and the
+/// PHPUnit closure need THIS root, while the resolver keeps the entry file's directory for
+/// `__DIR__` and relative includes.
+pub fn project_root(entry_dir: &Path) -> Option<PathBuf> {
+    index::nearest_composer_root(entry_dir)
+}
+
 use crate::errors::CompileError;
 use crate::parser::ast::Program;
 use crate::parser::ast::Stmt;

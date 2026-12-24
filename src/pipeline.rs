@@ -279,6 +279,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     crate::superglobals::set_compiling_for_web(web);
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
+    // `parent` serves two masters with different needs. The resolver resolves `__DIR__` and
+    // relative includes against the ENTRY FILE's directory, but the autoload registry reads
+    // composer.json from the PROJECT root — a different directory when the entry point lives
+    // in a subdirectory (bin/box): starting from bin/ found no composer.json, the index came
+    // up empty, and every class reported "Undefined class". Give the registry and the PHPUnit
+    // closure the nearest composer.json root; keep `parent` for the resolver and the
+    // autoload run pass.
+    let project_root = autoload::project_root(parent).unwrap_or_else(|| parent.to_path_buf());
     let source_mode = SourceMode::from_path(Path::new(filename));
     let output_paths = output_paths(
         entry.output().unwrap_or(filename),
@@ -350,9 +358,13 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     } else if entry.is_test_suite() {
         // The compiler stands in for PHPUnit: an installed `phpunit/phpunit` (and what only
         // it requires) must not be autoloaded into the suite. See `autoload::dev_packages`.
-        autoload::Registry::build_excluding(parent, parsed, &autoload::phpunit_closure(parent))
+        autoload::Registry::build_excluding(
+            &project_root,
+            parsed,
+            &autoload::phpunit_closure(&project_root),
+        )
     } else {
-        autoload::Registry::build(parent, parsed)
+        autoload::Registry::build(&project_root, parsed)
     };
     codegen::set_autoload_rule_count(autoload_registry.rule_count());
     for warning in autoload_registry.warnings() {
