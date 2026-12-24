@@ -53,7 +53,7 @@ pub(super) enum IncludeValueCapture {
 /// Used to detect include paths that cannot be resolved at compile time but appear in
 /// vendor code paths that never execute in an AOT binary (e.g. amphp/parallel's child
 /// process bootstrap `require $argv[0]`).
-fn is_superglobal_array_access(expr: &Expr) -> bool {
+pub(super) fn is_superglobal_array_access(expr: &Expr) -> bool {
     let ExprKind::ArrayAccess { array, .. } = &expr.kind else {
         return false;
     };

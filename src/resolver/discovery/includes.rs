@@ -61,6 +61,14 @@ pub(super) fn discover_include(
             "maximum include depth exceeded",
         ));
     }
+
+    // Superglobal array access (e.g. `require $argv[0]`) is genuinely runtime-dynamic.
+    // Skip it during discovery — the resolution phase replaces it with a runtime error
+    // throw. This matches the composer autoloader no-op pattern above.
+    if super::super::engine_includes::is_superglobal_array_access(path) {
+        return Ok(());
+    }
+
     let path_str = fold_include_path(path, state).map_err(|msg| CompileError::new(span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
