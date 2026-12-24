@@ -271,11 +271,12 @@ pub(super) fn dynamic_new_mixed_refusals(
             constructor,
             arg_count,
         ) {
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, required == regular);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
-                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
-                kind: DynamicNewRefusalKind::ArgumentCount,
+                message,
+                kind,
                 resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
@@ -456,11 +457,12 @@ pub(super) fn dynamic_new_constrained_refusals(
             constructor,
             arg_count,
         ) {
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, required == regular);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
-                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
-                kind: DynamicNewRefusalKind::ArgumentCount,
+                message,
+                kind,
                 resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
@@ -601,6 +603,28 @@ pub(super) fn constructor_is_builtin(
     }
     known_dynamic_new_builtin_class_names().contains(&declaring)
         || classes.get(declaring).is_some_and(|info| info.is_internal)
+}
+
+/// Overloaded builtin constructors report a TypeError listing their accepted signatures when
+/// called with surplus arguments, instead of the generic fixed-arity ArgumentCountError.
+fn surplus_argument_refusal(
+    declaring: &str,
+    arg_count: usize,
+    regular: usize,
+    exact: bool,
+) -> (DynamicNewRefusalKind, String) {
+    if php_symbol_key(declaring.trim_start_matches('\\')) == "dateperiod" {
+        return (
+            DynamicNewRefusalKind::TypeError,
+            "DatePeriod::__construct() accepts (DateTimeInterface, DateInterval, int [, int]), \
+             or (DateTimeInterface, DateInterval, DateTime [, int]), or (string [, int]) as arguments"
+                .to_string(),
+        );
+    }
+    (
+        DynamicNewRefusalKind::ArgumentCount,
+        too_many_arguments_message(declaring, arg_count, regular, exact),
+    )
 }
 
 /// php's wording for a builtin constructor the site passes too many arguments to.

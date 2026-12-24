@@ -2062,6 +2062,30 @@ echo get_class($zip), "\n";
     assert_eq!(out, "ZipArchive\n");
 }
 
+/// DatePeriod's overloaded PHP constructor reports surplus arguments as a TypeError, not the
+/// generic fixed-arity ArgumentCountError.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_date_period_report_overloaded_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+function make_period(string $c) {
+    $start = new DateTime("2020-01-01");
+    $interval = new DateInterval("P1D");
+    return new $c($start, $interval, 3, 0, "extra");
+}
+try {
+    make_period("DatePeriod");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "TypeError: DatePeriod::__construct() accepts (DateTimeInterface, DateInterval, int [, int]), or (DateTimeInterface, DateInterval, DateTime [, int]), or (string [, int]) as arguments\n"
+    );
+}
+
 /// XMLParser's guard-only constructor still throws its direct-instantiation Error when
 /// `new $c(...)` passes surplus arguments.
 #[test]
