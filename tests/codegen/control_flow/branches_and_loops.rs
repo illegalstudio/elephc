@@ -299,6 +299,87 @@ fn test_for_update_clause_accepts_indexed_and_property_assignment() {
     assert_eq!(property, "4");
 }
 
+/// Issue #838: PHP evaluates the whole condition list, left to right, before every pass and
+/// only its last expression decides. `continue` still runs the update clause, and `break N` /
+/// `continue N` count loops and switches as they are written.
+#[test]
+fn test_for_condition_accepts_a_comma_separated_list() {
+    let out = compile_and_run(
+        r#"<?php
+function show(string $s): void { echo $s; }
+class Node { public function __construct(public int $v, public ?Node $next = null) {} }
+function walk(?Node $n): void { for (; show("."), $n !== null; $n = $n->next) { echo $n->v; } }
+function forever(int $n): int { for (; $n++, true; ) { if ($n > 5) { return $n; } } }
+function steps(): iterable { for ($i = 0; yield "c$i", $i < 2; $i++) { yield "b$i"; } }
+for ($i = 0, $j = 0; $j++, $i < 2; $i++) { echo $i; }
+echo "|", $j, "\n";
+for ($i = 0; print("a"), false; $i++) { echo "never"; }
+echo $i, "\n";
+walk(new Node(1, new Node(2)));
+echo forever(1), implode(",", iterator_to_array(steps(), false)), "\n";
+for ($o = 0; $o < 3; $o++) {
+    for ($i = 0; show("<"), $i < 4; $i++):
+        if ($i === 0) { continue; }
+        switch ($i) { case 1: continue 2; }
+        try { if ($o === 1) { continue 2; } if ($o === 2) { break 2; } } finally { show("f"); }
+        echo $i;
+    endfor;
+    show(">");
+}
+echo $o, "\n";
+$filled = [];
+for ($i = 0; $i++, $i < 6; $i++) { $filled[$i] = $i * 2; }
+echo json_encode($filled), "\n";
+$row = ["x"];
+for ($i = 0; [$p, $q] = [$i, $i * 2], $row[] = $q, $more = $i < 2; $i++) {}
+echo $p, $q, count($row), var_export($more, true), "\n";
+try { for ($i = 0; $i < 2 || throw new LogicException("at $i"), true; $i++) { echo $i; } } catch (LogicException $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "01|3\na0\n.1.2.6c0,b0,c1,b1,c2\n<<<f2<f3<><<<f<<<f2\n{\"1\":2,\"3\":6,\"5\":10}\n244false\n01at 2\n"
+    );
+}
+
+/// Issue #838: the values of the leading condition expressions are discarded on every pass,
+/// and nothing is retained when the loop ends normally or through `break`, `return` or a throw.
+#[test]
+fn test_for_condition_list_releases_discarded_values() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Item { public function __construct(public string $n) {} public function __destruct() { echo "~", $this->n; } }
+function text(int $i): string { return str_repeat("x", $i + 1); }
+function leave(int $n): string { for ($i = 0; new Item("r$i"), $s = text($i), true; $i++) { if ($i === $n) { return $s; } } }
+function fail(int $i): string { if ($i > 1) { throw new RuntimeException(text($i)); } return text($i); }
+for ($i = 0; new Item("i$i"), text($i), [text($i), $i], $s = text($i), strlen($s) < 4; $i++) { if ($i === 1) { continue; } echo $s; }
+for ($i = 0; text($i), [new Item("b$i")], text($i) !== ""; $i++) { if ($i === $argc) { break; } }
+echo leave($argc), "\n";
+try { for ($i = 0; new Item("t$i"), fail($i), text($i) !== ""; $i++) {} } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+unset($e);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "~i0x~i1~i2xxx~i3~b0~b1~r0~r1xx\n~t0~t1~t2xxx\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Issue #838: under `declare(ticks=1)` the members of a condition list do not tick, like the
+/// expressions of the other clauses.
+#[test]
+fn test_for_condition_list_does_not_tick() {
+    let out = compile_and_run(
+        r#"<?php
+declare(ticks=1);
+function tick(): void { echo "t"; }
+register_tick_function('tick');
+for ($i = 0; $j = $i, $i < 2; $i++) { echo $j; }
+echo "|";
+"#,
+    );
+    assert_eq!(out, "t0t1tt|t");
+}
+
 /// Issue #476 regression guard: a comma nested inside a call's argument list, an array
 /// literal or an index is NOT a clause separator, and an empty clause still parses.
 ///

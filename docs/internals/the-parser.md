@@ -126,7 +126,7 @@ Each `Stmt` also carries a source `span` and an `attributes` list. The list is p
 | `If { condition, then_body, elseif_clauses, else_body }` | `if (...) { } elseif (...) { } else { }` |
 | `While { condition, body }` | `while (...) { }` |
 | `DoWhile { body, condition }` | `do { } while (...);` |
-| `For { init, condition, update, body }` | `for (...; ...; ...) { }` — `init`, `condition`, and `update` are all optional, so `for (;;) { }` is valid |
+| `For { init, condition, update, body }` | `for (...; ...; ...) { }` — `init`, `condition`, and `update` are all optional, so `for (;;) { }` is valid. A condition list has no node of its own: `for (…; a, b; …) { body }` parses as `for (…; ; …) { a; if (!b) break; body }` |
 | `Foreach { array, key_var, value_var, value_by_ref, body }` | `foreach ($arr as $v) { }`, `foreach ($arr as $k => $v) { }`, or `foreach ($arr as &$v) { }` |
 | `Switch { subject, cases, default }` | `switch ($x) { case 1: ...; default: ... }`. `default` is kept apart from the cases and its source position is recovered later from the span of its first statement, so an empty `default:` written before another case (`default: case 2: ...`) receives one empty `Synthetic(vec![])` carrying the label's span; an empty `default:` written last stays empty |
 | `ArrayAssign { array, index, value }` | `$arr[0] = 5;` |

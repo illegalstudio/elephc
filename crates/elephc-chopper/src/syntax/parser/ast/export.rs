@@ -22,6 +22,7 @@ use std::collections::HashMap;
 
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::names::{Name, NameKind};
+use crate::syntax::parser::control::split_for_condition_list;
 use crate::syntax::span::Span;
 
 use super::{
@@ -1254,9 +1255,18 @@ impl Printer {
                     self.stmt(init, indent);
                 }
                 self.push(";");
+                let mut body = body.as_slice();
                 if let Some(condition) = condition {
                     self.push(" ");
                     self.expr(condition, 0, indent);
+                } else if let Some((leading, last, written)) = split_for_condition_list(body) {
+                    self.push(" ");
+                    for member in leading {
+                        self.stmt(member, indent);
+                        self.push(", ");
+                    }
+                    self.expr(last, 0, indent);
+                    body = written;
                 }
                 self.push(";");
                 if let Some(update) = update {

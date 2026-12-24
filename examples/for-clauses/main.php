@@ -1,7 +1,6 @@
 <?php
-// PHP's `for` init and update clauses are comma-separated lists of EXPRESSIONS, not just
-// the `$i = 0` / `$i++` shapes. Any expression works in either, and the list is evaluated
-// left to right.
+// PHP's `for` clauses are comma-separated lists of EXPRESSIONS, not just the `$i = 0` /
+// `$i++` shapes. Any expression works in each, and the list is evaluated left to right.
 
 // An array push in the update clause. It runs after the body, so the value pushed on each
 // pass is the one the body just produced.
@@ -17,6 +16,12 @@ for ($i = 0, $limit = 3; $i < $limit; $i++, $seen[] = $i) {
     // body intentionally empty — the work is in the clauses
 }
 echo count($seen), ":", implode(",", $seen), "\n";
+
+// A list in the condition runs in full before every pass; only the last expression decides.
+for ($i = 0, $checks = 0; $checks++, $i < 2; $i++) {
+    echo $i;
+}
+echo "|", $checks, "\n";
 
 // An indexed assignment, and a property assignment, in the update clause.
 $slots = [0, 0, 0];
