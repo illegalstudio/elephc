@@ -4412,6 +4412,55 @@ if ($srv) { fclose($srv); }
     assert_eq!(out, "ok");
 }
 
+/// Verifies a TCP server can rebind its port while an old connection is in TIME_WAIT.
+#[test]
+fn test_stream_socket_server_rebinds_port_in_time_wait() {
+    // The server closes the accepted connection first, so TIME_WAIT stays on
+    // the server port. PHP sets SO_REUSEADDR before bind, which allows the
+    // rebind but still refuses a port that has a live listener.
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+$addr = "tcp://" . stream_socket_get_name($srv, false);
+$client = stream_socket_client($addr);
+$conn = stream_socket_accept($srv);
+echo @stream_socket_server($addr) === false ? "refused|" : "shared|";
+fclose($conn);
+fread($client, 1);
+fclose($client);
+fclose($srv);
+$again = @stream_socket_server($addr);
+echo is_resource($again) ? "rebound" : "fail";
+"#,
+    );
+    assert_eq!(out, "refused|rebound");
+}
+
+/// Verifies the IPv6 TCP server rebinds its port in TIME_WAIT like the IPv4 one.
+#[test]
+fn test_stream_socket_server_ipv6_rebinds_port_in_time_wait() {
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("skipping test_stream_socket_server_ipv6_rebinds_port_in_time_wait: no IPv6 loopback");
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://[::1]:0");
+$addr = "tcp://" . stream_socket_get_name($srv, false);
+$client = stream_socket_client($addr);
+$conn = stream_socket_accept($srv);
+echo @stream_socket_server($addr) === false ? "refused|" : "shared|";
+fclose($conn);
+fread($client, 1);
+fclose($client);
+fclose($srv);
+$again = @stream_socket_server($addr);
+echo is_resource($again) ? "rebound" : "fail";
+"#,
+    );
+    assert_eq!(out, "refused|rebound");
+}
+
 /// Verifies compiled PHP output for stream socket server backlog accepts connection.
 #[test]
 fn test_stream_socket_server_backlog_accepts_connection() {
