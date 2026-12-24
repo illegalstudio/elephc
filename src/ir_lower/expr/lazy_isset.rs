@@ -196,6 +196,16 @@ pub(super) fn lower_lazy_empty_without_native(
     ctx: &mut LoweringContext<'_, '_>, name: &str, args: &[Expr], expr: &Expr,
 ) -> Option<LoweredValue> {
     if let ExprKind::ArrayAccess { array, index } = &args[0].kind {
+        // PHP evaluates the subscripts before it fetches the receiver chain (#2776); the paths
+        // below lower a typed or computed receiver first.
+        if let Some(staged) =
+            super::late_dimension_reads::stage_late_receiver_read(ctx, array, index, &args[0])
+        {
+            let staged_args = [staged.expr.clone()];
+            let result = lower_lazy_empty_without_native(ctx, name, &staged_args, expr);
+            super::late_dimension_reads::release_staged_subscripts(ctx, staged, args[0].span);
+            return result;
+        }
         // The receiver is read ONCE and judged by the type it lowers to. `$this`, a property
         // and a call or `new` result only get that type by being lowered (#1448), and even a
         // variable is not named again: `offsetExists` may reassign it, and `offsetGet` must

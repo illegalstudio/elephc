@@ -12,11 +12,14 @@
 //! - The `mixed_receiver_property_writes` submodule checks the ownership of a property write whose receiver is statically `mixed`.
 //! - The `property_hook_set_owners` submodule checks that a throwing set-hook accessor releases the caller's owning RHS temporary.
 //! - The `declared_int_return_refusals` submodule checks that a refused declared `int` return releases the temporary it returned.
+//! - The `array_alias_snapshots` submodule checks arrays read while user code modifies them: element reads, by-value `foreach` and user sorts.
 
 #[path = "runtime_gc/mixed_inc_dec_in_place.rs"]
 mod mixed_inc_dec_in_place;
 #[path = "runtime_gc/case_transform_owners.rs"]
 mod case_transform_owners;
+#[path = "runtime_gc/array_alias_snapshots.rs"]
+mod array_alias_snapshots;
 #[path = "runtime_gc/borrowed_numeric.rs"]
 mod borrowed_numeric;
 #[path = "runtime_gc/print_r_capture.rs"]

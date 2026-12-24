@@ -795,7 +795,7 @@ pub(super) fn sort_receiver_element_type(ctx: &LoweringContext<'_, '_>, receiver
 ///
 /// This mirrors, without evaluating anything, the shape `lower_indexed_array_ref_arg_to_hash`
 /// accepts.
-pub(super) fn is_indexed_array_ref_arg(
+pub(in crate::ir_lower::expr) fn is_indexed_array_ref_arg(
     ctx: &mut LoweringContext<'_, '_>,
     canonical: &str,
     sig: &FunctionSig,

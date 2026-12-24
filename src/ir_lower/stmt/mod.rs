@@ -128,6 +128,10 @@ pub(crate) use instance_property_writes::{
 };
 pub(super) use typed_foreach::coerce_typed_assign_value;
 pub(crate) use typed_foreach::promote_by_ref_foreach_source;
+pub(crate) use local_assignments::lower_assign as lower_local_assign;
+pub(crate) use element_write_order::{
+    element_write_operands_may_write_receiver, operands_may_run_code_or_write,
+};
 pub(super) use instance_property_writes::contextualize_property_array_value;
 pub(super) use property_array_writes::release_property_assignment_source_after_retaining_store;
 // Shared with `crate::ir_lower::expr::unset`, which removes property and static-property array
