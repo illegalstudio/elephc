@@ -209,7 +209,7 @@ pub(super) fn emit_release_existing_dynamic_property_hash(
     abi::emit_push_reg(ctx.emitter, source_reg);
     abi::emit_push_reg(ctx.emitter, dest_reg);
     abi::emit_load_from_address(ctx.emitter, result_reg, dest_reg, offset);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(ctx.emitter);
     abi::emit_pop_reg(ctx.emitter, dest_reg);
     abi::emit_pop_reg(ctx.emitter, source_reg);
 }

@@ -423,6 +423,19 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter, ev
             emitter.save_exception_handler();                                   // catch Throwable control flow escaping __toString
             emitter.instruction("cbnz x0, __rt_unser_allowed_tostring_throw");  // longjmp resumes here for exact context cleanup
             emitter.instruction(&format!("ldr x0, [sp, #{}]", object_offset));  // reload borrowed receiver after setjmp
+            if eval_bridge {
+                crate::codegen_support::abi::emit_eval_object_has_to_string(emitter, "x0");
+                emitter.instruction("mov x9, x0");                              // keep the probe answer while the receiver is reloaded
+                emitter.instruction(&format!("ldr x0, [sp, #{}]", object_offset)); // reload the borrowed receiver after the bridge probe
+                emitter.instruction("cbz x9, __rt_unser_allowed_tostring_native"); // only native classes may use the table below
+                emitter.instruction("mov x1, x0");                              // pass the borrowed raw object payload
+                emitter.instruction("mov x0, #6");                              // select the formatter's raw object record
+                emitter.instruction("mov x2, #0");                              // let the bridge recover the object's own eval context
+                emitter.instruction("bl __rt_sprintf_mixed_to_string");         // return an owned conversion or throw into this boundary
+                emitter.instruction(&format!("stp x1, x2, [sp, #{}]", object_offset)); // preserve the converted pair while popping boundary
+                emitter.instruction("b __rt_unser_allowed_tostring_finish");    // share successful boundary teardown
+                emitter.label("__rt_unser_allowed_tostring_native");
+            }
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x0");
             emitter.instruction("tbnz x11, #63, __rt_unser_allowed_tostring_missing"); // synthetic negative ids cannot index metadata
             crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_class_tostring_count", 0);
@@ -470,6 +483,20 @@ pub(super) fn emit_unserialize_object_to_string_helper(emitter: &mut Emitter, ev
             emitter.instruction("test eax, eax");                               // did control return through longjmp?
             emitter.instruction("jnz __rt_unser_allowed_tostring_throw_x");     // clean runtime state before propagating
             emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // reload borrowed receiver after setjmp
+            if eval_bridge {
+                crate::codegen_support::abi::emit_eval_object_has_to_string(emitter, "rdi");
+                emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");            // reload the borrowed receiver after the bridge probe
+                emitter.instruction("test rax, rax");                           // does an eval class provide this object's conversion?
+                emitter.instruction("jz __rt_unser_allowed_tostring_native_x"); // only native classes may use the table below
+                emitter.instruction("mov rsi, rdi");                            // pass the borrowed raw object payload
+                emitter.instruction("mov edi, 6");                              // select the formatter's raw object record
+                emitter.instruction("xor edx, edx");                            // let the bridge recover the object's own eval context
+                emitter.instruction("call __rt_sprintf_mixed_to_string");       // return an owned conversion or throw into this boundary
+                emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // preserve the converted pointer while popping boundary
+                emitter.instruction("mov QWORD PTR [rbp - 16], rdx");           // preserve the converted length
+                emitter.instruction("jmp __rt_unser_allowed_tostring_finish_x"); // share normal boundary teardown
+                emitter.label("__rt_unser_allowed_tostring_native_x");
+            }
             elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
             emitter.instruction("test r8, r8");                                 // reject negative synthetic class ids
             emitter.instruction("js __rt_unser_allowed_tostring_missing_x");    // synthetic ids cannot index metadata

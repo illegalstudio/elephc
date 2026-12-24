@@ -203,7 +203,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_obj_store_prop_object_done");                  // skip the release
     emitter.instruction("sub rsp, 16");                                         // preserve the parsed box across a throwing destructor
     emitter.instruction("mov QWORD PTR [rsp], rcx");                            // save the parsed value box
-    emitter.instruction("call __rt_decref_any");                                // release the old owner after the slot points at the replacement
+    elephc_memoir::reference_count::release(emitter);                                // release the old owner after the slot points at the replacement
     emitter.instruction("mov rcx, QWORD PTR [rsp]");                            // recover the parsed value box
     emitter.instruction("add rsp, 16");                                         // release the preservation slot
     emitter.label("__rt_obj_store_prop_object_done");

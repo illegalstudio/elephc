@@ -178,7 +178,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_discarded_object_string_con
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
     EvalResultWords::emit_take_stack_cell(ctx.emitter, output);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(ctx.emitter);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     Ok(())
 }

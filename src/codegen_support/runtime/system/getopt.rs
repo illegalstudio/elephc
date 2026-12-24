@@ -121,7 +121,7 @@ fn load_long_options(a: &mut Asm<'_>) {
     a.note("-- a hash is retained: the conversions run PHP code that can drop the caller's --");
     a.store(low, LONG_HASH);
     a.load(ret, LONG_HASH);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.load(ret, LONG_HASH);
     a.store(ret, LONG_OWNED);
     a.label("long_count");

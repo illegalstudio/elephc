@@ -102,7 +102,7 @@ fn emit_run(emitter: &mut Emitter) {
     ACTIVE_EXCEPTION.emit_load(a.e, exception);
     a.bri(Cond::Eq, exception, 0, "next");
     ACTIVE_EXCEPTION.emit_clear(a.e);
-    a.call("__rt_decref_any");
+    elephc_memoir::reference_count::release(a.e);
 
     a.label("next");
     pop_shutdown(&mut a);

@@ -210,7 +210,7 @@ pub(super) fn lower_array_unset_with_key_diagnostics(
     abi::emit_reserve_temporary_stack(ctx.emitter, 96);
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_store_to_sp(ctx.emitter, result, 8);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 8);
     abi::emit_store_to_sp(ctx.emitter, result, 0);
     let owner_address = abi::tertiary_scratch_reg(ctx.emitter);

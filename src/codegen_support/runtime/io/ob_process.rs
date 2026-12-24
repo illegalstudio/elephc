@@ -27,7 +27,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     else { x86_64(emitter); }
     apply_request(emitter);
     write_request(emitter);
-    hold_exception(emitter);
+    output::hold_exception(emitter);
 }
 
 /// Restores AArch64 output state, truncates or retires the slot, and then propagates any failure.
@@ -70,6 +70,8 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("orr x12, x12, #16384");                                // record successful processing
     emitter.label("__rt_ob_process_status");
     output::emit_store_slot_field_entry(emitter, "x12", "x11");
+    output::emit_hold_process_exception(emitter);
+    output::emit_load_process_field(emitter, "x10", "sp", ProcessField::Slot);
     output::emit_load_process_field(emitter, "x9", "sp", ProcessField::Write);
     emitter.instruction("cbz x9, __rt_ob_process_release");                     // clean operations discard the contents
     output::emit_store_depth(emitter, "x10");
@@ -140,6 +142,8 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("or rdx, 16384");                                       // record actual successful processing
     emitter.label("__rt_ob_process_status");
     output::emit_store_slot_field_entry(emitter, "rdx", "r11");
+    output::emit_hold_process_exception(emitter);
+    output::emit_load_process_field(emitter, "r10", "rsp", ProcessField::Slot);
     output::emit_load_process_field(emitter, "r9", "rsp", ProcessField::Write);
     emitter.instruction("test r9, r9");                                         // inspect the requested output action
     emitter.instruction("je __rt_ob_process_release");                          // cleaning discards every surviving byte
@@ -236,31 +240,4 @@ fn write_request(emitter: &mut Emitter) {
     }
     emitter.label("__rt_ob_write_empty");
     emitter.instruction("ret");                                                 // complete an empty flush without touching the parent sink
-}
-
-/// Emits `__rt_ob_hold_exception`: moves the exception a callback just threw from `_exc_value`
-/// to `_ob_held_exc`. A second one, which cannot arise while user handlers are skipped, is
-/// released instead.
-fn hold_exception(emitter: &mut Emitter) {
-    emitter.label_global("__rt_ob_hold_exception");
-    if emitter.target.arch == Arch::AArch64 {
-        abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-        abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-        abi::emit_load_symbol_to_reg(emitter, "x9", "_ob_held_exc", 0);
-        emitter.instruction("cbnz x9, __rt_ob_hold_exception_drop");            // one is held already: php has only one pending exception
-        abi::emit_store_reg_to_symbol(emitter, "x0", "_ob_held_exc", 0);
-        emitter.instruction("ret");                                             // held until the highlight body ends
-        emitter.label("__rt_ob_hold_exception_drop");
-        emitter.instruction("b __rt_decref_any");                               // release the newer exception and return to the caller
-    } else {
-        abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-        abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-        abi::emit_load_symbol_to_reg(emitter, "r9", "_ob_held_exc", 0);
-        emitter.instruction("test r9, r9");                                     // is one held already?
-        emitter.instruction("jnz __rt_ob_hold_exception_drop");                 // php has only one pending exception
-        abi::emit_store_reg_to_symbol(emitter, "rax", "_ob_held_exc", 0);
-        emitter.instruction("ret");                                             // held until the highlight body ends
-        emitter.label("__rt_ob_hold_exception_drop");
-        emitter.instruction("jmp __rt_decref_any");                             // release the newer exception and return to the caller
-    }
 }

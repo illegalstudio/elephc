@@ -90,7 +90,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // recover the redundant or reboxed raw owner
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller before a possible last-owner destructor
     emitter.instruction("add sp, sp, #64");                                     // discard all borrowed traversal cursors
-    emitter.instruction("b __rt_decref_any");                                   // consume the old owner under the caller's exception boundary
+    elephc_memoir::reference_count::tail_release(emitter);                                   // consume the old owner under the caller's exception boundary
 }
 
 /// Consumes the System V old exception in rdi, appending it to the borrowed exception in rax.
@@ -158,7 +158,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_exception_chain_release");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // recover the redundant or reboxed owner
     emitter.instruction("leave");                                               // restore the caller before possible destructor execution
-    emitter.instruction("jmp __rt_decref_any");                                 // consume the raw owner under the caller's exception boundary
+    elephc_memoir::reference_count::tail_release(emitter);                                 // consume the raw owner under the caller's exception boundary
 }
 
 /// Reclaims AArch64 replacement pins whose objects have no owner besides equivalent pins.

@@ -96,7 +96,7 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_pdo_call_agg_step_no_invoker");           // no invoker → pass the accumulator straight through
 
     // -- push a setjmp firewall handler around the invoke --
-    emitter.instruction("stp xzr, xzr, [sp, #288]");                       // initialize both optional argument owners
+    emitter.instruction("stp xzr, xzr, [sp, #288]");                            // initialize both optional argument owners
     cleanup.emit_enter(emitter);
     cleanup.emit_install_callback(emitter, "__rt_pdo_call_agg_step_threw");
 
@@ -109,7 +109,7 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     // -- slot 0: the current accumulator (incref when non-null; box PHP null otherwise) --
     emitter.instruction("ldr x0, [sp, #248]");                                  // current accumulator
     emitter.instruction("cbz x0, __rt_pdo_call_agg_step_slot0_null");           // null before the first row → box PHP null
-    emitter.instruction("bl __rt_incref");                                      // retain the accumulator for its args-array slot
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the accumulator for its args-array slot
     emitter.instruction("ldr x0, [sp, #248]");                                  // reload the accumulator pointer to store
     emitter.instruction("b __rt_pdo_call_agg_step_slot0_store");                // retained accumulator in x0 → store it into slot 0
     emitter.label("__rt_pdo_call_agg_step_slot0_null");
@@ -192,16 +192,16 @@ pub fn emit_pdo_call_agg_step(emitter: &mut Emitter) {
     emitter.instruction("blr x9");                                              // invoke step(...) → OWNED boxed Mixed new accumulator in x0
     emitter.instruction("str x0, [sp, #304]");                                  // save the new accumulator
 
-    emitter.instruction("b __rt_pdo_call_agg_step_cleanup");                      // retire arguments and the previous accumulator
+    emitter.instruction("b __rt_pdo_call_agg_step_cleanup");                    // retire arguments and the previous accumulator
     emitter.label("__rt_pdo_call_agg_step_threw");
     super::emit_out_status(emitter, 72, 1);
     emitter.instruction("ldr x0, [sp, #248]");                                  // keep the previous accumulator when invocation throws
     emitter.instruction("str x0, [sp, #304]");                                  // transfer it back to the dispatcher
-    emitter.instruction("str xzr, [sp, #248]");                                // clear the owner excluded from retirement
+    emitter.instruction("str xzr, [sp, #248]");                                 // clear the owner excluded from retirement
     emitter.label("__rt_pdo_call_agg_step_cleanup");
     cleanup.emit_restore_callback(emitter);
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (64, "__rt_decref_any"), (104, "__rt_decref_mixed")]);
+    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (64, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry()), (104, "__rt_decref_mixed")]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_agg_step", |emitter| {
         super::emit_out_status(emitter, 72, 1);
     });
@@ -257,8 +257,8 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_pdo_call_agg_step_no_invoker_x86");            // no invoker → pass the accumulator straight through
 
     // -- push a setjmp firewall handler around the invoke --
-    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                     // initialize an optional argument owner
-    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                     // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // initialize an optional argument owner
+    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // initialize an optional argument owner
     cleanup.emit_enter(emitter);
     cleanup.emit_install_callback(emitter, "__rt_pdo_call_agg_step_threw_x86");
 
@@ -272,7 +272,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // current accumulator (incref reads RAX)
     emitter.instruction("test rax, rax");                                       // null before the first row?
     emitter.instruction("jz __rt_pdo_call_agg_step_slot0_null_x86");            // yes → box PHP null
-    emitter.instruction("call __rt_incref");                                    // retain the accumulator for its args-array slot
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the accumulator for its args-array slot
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the accumulator pointer to store
     emitter.instruction("jmp __rt_pdo_call_agg_step_slot0_store_x86");          // retained accumulator in rax → store it into slot 0
     emitter.label("__rt_pdo_call_agg_step_slot0_null_x86");
@@ -351,7 +351,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call r10");                                            // invoke step(...) → OWNED boxed Mixed new accumulator in rax
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the new accumulator
 
-    emitter.instruction("jmp __rt_pdo_call_agg_step_cleanup_x86");                      // retire arguments and the previous accumulator
+    emitter.instruction("jmp __rt_pdo_call_agg_step_cleanup_x86");              // retire arguments and the previous accumulator
     emitter.label("__rt_pdo_call_agg_step_threw_x86");
     super::emit_out_status(emitter, 48, 1);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // keep the previous accumulator when invocation throws
@@ -360,7 +360,7 @@ fn emit_pdo_call_agg_step_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pdo_call_agg_step_cleanup_x86");
     cleanup.emit_restore_callback(emitter);
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(64, "__rt_decref_mixed"), (56, "__rt_decref_any"), (16, "__rt_decref_mixed")]);
+    cleanup.emit_retire(emitter, &[(64, "__rt_decref_mixed"), (56, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry()), (16, "__rt_decref_mixed")]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_agg_step_x86", |emitter| {
         super::emit_out_status(emitter, 48, 1);
     });

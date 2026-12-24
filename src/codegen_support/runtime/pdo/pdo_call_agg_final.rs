@@ -78,10 +78,10 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #264]");                                  // save the result-out pointer
 
     // -- fast path: no uniform invoker → SQL NULL, but still release the accumulator --
-    emitter.instruction("stp xzr, xzr, [sp, #272]");                       // initialize both optional argument owners
-    emitter.instruction("str xzr, [sp, #288]");                            // initialize the optional result owner
+    emitter.instruction("stp xzr, xzr, [sp, #272]");                            // initialize both optional argument owners
+    emitter.instruction("str xzr, [sp, #288]");                                 // initialize the optional result owner
     cleanup.emit_enter(emitter);
-    emitter.instruction("ldr x0, [sp, #240]");                            // recover the finalize descriptor
+    emitter.instruction("ldr x0, [sp, #240]");                                  // recover the finalize descriptor
     crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "x9", "x0"); // load the invoker slot
     emitter.instruction("cbz x9, __rt_pdo_call_agg_final_no_invoker");          // no invoker → NULL result + free accumulator
 
@@ -96,7 +96,7 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
     // -- slot 0: the accumulator (incref when non-null; box PHP null otherwise) --
     emitter.instruction("ldr x0, [sp, #248]");                                  // final accumulator
     emitter.instruction("cbz x0, __rt_pdo_call_agg_final_slot0_null");          // empty group → box PHP null
-    emitter.instruction("bl __rt_incref");                                      // retain the accumulator for its args-array slot
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the accumulator for its args-array slot
     emitter.instruction("ldr x0, [sp, #248]");                                  // reload the accumulator pointer to store
     emitter.instruction("b __rt_pdo_call_agg_final_slot0_store");               // retained accumulator in x0 → store it into slot 0
     emitter.label("__rt_pdo_call_agg_final_slot0_null");
@@ -178,19 +178,19 @@ pub fn emit_pdo_call_agg_final(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then join the accumulator-release cleanup --
     emitter.label("__rt_pdo_call_agg_final_release_return");
-    emitter.instruction("b __rt_pdo_call_agg_final_restore");                    // leave the invocation boundary after success
+    emitter.instruction("b __rt_pdo_call_agg_final_restore");                   // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_agg_final_threw");
     super::emit_out_status(emitter, 72, -1);
     emitter.label("__rt_pdo_call_agg_final_restore");
     cleanup.emit_restore_callback(emitter);
-    emitter.instruction("b __rt_pdo_call_agg_final_retire");                       // enter contained ownership retirement
+    emitter.instruction("b __rt_pdo_call_agg_final_retire");                    // enter contained ownership retirement
     emitter.label("__rt_pdo_call_agg_final_no_invoker");
     emitter.instruction("ldr x11, [sp, #264]");                                 // recover the SQLite result out pointer
-    emitter.instruction("str xzr, [x11]");                                     // publish SQL NULL
-    emitter.instruction("b __rt_pdo_call_agg_final_retire");                       // retire the terminal accumulator without an installed handler
+    emitter.instruction("str xzr, [x11]");                                      // publish SQL NULL
+    emitter.instruction("b __rt_pdo_call_agg_final_retire");                    // retire the terminal accumulator without an installed handler
     emitter.label("__rt_pdo_call_agg_final_retire");
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(48, "__rt_decref_mixed"), (56, "__rt_decref_mixed"), (64, "__rt_decref_any"), (88, "__rt_decref_mixed")]);
+    cleanup.emit_retire(emitter, &[(48, "__rt_decref_mixed"), (56, "__rt_decref_mixed"), (64, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry()), (88, "__rt_decref_mixed")]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_agg_final", |emitter| {
         super::emit_out_status(emitter, 72, -1);
     });
@@ -228,7 +228,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
 
     // -- fast path: no uniform invoker → SQL NULL, but still release the accumulator --
     for offset in [40, 48, 56] {
-        emitter.instruction(&format!("mov QWORD PTR [rbp - {offset}], 0")); // initialize each optional argument or result owner
+        emitter.instruction(&format!("mov QWORD PTR [rbp - {offset}], 0"));     // initialize each optional argument or result owner
     }
     cleanup.emit_enter(emitter);
     crate::codegen_support::callable_descriptor::emit_load_invoker_from_descriptor(emitter, "r10", "rdi"); // load the invoker slot
@@ -247,7 +247,7 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // final accumulator (incref reads RAX)
     emitter.instruction("test rax, rax");                                       // empty group?
     emitter.instruction("jz __rt_pdo_call_agg_final_slot0_null_x86");           // yes → box PHP null
-    emitter.instruction("call __rt_incref");                                    // retain the accumulator for its args-array slot
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the accumulator for its args-array slot
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the accumulator pointer to store
     emitter.instruction("jmp __rt_pdo_call_agg_final_slot0_store_x86");         // retained accumulator in rax → store it into slot 0
     emitter.label("__rt_pdo_call_agg_final_slot0_null_x86");
@@ -322,19 +322,19 @@ fn emit_pdo_call_agg_final_linux_x86_64(emitter: &mut Emitter) {
 
     // -- release the owned boxed return, then join the accumulator-release cleanup --
     emitter.label("__rt_pdo_call_agg_final_release_return_x86");
-    emitter.instruction("jmp __rt_pdo_call_agg_final_restore_x86");                    // leave the invocation boundary after success
+    emitter.instruction("jmp __rt_pdo_call_agg_final_restore_x86");             // leave the invocation boundary after success
     emitter.label("__rt_pdo_call_agg_final_threw_x86");
     super::emit_out_status(emitter, 32, -1);
     emitter.label("__rt_pdo_call_agg_final_restore_x86");
     cleanup.emit_restore_callback(emitter);
-    emitter.instruction("jmp __rt_pdo_call_agg_final_retire_x86");                       // enter contained ownership retirement
+    emitter.instruction("jmp __rt_pdo_call_agg_final_retire_x86");              // enter contained ownership retirement
     emitter.label("__rt_pdo_call_agg_final_no_invoker_x86");
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // recover the SQLite result out pointer
     emitter.instruction("mov QWORD PTR [r11], 0");                              // publish SQL NULL
-    emitter.instruction("jmp __rt_pdo_call_agg_final_retire_x86");                       // retire the terminal accumulator without an installed handler
+    emitter.instruction("jmp __rt_pdo_call_agg_final_retire_x86");              // retire the terminal accumulator without an installed handler
     emitter.label("__rt_pdo_call_agg_final_retire_x86");
     cleanup.emit_begin_retirement(emitter);
-    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (48, "__rt_decref_mixed"), (40, "__rt_decref_any"), (16, "__rt_decref_mixed")]);
+    cleanup.emit_retire(emitter, &[(56, "__rt_decref_mixed"), (48, "__rt_decref_mixed"), (40, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry()), (16, "__rt_decref_mixed")]);
     cleanup.emit_finish(emitter, "__rt_pdo_call_agg_final_x86", |emitter| {
         super::emit_out_status(emitter, 32, -1);
     });

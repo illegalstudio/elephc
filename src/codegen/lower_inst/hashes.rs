@@ -449,7 +449,7 @@ fn lower_hash_reference_set_aarch64(
         abi::emit_store_to_sp(ctx.emitter, "x0", 24);
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 16);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 24);
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
@@ -487,7 +487,7 @@ fn lower_hash_reference_set_x86_64(
         abi::emit_store_to_sp(ctx.emitter, "rdi", 24);
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "rcx", 16);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 24);
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
@@ -2300,7 +2300,7 @@ fn emit_hash_get_mixed_for_write_aarch64(
     ctx.emitter.instruction(&format!("b.eq {}", boxed));                        // retain the existing cell without changing its identity
     ctx.emitter.instruction("mov x0, x3");                                      // pass the typed runtime tag to the Mixed boxing helper
     mixed_boxing::emit_prepared(ctx.emitter);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, "x0");
     abi::emit_push_reg(ctx.emitter, "x0");
     materialize_hash_key_aarch64_with(ctx, key, HashKeyNormalization::PhpAlreadyDiagnosed)?;
@@ -2333,7 +2333,7 @@ fn emit_hash_get_mixed_for_write_x86_64(
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the typed runtime tag to the Mixed boxing helper
     mixed_boxing::emit_prepared(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, "rax");
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(ctx.emitter);
     abi::emit_pop_reg(ctx.emitter, "rax");
     abi::emit_push_reg(ctx.emitter, "rax");
     abi::emit_push_reg(ctx.emitter, "rax");

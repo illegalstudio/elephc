@@ -230,7 +230,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.label("__rt_curl_invoke_cb_cleanup");
     emitter.instruction("ldr x0, [sp, #256]");                                  // boxed argument container
     emitter.instruction("cbz x0, __rt_curl_invoke_cb_done");                    // never allocated
-    emitter.instruction("bl __rt_decref_any");                                  // release it (cascades to the boxed args)
+    elephc_memoir::reference_count::release(emitter);                                  // release it (cascades to the boxed args)
     emitter.label("__rt_curl_invoke_cb_done");
     emitter.instruction("ldr x0, [sp, #280]");                                  // the integer result the bridge reads
     emitter.instruction("ldp x29, x30, [sp, #288]");                            // restore frame pointer and return address
@@ -411,7 +411,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // boxed argument container
     emitter.instruction("test rax, rax");                                       // never allocated?
     emitter.instruction("jz __rt_curl_invoke_cb_done_x86");                     // no argument container was allocated
-    emitter.instruction("call __rt_decref_any");                                // release it (cascades to the boxed args)
+    elephc_memoir::reference_count::release(emitter);                                // release it (cascades to the boxed args)
     emitter.label("__rt_curl_invoke_cb_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // the integer result the bridge reads
     emitter.instruction("add rsp, 288");                                        // release the adapter frame

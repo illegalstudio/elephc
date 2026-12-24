@@ -915,13 +915,9 @@ unsafe fn eval_native_frame_called_class_override_inner(
     out_ptr: *mut *const u8,
     out_len: *mut u64,
 ) -> i32 {
-    if out_ptr.is_null() || out_len.is_null() {
+    let Some(output) = (unsafe { elephc_memoir::runtime_bytes::BorrowedBytesOut::prepare(out_ptr, out_len) }) else {
         return 0;
-    }
-    unsafe {
-        *out_ptr = ptr::null();
-        *out_len = 0;
-    }
+    };
     let Ok(class_name) = abi_name_to_string(class_ptr, class_len) else {
         return 0;
     };
@@ -932,9 +928,6 @@ unsafe fn eval_native_frame_called_class_override_inner(
     let Ok(called_len) = u64::try_from(called_len) else {
         return 0;
     };
-    unsafe {
-        *out_ptr = called_ptr;
-        *out_len = called_len;
-    }
+    output.publish(called_ptr, called_len);
     1
 }

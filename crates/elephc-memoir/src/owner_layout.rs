@@ -439,6 +439,19 @@ impl EvalResultWords {
         }
     }
 
+    /// Borrows a successful boxed result for rendering without transferring it.
+    #[cfg(feature = "codegen")]
+    pub fn emit_borrow_stack_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), record.bytes() + Self::VALUE_CELL);
+    }
+
+    /// Clears the rendered cell before releasing its owner.
+    #[cfg(feature = "codegen")]
+    pub fn emit_release_stack_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {
+        Self::emit_take_stack_cell(emitter, record);
+        crate::reference_count::release(emitter);
+    }
+
     /// Transfers the success cell into the result register and clears its former slot.
     #[cfg(feature = "codegen")]
     pub fn emit_take_stack_cell(emitter: &mut impl crate::Emitter, record: crate::RecordOffset) {

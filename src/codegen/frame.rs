@@ -942,6 +942,7 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
     emit_terminal_cleanup_call(ctx.emitter, "__rt_include_path_release");
     emit_terminal_cleanup_call(ctx.emitter, "__rt_time_limit_release");
     emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_reset");
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_highlight_release");
     if !ctx.module.web_application {
         emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_callback_release_startup");
     }

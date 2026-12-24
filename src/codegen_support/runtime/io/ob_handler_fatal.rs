@@ -20,14 +20,10 @@
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{OB_FATAL_IN_HANDLER, OB_FATAL_PREFIX};
 use crate::codegen_support::runtime::exceptions::UNCAUGHT_EXIT_STATUS;
-use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::emit::Emitter;
 
 /// The fatal's symbol.
 pub(crate) const OB_HANDLER_FATAL: &str = "__rt_ob_handler_fatal";
-
-/// The words a fatal clears before it writes: a print_r() capture, the handler guard that
-/// discards output, the open buffers, and a highlight body's held exception.
-const CLEARED: [&str; 5] = ["_print_r_mode", "_ob_in_handler", "_ob_level", "_ob_hold", "_ob_held_exc"];
 
 /// Emits `__rt_ob_handler_fatal` for the target architecture.
 pub fn emit_ob_handler_fatal(emitter: &mut Emitter) {
@@ -49,9 +45,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish the frame pointer
     emitter.instruction("stp x0, x1, [sp]");                                    // keep the builtin's name across the writes
     // -- php_output_deactivate(): the open buffers are dropped, not flushed --
-    for word in CLEARED {
-        abi::emit_store_zero_to_symbol(emitter, word, 0);
-    }
+    elephc_memoir::buffers::output::emit_clear_fatal_state(emitter);
     emitter.instruction("bl __rt_fatal_route_enable");                          // the report text follows display_errors (stdout, stderr or nothing)
     write_symbol_aarch64(emitter, "_uncaught_exc_nl", 1);                       // php starts the report with a newline
     write_symbol_aarch64(emitter, "_ob_fatal_prefix", OB_FATAL_PREFIX.len());
@@ -72,9 +66,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp], rdi");                            // keep the builtin's name pointer across the writes
     emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                        // and its length
     // -- php_output_deactivate(): the open buffers are dropped, not flushed --
-    for word in CLEARED {
-        abi::emit_store_zero_to_symbol(emitter, word, 0);
-    }
+    elephc_memoir::buffers::output::emit_clear_fatal_state(emitter);
     emitter.instruction("call __rt_fatal_route_enable");                        // the report text follows display_errors (stdout, stderr or nothing)
     write_symbol_x86_64(emitter, "_uncaught_exc_nl", 1);                        // php starts the report with a newline
     write_symbol_x86_64(emitter, "_ob_fatal_prefix", OB_FATAL_PREFIX.len());

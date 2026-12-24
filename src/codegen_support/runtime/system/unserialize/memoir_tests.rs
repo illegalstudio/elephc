@@ -24,7 +24,7 @@ fn emit_hydration(target: Target, mode: u8) -> Emitter {
     emitter.cdylib_boundary = mode == 2 || mode == 3;
     emitter.phpext_output = mode == 4;
     emitter.dead_strip = mode == 5;
-    emit_unserialize(&mut emitter);
+    emit_unserialize(&mut emitter, false);
     emitter
 }
 

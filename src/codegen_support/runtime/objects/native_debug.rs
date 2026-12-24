@@ -85,7 +85,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, address, PROJECTION);
     abi::emit_call_reg(emitter, address);
     abi::store_at_offset(emitter, result, HASH);
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(CELL), "__rt_decref_any");
+    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(CELL), elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry());
     restore_output_state(emitter);
     restore_walk_state(emitter);
     load_argument(emitter, 0, RECEIVER);
@@ -127,7 +127,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     save_output_state(emitter);
     restore_walk_state(emitter);
     for offset in [HASH, OWNER] {
-        elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), "__rt_decref_any");
+        elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry());
     }
     restore_output_state(emitter);
     restore_walk_state(emitter);

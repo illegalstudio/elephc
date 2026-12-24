@@ -101,7 +101,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
         }
     }
     super::resource_handles::emit_resource_release_sentinel(emitter);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     // The invalidation result is deliberately PHP null.
     match arch {
         Arch::AArch64 => {
@@ -148,7 +148,7 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             Arch::AArch64 => emitter.instruction("ldr x0, [sp, #16]"),          // reload throwaway argument box
             Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [rsp + 16]"),// reload throwaway argument box
         }
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
         abi::emit_pop_reg(emitter, reg);
         abi::emit_pop_reg(emitter, if arch == Arch::AArch64 { "x9" } else { "r10" });
     }

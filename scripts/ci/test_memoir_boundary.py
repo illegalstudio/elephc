@@ -32,6 +32,9 @@ from scripts.audit_memoir_boundary import (
     audit_raw_ffi_slice_construction,
     audit_raw_pointer_access,
     audit_repeated_calls,
+    audit_owner_operands,
+    owner_operands,
+    concat_exits,
     repeated_call_contracts,
     audit_resumable_exception_ownership,
     audit_raw_runtime_identities,
@@ -601,6 +604,110 @@ class MigratedSourceContractTests(unittest.TestCase):
                 findings = audit_centralized_memory_access("src/codegen/reader.rs", source)
                 self.assertEqual([f.code for f in findings], ["raw-heap-call"])
 
+    def test_concat_separator_handles_deep_invalid_nesting(self):
+        """Long invalid macro gaps must be rejected without a backtracking search."""
+        self.assertIsNone(concat_exits(" )" * 10000))
+        self.assertEqual(concat_exits(" , ) } , ] , "), 3)
+        self.assertIsNone(concat_exits(", ,"))
+
+    def test_inactive_delegation_cannot_replace_live_cleanup(self):
+        """A syntactic match in a non-executing expression cannot discharge ownership."""
+        contract = {"required": ("retire(",)}
+        for fake in ("if false { retire(p); }", "if cfg!(test) { retire(p); }",
+                     "return; retire(p);", "return Ok(()); retire(p);", "if !true { retire(p); }", "let _ = stringify!(retire(p));",
+                     "debug_assert!(retire(p));", "#[cfg_attr(all(), cfg(test))] fn fake(){ retire(p); }"):
+            with self.subTest(fake=fake):
+                self.assertTrue(audit_migrated_source_contract("consumer.rs", "fn f() { " + fake + " }", contract))
+        self.assertEqual(audit_migrated_source_contract("consumer.rs",
+                         "fn f() { if false { return; } else { retire(p); } }", contract), [])
+
+    def test_owner_arguments_and_branch_changes(self):
+        """A call with another slot, register, handle kind or branch is a different transfer."""
+        root = Path(__file__).resolve().parents[2]
+        for location, before, after in (
+            ("io/popen.rs", "RecordOffset::new(64)", "RecordOffset::new(72)"),
+            ("io/opendir.rs", "NativeHandleKind::DirectoryStream", "NativeHandleKind::PopenFile"),
+            ("io/opendir_glob.rs", "emit_transfer_at(emitter, 80)", "emit_transfer_at(emitter, 88)"),
+            ("io/file_get_contents.rs", 'emit_release(emitter, "x0")', 'emit_release(emitter, "x23")'),
+            ("io/include_read.rs", "[WORK, BUF]", "[WORK, WORK]"),
+            ("io/ob_process.rs", "output::emit_hold_process_exception(emitter);",
+             "if enabled { output::emit_hold_process_exception(emitter); }"),
+        ):
+            path = "src/codegen_support/runtime/" + location
+            with self.subTest(path=path):
+                source = (root / path).read_text()
+                self.assertIn(before, source)
+                self.assertEqual(audit_owner_operands(path, source), [])
+                self.assertTrue(audit_owner_operands(path, source.replace(before, after, 1)))
+
+    def test_dead_code_cannot_hide_local_policy(self):
+        """Excluding dead code from required calls must not suppress policy checks."""
+        for key in ("forbidden", "forbidden_regex"):
+            findings = audit_migrated_source_contract("consumer.rs", "if false { free(x); }", {key: ("free",)})
+            self.assertEqual([f.code for f in findings], ["consumer-policy"])
+
+    def test_real_slot_and_register_substitutions(self):
+        """Mutate actual host operands independently of the checked-in expected rows."""
+        root = Path(__file__).resolve().parents[2]
+        operation = re.compile(
+            r'\b(?:Native\w*Owner|frame_owners|incref|packed_slots|owned_bytes|native_words)::'
+            r'emit_(?:close_at|transfer_at|retire_runtime_slot|retain_staged_pointer|'
+            r'release_frame_vector|release_safe|release|retire_spill)\(emitter, (\d+|"[xr]\w+")(?=[,)])'
+        )
+        kinds = set()
+        for path in owner_operands():
+            source = (root / path).read_text()
+            match = operation.search(without_cfg_test_items(source))
+            if not match:
+                continue
+            with self.subTest(path=path):
+                slot = match[1]
+                kinds.add("slot" if slot.isdigit() else "register")
+                other = str(int(slot) + 8) if slot.isdigit() else ('"x23"' if slot != '"x23"' else '"x24"')
+                mutated = source[:match.start(1)] + other + source[match.end(1):]
+                self.assertEqual(audit_owner_operands(path, source), [])
+                self.assertTrue(audit_owner_operands(path, mutated))
+        self.assertEqual(kinds, {"slot", "register"})
+
+    def test_reference_count_handoffs_are_memoir_only(self):
+        """The compiler cannot issue either direct or tail reference count calls."""
+        path = "src/codegen_support/runtime/io/new.rs"
+        for symbol in ("__rt_incref", "__rt_decref_any"):
+            for statement in ('abi::emit_call_label(e, "{}");', 'e.instruction("bl {}");',
+                              'e.instruction("jmp {}");', 'a.call("{}");'):
+                self.assertTrue(audit_centralized_memory_access(path, statement.format(symbol)))
+            self.assertTrue(audit_memory_assembly_template("new.S", "call " + symbol))
+        self.assertTrue(audit_owner_operands(path, "fn x() { reference_count::release(e); }"))
+        self.assertTrue(owner_operands())
+
+    def test_cleanup_policy_and_result_ownership_mutations(self):
+        """Exercise actual Magician, Memoir and hosted C sites without editing the checkout."""
+        root = Path(__file__).resolve().parents[2]
+        for path, before, after in (
+            ("crates/elephc-magician/src/ffi/mbstring_array_references.rs", "ReleaseOrder::Reverse", "ReleaseOrder::Forward"),
+            ("crates/elephc-magician/src/ffi/dynamic_destructors.rs", "CleanupErrorPolicy::First", "CleanupErrorPolicy::Ignore"),
+            ("crates/elephc-memoir/src/runtime_owner_out.rs", "output.publish_optional(cleanup(earlier))", "let _ = cleanup(earlier)"),
+            ("src/phpext/objects_host.c", "ep_object_index_discard_empty(&request->wrappers)", "ep_object_index_discard_empty(&request->native)"),
+        ):
+            with self.subTest(path=path):
+                s = (root / path).read_text()
+                contract = MIGRATED_SOURCE_CONTRACTS[path]
+                self.assertEqual(audit_migrated_source_contract(path, s, contract), [])
+                self.assertTrue(audit_migrated_source_contract(path, s.replace(before, after, 1), contract))
+
+    def test_magician_native_ownership_shortcuts(self):
+        """Type aliases, leaking conversions and unsafe pointer methods stay behind Memoir."""
+        path = "crates/elephc-magician/src/ffi/consumer.rs"
+        for code in ("type Owner = Box<u8>; Owner::into_raw(x);", "Box::leak(b);",
+                     "Vec::into_raw_parts(v);", "CString::into_raw(c);"):
+            self.assertTrue(audit_raw_ffi_box_ownership(path, code))
+        for code in ("p.read()", "p.write(x)", "p.copy_to(q,n)", "*slot = p", "System.dealloc(p,l)"):
+            self.assertTrue(audit_raw_pointer_access(path, "unsafe { " + code + "; }"))
+        binding = "let Value { slot, .. } = &mut value else { return 0; };"
+        self.assertEqual(audit_raw_pointer_access(path, "unsafe { " + binding + "*slot = x; }"), [])
+        self.assertTrue(audit_raw_pointer_access(path, "unsafe { " + binding + "let slot = p; *slot = x; }"))
+        self.assertEqual(audit_raw_pointer_access(path, "file.read(&mut buf);"), [])
+
     def test_only_live_identifiers_can_satisfy_delegation(self):
         """Compound test predicates and local lookalikes must not stand in for production calls."""
         contract = {"required": ("release(",)}
@@ -632,6 +739,8 @@ class MigratedSourceContractTests(unittest.TestCase):
                     broken = source[:line.start()] + source[line.end():]
                     with self.subTest(location=location, offset=line.start()):
                         self.assertTrue(audit_repeated_calls(location, broken))
+                        disabled = source[:line.start()] + "if false { " + line.group() + " }" + source[line.end():]
+                        self.assertTrue(audit_repeated_calls(location, disabled))
                 tested.add(location)
                 break
         self.assertGreaterEqual(len(tested), 29)
@@ -767,7 +876,7 @@ class MigratedSourceContractTests(unittest.TestCase):
 
     def test_reader_and_projection_owners_cover_each_path(self):
         """One valid emitter must not hide a missing guard in the next one."""
-        for path in ("io/include_open", "system/ini_parse/file", "system/json_encode_object"):
+        for path in ("io/include_open", "io/include_read", "system/json_encode_object"):
             location = f"src/codegen_support/runtime/{path}.rs"
             contract = MIGRATED_SOURCE_CONTRACTS[location]
             steps = contract["required"]

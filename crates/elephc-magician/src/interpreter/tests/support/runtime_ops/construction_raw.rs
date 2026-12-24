@@ -8,6 +8,7 @@
 //! Key details:
 //! - Opaque fake handles preserve the staging and release behavior under test.
 
+#[cfg(test)]
 macro_rules! impl_fake_construction_raw_ops {
     () => {
 

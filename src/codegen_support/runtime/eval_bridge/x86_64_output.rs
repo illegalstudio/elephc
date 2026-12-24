@@ -142,7 +142,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
 
     label_c_global(emitter, "__elephc_eval_ob_release_string");
     emitter.instruction("mov rax, rdi");                                        // move the owned string into the runtime release register
-    emitter.instruction("jmp __rt_decref_any");                                 // release one bridge-returned owned string
+    elephc_memoir::reference_count::tail_release(emitter);                                 // release one bridge-returned owned string
 
     elephc_memoir::buffers::output::emit_handler_queries(emitter);
 
@@ -155,7 +155,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
 
     label_c_global(emitter, "__elephc_eval_value_retain");
     emitter.instruction("mov rax, rdi");                                        // move the C boxed Mixed argument into the internal retain register
-    emitter.instruction("jmp __rt_incref");                                     // retain one eval-owned boxed Mixed cell
+    elephc_memoir::reference_count::tail_retain(emitter);                                     // retain one eval-owned boxed Mixed cell
 
     label_c_global(emitter, "__elephc_eval_pcntl_aot_signal_handler");
     elephc_memoir::pcntl_handlers::emit_load_field(
@@ -163,7 +163,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     );
     emitter.instruction("test rax, rax");                                       // untouched entries have no handler owner
     emitter.instruction("jz __elephc_eval_pcntl_aot_signal_handler_none_x86");  // return null for an empty table entry
-    emitter.instruction("jmp __rt_incref");                                     // give eval an independent owner of the handler value
+    elephc_memoir::reference_count::tail_retain(emitter);                                     // give eval an independent owner of the handler value
     emitter.label("__elephc_eval_pcntl_aot_signal_handler_none_x86");
     emitter.instruction("ret");                                                 // return the null pointer already held in rax
 

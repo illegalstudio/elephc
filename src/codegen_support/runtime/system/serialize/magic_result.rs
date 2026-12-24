@@ -62,10 +62,10 @@ pub(super) fn emit_owned_result_boundary(
     OUTPUT_STREAM.emit_save_and_sync(emitter);
     if sleep {
         abi::load_at_offset(emitter, result, NAME_STRING);
-        exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, PENDING);
+        exceptions::emit_guarded_cleanup_call(emitter, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry(), result, PENDING);
     }
     abi::load_at_offset(emitter, result, OWNER);
-    exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, PENDING);
+    exceptions::emit_guarded_cleanup_call(emitter, elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry(), result, PENDING);
     OUTPUT_STREAM.emit_restore(emitter);
     abi::load_at_offset(emitter, result, PENDING);
     let return_label = format!("{entry}_return");

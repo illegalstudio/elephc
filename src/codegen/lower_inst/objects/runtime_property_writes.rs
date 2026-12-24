@@ -2487,7 +2487,7 @@ fn detach_and_release_unset_property_value(
         PhpType::Str => elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter),
         PhpType::Callable => callable_descriptor::emit_release_current_descriptor(ctx.emitter),
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+            elephc_memoir::reference_count::release(ctx.emitter);
         }
         ty => abi::emit_decref_if_refcounted(ctx.emitter, &ty),
     }

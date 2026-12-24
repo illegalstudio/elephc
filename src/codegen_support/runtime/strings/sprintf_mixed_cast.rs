@@ -462,6 +462,14 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     elephc_memoir::emit_load_value_tag(emitter, "r10", elephc_memoir::ValueTag::OBJECT);
     emitter.instruction("mov QWORD PTR [rbp - 104], r10");                      // normalize erased objects to the object tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // preserve receiver for eval fallback
+    if eval_bridge {
+        // An eval class that extends a compiled one keeps the parent's class id, so the
+        // table below would select the parent's method. The bridge owns that dispatch.
+        abi::emit_eval_object_has_to_string(emitter, "rdi");
+        emitter.instruction("test rax, rax");                                   // does an eval class provide this object's conversion?
+        emitter.instruction("jnz __rt_sprintf_mixed_string_eval_x64");          // run the eval class's own or inherited conversion
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // reload the native receiver after the bridge probe
+    }
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r8", "rdi");
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_sprintf_mixed_string_eval_x64");               // synthetic ids belong to eval

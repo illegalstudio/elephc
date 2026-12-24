@@ -122,9 +122,18 @@ pub fn emit_clear_successor_keys<E: Emitter>(
     }
 }
 
+/// Lifetime operation applied to all initialized iterator key owners.
+#[derive(Clone, Copy)]
+pub enum KeyOwnership {
+    /// Acquire each key for the destination.
+    Retain,
+    /// Retire each key as the iterator exits.
+    Release,
+}
+
 /// Calls a native retain or retirement routine for each populated string-key owner.
 pub fn emit_change_key_owners(
-    emitter: &mut impl Emitter, offset: usize, done: &[String; 2], operation: &str,
+    emitter: &mut impl Emitter, offset: usize, done: &[String; 2], operation: KeyOwnership,
 ) {
     for ((low, high), done) in KEYS.into_iter().zip(done) {
         match emitter.arch() {
@@ -144,7 +153,10 @@ pub fn emit_change_key_owners(
                 emitter.instruction(&format!("jz {done}"));                     // skip a cleared pointer
             }
         }
-        emitter.emit_call_label(operation);
+        match operation {
+            KeyOwnership::Retain => crate::reference_count::retain(emitter),
+            KeyOwnership::Release => crate::reference_count::release(emitter),
+        }
         emitter.label(done);
     }
 }

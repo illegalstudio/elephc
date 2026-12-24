@@ -263,7 +263,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_get_resources_next");                        // skip nonmatching resources
     emitter.label("__rt_get_resources_insert_node");
     resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Cell); // retain the shared cell for the new hash owner
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     emitter.instruction("ldr x9, [sp, #16]");                                   // restore current node after retention
     emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
     resource_weak::emit_load_node_field(emitter, "x1", "x9", ResourceNodeField::Id); // integer key = PHP resource id
@@ -527,7 +527,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_get_resources_insert_node_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore current node
     resource_weak::emit_load_node_field(emitter, "rax", "r10", ResourceNodeField::Cell); // retain the shared cell for the new hash owner
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore current node after retention
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // destination hash
     resource_weak::emit_load_node_field(emitter, "rsi", "r10", ResourceNodeField::Id); // integer key = PHP id

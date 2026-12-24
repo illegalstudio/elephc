@@ -4285,6 +4285,7 @@ impl RuntimeFnId {
                 // 70 KB subject on every call.
                 | RuntimeFnId::Md5
                 | RuntimeFnId::Sha1
+                | RuntimeFnId::NumberFormat
         ) {
             BuiltinResultOwnership::Independent
         } else {
@@ -5217,6 +5218,7 @@ mod tests {
             RuntimeFnId::Vsprintf,
             RuntimeFnId::Date,
             RuntimeFnId::Gmdate,
+            RuntimeFnId::NumberFormat,
         ] {
             assert_eq!(
                 target.result_ownership(),

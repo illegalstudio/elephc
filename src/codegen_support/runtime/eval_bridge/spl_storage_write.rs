@@ -92,7 +92,7 @@ fn body_aarch64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_clear_mixed_payload(emitter, "x0");
     emitter.label(set_value);
     ProtectedCallbackFrame::emit_load_argument(emitter, 3, "x0");
-    emitter.instruction("bl __rt_incref");                                      // give the Mixed setter the owner it consumes
+    elephc_memoir::reference_count::retain(emitter);                                      // give the Mixed setter the owner it consumes
     ProtectedCallbackFrame::emit_load_argument(emitter, 1, "x0");
     ProtectedCallbackFrame::emit_load_argument(emitter, 0, "x1");
     ProtectedCallbackFrame::emit_load_argument(emitter, 2, "x2");
@@ -176,7 +176,7 @@ fn body_x86_64(emitter: &mut Emitter) {
     elephc_memoir::layout::emit_clear_mixed_payload(emitter, "rax");
     emitter.label(set_value);
     ProtectedCallbackFrame::emit_load_argument(emitter, 3, "rax");
-    emitter.instruction("call __rt_incref");                                    // give the Mixed setter the owner it consumes
+    elephc_memoir::reference_count::retain(emitter);                                    // give the Mixed setter the owner it consumes
     ProtectedCallbackFrame::emit_load_argument(emitter, 1, "rdi");
     ProtectedCallbackFrame::emit_load_argument(emitter, 0, "rsi");
     ProtectedCallbackFrame::emit_load_argument(emitter, 2, "rdx");

@@ -56,7 +56,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_mbstring_release_array_arguments_next");     // leave ordinary borrowed string arguments with their caller
     emitter.instruction("ldr x0, [x9, #16]");                                   // load the owned packed graph string
     emitter.instruction("stp xzr, xzr, [x9, #16]");                             // clear consumed storage before an eval caller performs general cleanup
-    emitter.instruction("bl __rt_decref_any");                                  // release the sole temporary wire owner after the engine returned
+    elephc_memoir::reference_count::release(emitter);                                  // release the sole temporary wire owner after the engine returned
     emitter.label("__rt_mbstring_release_array_arguments_next");
     emitter.instruction("ldp x9, x10, [sp]");                                   // restore loop state after optional release
     emitter.instruction("add x9, x9, #32");                                     // advance to the next wire slot
@@ -115,7 +115,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [r10 + 16]");                       // load the owned packed graph string
     emitter.instruction("mov QWORD PTR [r10 + 16], 0");                         // clear consumed storage before general eval argument cleanup
     emitter.instruction("mov QWORD PTR [r10 + 24], 0");                         // clear the consumed byte length
-    emitter.instruction("call __rt_decref_any");                                // release the sole temporary wire owner after the engine returned
+    elephc_memoir::reference_count::release(emitter);                                // release the sole temporary wire owner after the engine returned
     emitter.label("__rt_mbstring_release_array_arguments_next");
     emitter.instruction("add QWORD PTR [rsp], 32");                             // advance to the next wire slot
     emitter.instruction("sub QWORD PTR [rsp + 8], 1");                          // consume one supplied argument

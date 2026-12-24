@@ -79,7 +79,7 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     abi::emit_call_label(emitter, "__rt_callable_descriptor_release");
     guards::unguard(emitter, 48, 48);
     load_result(emitter, 24);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     abi::emit_jump(emitter, "__rt_mbstring_callback_resolve_return");
     emitter.label("__rt_mbstring_callback_resolve_invalid");
     abi::emit_call_label(emitter, "_eir_mbstring_callback_invalid");

@@ -966,7 +966,7 @@ fn emit_assert(emitter: &mut Emitter, eval_bridge: bool) {
     a.bri(Cond::Eq, t0, 0, "failed_plain");
     a.note("-- a Throwable description is thrown as it is --");
     a.mov(ret, t0);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     release_description(&mut a);
     a.load(t0, A_THROWABLE);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(a.e, t1);
@@ -1188,7 +1188,7 @@ fn emit_assert_options(emitter: &mut Emitter) {
     a.bri(Cond::Eq, t0, 0, "callback_startup");
     a.store(t0, O_RESULT);
     a.mov(ret, t0);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.jmp("callback_set");
     a.label("callback_startup");
     a.symbol(t1, "_assert_startup_texts");

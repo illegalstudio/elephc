@@ -238,14 +238,20 @@ and retains the compiler's bridge-catalog guard against target-program linkage.
 The source audit checks repeated delegations against
 `scripts/ci/memoir_calls.txt`. Each indented row names a function followed by
 its ownership calls in source order. Keep repeated entries for separate cleanup
-paths. When changing a lifetime, review each affected backend and exit before
+paths. The companion inventory in `scripts/ci/memoir_operands.txt` records the
+enclosing function, branch context and arguments for critical ownership calls.
+Review changes to slot offsets, registers, handle kinds and reference counts
+against the corresponding allocation and cleanup paths. Include and highlight
+readers use Memoir guards until they detach or release their buffers.
+When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run `python3 -B -m unittest scripts.ci.test_memoir_boundary`
 and `python3 -B scripts/audit_memoir_boundary.py`. The mutation tests remove
-individual calls from in-memory source copies. Executable heap tests still
+or disable individual calls and substitute operands in memory. Executable heap tests still
 check the paths taken at runtime.
 
 Magician publishes an owned result through a single-use `RuntimeOwnerOut`.
-During native snapshot cleanup, Memoir takes the pending exception, clears the
+The called-class query publishes its borrowed pointer and length together
+through `BorrowedBytesOut`. During native snapshot cleanup, Memoir takes the pending exception, clears the
 slot before invoking cleanup and publishes the surviving owner once.
 
 For `--emit phpext`, each PHP request owns a snapshot of these native writable

@@ -38,7 +38,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov {result}, {cached}"));                    // return the exact cached payload identity
     emitter.label("__rt_mbstring_catalog_retain");
     emitter.instruction(if arm { "str x0, [sp, #16]" } else { "mov QWORD PTR [rsp], rax" }); // preserve the array pointer across ownership acquisition
-    abi::emit_call_label(emitter, "__rt_incref");
+    elephc_memoir::reference_count::retain(emitter);
     emitter.instruction(if arm { "ldr x0, [sp, #16]" } else { "mov rax, QWORD PTR [rsp]" }); // transfer an independent caller reference
     emitter.label("__rt_mbstring_catalog_done");
     leave(emitter);
@@ -48,7 +48,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mbstring_release_deferred_captures");
     emitter.instruction(if arm { "str x0, [sp, #16]" } else { "mov QWORD PTR [rsp], rax" }); // retain pending cleanup failure while retiring native caches
     elephc_memoir::strings::mbstring_catalog::emit_take(emitter, result);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     abi::emit_call_label(emitter, "__rt_mbstring_ini_reset");
     emitter.instruction(if arm { "ldr x0, [sp, #16]" } else { "mov rax, QWORD PTR [rsp]" }); // recover whether a deferred destructor left an exception
     if arm {

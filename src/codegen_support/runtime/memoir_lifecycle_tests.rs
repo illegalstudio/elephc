@@ -74,7 +74,7 @@ fn memoir_lifecycles_preserve_native_assembly() {
             eval_bridge::emit_object_clone_shallow_runtime(&mut emitter, true);
             eval_scope::emit_eval_scope_runtime(&mut emitter);
             io::emit_stream_registry(&mut emitter);
-            system::emit_unserialize(&mut emitter);
+            system::emit_unserialize(&mut emitter, false);
             io::emit_ob_start(&mut emitter);
             io::emit_ob_append(&mut emitter);
             io::emit_ob_contents(&mut emitter);

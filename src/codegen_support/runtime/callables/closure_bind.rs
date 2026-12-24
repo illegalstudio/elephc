@@ -175,7 +175,7 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // x2 = new $this receiver
     callable_storage::emit_store_capture(emitter, "x0", 0, "x2", None);
     emitter.instruction("mov x0, x2");                                          // pass the new receiver to the incref helper
-    emitter.instruction("bl __rt_incref");                                      // the bound descriptor now owns a reference to $this
+    elephc_memoir::reference_count::retain(emitter);                                      // the bound descriptor now owns a reference to $this
     emitter.instruction("b __rt_closure_bind_return");                          // skip the Mixed boxing path
 
     // mixed capture (top-level closure): box the object into a Mixed cell
@@ -340,7 +340,7 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, [rsp+8]");                                    // rdx = new $this receiver
     callable_storage::emit_store_capture(emitter, "rax", 0, "rdx", None);
     emitter.instruction("mov rax, rdx");                                        // pass the new receiver in the incref helper's input register
-    emitter.instruction("call __rt_incref");                                    // the bound descriptor now owns a reference to $this
+    elephc_memoir::reference_count::retain(emitter);                                    // the bound descriptor now owns a reference to $this
     emitter.instruction("jmp __rt_closure_bind_return");                        // skip the Mixed boxing path
 
     // mixed capture (top-level closure): box the object into a Mixed cell

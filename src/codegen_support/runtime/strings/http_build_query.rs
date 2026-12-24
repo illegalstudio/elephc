@@ -144,7 +144,7 @@ fn emit_entry(emitter: &mut Emitter) {
     a.label("hash");
     a.store(low, E_ROOT);
     a.mov(ret, low);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.load(ret, E_ROOT);
     a.store(ret, E_OWNED);
     a.label("start");

@@ -127,7 +127,7 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the success flag
 
     label_c_global(emitter, "__elephc_eval_ob_release_string");
-    emitter.instruction("b __rt_decref_any");                                   // release one bridge-returned owned string
+    elephc_memoir::reference_count::tail_release(emitter);                                   // release one bridge-returned owned string
 
     elephc_memoir::buffers::output::emit_handler_queries(emitter);
 
@@ -138,14 +138,14 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_cast_bool");                              // cast one boxed mixed value to PHP truthiness for eval
 
     label_c_global(emitter, "__elephc_eval_value_retain");
-    emitter.instruction("b __rt_incref");                                       // retain one eval-owned boxed Mixed cell
+    elephc_memoir::reference_count::tail_retain(emitter);                                       // retain one eval-owned boxed Mixed cell
 
     label_c_global(emitter, "__elephc_eval_pcntl_aot_signal_handler");
     elephc_memoir::pcntl_handlers::emit_load_field(
         emitter, elephc_memoir::pcntl_handlers::Field::Value, "x0", "x0", "x9",
     );
     emitter.instruction("cbz x0, __elephc_eval_pcntl_aot_signal_handler_none"); // untouched entries have no handler owner
-    emitter.instruction("b __rt_incref");                                       // give eval an independent owner of the handler value
+    elephc_memoir::reference_count::tail_retain(emitter);                                       // give eval an independent owner of the handler value
     emitter.label("__elephc_eval_pcntl_aot_signal_handler_none");
     emitter.instruction("ret");                                                 // return null for an empty AOT table entry
 

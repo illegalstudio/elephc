@@ -291,7 +291,7 @@ fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
 
     emitter.instruction("cbz x0, __rt_stdclass_get_null");                      // not found → Mixed(null)
     emitter.instruction("mov x0, x1");                                          // hit: stored value is the boxed Mixed pointer
-    emitter.instruction("bl __rt_incref");                                      // retain the stored property cell so the caller owns the result
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the stored property cell so the caller owns the result
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -584,7 +584,7 @@ fn emit_stdclass_get_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov rax, rdi");                                        // return value = boxed Mixed pointer
     abi::emit_push_reg(emitter, "rax");
-    emitter.instruction("call __rt_incref");                                    // retain the stored property cell so the caller owns the result
+    elephc_memoir::reference_count::retain(emitter);                                    // retain the stored property cell so the caller owns the result
     abi::emit_pop_reg(emitter, "rax");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

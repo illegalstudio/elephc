@@ -106,7 +106,7 @@ fn emit_slot_bodies(module: &Module, emitter: &mut Emitter, slots: &[EvalStaticP
         abi::emit_symbol_address(emitter, result, &slot.symbol);
         abi::emit_call_label(emitter, "__rt_reference_cell_promote_mixed");
         abi::emit_load_from_address(emitter, result, result, 0);
-        abi::emit_call_label(emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(emitter);
         abi::emit_jump(emitter, done);
     }
 }

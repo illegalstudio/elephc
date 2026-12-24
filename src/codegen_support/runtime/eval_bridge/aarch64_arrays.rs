@@ -279,7 +279,7 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #16]");                                   // save the normalized key low word
     emitter.instruction("str x2, [sp, #24]");                                   // save the normalized key high word
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the value so the array consumes a retained owner
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed value for Mixed array storage
+    elephc_memoir::reference_count::retain(emitter);                                      // retain the boxed value for Mixed array storage
     emitter.instruction("ldr x0, [sp, #0]");                                    // pass the boxed array receiver to the Mixed array setter
     emitter.instruction("ldr x1, [sp, #16]");                                   // pass the normalized key low word to the setter
     emitter.instruction("ldr x2, [sp, #24]");                                   // pass the normalized key high word to the setter

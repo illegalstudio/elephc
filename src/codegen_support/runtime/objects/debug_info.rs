@@ -544,7 +544,7 @@ fn emit_render_prologue(emitter: &mut Emitter, with_base: bool, none_label: &str
 fn emit_render_epilogue(emitter: &mut Emitter, none_label: &str) {
     let result = abi::int_result_reg(emitter);
     abi::load_at_offset(emitter, result, OWNER);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     abi::emit_load_int_immediate(emitter, result, 1);
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);

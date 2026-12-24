@@ -126,7 +126,7 @@ pub(super) fn emit_consumed_intrinsic_arguments(
                 emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {offset}]")); // load the staged argument whose owner passes to the intrinsic
             }
         }
-        abi::emit_call_label(emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(emitter);
     }
 }
 

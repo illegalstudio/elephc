@@ -180,7 +180,7 @@ fn emit_count_int_wrapper(
             emitter.instruction("str x0, [sp, #24]");                           // save the coerced integer result
             if owned_payload.is_some() {
                 emitter.instruction("ldr x0, [sp, #16]");                       // reload the owned payload
-                emitter.instruction("bl __rt_decref_any");                      // release the count() result after coercion
+                elephc_memoir::reference_count::release(emitter);                      // release the count() result after coercion
                 emitter.instruction("ldr x0, [sp, #24]");                       // restore the coerced integer result
             }
             emitter.instruction("ldp x29, x30, [sp], #32");                     // restore the wrapper frame
@@ -201,7 +201,7 @@ fn emit_count_int_wrapper(
             emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save the coerced integer result
             if owned_payload.is_some() {
                 emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // reload the owned payload
-                emitter.instruction("call __rt_decref_any");                    // release the count() result after coercion
+                elephc_memoir::reference_count::release(emitter);                    // release the count() result after coercion
                 emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // restore the coerced integer result
             }
             emitter.instruction("mov rsp, rbp");                                // restore the wrapper frame

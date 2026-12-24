@@ -364,7 +364,7 @@ pub(crate) fn lower_stream_context_get_options(
             elephc_memoir::buffers::stream_context_owners::emit_options_address(ctx.emitter, "x9");
             ctx.emitter.instruction("ldr x0, [x9]");                            // load the persisted stream-context options pointer
             ctx.emitter.instruction(&format!("cbz x0, {}", empty_label));       // allocate an empty hash when no context options exist
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov x0, #1");                              // pass the empty fallback hash capacity
@@ -378,7 +378,7 @@ pub(crate) fn lower_stream_context_get_options(
             ctx.emitter.instruction("test rax, rax");                           // test whether a context options pointer exists
             ctx.emitter.instruction(&format!("jz {}", empty_label));            // allocate an empty hash when no context options exist
             ctx.emitter.instruction("mov rdi, rax");                            // pass the options pointer to incref
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
+            elephc_memoir::reference_count::retain(ctx.emitter);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the empty-hash fallback after retaining options
             ctx.emitter.label(&empty_label);
             ctx.emitter.instruction("mov edi, 1");                              // pass the empty fallback hash capacity

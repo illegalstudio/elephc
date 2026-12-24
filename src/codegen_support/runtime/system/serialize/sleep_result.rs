@@ -146,7 +146,7 @@ pub(super) fn emit_sleep_result(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, scratch, CONTEXT);
     abi::emit_load_from_address(emitter, result, scratch, 8);
     abi::emit_store_zero_to_address(emitter, scratch, 8);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     abi::emit_jump(emitter, "__rt_sleep_name_loop");
     emitter.label("__rt_sleep_names_done");
     abi::emit_call_label(emitter, "__rt_ser_tell");

@@ -54,7 +54,7 @@ pub(crate) fn emit_callable_closure_copy(emitter: &mut Emitter) {
     // -- an existing Closure, or a shape this helper does not copy: share it --
     emitter.label("__rt_callable_closure_copy_retain");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source descriptor
-    emitter.instruction("bl __rt_incref");                                      // the result is one more owner of the same descriptor
+    elephc_memoir::reference_count::retain(emitter);                                      // the result is one more owner of the same descriptor
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the shared descriptor
     emitter.instruction("b __rt_callable_closure_copy_return");                 // skip the copy
 
@@ -111,7 +111,7 @@ fn emit_callable_closure_copy_x86_64(emitter: &mut Emitter) {
     // -- an existing Closure, or a shape this helper does not copy: share it --
     emitter.label("__rt_callable_closure_copy_retain");
     emitter.instruction("mov rax, [rsp]");                                      // reload the source descriptor
-    emitter.instruction("call __rt_incref");                                    // the result is one more owner of the same descriptor
+    elephc_memoir::reference_count::retain(emitter);                                    // the result is one more owner of the same descriptor
     emitter.instruction("mov rax, [rsp]");                                      // return the shared descriptor
     emitter.instruction("jmp __rt_callable_closure_copy_return");               // skip the copy
 

@@ -170,7 +170,10 @@ impl NativeTlsFdOwner {
 }
 
 /// A libc handle that owns a descriptor through a `FILE*` or `DIR*`.
-pub struct NativeHandleOwner;
+pub struct NativeHandleOwner {
+    slot: crate::RecordOffset,
+    kind: NativeHandleKind,
+}
 
 /// Selects the libc function that retires a native handle.
 #[derive(Clone, Copy)]
@@ -195,26 +198,28 @@ impl NativeHandleOwner {
     /// Stack bytes occupied by the pointer and unwind activation.
     pub const BYTES: usize = NativeFdOwner::BYTES;
 
-    /// Owns the successful libc handle until its descriptor is published.
-    pub fn emit_adopt_at(emitter: &mut impl Emitter, slot: usize, kind: NativeHandleKind) {
-        emit_adopt_with_cleanup(emitter, slot, kind.cleanup().0);
+    /// Links the handle and binds all exit paths to one slot and close operation.
+    #[must_use]
+    pub fn emit_adopt_at(emitter: &mut impl Emitter, slot: crate::RecordOffset, kind: NativeHandleKind) -> Self {
+        emit_adopt_with_cleanup(emitter, slot.bytes(), kind.cleanup().0);
+        Self { slot, kind }
     }
 
-    /// Releases an unpublished handle after descriptor discovery fails.
-    pub fn emit_close_at(emitter: &mut impl Emitter, slot: usize, kind: NativeHandleKind) {
-        emit_unlink(emitter, slot);
-        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), slot);
-        emitter.bl_c(kind.cleanup().1);
+    /// Releases the unpublished handle on the descriptor discovery failure path.
+    pub fn emit_close_at(&self, emitter: &mut impl Emitter) {
+        emit_unlink(emitter, self.slot.bytes());
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), self.slot.bytes());
+        emitter.bl_c(self.kind.cleanup().1);
     }
 
-    /// Transfers a handle to its descriptor-indexed table after publication.
-    pub fn emit_transfer_at(emitter: &mut impl Emitter, slot: usize) {
-        emit_unlink(emitter, slot);
+    /// Transfers the same handle to its descriptor table on the success path.
+    pub fn emit_transfer_at(&self, emitter: &mut impl Emitter) {
+        emit_unlink(emitter, self.slot.bytes());
     }
 
-    /// Emits unwind cleanup for a detached `FILE*` or `DIR*` activation.
-    pub fn emit_cleanup(emitter: &mut impl Emitter, kind: NativeHandleKind) {
-        let (label, release) = kind.cleanup();
+    /// Emits unwind cleanup for this handle after both ordinary paths.
+    pub fn emit_cleanup(self, emitter: &mut impl Emitter) {
+        let (label, release) = self.kind.cleanup();
         let arg = emitter.int_arg_reg_name(0);
         emitter.label_global(label);
         emitter.emit_frame_prologue(16);

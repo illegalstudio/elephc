@@ -63,7 +63,7 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_ob_apply_none");                         // default handler — report pass-through
     output::emit_load_slot_field(emitter, "x12", "x0", "x11", SlotField::Flags);
     emitter.instruction("tbnz x12, #13, __rt_ob_apply_none");                   // disabled handlers do not run again
-    abi::emit_load_symbol_to_reg(emitter, "x13", "_ob_held_exc", 0);
+    output::emit_load_control(emitter, "x13", output::ControlField::HeldException);
     emitter.instruction("cbnz x13, __rt_ob_apply_none");                        // a pending exception keeps php from calling it: it fails and is disabled
     emitter.instruction("orr x12, x12, #4096");                                 // publish STARTED before invoking PHP
     output::emit_store_slot_field(emitter, "x12", "x0", "x11", SlotField::Flags);
@@ -121,6 +121,9 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     output::emit_slot_field_entry_address(emitter, "r11", "rdi", SlotField::Flags);
     emitter.instruction("test QWORD PTR [r11], 8192");                          // inspect whether a previous invocation disabled the handler
     emitter.instruction("jnz __rt_ob_apply_none_x86");                          // disabled handlers permanently pass raw bytes through
+    output::emit_load_control(emitter, "rax", output::ControlField::HeldException);
+    emitter.instruction("test rax, rax");                                       // is a highlight body holding an exception?
+    emitter.instruction("jnz __rt_ob_apply_none_x86");                          // a pending exception keeps php from calling it: it fails and is disabled
     emitter.instruction("or QWORD PTR [r11], 4096");                            // publish STARTED before calling PHP
     // -- first-run START bit + started flag --
     output::emit_slot_field_entry_address(emitter, "r11", "rdi", SlotField::Started);

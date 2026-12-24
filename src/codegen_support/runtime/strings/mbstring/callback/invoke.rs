@@ -92,7 +92,7 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
     save_result(emitter, 104);
     guards::unguard(emitter, 48, 80);
     load_result(emitter, 40);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     load_result(emitter, 104);
     leave(emitter, 128);
 }

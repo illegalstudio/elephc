@@ -292,7 +292,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_json_decode_object_real_propagate");
     // -- release a pending key and every value already adopted by the hash --
     emitter.instruction("ldr x0, [sp, #40]");                                   // recover a decoded key not yet retired after insertion
-    emitter.instruction("bl __rt_decref_any");                                  // release the pending key when one exists
+    elephc_memoir::reference_count::release(emitter);                                  // release the pending key when one exists
     emitter.instruction("ldr x0, [sp, #24]");                                   // recover the partially built hash owner
     emitter.instruction("bl __rt_decref_hash");                                 // release the partial hash and all adopted values
     emitter.instruction("mov x0, #0");                                          // load or prepare JSON decoder state
@@ -577,7 +577,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_json_decode_object_real_propagate_x");
     // -- release a pending key and every value already adopted by the hash --
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // recover a decoded key not yet retired after insertion
-    emitter.instruction("call __rt_decref_any");                                // release the pending key when one exists
+    elephc_memoir::reference_count::release(emitter);                                // release the pending key when one exists
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // recover the partially built hash owner
     emitter.instruction("call __rt_decref_hash");                               // release the partial hash and all adopted values
     emitter.instruction("xor rax, rax");                                        // update the JSON decoder cursor or counter

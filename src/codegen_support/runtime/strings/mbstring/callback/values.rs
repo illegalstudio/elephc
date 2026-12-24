@@ -33,13 +33,13 @@ fn array(emitter: &mut Emitter, label: &str, count: usize, element: fn(&mut Emit
         abi::emit_call_label(emitter, "__rt_array_push_refcounted");
         save_result(emitter, 24);
         load_result(emitter, 32);
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
     }
     load_result(emitter, 24);
     box_container(emitter, false);
     save_result(emitter, 40);
     load_result(emitter, 24);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     load_result(emitter, 40);
     leave(emitter, 64);
 }
@@ -53,7 +53,7 @@ fn captures(emitter: &mut Emitter, _index: usize) {
     box_container(emitter, true);
     save_result(emitter, 56);
     load_result(emitter, 48);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     load_result(emitter, 56);
 }
 

@@ -801,7 +801,7 @@ fn emit_aarch64_box_static_property_slot(module: &Module, emitter: &mut Emitter,
             if slot.ty.is_php_array() {
                 emitter.instruction("bl __rt_mixed_clone");                     // detach the array zval so eval writes preserve static COW aliases
             } else {
-                emitter.instruction("bl __rt_incref");                          // retain the stored Mixed cell for the eval caller
+                elephc_memoir::reference_count::retain(emitter);                          // retain the stored Mixed cell for the eval caller
             }
             emitter.instruction(&format!("b {}", done_label));                  // skip null materialization after a retained hit
             emitter.label(&null_label);
@@ -860,7 +860,7 @@ fn emit_x86_64_box_static_property_slot(module: &Module, emitter: &mut Emitter, 
             if slot.ty.is_php_array() {
                 emitter.instruction("call __rt_mixed_clone");                   // detach the array zval so eval writes preserve static COW aliases
             } else {
-                emitter.instruction("call __rt_incref");                        // retain the stored Mixed cell for the eval caller
+                elephc_memoir::reference_count::retain(emitter);                        // retain the stored Mixed cell for the eval caller
             }
             emitter.instruction(&format!("jmp {}", done_label));                // skip null materialization after a retained hit
             emitter.label(&null_label);
@@ -931,7 +931,7 @@ fn emit_aarch64_store_static_property_slot(
         }
         PhpType::Mixed | PhpType::Union(_) => {
             emitter.instruction("ldr x0, [sp, #32]");                           // reload the boxed eval value being assigned
-            emitter.instruction("bl __rt_incref");                              // retain the Mixed cell for static-property ownership
+            elephc_memoir::reference_count::retain(emitter);                              // retain the Mixed cell for static-property ownership
             emit_publish_owned_static_property_slot(emitter, slot);
         }
         _ => {}
@@ -994,7 +994,7 @@ fn emit_x86_64_store_static_property_slot(
         }
         PhpType::Mixed | PhpType::Union(_) => {
             emitter.instruction("mov rax, QWORD PTR [rbp - 40]");               // reload the boxed eval value being assigned
-            emitter.instruction("call __rt_incref");                            // retain the Mixed cell for static-property ownership
+            elephc_memoir::reference_count::retain(emitter);                            // retain the Mixed cell for static-property ownership
             emit_publish_owned_static_property_slot(emitter, slot);
         }
         _ => {}

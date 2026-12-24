@@ -65,6 +65,8 @@ pub mod heap_kind;
 pub mod heap_live_bases;
 pub mod heap_refcount;
 pub mod incref;
+/// Native calls that change ownership of the current pointer.
+pub mod reference_count;
 pub mod memory;
 pub mod published_graph;
 pub mod symbol_owners;

@@ -339,7 +339,7 @@ pub(super) fn emit_release_hidden_collector(
     abi::emit_pop_call_operand_owner(emitter);
     abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
     abi::emit_store_zero_to_local_slot(emitter, offset);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
 }
 
 /// Validates every public string pair without clobbering the saved inputs.
@@ -505,7 +505,7 @@ fn emit_scalar_export_aarch64(
     emitter.instruction("bl __rt_cdylib_set_error");                            // copy the Throwable diagnostic into stable boundary storage
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    emitter.instruction("bl __rt_decref_any");                                  // release the consumed escaping Throwable object
+    elephc_memoir::reference_count::release(emitter);                                  // release the consumed escaping Throwable object
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_PHP_EXCEPTION as i64);
     emit_leave_boundary(emitter, layout.concat_offset);
     emit_zero_scalar_result(emitter, &export.source_sig.return_type);
@@ -599,7 +599,7 @@ fn emit_scalar_export_x86_64(
     emitter.instruction("call __rt_cdylib_set_error");                          // copy the Throwable diagnostic into stable boundary storage
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    emitter.instruction("call __rt_decref_any");                                // release the consumed escaping Throwable object
+    elephc_memoir::reference_count::release(emitter);                                // release the consumed escaping Throwable object
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_PHP_EXCEPTION as i64);
     emit_leave_boundary(emitter, layout.concat_offset);
     emit_zero_scalar_result(emitter, &export.source_sig.return_type);

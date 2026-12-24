@@ -420,7 +420,7 @@ pub(super) fn materialize_plain_call_arg(
     ctx.load_value_to_result(value)?;
     let source_ty = ctx.raw_value_php_type(value)?;
     if cleanup.is_some() && super::call_cleanup::argument_widens_typed_array(&source_ty, param_ty) {
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
+        elephc_memoir::reference_count::retain(ctx.emitter);
     }
     let push_ty = materialize_direct_call_arg_for_param(ctx, &source_ty, param_ty)?;
     if let Some(cleanup) = cleanup {
