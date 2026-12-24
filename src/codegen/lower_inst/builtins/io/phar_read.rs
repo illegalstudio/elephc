@@ -20,6 +20,8 @@ const FILE_GET_CONTENTS_NEGATIVE_LENGTH_MESSAGE: &str =
 /// The full read runs first and `$offset`/`$length` then trim the owned buffer in place through
 /// `__rt_file_get_contents_range`, which reproduces what PHP's seek-then-read produces for a
 /// seekable stream while keeping the allocation and the copy bounded by the same byte count.
+/// The end of the window is published first, so the plain-file reader stops there instead of
+/// reading an endless device such as `/dev/zero` to EOF.
 /// The negative-`$length` `ValueError` is raised BEFORE the read, exactly like php-src, so a
 /// missing file plus a negative length still throws instead of warning.
 pub(crate) fn lower_file_get_contents(
@@ -45,7 +47,11 @@ pub(crate) fn lower_file_get_contents(
     }
     let range = FileReadRange::from_operands(ctx, inst, 3, 4)?;
     range.emit_negative_length_guard(ctx, FILE_GET_CONTENTS_NEGATIVE_LENGTH_MESSAGE)?;
+    let limited = range.publish_read_limit(ctx, "file_get_contents")?;
     emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
+    if limited {
+        clear_file_read_limit(ctx);
+    }
     range.emit(ctx, "file_get_contents")?;
     box_owned_string_or_false_result(ctx, "fgc");
     store_if_result(ctx, inst)
@@ -115,6 +121,20 @@ fn emit_file_get_contents_bytes(
         },
     );
     Ok(())
+}
+
+/// Clears a read limit that a reader other than the plain-file one left unused.
+fn clear_file_read_limit(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x9", "_file_get_contents_limit");
+            ctx.emitter.instruction("str xzr, [x9]");                           // the next read starts without a limit
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("xor r10d, r10d");                          // the next read starts without a limit
+            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_file_get_contents_limit", 0);
+        }
+    }
 }
 
 /// Returns whether a literal path provably uses the injected `zip://` user-space wrapper.
@@ -273,6 +293,51 @@ impl FileReadRange {
             message,
         );
         Ok(())
+    }
+
+    /// Publishes `$offset + $length` plus one in `_file_get_contents_limit` before the read.
+    ///
+    /// Returns false, emitting nothing, when `$length` is statically absent. A runtime `null`
+    /// length, a negative offset or an overflowing sum publishes 0, which means no limit.
+    fn publish_read_limit(&self, ctx: &mut FunctionContext<'_>, name: &str) -> Result<bool> {
+        if self.length_statically_absent {
+            return Ok(false);
+        }
+        self.resolve_offset(ctx, name)?;
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        self.resolve_length_present(ctx)?;
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        self.resolve_length(ctx, name)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_pop_reg(ctx.emitter, "x5");                           // length-present flag
+                abi::emit_pop_reg(ctx.emitter, "x3");                           // resolved byte offset
+                ctx.emitter.instruction("adds x0, x0, x3");                     // end of the requested window
+                ctx.emitter.instruction("csinv x0, x0, xzr, vc");               // an overflowing end becomes -1
+                ctx.emitter.instruction("add x0, x0, #1");                      // store it plus one, so -1 means no limit
+                ctx.emitter.instruction("cmp x3, #0");                          // does the offset count from the end?
+                ctx.emitter.instruction("csel x0, x0, xzr, ge");                // then the whole file is needed
+                ctx.emitter.instruction("cmp x5, #0");                          // is the length null at run time?
+                ctx.emitter.instruction("csel x0, x0, xzr, ne");                // then read to the end
+                abi::emit_symbol_address(ctx.emitter, "x9", "_file_get_contents_limit");
+                ctx.emitter.instruction("str x0, [x9]");                        // publish the limit for the plain-file reader
+            }
+            Arch::X86_64 => {
+                abi::emit_pop_reg(ctx.emitter, "rcx");                          // length-present flag
+                abi::emit_pop_reg(ctx.emitter, "rdi");                          // resolved byte offset
+                ctx.emitter.instruction("mov r10, 0");                          // no limit
+                ctx.emitter.instruction("mov r11, -1");                         // end that becomes no limit once incremented
+                ctx.emitter.instruction("add rax, rdi");                        // end of the requested window
+                ctx.emitter.instruction("cmovo rax, r11");                      // an overflowing end means no limit
+                ctx.emitter.instruction("add rax, 1");                          // store it plus one, so 0 means no limit
+                ctx.emitter.instruction("test rdi, rdi");                       // does the offset count from the end?
+                ctx.emitter.instruction("cmovs rax, r10");                      // then the whole file is needed
+                ctx.emitter.instruction("test rcx, rcx");                       // is the length null at run time?
+                ctx.emitter.instruction("cmovz rax, r10");                      // then read to the end
+                abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_file_get_contents_limit", 0);
+            }
+        }
+        Ok(true)
     }
 
     /// Trims the string currently in the string result registers to the requested window.
