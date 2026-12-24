@@ -297,6 +297,121 @@ fn test_parse_foreach_reference_to_pattern_is_rejected() {
     assert!(parse_fails("<?php foreach ($m as $k => &[$a, $b]) {}"));
 }
 
+/// Verifies `foreach ($a as $arr[$i])` desugars to a loop over a hidden temp variable whose
+/// body starts with `$arr[$i] = $tmp;`.
+#[test]
+fn test_parse_foreach_value_array_access_desugars_to_hidden_temp() {
+    let stmts = parse_source("<?php foreach ($a as $arr[$i]) { echo $arr[$i]; }");
+    assert_eq!(stmts.len(), 1);
+    let StmtKind::Foreach {
+        key_var,
+        value_var,
+        value_by_ref,
+        body,
+        ..
+    } = &stmts[0].kind
+    else {
+        panic!("expected Foreach");
+    };
+    assert_eq!(key_var, &None);
+    assert!(value_var.starts_with("__elephc_foreach_target_"));
+    assert!(!value_by_ref);
+    assert_eq!(body.len(), 2);
+    // First statement in body should be the ArrayAssign: $arr[$i] = $tmp;
+    let StmtKind::ArrayAssign { array, index, value } = &body[0].kind else {
+        panic!("expected ArrayAssign first in body, got {:?}", body[0].kind);
+    };
+    assert_eq!(array, "arr");
+    assert!(matches!(index.kind, ExprKind::Variable(ref n) if n == "i"));
+    assert!(matches!(value.kind, ExprKind::Variable(ref n) if n == value_var));
+}
+
+/// Verifies `foreach ($a as $keyTuple[$i] => $valueTuple[$i])` desugars both targets to hidden
+/// temps with assignments prepended to the body.
+#[test]
+fn test_parse_foreach_key_value_array_access_desugars_to_hidden_temps() {
+    let stmts = parse_source(
+        "<?php foreach ($iterators[$i] as $keyTuple[$i] => $valueTuple[$i]) { yield $keyTuple => $valueTuple; }",
+    );
+    assert_eq!(stmts.len(), 1);
+    let StmtKind::Foreach {
+        key_var,
+        value_var,
+        value_by_ref,
+        body,
+        ..
+    } = &stmts[0].kind
+    else {
+        panic!("expected Foreach");
+    };
+    assert!(key_var.as_ref().is_some_and(|k| k.starts_with("__elephc_foreach_target_")));
+    assert!(value_var.starts_with("__elephc_foreach_target_"));
+    assert!(!value_by_ref);
+    // Body should have: key assign, value assign, then the original yield statement
+    assert_eq!(body.len(), 3);
+    // First: $keyTuple[$i] = $key_tmp;
+    let StmtKind::ArrayAssign { array, value, .. } = &body[0].kind else {
+        panic!("expected key ArrayAssign first, got {:?}", body[0].kind);
+    };
+    assert_eq!(array, "keyTuple");
+    assert!(matches!(value.kind, ExprKind::Variable(ref n) if Some(n) == key_var.as_ref()));
+    // Second: $valueTuple[$i] = $value_tmp;
+    let StmtKind::ArrayAssign { array, value, .. } = &body[1].kind else {
+        panic!("expected value ArrayAssign second, got {:?}", body[1].kind);
+    };
+    assert_eq!(array, "valueTuple");
+    assert!(matches!(value.kind, ExprKind::Variable(ref n) if n == value_var));
+}
+
+/// Verifies `foreach ($a as $k => $arr[$i])` keeps the simple key variable and only lowers
+/// the value target.
+#[test]
+fn test_parse_foreach_simple_key_with_array_access_value() {
+    let stmts = parse_source("<?php foreach ($a as $k => $arr[$i]) {}");
+    assert_eq!(stmts.len(), 1);
+    let StmtKind::Foreach {
+        key_var,
+        value_var,
+        body,
+        ..
+    } = &stmts[0].kind
+    else {
+        panic!("expected Foreach");
+    };
+    assert_eq!(key_var, &Some("k".to_string()));
+    assert!(value_var.starts_with("__elephc_foreach_target_"));
+    assert_eq!(body.len(), 1);
+    assert!(matches!(body[0].kind, StmtKind::ArrayAssign { .. }));
+}
+
+/// Verifies `foreach ($a as $arr[$i] => $v)` lowers the key target and keeps the simple
+/// value variable.
+#[test]
+fn test_parse_foreach_array_access_key_with_simple_value() {
+    let stmts = parse_source("<?php foreach ($a as $arr[$i] => $v) {}");
+    assert_eq!(stmts.len(), 1);
+    let StmtKind::Foreach {
+        key_var,
+        value_var,
+        body,
+        ..
+    } = &stmts[0].kind
+    else {
+        panic!("expected Foreach");
+    };
+    assert!(key_var.as_ref().is_some_and(|k| k.starts_with("__elephc_foreach_target_")));
+    assert_eq!(value_var, "v");
+    assert_eq!(body.len(), 1);
+    assert!(matches!(body[0].kind, StmtKind::ArrayAssign { .. }));
+}
+
+/// Verifies that a by-reference foreach with an array access target is rejected.
+#[test]
+fn test_parse_foreach_by_ref_array_access_target_is_rejected() {
+    assert!(parse_fails("<?php foreach ($a as &$arr[$i]) {}"));
+    assert!(parse_fails("<?php foreach ($a as $k => &$arr[$i]) {}"));
+}
+
 // --- Alternative control-structure syntax ---
 
 /// Verifies `if (…): … endif;` produces exactly the same `StmtKind::If` shape as the brace form.

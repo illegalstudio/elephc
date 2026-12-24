@@ -20,6 +20,7 @@ pub use list::{
     parse_destructuring_pattern_unpack,
     starts_destructuring_pattern,
 };
+pub(crate) use list::lower_assignment_target;
 pub(super) use list::{
     parse_list_construct_unpack,
     parse_list_unpack,

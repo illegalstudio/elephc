@@ -20,6 +20,7 @@ use super::super::{expect_semicolon, expect_token};
 mod lower;
 
 use lower::lower_list_unpack;
+pub(crate) use lower::lower_assignment_target;
 
 /// Parses a `list([]) = $x;` destructuring assignment statement.
 /// Consumes the opening `[`, parses the bracket-enclosed pattern, expects `=`, parses the

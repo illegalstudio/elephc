@@ -155,7 +155,7 @@ impl ListLowerer {
 /// - `StaticPropertyAccess` → `StaticPropertyAssign`
 ///
 /// Returns `None` if the target expression kind is not a supported lvalue form.
-fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt> {
+pub(crate) fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt> {
     let kind = match target.kind {
         ExprKind::Variable(name) => StmtKind::Assign { name, value },
         ExprKind::ArrayAccess { array, index } => match array.kind {
