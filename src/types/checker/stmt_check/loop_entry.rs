@@ -142,6 +142,20 @@ pub(super) fn stabilize_loop_storage(
             .or_else(|| entry_origins.get(*name).map(|entry| &entry.origin));
         if let Some(storage) = storage { incoming.push(((*name).to_string(), storage.clone())); }
     }
+    // A raw scalar at the loop head that a `null` or `T|null` value of the body reaches on the
+    // back edge. A literal `null` store is left out: EIR lowering boxes that local itself.
+    let mut nullable_scalars = HashSet::new();
+    for (name, value) in &evidence.values {
+        let super::super::loop_storage::AssignedValue::Expr(expr) = value else { continue; };
+        if matches!(snapshot.get(*name),
+                Some(PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False))
+            && !matches!(expr.kind, ExprKind::Null)
+            && infer(expr, &analysis.fixed).as_ref()
+                .is_some_and(|ty| *ty == PhpType::Void || Checker::union_contains_void(ty))
+        {
+            nullable_scalars.insert((*name).to_string());
+        }
+    }
     let mut incoming_values = Vec::new();
     for (name, value) in &backedges.values {
         if !narrowed.contains(*name) { continue; }
@@ -208,7 +222,21 @@ pub(super) fn stabilize_loop_storage(
             incoming.push((name.to_string(), PhpType::Void));
         }
     }
-    let contracts = analysis.contracts;
+    let mut contracts = analysis.contracts;
+    // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
+    // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
+    nullable_scalars.retain(|name| !narrowed.contains(name)
+        && checker.local_flow_read_is_stable(name)
+        && !checker.typed_local_names.contains_key(name)
+        && contracts.iter().all(|(contract, _)| contract != name));
+    if checker.strict_locals {
+        for name in &nullable_scalars {
+            if let Some(scalar) = snapshot.get(name) {
+                checker.nulled_scalar_locals.insert((key.0.clone(), name.clone()), scalar.clone());
+            }
+        }
+    }
+    contracts.extend(nullable_scalars.into_iter().map(|name| (name, PhpType::Mixed)));
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {

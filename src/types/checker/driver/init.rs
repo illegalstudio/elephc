@@ -191,6 +191,7 @@ impl Checker {
             string_incdec_locals: HashSet::new(),
             typed_scalar_store_sites: HashMap::new(),
             strict_locals: false,
+            nulled_scalar_locals: HashMap::new(),
             local_conditional_depth: 0,
             local_binding_depth: HashMap::new(),
             definitely_bound_locals: HashSet::new(),

@@ -176,7 +176,13 @@ echo is_null($x);     // prints 1
 echo $x + 5;          // prints 5 (null → 0)
 echo $x . "hello";    // prints "hello" (null → "")
 $x = 42;              // reassignment from null works
+$x = null;            // so does null after a scalar
+var_dump($x);         // prints NULL
 ```
+
+An untyped local that held a scalar becomes `null` when a statement that always runs stores `null`
+in it. When only some paths store it (`if ($c) { $x = null; }`, `$x = $c ? 1 : null;`, or an earlier
+loop iteration), the local is stored as a boxed `mixed` value that keeps either one.
 
 ### Type Casting
 

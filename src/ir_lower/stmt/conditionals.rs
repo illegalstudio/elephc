@@ -1239,6 +1239,14 @@ pub(super) fn apply_loop_storage_contracts(
                 );
                 ctx.store_mutated_local(&name, converted, target_ty, span);
             }
+            // A raw scalar that the body can set to `T|null` only needs its frame slot widened:
+            // the backend then boxes every store into it, the entry value included, while a load
+            // and re-store would leave an unboxed string copy without an owner.
+            (PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str, PhpType::Mixed)
+                if ctx.local_is_plain_frame_slot(&name) =>
+            {
+                ctx.set_local_type(&name, target_ty);
+            }
             (_, PhpType::Mixed) => {
                 // Boxing keeps the variable bound to the same array or hash, so the internal
                 // pointer `next`/`end` moved before the loop must survive the loop-entry box.

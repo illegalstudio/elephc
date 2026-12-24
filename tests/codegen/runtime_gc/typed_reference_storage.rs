@@ -26,6 +26,7 @@ function flip(bool &$a): void { $a = !$a; }
 function maybe(?int &$a): void { $a = 5; }
 function push(array<int> &$a): void { $a[] = 5; }
 function put(array<string, int> &$a): void { $a["q"] = 5; }
+function walk(iterable &$a): void { foreach ($a as $v) { echo $v; } }
 function &same(int &$a) { return $a; }
 function keep(int &$a): callable { return function () use (&$a) { return ++$a; }; }
 "#;
@@ -63,6 +64,19 @@ fn test_reference_element_and_typed_reference_argument_are_refused() {
         ("$x = 0; inc($x); return [&$x];", "int"),
         ("$x = 0; for ($i = 0; $i < 3; $i++) { inc($x); $a = [&$x]; } return $x;", "int"),
     ]);
+}
+
+/// An `iterable` parameter reads a raw container word: a boxed array read as `null` there.
+#[test]
+fn test_reference_element_and_iterable_reference_argument_are_refused() {
+    assert_refused(&[
+        ("$x = [1, 2]; $a = [&$x]; walk($x); return $x;", "iterable"),
+        ("$x = [1, 2]; walk($x); $a = [&$x]; return $x;", "iterable"),
+    ]);
+    assert_clean(
+        "<?php function walk(iterable &$a): void { foreach ($a as $v) { echo $v; } } function go() { $x = [1, 2]; walk($x); return count($x); } echo go();",
+        "122",
+    );
 }
 
 /// Every parameter type with a raw payload is covered, not only `int`.

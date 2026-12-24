@@ -684,6 +684,9 @@ pub(crate) struct Checker {
     /// and leave the existing hard "cannot reassign" error / no-marking behavior in place
     /// instead of rebinding-with-warning or marking-with-warning.
     pub strict_locals: bool,
+    /// The scalar type a local held before a `null` store retyped it, by scope and name.
+    /// Filled under `strict_locals` only, which still checks later stores against that scalar.
+    pub nulled_scalar_locals: HashMap<(String, String), PhpType>,
     /// Nesting depth of conditional statements (`if`/`switch`/loops/`try`/…) in the body being
     /// checked. Only depth 0 is straight-line code that unconditionally dominates everything
     /// after it, which is what makes a binding kill or re-bind safe to lower.
