@@ -34,7 +34,7 @@
 mod argument_owners;
 mod by_reference;
 mod defaults;
-mod list_collector;
+pub(super) mod list_collector;
 mod mbstring;
 mod owned_value_args;
 mod public_args;
@@ -147,9 +147,8 @@ pub(super) struct RuntimeCallableInvoker<'a> {
     /// Set for a user callable: boxed arguments bound to its declared non-nullable scalar
     /// parameters are checked like a direct call's (`scalar_param_args`).
     pub(super) scalar_guards: Option<InvokerScalarGuards>,
-    /// The metadata id and kind of the class whose raw objects the variadic stores, if any
-    /// (`list_collector::emit_class_check`).
-    pub(super) collector_class: Option<(u64, i64)>,
+    /// What an object variadic with raw storage accepts (`list_collector::class_check`).
+    pub(super) collector_check: Option<list_collector::ClassCheck>,
 }
 
 /// Reports whether regular or variadic callable parameters can require runtime normalization.
@@ -177,10 +176,10 @@ struct InvokerEmitContext {
     scalar_guards: Option<InvokerScalarGuards>,
     /// The declared scalar parameter currently being decoded, when it is checked.
     scalar_parameter: Option<scalar_param_args::ScalarParameter>,
-    /// See [`RuntimeCallableInvoker::collector_class`].
-    collector_class: Option<(u64, i64)>,
-    /// That class, while the values of the variadic are being converted.
-    element_class: Option<(u64, i64)>,
+    /// See [`RuntimeCallableInvoker::collector_check`].
+    collector_check: Option<list_collector::ClassCheck>,
+    /// That check, while the values of the variadic are being converted.
+    element_check: Option<list_collector::ClassCheck>,
 }
 
 impl InvokerEmitContext {
@@ -205,8 +204,8 @@ impl InvokerEmitContext {
             literal_parameter: None,
             scalar_guards: None,
             scalar_parameter: None,
-            collector_class: None,
-            element_class: None,
+            collector_check: None,
+            element_check: None,
         }
     }
 
@@ -218,7 +217,7 @@ impl InvokerEmitContext {
     /// Selects a declared false/null contract without narrowing inferred parameter defaults,
     /// and the declared scalar parameter a guarded invoker checks.
     fn select_literal_parameter(&mut self, sig: &FunctionSig, index: usize) {
-        self.element_class = None;
+        self.element_check = None;
         self.literal_parameter = sig.params.get(index)
             .filter(|(_, ty)| sig.declared_params.get(index).copied().unwrap_or(false)
                 && matches!(ty, PhpType::False | PhpType::Void))
@@ -312,7 +311,7 @@ fn emit_runtime_callable_invoker_impl(
     );
     ctx.mbstring_operation = invoker.mbstring_operation;
     ctx.scalar_guards = invoker.scalar_guards.clone();
-    ctx.collector_class = invoker.collector_class;
+    ctx.collector_check = invoker.collector_check;
     ctx.mbstring_variable_ref_warnings = invoker.mbstring_variable_ref_warnings;
 
     emitter.blank();
@@ -778,7 +777,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
-    ctx.element_class = ctx.collector_class;
+    ctx.element_check = ctx.collector_check;
 
     if shape.hidden_argc {
         // The invoker synthesizes argc from the container length; it never consumes a user slot.
@@ -995,7 +994,7 @@ fn emit_loaded_assoc_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
-    ctx.element_class = ctx.collector_class;
+    ctx.element_check = ctx.collector_check;
     if shape.hidden_argc {
         public_args::push_arg_count_from_reg(emitter, count_reg);
         arg_types.push(PhpType::Int);
@@ -3018,8 +3017,8 @@ fn coerce_current_value_to_target(
     target_ty: Option<&PhpType>,
 ) -> (PhpType, bool) {
     let source_repr = source_ty.codegen_repr();
-    if let Some(class) = ctx.element_class.filter(|_| source_repr == PhpType::Mixed) {
-        list_collector::emit_class_check(class, emitter, ctx, data);
+    if let Some(check) = ctx.element_check.filter(|_| source_repr == PhpType::Mixed) {
+        list_collector::emit_class_check(check, emitter, ctx, data);
     }
     if target_ty.is_some_and(|target| target.codegen_repr() == PhpType::TaggedScalar) {
         tagged_args::coerce(emitter, ctx, source_ty);
@@ -3983,7 +3982,7 @@ mod tests {
                     mbstring_variable_ref_warnings: false, owns_string_return: false,
                     php_return_status: false, defaults: &defaults,
                     scalar_guards: None,
-                    collector_class: None,
+                    collector_check: None,
                 };
                 emit_runtime_callable_invoker_impl(&mut emitter, &mut data, &invoker, true);
             }
@@ -4140,7 +4139,7 @@ mod tests {
             php_return_status: false,
             defaults: &[None],
             scalar_guards: None,
-            collector_class: None,
+            collector_check: None,
         };
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
@@ -4602,7 +4601,7 @@ mod tests {
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
-            collector_class: None,
+            collector_check: None,
         };
         emit_runtime_callable_invoker_impl(&mut emitter, &mut DataSection::new(), &invoker, false);
         emitter.output()

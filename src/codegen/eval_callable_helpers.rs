@@ -827,7 +827,7 @@ fn emit_eval_runtime_callable_invoker_inline(
         php_return_status: true,
         defaults: &defaults,
         scalar_guards: None,
-        collector_class: None,
+        collector_check: super::runtime_callable_invoker::list_collector::class_check(module, sig),
     };
     // Owner callbacks outlive this placeholder body, including when an identical body is dropped.
     // Allocate their real label before detaching so body renaming cannot invalidate the cache.

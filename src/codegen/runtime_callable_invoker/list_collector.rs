@@ -17,6 +17,37 @@
 
 use super::*;
 
+/// What the raw storage of an object variadic accepts.
+#[derive(Clone, Copy)]
+pub(in crate::codegen) enum ClassCheck {
+    /// The variadic is declared `object`.
+    AnyObject,
+    /// Instances of a class (kind 0) or an interface (kind 1), by metadata id.
+    Instance(u64, i64),
+    /// Nothing: the program has no metadata for the declared class.
+    Refuse,
+}
+
+/// Returns the check for the values of the variadic of `sig`, when its body reads raw objects.
+pub(in crate::codegen) fn class_check(
+    module: &crate::ir::Module,
+    sig: &FunctionSig,
+) -> Option<ClassCheck> {
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    let PhpType::Array(element) = &sig.params[index].1 else { return None };
+    let PhpType::Object(class) = element.codegen_repr() else { return None };
+    let class = class.trim_start_matches('\\');
+    Some(if class.is_empty() {
+        ClassCheck::AnyObject
+    } else if let Some(info) = module.class_infos.get(class) {
+        ClassCheck::Instance(info.class_id, 0)
+    } else if let Some(info) = module.interface_infos.get(class) {
+        ClassCheck::Instance(info.interface_id, 1)
+    } else {
+        ClassCheck::Refuse
+    })
+}
+
 /// Returns whether the collector of `sig`, holding `element`s, reads a list of raw elements.
 ///
 /// A by-reference collector holds reference cells, which this builder does not make.
@@ -95,10 +126,10 @@ pub(super) fn emit_append_entry(
     abi::emit_store_to_address(emitter, length, list, 0);
 }
 
-/// Throws a `TypeError` unless the boxed value in the result register, which it keeps, is an
-/// instance of the class the variadic stores (`class` is its metadata id and kind).
+/// Throws a `TypeError` unless the boxed value in the result register, which it keeps, passes
+/// `check`.
 pub(super) fn emit_class_check(
-    class: (u64, i64),
+    check: ClassCheck,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
@@ -107,13 +138,32 @@ pub(super) fn emit_class_check(
     let accepted = ctx.next_label("collector_class_accepted");
     let refused = ctx.next_label("collector_class_refused");
     abi::emit_push_reg(emitter, result);
-    // -- ask whether the boxed value is an instance of the declared class --
-    abi::emit_load_temporary_stack_slot(emitter, abi::int_arg_reg_name(emitter.target, 0), 0);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), class.0 as i64);
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 2), class.1);
-    abi::emit_call_label(emitter, "__rt_mixed_instanceof");
-    abi::emit_branch_if_int_result_zero(emitter, &refused);
-    abi::emit_jump(emitter, &accepted);
+    match check {
+        ClassCheck::AnyObject => {
+            // -- ask whether the boxed value is an object --
+            abi::emit_call_label(emitter, "__rt_mixed_unbox");
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction("cmp x0, #6");                          // is the runtime tag the object tag?
+                    emitter.instruction(&format!("b.eq {accepted}"));           // any object satisfies `object`
+                }
+                Arch::X86_64 => {
+                    emitter.instruction("cmp rax, 6");                          // is the runtime tag the object tag?
+                    emitter.instruction(&format!("je {accepted}"));             // any object satisfies `object`
+                }
+            }
+        }
+        ClassCheck::Instance(id, kind) => {
+            // -- ask whether the boxed value is an instance of the declared class --
+            abi::emit_load_temporary_stack_slot(emitter, abi::int_arg_reg_name(emitter.target, 0), 0);
+            abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), id as i64);
+            abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 2), kind);
+            abi::emit_call_label(emitter, "__rt_mixed_instanceof");
+            abi::emit_branch_if_int_result_zero(emitter, &refused);
+            abi::emit_jump(emitter, &accepted);
+        }
+        ClassCheck::Refuse => {}
+    }
     emitter.label(&refused);
     emit_invoker_throwable(
         emitter, data, "_spl_type_error_class_id",
