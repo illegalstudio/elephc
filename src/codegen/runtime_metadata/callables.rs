@@ -5,7 +5,8 @@
 //! - `super::super::finalize_user_asm()` and class metadata filtering.
 //!
 //! Key details:
-//! - Excludes synthetic property initializers and preserves include-variant callable groups.
+//! - Excludes synthetic property initializers and the assertion callback resolvers, and
+//!   preserves include-variant callable groups.
 
 use super::*;
 use crate::codegen_support::abi;
@@ -15,7 +16,11 @@ pub(in crate::codegen) fn runtime_user_function_sigs(module: &Module) -> HashMap
     let mut functions = module
         .functions
         .iter()
-        .filter(|function| !function.flags.is_main && !is_property_init_thunk_function(function))
+        .filter(|function| {
+            !function.flags.is_main
+                && !is_property_init_thunk_function(function)
+                && !crate::ir_lower::assert_resolvers::is_resolver_name(&function.name)
+        })
         .map(|function| (function.name.clone(), ir_function_sig(function)))
         .collect::<HashMap<_, _>>();
     for group in function_variants::collect_dispatch_groups(module) {

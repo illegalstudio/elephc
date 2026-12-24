@@ -89,6 +89,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,
         CoreBuiltinOp::UnregisterTickFunction => ticks::lower_unregister_tick_function(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackTake => assert_callback::lower_assert_callback_take(ctx),
+        CoreBuiltinOp::AssertCallbackCurrent => assert_callback::lower_assert_callback_current(ctx),
         CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
