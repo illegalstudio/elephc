@@ -229,6 +229,10 @@ echo $argv[$rest];               // input.txt
   arguments are parsed to the end, `$rest_index` gets its final value, and only then is the
   first exception thrown. A `$long_options` that is not an array throws its `TypeError`
   before `$rest_index` is touched.
+- Like PHP's by-value parameter, the call's own reference to `$long_options` is released
+  after `$rest_index` gets its final value: a destructor it runs sees that value, and if
+  it throws, its exception is thrown instead, with a waiting conversion exception as its
+  previous one.
 
 It reads the arguments the program was started with, as the PHP CLI does: assigning
 `$argv` or `$_SERVER['argv']` does not change what it parses. Under

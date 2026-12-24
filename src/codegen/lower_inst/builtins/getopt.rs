@@ -14,16 +14,20 @@
 //!   which the EIR lowering emits before `$rest_index` takes 1, so the TypeError leaves the
 //!   variable untouched and a handler run by the parse sees 1, as in php-src.
 //! - A long option conversion that throws does not leave `__rt_getopt`: the throwable waits
-//!   in `GETOPT_DEFERRED_THROW`, which the take right after the call reads and clears. The
-//!   settle gets it as an operand once the `$rest_index` store has run, releases the result
-//!   and throws it. A `getopt()` that a destructor runs during that store finds the word clear.
+//!   in `GETOPT_DEFERRED_THROW`, and the runtime's own reference to the long options in
+//!   `GETOPT_LONG_OPTIONS`. The takes right after the call read and clear both words, so a
+//!   `getopt()` that a destructor runs later finds them clear. The settle gets both as operands
+//!   once the `$rest_index` store has run: it releases the long options, then the result, and
+//!   throws.
 //! - A `--web` build serves requests, not a command line: PHP-FPM, whose `register_argc_argv`
 //!   is off, answers `false` and leaves `$rest_index` at 1, and so does this lowering, without
 //!   calling the runtime.
 
 use crate::codegen::abi;
 use crate::codegen::{CodegenIrError, Result};
-use crate::codegen_support::runtime::{GETOPT_DEFERRED_THROW, GETOPT_REST_INDEX};
+use crate::codegen_support::runtime::{
+    getopt_settle_input_regs, GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
+};
 use crate::ir::Instruction;
 use crate::types::PhpType;
 use super::super::super::context::FunctionContext;
@@ -105,31 +109,47 @@ pub(crate) fn lower_getopt_long_options_guard(
     store_if_result(ctx, inst)
 }
 
-/// Lowers the take right after the call: the throwable a long option conversion left in
-/// `GETOPT_DEFERRED_THROW`, an owned object pointer or 0, moves into the result and the word
-/// is cleared. A `--web` build converts nothing, so it takes 0.
+/// Lowers the take of what a long option conversion threw: an owned object pointer, or 0.
 pub(crate) fn lower_getopt_take_throw(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_take(ctx, inst, GETOPT_DEFERRED_THROW)
+}
+
+/// Lowers the take of the runtime's own reference to the long options: an owned hash
+/// pointer, or 0.
+pub(crate) fn lower_getopt_take_long_options(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    lower_take(ctx, inst, GETOPT_LONG_OPTIONS)
+}
+
+/// Moves the word `__rt_getopt` left in `symbol` into the result and clears it, right after
+/// the call. A `--web` build calls no runtime, so it takes 0.
+fn lower_take(ctx: &mut FunctionContext<'_>, inst: &Instruction, symbol: &str) -> Result<()> {
     super::ensure_arg_count(inst, "getopt", 1)?;
     let result = abi::int_result_reg(ctx.emitter);
     if ctx.web {
         abi::emit_load_int_immediate(ctx.emitter, result, 0);
     } else {
-        abi::emit_load_symbol_to_reg(ctx.emitter, result, GETOPT_DEFERRED_THROW, 0);
-        abi::emit_store_zero_to_symbol(ctx.emitter, GETOPT_DEFERRED_THROW, 0);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result, symbol, 0);
+        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
     }
     store_if_result(ctx, inst)
 }
 
 /// Lowers the settle after the `$rest_index` store: `__rt_getopt_settle` takes the call's
-/// result and the taken throwable, and when there is one it releases the result and throws
-/// it. A `--web` build converts nothing, so it has nothing to settle.
+/// result, the taken throwable and the taken long options, releases the long options, and
+/// when something threw it releases the result and throws. A `--web` build calls no runtime,
+/// so it has nothing to settle.
 pub(crate) fn lower_getopt_settle(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::ensure_arg_count(inst, "getopt", 2)?;
+    super::ensure_arg_count(inst, "getopt", 3)?;
     let options = expect_operand(inst, 0)?;
     let thrown = expect_operand(inst, 1)?;
+    let long = expect_operand(inst, 2)?;
     if !ctx.web {
-        let target = ctx.emitter.target;
-        ctx.load_value_to_reg(thrown, abi::int_arg_reg_name(target, 1))?;
+        let [thrown_reg, long_reg] = getopt_settle_input_regs(ctx.emitter.target.arch);
+        ctx.load_value_to_reg(thrown, thrown_reg)?;
+        ctx.load_value_to_reg(long, long_reg)?;
         ctx.load_value_to_result(options)?;
         abi::emit_call_label(ctx.emitter, "__rt_getopt_settle");
     }

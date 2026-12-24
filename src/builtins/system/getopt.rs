@@ -18,10 +18,12 @@
 //! - The order is php-src's `PHP_FUNCTION(getopt)`: the `$long_options` type check, then `1`
 //!   into `$rest_index`, then the parse, whose long option conversions can run PHP code that
 //!   reads it, then the final index, and only then what a conversion threw (the settle).
-//! - What a conversion threw leaves the runtime's data word right after the call
-//!   (`GetoptTakeThrow`) and reaches the settle as an operand: the final store can release
-//!   an object whose destructor calls `getopt()` again, and that call must neither see nor
-//!   settle this one's throwable.
+//! - What a conversion threw (`GetoptTakeThrow`) and the runtime's own reference to the long
+//!   options (`GetoptTakeLongOptions`) leave their data words right after the call and reach
+//!   the settle as operands: the final store can release an object whose destructor calls
+//!   `getopt()` again, and that call must neither see nor settle this one's. The settle
+//!   releases the long options after the store, as php frees a by-value argument once the
+//!   call returned, then throws.
 
 use crate::builtins::semantics::{
     BuiltinArgumentLowering, BuiltinCallablePolicy, BuiltinEffects, BuiltinLowering,
@@ -150,15 +152,17 @@ fn lower(
         RuntimeFnId::Getopt.effects(),
         span,
     );
-    let thrown = long.map(|_| {
-        ctx.emit_runtime_call(
-            RuntimeCallTarget::Function(RuntimeFnId::GetoptTakeThrow),
-            vec![options.value],
-            PhpType::Int,
-            RuntimeFnId::GetoptTakeThrow.effects(),
-            span,
-        )
-        .value
+    let taken = long.map(|_| {
+        [RuntimeFnId::GetoptTakeThrow, RuntimeFnId::GetoptTakeLongOptions].map(|take| {
+            ctx.emit_runtime_call(
+                RuntimeCallTarget::Function(take),
+                vec![options.value],
+                PhpType::Int,
+                take.effects(),
+                span,
+            )
+            .value
+        })
     });
     if let Some(target) = target {
         let rest_index = ctx.emit_runtime_call(
@@ -170,8 +174,13 @@ fn lower(
         );
         store_rest_index(ctx, target, rest_index.value, span)?;
     }
-    if let Some(thrown) = thrown {
-        emit_void_runtime_call(ctx, RuntimeFnId::GetoptSettle, vec![options.value, thrown], span);
+    if let Some([thrown, long_options]) = taken {
+        emit_void_runtime_call(
+            ctx,
+            RuntimeFnId::GetoptSettle,
+            vec![options.value, thrown, long_options],
+            span,
+        );
     }
     Ok(options)
 }

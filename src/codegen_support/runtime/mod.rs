@@ -76,7 +76,9 @@ pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
-pub(crate) use system::{GETOPT_DEFERRED_THROW, GETOPT_REST_INDEX};
+pub(crate) use system::{
+    getopt_settle_input_regs, GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
+};
 pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
 pub(crate) use system::{
     FLAG_BOX, FLAG_RETURN, HIGHLIGHT, HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN, KIND_FILE, KIND_SHOW,

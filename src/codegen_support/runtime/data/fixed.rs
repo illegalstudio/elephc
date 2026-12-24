@@ -554,6 +554,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // option conversion waiting for the caller's settle, and an array's string form --
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_DEFERRED_THROW, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_LONG_OPTIONS, 8, target));
     let array_text = crate::codegen_support::runtime::system::GETOPT_ARRAY_TEXT;
     out.push_str(&format!(".globl {array_text}\n{array_text}:\n    .ascii \"Array\"\n"));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --

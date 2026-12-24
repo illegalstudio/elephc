@@ -73,6 +73,9 @@ pub(super) fn lower(
         RuntimeFnId::GetoptTakeThrow => Some({
             crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_throw(ctx, inst)
         }),
+        RuntimeFnId::GetoptTakeLongOptions => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_long_options(ctx, inst)
+        }),
         RuntimeFnId::GetoptSettle => Some({
             crate::codegen::lower_inst::builtins::getopt::lower_getopt_settle(ctx, inst)
         }),
