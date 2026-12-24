@@ -94,7 +94,8 @@ pub(crate) use highlight::{
     KIND_SOURCE, KIND_STRIP, RELEASE_FN as HIGHLIGHT_RELEASE_FN, SCAN_FN as HIGHLIGHT_SCAN_FN,
 };
 pub(crate) use assertions::{
-    emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_STARTUP, DESCRIPTION_STRICT,
+    emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_FAILURE, BINDING_STARTUP, DESCRIPTION_STRICT,
+    RESOLVE_UNBOUND_ONLY,
 };
 pub(crate) use ini_config::{emit_ini_config, emit_ini_config_data};
 pub(crate) use ini_parse::{emit_ini_parse_data, emit_parse_ini, CORE as PARSE_INI_CORE, FILE as PARSE_INI_FILE};

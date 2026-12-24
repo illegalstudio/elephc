@@ -148,6 +148,15 @@ const BINDING_ERROR_LEN: usize = 24;
 pub(crate) const BINDING_CURRENT: i64 = 0;
 /// The `_assert_bindings` entry of the startup `assert.callback`.
 pub(crate) const BINDING_STARTUP: i64 = 1;
+/// The `_assert_bindings` entry a failed `assert()` resolves its callback into, in the scope of
+/// the code that called `assert()`, and drops once the callback returned.
+pub(crate) const BINDING_FAILURE: i64 = 2;
+/// The number of `_assert_bindings` entries.
+const BINDINGS: usize = 3;
+
+/// The resolve mode of `__rt_assert` for a callable wrapper's call: the resolver runs only for a
+/// callback that no compiled code bound since it was stored.
+pub(crate) const RESOLVE_UNBOUND_ONLY: i64 = 1;
 
 /// Appends the data directives of this module.
 pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_support::platform::Target) {
@@ -157,7 +166,7 @@ pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_supp
     }
     out.push_str(&comm_directive("_assert_texts", 16 * ASSERT_DIRECTIVES.len(), target));
     out.push_str(&comm_directive("_assert_callback", 8, target));
-    out.push_str(&comm_directive("_assert_bindings", BINDING_BYTES * 2, target));
+    out.push_str(&comm_directive("_assert_bindings", BINDING_BYTES * BINDINGS, target));
     out.push_str(&comm_directive("_assert_callback_pending", 8, target));
     out.push_str(&comm_directive("_assert_deferred_throw", 8, target));
     out.push_str(".p2align 3\n.globl _assert_names\n_assert_names:\n");
@@ -216,9 +225,14 @@ const A_DIAG_LINE: usize = 160;
 const A_ARGS: usize = 168;
 const A_ERROR: usize = 176;
 const A_ERROR_LEN: usize = 184;
+/// The call site's compiled resolver, or 0, and its mode: 0, or [`RESOLVE_UNBOUND_ONLY`].
+const A_RESOLVER: usize = 192;
+const A_RESOLVE_MODE: usize = 200;
+/// Whether the callback was resolved into [`BINDING_FAILURE`], which goes once it returned.
+const A_RESOLVED: usize = 208;
 /// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
-const A_GUARD: usize = 240;
-const A_FRAME: usize = 256;
+const A_GUARD: usize = 256;
+const A_FRAME: usize = 272;
 
 // Frame of `__rt_assert_options`.
 const O_OPTION: usize = 8;
@@ -260,7 +274,7 @@ const B_FRAME: usize = 48;
 
 /// Emits every helper of this module.
 pub fn emit_assertions(emitter: &mut Emitter) {
-    assert!(A_FRAME - 16 >= A_GUARD && A_GUARD - 48 >= A_ERROR_LEN);
+    assert!(A_FRAME - 16 >= A_GUARD && A_GUARD - 48 >= A_RESOLVED);
     assert!(O_FRAME - 16 >= O_TEXT_LEN);
     assert!(S_FRAME - 16 >= S_THROWN);
     assert!(G_FRAME - 16 >= G_DIRECTIVE);
@@ -270,6 +284,7 @@ pub fn emit_assertions(emitter: &mut Emitter) {
     emit_protected(emitter, "__rt_ini_assert_deprecate", deprecate_body);
     emit_protected(emitter, "__rt_ini_assert_release", release_body);
     emit_protected(emitter, "__rt_ini_assert_unbind", unbind_body);
+    emit_protected(emitter, "__rt_assert_resolve", resolve_body);
     emit_assert(emitter);
     emit_assert_options(emitter);
     emit_callback_bindings(emitter);
@@ -694,17 +709,23 @@ fn release_callback(a: &mut Asm<'_>, tag: &str) {
     a.label(tag);
 }
 
-/// Moves the throwable a protected helper left in `_exc_value` into `S_THROWN`, chaining the
-/// one already waiting there as its previous (`zend_exception_set_previous()`); `skip` is a
-/// fresh local label name.
+/// Moves the throwable a protected helper left in `_exc_value` into `S_THROWN`, as
+/// [`chain_thrown`] does; `skip` is a fresh local label name.
 fn wait_thrown(a: &mut Asm<'_>, skip: &str) {
+    chain_thrown(a, S_THROWN, skip);
+}
+
+/// Moves the throwable in `_exc_value` into the frame slot `slot`, chaining the one already
+/// waiting there as its previous (`zend_exception_set_previous()`); `skip` is a fresh local
+/// label name.
+fn chain_thrown(a: &mut Asm<'_>, slot: usize, skip: &str) {
     let [t0, t1, t2, ..] = a.t;
     a.symbol(t1, "_exc_value");
     a.load_word(t0, t1, 0);
     a.li(t2, 0);
     a.store_word(t2, t1, 0);
-    a.load(t2, S_THROWN);
-    a.store(t0, S_THROWN);
+    a.load(t2, slot);
+    a.store(t0, slot);
     a.bri(Cond::Eq, t2, 0, skip);
     let (current, previous) = if a.e.target.arch == Arch::X86_64 {
         (a.ret, a.arg(0))
@@ -741,6 +762,15 @@ fn unbind_current(a: &mut Asm<'_>, tag: &str) {
     a.li(t0, 0);
     a.symbol(t1, "_assert_callback_pending");
     a.store_word(t0, t1, 0);
+}
+
+/// The body of `__rt_assert_resolve(resolver)`, an exception boundary around the call of the
+/// compiled resolver at `resolver`, which takes no argument and answers nothing: it binds the
+/// callback in use into [`BINDING_FAILURE`], in the scope it was compiled for.
+fn resolve_body(emitter: &mut Emitter) {
+    let resolver = abi::int_result_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, resolver, 224);
+    abi::emit_call_reg(emitter, resolver);
 }
 
 /// The body of `__rt_ini_assert_unbind(which)`, an exception boundary around
@@ -958,9 +988,14 @@ fn callback_arguments(a: &mut Asm<'_>) {
 
 /// Calls the callback of a failed assertion as php-src's `assert()` does, before its exception,
 /// warning or bail, and keeps what the call throws in `A_PENDING`. The callback is the one in
-/// use, else the startup `assert.callback` when it started with a value; a callback stored
-/// where no compiled code could bind it (a dynamic `assert_options()` call) is not called. A
-/// callback that cannot be called leaves php-src's `Error`, with the text its binding kept.
+/// use, else the startup `assert.callback` when it started with a value.
+///
+/// php-src resolves it now, in the scope of the code that called `assert()`: a direct call's
+/// compiled resolver (`A_RESOLVER`) binds it into [`BINDING_FAILURE`], which goes once the
+/// callback returned. A callable wrapper's call (mode [`RESOLVE_UNBOUND_ONLY`]) keeps the
+/// binding the installing code made, and resolves only a callback no compiled code bound since
+/// it was stored. Without a resolver the binding is the installing code's. A callback that
+/// cannot be called leaves php-src's `Error`, with the text its binding kept.
 fn call_callback(a: &mut Asm<'_>) {
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
@@ -972,14 +1007,50 @@ fn call_callback(a: &mut Asm<'_>) {
     a.note("-- the callback in use, else the startup assert.callback, which ASSERTG(cb) keeps --");
     a.symbol(t1, "_assert_callback");
     a.load_word(t0, t1, 0);
-    a.bri(Cond::Eq, t0, 0, "callback_startup");
-    a.symbol(t1, "_assert_bindings");
-    a.jmp("callback_binding");
-    a.label("callback_startup");
+    a.bri(Cond::Ne, t0, 0, "callback_present");
     a.symbol(t1, "_assert_startup_texts");
     a.load_word(t0, t1, 16 * CALLBACK as usize + 8);
     a.bri(Cond::Eq, t0, 0, "callback_done");
+    a.label("callback_present");
+    a.note("-- the resolver's and the callback's calls republish their own sites --");
+    for (symbol, slot) in diagnostic_site {
+        a.symbol(t1, symbol);
+        a.load_word(t0, t1, 0);
+        a.store(t0, slot);
+    }
+    a.load(t0, A_RESOLVER);
+    a.bri(Cond::Eq, t0, 0, "callback_bound");
+    a.load(t0, A_RESOLVE_MODE);
+    a.bri(Cond::Eq, t0, 0, "callback_resolve");
+    a.note("-- a wrapper's call resolves only a run-time callback that nothing bound yet --");
+    a.symbol(t1, "_assert_callback_pending");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "callback_bound");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "callback_bound");
+    a.label("callback_resolve");
+    a.note("-- zend_call_function() resolves the callback in the scope of assert()'s caller --");
+    let resolver = a.arg(0);
+    a.load(resolver, A_RESOLVER);
+    a.call("__rt_assert_resolve");
+    a.li(t0, 1);
+    a.store(t0, A_RESOLVED);
+    restore_diagnostic_site(a);
+    a.bri(Cond::Eq, ret, 0, "callback_resolved");
+    a.note("-- a throw while resolving stays pending, and nothing is called --");
+    chain_thrown(a, A_PENDING, "callback_resolve_thrown");
+    a.jmp("callback_done");
+    a.label("callback_resolved");
     a.symbol(t1, "_assert_bindings");
+    a.addi(t1, (BINDING_BYTES * BINDING_FAILURE as usize) as u32);
+    a.jmp("callback_binding");
+    a.label("callback_bound");
+    a.note("-- the installing code's binding: the run-time callback's, else the startup one --");
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.symbol(t1, "_assert_bindings");
+    a.bri(Cond::Ne, t0, 0, "callback_binding");
     a.addi(t1, BINDING_BYTES as u32);
     a.label("callback_binding");
     a.load_word(t0, t1, BINDING_ERROR);
@@ -992,11 +1063,6 @@ fn call_callback(a: &mut Asm<'_>) {
     a.note("-- the call owns a retained descriptor: the callback may install another one --");
     a.load(ret, A_DESCRIPTOR);
     a.call("__rt_incref");
-    for (symbol, slot) in diagnostic_site {
-        a.symbol(t1, symbol);
-        a.load_word(t0, t1, 0);
-        a.store(t0, slot);
-    }
     callback_arguments(a);
     let (descriptor, arguments, scope) = (a.arg(0), a.arg(1), a.arg(2));
     a.load(descriptor, A_DESCRIPTOR);
@@ -1008,11 +1074,7 @@ fn call_callback(a: &mut Asm<'_>) {
     take_exception(a);
     a.label("callback_returned");
     a.note("-- the callback's calls republished their own sites: the warning names the assert() --");
-    for (symbol, slot) in diagnostic_site {
-        a.load(t0, slot);
-        a.symbol(t1, symbol);
-        a.store_word(t0, t1, 0);
-    }
+    restore_diagnostic_site(a);
     a.jmp("callback_done");
 
     a.label("callback_invalid");
@@ -1026,6 +1088,30 @@ fn call_callback(a: &mut Asm<'_>) {
     build_throwable(a, "_spl_error_class_id", "_spl_error_class_id", (A_ERROR, A_ERROR_LEN), 0, A_ARGS);
     take_exception(a);
     a.label("callback_done");
+    a.load(t0, A_RESOLVED);
+    a.bri(Cond::Eq, t0, 0, "callback_kept");
+    a.note("-- the failure binding goes: it can hold the last reference to a replaced callback --");
+    let which = a.arg(0);
+    a.li(which, BINDING_FAILURE);
+    a.call("__rt_ini_assert_unbind");
+    a.bri(Cond::Eq, ret, 0, "callback_kept");
+    a.note("-- a destructor's throw takes the pending exception as its previous --");
+    chain_thrown(a, A_PENDING, "callback_unbind_thrown");
+    a.label("callback_kept");
+}
+
+/// Puts back the `assert()` call site that `call_callback` kept in its frame.
+fn restore_diagnostic_site(a: &mut Asm<'_>) {
+    let [t0, t1, ..] = a.t;
+    for (symbol, slot) in [
+        ("_php_diagnostic_file", A_DIAG_FILE),
+        ("_php_diagnostic_file_len", A_DIAG_FILE_LEN),
+        ("_php_diagnostic_line", A_DIAG_LINE),
+    ] {
+        a.load(t0, slot);
+        a.symbol(t1, symbol);
+        a.store_word(t0, t1, 0);
+    }
 }
 
 /// Leaves the helper's frame and enters the unwinder with `_exc_value`.
@@ -1034,11 +1120,13 @@ fn throw_current(a: &mut Asm<'_>, frame: usize) {
     abi::emit_jump(a.e, "__rt_throw_current");
 }
 
-/// Emits `__rt_assert(truth, kind, first, second)`, php-src's `assert()` after the assertion
-/// was evaluated: `truth` is its PHP truthiness and the description is `kind` 0 (none), 1 (a
-/// borrowed string in `first` / `second`), 3 (a borrowed `Mixed` cell in `first`) or 4 (an
-/// owned cell, released here), plus [`DESCRIPTION_STRICT`] when the caller is under
-/// `strict_types`. Answers 1 or 0, unless it throws or ends the program.
+/// Emits `__rt_assert(truth, kind, first, second, resolver, mode)`, php-src's `assert()` after
+/// the assertion was evaluated: `truth` is its PHP truthiness and the description is `kind` 0
+/// (none), 1 (a borrowed string in `first` / `second`), 3 (a borrowed `Mixed` cell in `first`)
+/// or 4 (an owned cell, released here), plus [`DESCRIPTION_STRICT`] when the caller is under
+/// `strict_types`. `resolver` is the compiled function that resolves the callback in the call
+/// site's scope, or 0, and `mode` 0 or [`RESOLVE_UNBOUND_ONLY`], as [`call_callback`] says.
+/// Answers 1 or 0, unless it throws or ends the program.
 fn emit_assert(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: assert ---");
@@ -1047,12 +1135,14 @@ fn emit_assert(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_assert");
     let [t0, t1, t2, t3, t4, _] = a.t;
     let ret = a.ret;
-    for (index, slot) in [A_TRUTH, A_KIND, A_FIRST, A_SECOND].into_iter().enumerate() {
+    let arguments = [A_TRUTH, A_KIND, A_FIRST, A_SECOND, A_RESOLVER, A_RESOLVE_MODE];
+    for (index, slot) in arguments.into_iter().enumerate() {
         let argument = a.arg(index);
         a.store(argument, slot);
     }
     a.li(t0, 0);
-    for slot in [A_MESSAGE_OWNED, A_DESCRIBED, A_THROWABLE, A_CELL, A_STRICT, A_PENDING] {
+    let cleared = [A_MESSAGE_OWNED, A_DESCRIBED, A_THROWABLE, A_CELL, A_STRICT, A_PENDING, A_RESOLVED];
+    for slot in cleared {
         a.store(t0, slot);
     }
     a.load(t0, A_KIND);
@@ -1503,6 +1593,9 @@ fn binding_address(a: &mut Asm<'_>, dst: &str, scratch: &str) {
 ///   `Invalid callback ...` text for a callback that cannot be called;
 /// - `__rt_assert_callback_take()` answers the callback stored since the last binding, retained,
 ///   or null, and clears the pending flag;
+/// - `__rt_assert_callback_current()` answers the callback a failed `assert()` calls: the one
+///   stored at run time, retained, else a string cell with the startup `assert.callback`, else
+///   null;
 /// - `__rt_assert_callback_release_startup()` drops the startup binding when the program or
 ///   a web request ends, and before a web request's heap arena is reset;
 /// - `__rt_assert_callback_settle()` throws what an error handler threw for the deprecation of
@@ -1598,6 +1691,37 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
     a.mov(ret, t0);
     a.call("__rt_incref");
     a.load(ret, B_FIRST);
+    a.jmp("done");
+    a.label("none");
+    box_constant(&mut a, TAG_NULL, 0);
+    a.label("done");
+    abi::emit_frame_restore(a.e, B_FRAME);
+    abi::emit_return(a.e);
+
+    emitter.blank();
+    emitter.comment("--- runtime: assertion callback in use ---");
+    emitter.label_global("__rt_assert_callback_current");
+    abi::emit_frame_prologue(emitter, B_FRAME);
+    let mut a = Asm::new(emitter, "__rt_assert_callback_current");
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    a.symbol(t1, "_assert_callback");
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Eq, t0, 0, "startup");
+    a.store(t0, B_FIRST);
+    a.mov(ret, t0);
+    a.call("__rt_incref");
+    a.load(ret, B_FIRST);
+    a.jmp("done");
+    a.label("startup");
+    a.note("-- php-src's assert() copies ASSERTG(cb), the startup text, when none was stored --");
+    let [kind, low, high] = a.boxed;
+    a.symbol(t1, "_assert_startup_texts");
+    a.load_word(high, t1, 16 * CALLBACK as usize + 8);
+    a.bri(Cond::Eq, high, 0, "none");
+    a.load_word(low, t1, 16 * CALLBACK as usize);
+    a.li(kind, TAG_STRING);
+    a.call("__rt_mixed_from_value");
     a.jmp("done");
     a.label("none");
     box_constant(&mut a, TAG_NULL, 0);

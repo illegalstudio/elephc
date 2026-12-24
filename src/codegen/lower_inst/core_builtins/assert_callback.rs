@@ -6,14 +6,16 @@
 //!
 //! Key details:
 //! - `AssertCallbackTake` answers the callback stored since the last binding (retained), or null.
+//! - `AssertCallbackCurrent` answers the callback a failed `assert()` calls (retained), for the
+//!   resolver that binds it in the scope of `assert()`'s caller.
 //! - `AssertCallbackBind` hands the runtime a retained descriptor and the scope word of the
-//!   binding site: php-src resolves the callback where `assert()` runs, elephc where the callback
-//!   is installed, so a private method installed inside its class stays callable. The call is
-//!   weak-mode, as engine-initiated calls are, and warns for a by-reference parameter.
+//!   binding site: the resolver's, which php-src uses, or the installing code's, which a
+//!   callable wrapper's `assert()` keeps. The call is weak-mode, as engine-initiated calls are,
+//!   and warns for a by-reference parameter.
 //! - `AssertCallbackRefuse` stores php-src's `Invalid callback ...` text for a callback that
 //!   cannot be called; `assert()` raises it as an `Error` when an assertion fails.
 //! - The second operand of Bind and Refuse is the `_assert_bindings` entry: the callback
-//!   installed at run time or the startup `assert.callback`.
+//!   installed at run time, the startup `assert.callback`, or the failed assertion's.
 //! - `AssertCallbackSettle` rethrows what an error handler threw for the `ini_set()`
 //!   deprecation, which the runtime keeps until the callback is bound.
 
@@ -28,6 +30,12 @@ use super::super::expect_operand;
 /// Answers the pending callback, retained, or a null cell.
 pub(super) fn lower_assert_callback_take(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_assert_callback_take");
+}
+
+/// Answers the callback a failed `assert()` calls, retained: the stored one, else a string cell
+/// with the startup `assert.callback`, else a null cell.
+pub(super) fn lower_assert_callback_current(ctx: &mut FunctionContext<'_>) {
+    abi::emit_call_label(ctx.emitter, "__rt_assert_callback_current");
 }
 
 /// Rethrows the exception an error handler threw for the deprecation of the store just bound.

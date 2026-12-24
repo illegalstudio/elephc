@@ -592,17 +592,20 @@ The differences from php-src:
   `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
   `strict_types` (php binds those calls by the calling file); an object of a class declared in
   `eval()` is converted instead of refused when it has no `__toString()`;
-- the callback is resolved once, when it is installed, not where `assert()` runs. A direct
-  `assert_options()` call resolves it in its own scope, so a private method it installs inside
-  its class as an array callable stays callable (a `'Class::method'` string naming one is
-  refused, #2504). `ini_set()`, `ini_alter()` and `ini_restore()` resolve it in the
-  global scope, whether they are called directly, through `call_user_func()`,
-  `forward_static_call()`, a variable function or `eval()`, so a private or protected method
-  is refused there (#2824). The startup callback is resolved when `{main}` starts. A callback
-  `assert_options()` stores through `call_user_func()`, `forward_static_call()`, a variable
-  function or `eval()` is called only after a later direct `assert_options()` call or an
-  `ini_set()`, `ini_alter()` or `ini_restore()` of `zend.assertions` or an `assert.*`
-  directive (#2875).
+- a direct `assert()` resolves the callback when it fails, in the scope of the code that called
+  it, as php-src does: a private method installed as an array callable is called from inside its
+  class and refused outside (a `'Class::method'` or `'self::method'` string naming one is refused
+  inside the class too, #2504). An `assert()` called through `call_user_func()`, a variable
+  function or `eval()` uses the callback as the code that installed it resolved it instead: a
+  direct `assert_options()` call in its own scope, `ini_set()`, `ini_alter()` and `ini_restore()`
+  in the global scope (#2824), the startup callback when `{main}` starts, and a callback stored
+  through a dynamic call or `eval()` in the global scope;
+- the `Invalid callback` text of a method that exists but cannot be accessed reads
+  `class C does not have a method "m"`, and that of `self::`, `parent::` or `static::` outside a
+  class `class "self" not found` (#3151);
+- a callback object that replaces itself while it runs is released once its call returns, so its
+  destructor runs then; php-src releases it inside the `assert_options()` or `ini_set()` call
+  that replaces it;
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 

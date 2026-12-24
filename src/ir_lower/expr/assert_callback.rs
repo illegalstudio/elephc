@@ -1,23 +1,28 @@
 //! Purpose:
-//! Binds the `assert.callback` callback to a callable descriptor where compiled code installs it,
-//! so the runtime `assert()` can call it when an assertion fails.
+//! Binds the `assert.callback` callback to a callable descriptor, so the runtime `assert()` can
+//! call it when an assertion fails: in the scope of the code that called `assert()`, and where
+//! compiled code installs it.
 //!
 //! Called from:
+//! - `crate::ir_lower::function`, as the body of an `assert_resolvers` resolver.
 //! - `crate::ir_lower::expr::function_calls::lower_function_call`, after a direct
 //!   `assert_options()` call and after the ini wrappers' `__elephc_ini_assert_set()` calls.
 //! - `crate::ir_lower::function` when `{main}` starts, for the startup `assert.callback`.
 //!
 //! Key details:
-//! - php-src resolves the callback each time `assert()` calls it. elephc resolves callables per
-//!   call site, at compile time, so the runtime keeps a newly stored callback pending until the
-//!   code that stored it binds it: `AssertCallbackTake` answers it once, `is_callable()` decides
-//!   in that site's scope, and the descriptor `Op::NormalizeCallable` builds is bound. A value
+//! - php-src resolves the callback each time `assert()` calls it, in the scope of `assert()`'s
+//!   caller. elephc resolves callables in compiled code built for one scope: `is_callable()`
+//!   decides in that scope, and the descriptor `Op::NormalizeCallable` builds is bound. A value
 //!   that cannot be called records php-src's `Invalid callback NAME, REASON` text instead, which
 //!   `assert()` raises as an `Error`.
-//! - The ini wrappers are prelude functions, so a callback `ini_set()`, `ini_alter()` or
-//!   `ini_restore()` stores is bound in the wrapper's global scope, whoever calls them (#2824).
-//! - A callback stored where nothing binds it (a dynamic `assert_options()` call or `eval()`)
-//!   stays pending: the next binding site takes it, and until then `assert()` does not call it.
+//! - A direct `assert()` that fails calls the resolver of its scope, which binds the callback in
+//!   use (`AssertCallbackCurrent`) into the failure entry, however it was stored: a dynamic
+//!   `assert_options()` call or `eval()` included.
+//! - A callable wrapper's `assert()` keeps the binding the installing code made: the runtime
+//!   keeps a newly stored callback pending until the code that stored it binds it, and
+//!   `AssertCallbackTake` answers it once. The ini wrappers are prelude functions, so a callback
+//!   `ini_set()`, `ini_alter()` or `ini_restore()` stores is bound in the wrapper's global scope,
+//!   whoever calls them (#2824). A callback nothing bound is resolved by the global resolver.
 //! - An error handler can throw for the `ini_set()` deprecation. php-src stores the callback
 //!   anyway, so the runtime keeps that exception and `AssertCallbackSettle` rethrows it after
 //!   the binding.
@@ -117,6 +122,24 @@ pub(crate) fn bind_startup(ctx: &mut LoweringContext<'_, '_>) {
     let value = lower_expr(ctx, &crate::synthetic_class::e_str(&text));
     let staged = stage(ctx, value, span);
     bind_staged(ctx, &staged, crate::codegen_support::runtime::ASSERT_BINDING_STARTUP, span);
+    retire(ctx, &staged, span);
+}
+
+/// Binds the callback a failed `assert()` calls into the failure entry, in the scope of the
+/// resolver whose body is being lowered (`crate::ir_lower::assert_resolvers`).
+pub(crate) fn bind_for_failure(ctx: &mut LoweringContext<'_, '_>) {
+    let span = Span::synthetic();
+    let operation = crate::ir::CoreBuiltinOp::AssertCallbackCurrent;
+    let current = ctx.emit_owned_value(
+        Op::CoreBuiltin,
+        Vec::new(),
+        Some(Immediate::I64(operation.as_i64())),
+        PhpType::Mixed,
+        operation.effects(),
+        Some(span),
+    );
+    let staged = stage(ctx, current, span);
+    bind_staged(ctx, &staged, crate::codegen_support::runtime::ASSERT_BINDING_FAILURE, span);
     retire(ctx, &staged, span);
 }
 
