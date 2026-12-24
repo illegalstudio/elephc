@@ -67,6 +67,31 @@ fn test_nested_write_null_root_storage_and_unwind_no_ir_opt() {
     without_ir_opt(test_nested_write_null_root_storage_and_unwind);
 }
 
+/// A mixed local that became null is re-created by nested stores and deep appends (#2778).
+#[test]
+fn test_nested_write_mixed_local_set_to_null() {
+    assert_write(r#"<?php
+function plain(mixed $m) { $m = null; $m["a"]["b"] = 6; return json_encode($m); }
+function branch(mixed $m, bool $r) { if ($r) { $m = null; } $m["a"]["b"] = 6; return json_encode($m); }
+function inValue(mixed $m) { $m["a"]["b"] = ($m = null) ? 5 : 6; return json_encode($m); }
+function deep(mixed $m) { $m = null; $m["a"]["b"]["c"] = 6; $m["a"]["d"] = 7; return json_encode($m); }
+function append(mixed $m) { $m = null; $m["a"][] = 6; $m["a"][] = 7; return json_encode($m); }
+function loop(mixed $m) {
+    $out = [];
+    for ($i = 0; $i < 3; $i++) { $m = null; $m["k"][$i] = $i; $out[] = json_encode($m); }
+    return implode(",", $out);
+}
+echo plain(1), "|", branch(1, true), "|", branch(["x" => 1], false), "|", inValue(1), "|";
+echo deep("s"), "|", append(1), "|", loop(1);
+"#, r#"{"a":{"b":6}}|{"a":{"b":6}}|{"x":1,"a":{"b":6}}|{"a":{"b":6}}|{"a":{"b":{"c":6},"d":7}}|{"a":[6,7]}|{"k":[0]},{"k":{"1":1}},{"k":{"2":2}}"#);
+}
+
+/// Null mixed-local re-creation does not depend on EIR optimization.
+#[test]
+fn test_nested_write_mixed_local_set_to_null_no_ir_opt() {
+    without_ir_opt(test_nested_write_mixed_local_set_to_null);
+}
+
 /// Checks output and complete owner cleanup for one nested write fixture.
 fn assert_write(source: &str, expected: &str) {
     let out = compile_and_run_with_heap_debug(source);
