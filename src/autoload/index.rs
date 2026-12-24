@@ -14,6 +14,37 @@ use std::path::{Path, PathBuf};
 
 use crate::parser::ast::{Stmt, StmtKind};
 
+/// Well-known Symfony polyfill packages that are redundant because elephc provides
+/// native implementations of the same functionality. These are always excluded from
+/// the autoload index regardless of the caller-provided `excluded` set.
+///
+/// Each entry maps a Composer package name to the elephc native support that makes
+/// the polyfill unnecessary:
+/// - `symfony/polyfill-iconv` — elephc-iconv bridge crate
+/// - `symfony/polyfill-mbstring` — elephc-mbstring bridge crate
+/// - `symfony/polyfill-intl-*` — elephc-intl bridge crate
+/// - `symfony/polyfill-ctype` — ctype builtins in core (src/builtins/string/ctype_*.rs)
+/// - `symfony/polyfill-filter` — elephc-filter bridge crate
+/// - `symfony/polyfill-bcmath` — elephc-bcmath bridge crate
+/// - `symfony/polyfill-php80` through `php84` — elephc targets PHP 8.x natively
+pub const REDUNDANT_POLYFILLS: &[&str] = &[
+    "symfony/polyfill-iconv",
+    "symfony/polyfill-mbstring",
+    "symfony/polyfill-intl-grapheme",
+    "symfony/polyfill-intl-icu",
+    "symfony/polyfill-intl-idn",
+    "symfony/polyfill-intl-messageformatter",
+    "symfony/polyfill-intl-normalizer",
+    "symfony/polyfill-ctype",
+    "symfony/polyfill-filter",
+    "symfony/polyfill-bcmath",
+    "symfony/polyfill-php80",
+    "symfony/polyfill-php81",
+    "symfony/polyfill-php82",
+    "symfony/polyfill-php83",
+    "symfony/polyfill-php84",
+];
+
 /// Compiled view of every autoload section found in the project.
 #[derive(Default)]
 pub struct AutoloadIndex {
@@ -25,8 +56,9 @@ impl AutoloadIndex {
     /// Build the index by reading `<project_root>/composer.json` and any
     /// `<project_root>/vendor/<vendor>/<pkg>/composer.json`, skipping every vendor package
     /// whose `name` is in `excluded` (an `elephc test` build leaves the installed PHPUnit
-    /// out this way; an ordinary build passes an empty set). Empty index when no
-    /// composer.json exists.
+    /// out this way; an ordinary build passes an empty set) or in [`REDUNDANT_POLYFILLS`]
+    /// (well-known Symfony polyfills that elephc replaces with native implementations).
+    /// Empty index when no composer.json exists.
     ///
     /// The given directory is often the ENTRY FILE's directory rather than the project
     /// root (an entry point living in `bin/` or `public/`): the index is read from the
@@ -50,10 +82,10 @@ impl AutoloadIndex {
                     if !inner.is_dir() {
                         continue;
                     }
-                    if !excluded.is_empty()
-                        && package_name(&inner).is_some_and(|name| excluded.contains(&name))
-                    {
-                        continue;
+                    if let Some(name) = package_name(&inner) {
+                        if excluded.contains(&name) || REDUNDANT_POLYFILLS.contains(&name.as_str()) {
+                            continue;
+                        }
                     }
                     builder.load_composer(&inner);
                 }
@@ -500,7 +532,7 @@ fn glob_match_bytes(p: &[u8], s: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{glob_match, nearest_composer_root, AutoloadIndex};
+    use super::{glob_match, nearest_composer_root, AutoloadIndex, REDUNDANT_POLYFILLS};
     use std::collections::HashSet;
     use std::path::PathBuf;
 
@@ -647,6 +679,151 @@ mod tests {
         let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
         let expected = root.canonicalize().unwrap().join("vendor/acme/pkg/src/Bar.php");
         assert_eq!(index.lookup("Acme\\Bar"), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Redundant Symfony polyfills are always excluded from the index, even when the
+    /// caller passes an empty `excluded` set. elephc provides native implementations
+    /// (bridge crates or core builtins) for these, so the polyfill files must not be
+    /// compiled — they would shadow the native implementations and often contain
+    /// runtime-dynamic includes that break AOT compilation.
+    #[test]
+    fn index_excludes_redundant_polyfills_automatically() {
+        let root = scratch("polyfill");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        // A redundant polyfill package (symfony/polyfill-iconv) with a class file.
+        let polyfill_pkg = root.join("vendor/symfony/polyfill-iconv");
+        std::fs::create_dir_all(polyfill_pkg.join("Resources")).unwrap();
+        std::fs::write(
+            polyfill_pkg.join("composer.json"),
+            r#"{"name":"symfony/polyfill-iconv","autoload":{"psr-4":{"":"Resources/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            polyfill_pkg.join("Resources/Iconv.php"),
+            "<?php class Iconv {}",
+        )
+        .unwrap();
+
+        // A non-polyfill vendor package that must still be indexed.
+        let normal_pkg = root.join("vendor/acme/lib");
+        std::fs::create_dir_all(normal_pkg.join("src")).unwrap();
+        std::fs::write(
+            normal_pkg.join("composer.json"),
+            r#"{"name":"acme/lib","autoload":{"psr-4":{"Acme\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(normal_pkg.join("src/Thing.php"), "<?php class Thing {}").unwrap();
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
+
+        // The polyfill class must NOT be in the index.
+        assert_eq!(index.lookup("Iconv"), None);
+
+        // The normal package must still be indexed.
+        let expected = root.canonicalize().unwrap().join("vendor/acme/lib/src/Thing.php");
+        assert_eq!(index.lookup("Acme\\Thing"), Some(expected.as_path()));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every entry in REDUNDANT_POLYFILLS is excluded, not just iconv. This test
+    /// creates a vendor package for each known redundant polyfill and verifies none
+    /// of them appear in the index.
+    #[test]
+    fn index_excludes_all_listed_redundant_polyfills() {
+        let root = scratch("allpolyfills");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        for polyfill_name in REDUNDANT_POLYFILLS {
+            // Convert "symfony/polyfill-iconv" to vendor/symfony/polyfill-iconv
+            let pkg_dir = root.join("vendor").join(polyfill_name);
+            std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+            std::fs::write(
+                pkg_dir.join("composer.json"),
+                format!(
+                    r#"{{"name":"{}","autoload":{{"psr-4":{{"Polyfill\\":"src/"}}}}}}"#,
+                    polyfill_name
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                pkg_dir.join("src/PolyfillClass.php"),
+                "<?php class PolyfillClass {}",
+            )
+            .unwrap();
+        }
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
+
+        // None of the polyfill classes should be indexed.
+        assert_eq!(index.lookup("Polyfill\\PolyfillClass"), None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The caller-provided `excluded` set still works alongside the automatic
+    /// polyfill exclusion: a package in `excluded` is skipped even though it is
+    /// not a known polyfill.
+    #[test]
+    fn index_excludes_caller_provided_packages_alongside_polyfills() {
+        let root = scratch("mixedexcl");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        // A redundant polyfill (auto-excluded).
+        let polyfill_pkg = root.join("vendor/symfony/polyfill-mbstring");
+        std::fs::create_dir_all(polyfill_pkg.join("Resources")).unwrap();
+        std::fs::write(
+            polyfill_pkg.join("composer.json"),
+            r#"{"name":"symfony/polyfill-mbstring","autoload":{"psr-4":{"":"Resources/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            polyfill_pkg.join("Resources/Mbstring.php"),
+            "<?php class Mbstring {}",
+        )
+        .unwrap();
+
+        // A caller-excluded package (not a polyfill).
+        let excluded_pkg = root.join("vendor/phpunit/phpunit");
+        std::fs::create_dir_all(excluded_pkg.join("src")).unwrap();
+        std::fs::write(
+            excluded_pkg.join("composer.json"),
+            r#"{"name":"phpunit/phpunit","autoload":{"psr-4":{"PHPUnit\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            excluded_pkg.join("src/Framework.php"),
+            "<?php class Framework {}",
+        )
+        .unwrap();
+
+        // A normal package (must be indexed).
+        let normal_pkg = root.join("vendor/acme/lib");
+        std::fs::create_dir_all(normal_pkg.join("src")).unwrap();
+        std::fs::write(
+            normal_pkg.join("composer.json"),
+            r#"{"name":"acme/lib","autoload":{"psr-4":{"Acme\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(normal_pkg.join("src/Thing.php"), "<?php class Thing {}").unwrap();
+
+        let mut excluded = HashSet::new();
+        excluded.insert("phpunit/phpunit".to_string());
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &excluded);
+
+        // Polyfill is auto-excluded.
+        assert_eq!(index.lookup("Mbstring"), None);
+
+        // Caller-excluded package is also excluded.
+        assert_eq!(index.lookup("PHPUnit\\Framework"), None);
+
+        // Normal package is indexed.
+        let expected = root.canonicalize().unwrap().join("vendor/acme/lib/src/Thing.php");
+        assert_eq!(index.lookup("Acme\\Thing"), Some(expected.as_path()));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
