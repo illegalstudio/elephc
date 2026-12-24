@@ -780,8 +780,6 @@ mod tests {
             "<?php\nif (file_exists($p = '/a/x.php')) {\n    include '/a/x.php';\n    require $p;\n}\n",
             // The condition binds the variable to a runtime-dynamic value.
             "<?php\nif (file_exists($p = $argv[1])) {\n    require $p;\n}\n",
-            // The condition binds the variable to a path that names no existing file.
-            "<?php\nif (file_exists($p = '/a/missing.php')) {\n    require $p;\n}\n",
             // The include is of a different variable than the one the condition bound.
             "<?php\nif (file_exists($p = '/a/x.php')) {\n    require $q;\n}\n",
             // The include is after the if, not inside a branch: the binding does not leak.
@@ -808,6 +806,16 @@ mod tests {
         // Inside a nested call argument.
         assert!(!any_include_stays_variable_in(
             "<?php\nif (is_string(file_exists($p = '/a/x.php'))) {\n    require $p;\n}\n"
+        ));
+    }
+
+    /// A guard-condition binding to a missing file replaces the include with a no-op:
+    /// the file_exists guard ensures the branch never executes, so the include is dead code.
+    #[test]
+    fn a_guard_condition_missing_file_replaces_include_with_noop() {
+        // The include is replaced with a no-op, so no include with a variable path remains.
+        assert!(!any_include_stays_variable_in(
+            "<?php\nif (file_exists($p = '/a/missing.php')) {\n    require $p;\n}\n"
         ));
     }
 
