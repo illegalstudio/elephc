@@ -735,11 +735,12 @@ fn infer_callable_target_runtime_return(
 
 /// Resolves an instance-method callable return type without checking runtime-only arguments.
 fn infer_instance_method_callable_runtime_return(
-    checker: &Checker,
+    checker: &mut Checker,
     class_name: &str,
     method: &str,
     callback: &Expr,
 ) -> Result<PhpType, CompileError> {
+    checker.promote_method_variadic_for_runtime_array(class_name, method);
     let method_key = php_symbol_key(method);
     let Some(class_info) = checker.classes.get(class_name) else {
         return Err(CompileError::new(
@@ -783,12 +784,13 @@ fn infer_instance_method_callable_runtime_return(
 
 /// Resolves a static-method callable return type without checking runtime-only arguments.
 fn infer_static_method_callable_runtime_return(
-    checker: &Checker,
+    checker: &mut Checker,
     receiver: &StaticReceiver,
     method: &str,
     callback: &Expr,
 ) -> Result<PhpType, CompileError> {
     let class_name = resolve_static_receiver_class(checker, receiver, callback.span)?;
+    checker.promote_method_variadic_for_runtime_array(&class_name, method);
     let Some(class_info) = checker.classes.get(&class_name) else {
         return Err(CompileError::new(
             callback.span,
@@ -1894,7 +1896,7 @@ fn check_call_user_func_array_callback(
         // array LITERAL there is not aliasable (PHP refuses to bind a literal element by
         // reference) and `record_reference_alias_root` correctly stops at it.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
-        checker.promote_callable_names_for_unpack(&args[1..], env)?;
+        checker.promote_callable_names_for_unpack(&spread_args, env)?;
         return Ok(PhpType::Mixed);
     }
     if matches!(callback_ty, PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed | PhpType::Union(_))
@@ -1903,7 +1905,7 @@ fn check_call_user_func_array_callback(
         // A Mixed/Union callback is validated and dispatched at runtime by tag
         // (string name, closure, or array), matching PHP's runtime callable check.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
-        checker.promote_callable_names_for_unpack(&args[1..], env)?;
+        checker.promote_callable_names_for_unpack(&spread_args, env)?;
         return Ok(PhpType::Mixed);
     }
     Err(CompileError::new(

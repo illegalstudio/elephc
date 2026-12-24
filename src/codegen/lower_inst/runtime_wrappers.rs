@@ -60,6 +60,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
+            collector_class: None,
         };
         // Out of line, not spliced into the function that first needed it: see
         // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -84,6 +85,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         php_return_status: false,
         defaults: &defaults,
         scalar_guards: None,
+        collector_class: None,
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -167,6 +169,7 @@ fn emit_runtime_callable_invoker_named(
         php_return_status,
         defaults: &defaults,
         scalar_guards,
+        collector_class: raw_collector_class(ctx, sig),
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -179,6 +182,14 @@ fn emit_runtime_callable_invoker_named(
             guard_callee.as_deref(), &label,
         );
     label
+}
+
+/// Returns the metadata id and kind of the class whose raw objects the variadic of `sig` stores.
+fn raw_collector_class(ctx: &FunctionContext<'_>, sig: &FunctionSig) -> Option<(u64, i64)> {
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    let PhpType::Array(element) = &sig.params[index].1 else { return None };
+    let PhpType::Object(class) = element.codegen_repr() else { return None };
+    super::objects::classify_named_target(ctx, &class)
 }
 
 /// Returns the scalar-parameter checks a user callable's invoker performs, emitting the shared
