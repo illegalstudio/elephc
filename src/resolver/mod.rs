@@ -27,6 +27,7 @@ mod include_once;
 pub(crate) use include_once::include_once_label;
 mod include_path;
 mod state;
+mod straight_line_paths;
 mod stmt_exprs;
 
 use crate::errors::CompileError;
@@ -150,6 +151,8 @@ fn resolve_collecting_includes_with_defines_inner(
     base_dir: &Path,
     defines: &HashSet<String>,
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
+    let mut program = program;
+    straight_line_paths::pin_straight_line_include_paths(&mut program, base_dir);
     if !has_includes(&program) {
         return Ok((program, Vec::new()));
     }

@@ -62,6 +62,27 @@ fn include_path_error_message(expr: &Expr) -> String {
     )
 }
 
+/// Returns whether an include path depends on a value that is only known at runtime.
+///
+/// A concatenation is runtime-dynamic when either side is; any other expression
+/// classified by `runtime_dynamic_include_path_detail` (variables, calls, ternaries,
+/// property/array access) is runtime-dynamic on its own.
+pub(super) fn is_runtime_dynamic_include_path(expr: &Expr) -> bool {
+    if runtime_dynamic_include_path_detail(expr).is_some() {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::BinaryOp {
+            left,
+            op: BinOp::Concat,
+            right,
+        } => {
+            is_runtime_dynamic_include_path(left) || is_runtime_dynamic_include_path(right)
+        }
+        _ => false,
+    }
+}
+
 /// Classifies runtime-dynamic expression kinds for the include path error message.
 /// Returns `Some(description)` for expressions that resolve at runtime (variables,
 /// calls, ternaries, property access), `None` for expressions that could theoretically
