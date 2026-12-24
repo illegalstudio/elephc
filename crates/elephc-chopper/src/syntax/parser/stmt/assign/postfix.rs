@@ -745,6 +745,8 @@ fn has_delayed_static_receiver(target: &Expr) -> bool {
 /// Scans tokens starting from `start` (skipping nested parentheses, brackets, and braces)
 /// and returns the position and operator of the first top-level assignment at nesting depth 0.
 /// Returns `None` if no assignment operator is found before a semicolon at depth 0.
+/// Also returns `None` when a top-level `?` (ternary) is encountered: an `=` inside a ternary
+/// branch belongs to the branch expression, not to a statement-level assignment.
 pub(super) fn find_top_level_assignment(
     tokens: &[SpannedToken],
     start: usize,
@@ -763,6 +765,9 @@ pub(super) fn find_top_level_assignment(
             Token::LBrace | Token::DollarBrace => brace_depth += 1,
             Token::RBrace => brace_depth = brace_depth.saturating_sub(1),
             Token::Semicolon if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                return None;
+            }
+            Token::Question if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 return None;
             }
             _ if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {

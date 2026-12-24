@@ -584,7 +584,8 @@ fn parse_loop_exit_level(
 ///
 /// Used to disambiguate scoped property accesses (e.g., `Foo::$bar`) from comparison operators
 /// in expression statements. Stops scanning when it encounters an assignment operator at depth 0,
-/// returning false in that case.
+/// returning false in that case. Also stops at a top-level `?` (ternary), because any `::` or
+/// assignment inside a ternary branch is part of the branch expression, not the statement LHS.
 fn statement_lhs_contains_double_colon(tokens: &[SpannedToken], start: usize) -> bool {
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
@@ -595,7 +596,8 @@ fn statement_lhs_contains_double_colon(tokens: &[SpannedToken], start: usize) ->
             Token::LBracket => bracket_depth += 1,
             Token::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
             Token::DoubleColon if paren_depth == 0 && bracket_depth == 0 => return true,
-            Token::Assign
+            Token::Question
+            | Token::Assign
             | Token::PlusAssign
             | Token::MinusAssign
             | Token::StarAssign
