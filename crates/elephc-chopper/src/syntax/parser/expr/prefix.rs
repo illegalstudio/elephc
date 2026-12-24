@@ -323,18 +323,22 @@ pub(super) fn parse_prefix(
             parse_scoped_static_call(tokens, pos, span, StaticReceiver::Parent, "parent")
         }
         Token::New => parse_new_object(tokens, pos, span),
-        Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce
-            if crate::syntax::parser::runtime_fragment() =>
-        {
-            Ok(crate::syntax::parser::stmt::try_parse_value_include(tokens, pos)?
-                .expect("matched include keyword"))
-        }
         Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce if validation_only() => {
-            // `include`/`require` are expressions in PHP's grammar; the compiler lowers
-            // them only as statements.
+            // Validation-only parse: consume the include path for syntax checking but
+            // discard the AST (statement ASTs are released eagerly in this mode).
             *pos += 1;
             let _ = parse_expr(tokens, pos)?;
             Ok(Expr::new(ExprKind::Null, span))
+        }
+        Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce => {
+            // `include`/`require` are expressions in PHP's grammar. They evaluate to the
+            // included file's return value (or 1) and can appear anywhere an expression is
+            // expected: assignment RHS (`$x = require 'f.php';`, `$x ??= require 'f.php';`),
+            // ternary branches, function arguments, etc. The resolver expands the transient
+            // `IncludeValue` node by inlining the included file's statements into the caller's
+            // scope and capturing its top-level `return` into a hidden temporary.
+            Ok(crate::syntax::parser::stmt::try_parse_value_include(tokens, pos)?
+                .expect("matched include keyword"))
         }
         // `$this(...)` invokes the current object exactly like `($this)(...)`: through
         // `__invoke` only. A plain `__invoke` method call would fall back to `__call`, which PHP
