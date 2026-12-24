@@ -588,18 +588,23 @@ The differences from php-src:
   released when `ini_set()` stores its own value; php-src overwrites it without releasing it,
   so its destructor runs only at shutdown. An exception that destructor throws leaves
   `ini_set()` with the handler's exception, if any, as its previous;
-- a description given to `assert()` through `call_user_func()`, a variable function or
-  `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
-  `strict_types` (php binds those calls by the calling file); an object of a class declared in
-  `eval()` is converted instead of refused when it has no `__toString()`;
+- a description given to `assert()` in `eval()` is evaluated even while `zend.assertions` is 0,
+  and one given to an `assert()` named only at run time binds coercively under `strict_types`
+  (php binds it by the calling file); an object of a class declared in `eval()` is converted
+  instead of refused when it has no `__toString()`. `call_user_func('assert', ...)`,
+  `call_user_func_array('assert', ...)` and `$f = 'assert'; $f(...)` are compiled as direct
+  calls and bind like php;
 - a direct `assert()` resolves the callback when it fails, in the scope of the code that called
   it, as php-src does: a private method installed as an array callable is called from inside its
   class and refused outside (a `'Class::method'` or `'self::method'` string naming one is refused
-  inside the class too, #2504). An `assert()` called through `call_user_func()`, a variable
-  function or `eval()` uses the callback as the code that installed it resolved it instead: a
-  direct `assert_options()` call in its own scope, `ini_set()`, `ini_alter()` and `ini_restore()`
-  in the global scope (#2824), the startup callback when `{main}` starts, and a callback stored
-  through a dynamic call or `eval()` in the global scope;
+  inside the class too, #2504). The forms the compiler binds to `assert()` itself
+  (`call_user_func('assert', ...)`, `call_user_func_array('assert', ...)`, a variable holding
+  `'assert'`) are direct too. An `assert()` named only at run time or called from `eval()` uses
+  the callback as the code that installed it resolved it instead, where php resolves it in the
+  caller's scope as well: a direct `assert_options()` call in its own scope, `ini_set()`,
+  `ini_alter()` and `ini_restore()` in the global scope (#2824), the startup callback when
+  `{main}` starts, and a callback stored by a call named only at run time or by `eval()` in the
+  global scope;
 - the `Invalid callback` text of a method that exists but cannot be accessed reads
   `class C does not have a method "m"`, and that of `self::`, `parent::` or `static::` outside a
   class `class "self" not found` (#3151);
