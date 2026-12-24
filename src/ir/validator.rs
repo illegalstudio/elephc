@@ -463,7 +463,8 @@ fn validate_instruction_effects_with_operand(
         && matches!(
             inst.immediate,
             Some(Immediate::MixedNumericOp(
-                crate::ir::MixedNumericOp::Add | crate::ir::MixedNumericOp::Sub | crate::ir::MixedNumericOp::Mul
+                crate::ir::MixedNumericOp::Add | crate::ir::MixedNumericOp::Sub
+                    | crate::ir::MixedNumericOp::Mul | crate::ir::MixedNumericOp::Pow
             ))
         )
         && inst.effects == expected | Effects::MAY_THROW;

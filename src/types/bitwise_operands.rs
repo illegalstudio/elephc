@@ -26,7 +26,7 @@ pub(crate) fn exchanges_operands(op: &BinOp, left: &Expr, right: &Expr) -> bool 
 }
 
 /// Returns whether the expression is a scalar literal, a negated number included.
-fn is_literal(expr: &Expr) -> bool {
+pub(crate) fn is_literal(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_)
         | ExprKind::BoolLiteral(_) | ExprKind::Null => true,
@@ -84,8 +84,16 @@ pub(crate) fn never_refused(expr: &Expr) -> bool {
         ExprKind::Ternary { then_expr, else_expr, .. } => {
             never_refused(then_expr) && never_refused(else_expr)
         }
+        ExprKind::StringLiteral(text) => has_numeric_prefix(text),
         _ => never_yields_string(expr),
     }
+}
+
+/// Returns whether a string starts with a number once PHP's leading whitespace and a sign are skipped.
+fn has_numeric_prefix(text: &str) -> bool {
+    let text = text.trim_start_matches([' ', '\n', '\r', '\t', '\x0b', '\x0c']);
+    let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+    text.strip_prefix('.').unwrap_or(text).starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// Returns whether a value of this type can be one a bitwise operator refuses.

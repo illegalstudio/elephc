@@ -151,17 +151,23 @@ fn string_bitwise(
     values.string_bytes_value(&bytes).map(Some)
 }
 
-/// Returns whether PHP refuses a bitwise or shift operator on these operands: outside two strings
-/// under `&`, `|` or `^`, a string needs a numeric prefix, and arrays, resources and objects
-/// without an integer conversion are never accepted. An internal class with its own handler
-/// reports its own errors.
-pub(in crate::interpreter) fn refuses_bitwise(
+/// Returns whether PHP refuses an arithmetic, bitwise or shift operator on these operands.
+///
+/// Outside two strings under `&`, `|` or `^`, a string needs a numeric prefix, and resources and
+/// objects without an integer conversion are never accepted; neither are arrays, except two under
+/// `+`. An internal class with its own handler reports its own errors.
+pub(in crate::interpreter) fn refuses_operands(
     values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
     left: RuntimeCellHandle, right: RuntimeCellHandle,
 ) -> Result<bool, EvalStatus> {
+    use EvalBinOp::{Add, BitAnd, BitOr, BitXor, Div, Mod, Mul, Pow, ShiftLeft, ShiftRight, Sub};
+    if !matches!(op, Add | Sub | Mul | Div | Mod | Pow | BitAnd | BitOr | BitXor | ShiftLeft | ShiftRight) {
+        return Ok(false);
+    }
     let tags = [values.type_tag(left)?, values.type_tag(right)?];
     if tags == [EVAL_TAG_INT; 2]
-        || tags == [EVAL_TAG_STRING; 2] && !matches!(op, EvalBinOp::ShiftLeft | EvalBinOp::ShiftRight)
+        || tags == [EVAL_TAG_STRING; 2] && matches!(op, BitAnd | BitOr | BitXor)
+        || op == Add && tags.iter().all(|tag| matches!(*tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC))
     {
         return Ok(false);
     }

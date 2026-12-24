@@ -51,13 +51,13 @@ fn binary_op_may_throw(op: &BinOp, right: &Expr) -> bool {
     }
 }
 
-/// Returns whether `+`, `-` or `*` may meet an array operand, which PHP unites (`array + array`)
-/// or refuses with `TypeError: Unsupported operand types`. This pass sees no types, so any operand
-/// but a scalar literal or a scalar cast may hold an array at run time: a statically known array
-/// beside a scalar is a compile error, so the case that reaches a binary is a Mixed operand.
-pub(super) fn array_arithmetic_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
-    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-        && (may_hold_array_operand(left) || may_hold_array_operand(right))
+/// Returns whether arithmetic may meet an operand PHP refuses with
+/// `TypeError: Unsupported operand types`: an array outside `array + array`, a string without a
+/// numeric prefix or an object. This pass sees no types, so any operand but a scalar literal or a
+/// numeric cast may hold one at run time; a statically known one is a compile error.
+pub(super) fn arithmetic_refusal_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow)
+        && (may_be_refused_operand(left) || may_be_refused_operand(right))
 }
 
 /// Returns whether a bitwise or shift operator may meet an operand PHP refuses with
@@ -67,12 +67,12 @@ pub(super) fn bitwise_refusal_candidate(left: &Expr, op: &BinOp, right: &Expr) -
     is_bitwise(op) && !(never_refused(left) && never_refused(right))
 }
 
-/// Literal scalars and scalar casts never evaluate to an array.
-fn may_hold_array_operand(expr: &Expr) -> bool {
+/// Literal scalars and numeric casts always evaluate to an operand arithmetic accepts.
+fn may_be_refused_operand(expr: &Expr) -> bool {
     !literal_scalar_operand(expr)
         && !matches!(
             &expr.kind,
-            ExprKind::Cast { target: CastType::Int | CastType::Float | CastType::String | CastType::Bool, .. }
+            ExprKind::Cast { target: CastType::Int | CastType::Float | CastType::Bool, .. }
         )
 }
 
@@ -445,7 +445,7 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 // Object-to-number warnings can call a handler that mutates globals or throws.
                 operands.with_side_effects().with_may_throw().with_writes_globals()
             } else if binary_op_may_throw(op, right)
-                || array_arithmetic_candidate(left, op, right)
+                || arithmetic_refusal_candidate(left, op, right)
                 || bitwise_refusal_candidate(left, op, right)
                 || (internal_object_operators_available() && internal_arithmetic_candidate(left, op, right))
                 || (matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)

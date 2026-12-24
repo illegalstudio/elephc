@@ -15,7 +15,7 @@ sidebar:
 | `/` | `$a / $b` | Division (always returns float). A zero divisor raises a catchable `DivisionByZeroError` ("Division by zero"). |
 | `%` | `$a % $b` | Modulo. A zero divisor raises a catchable `DivisionByZeroError` ("Modulo by zero"); `PHP_INT_MIN % -1` is `0`. |
 | `**` | `$a ** $b` | Exponentiation (right-associative). Int-preserving like PHP: two `int` operands with a non-negative exponent give an `int` while the result fits (`2 ** 3` is `int(8)`), and promote to `double` at the multiplication that overflows (`2 ** 63`). A negative exponent or a `float` operand always gives a `float`. |
-| `-$x` | `-$x` | Unary negation. Like PHP's `0 - $x`: negating `PHP_INT_MIN` gives the `float` `2^63`. |
+| `-$x` | `-$x` | Unary negation. Like PHP's `$x * -1`: negating `PHP_INT_MIN` gives the `float` `2^63`. |
 
 ### Internal decimal objects
 
@@ -52,9 +52,24 @@ Because a string operand's runtime type is not known until it is coerced, the re
 
 A **fully non-numeric** string with no numeric prefix (`"hi"`) is not a valid arithmetic operand:
 PHP raises `TypeError: Unsupported operand types`. elephc rejects that at compile time when the
-operand is a constant string (`"hi" + 1` is a compile error). See
-[Known incompatibilities with PHP](types.md#known-incompatibilities-with-php) for the
-runtime-value case.
+operand is a constant string (`"hi" + 1` is a compile error), and throws the same catchable
+`TypeError` when the value is only known at run time. So does an array outside `array + array`, an
+ordinary object or a resource, under compound assignment and unary `-` and `+` too:
+
+```php
+<?php
+function twice(mixed $value): mixed { return $value * 2; }
+
+echo twice("21");   // 42
+try {
+    twice("abc");
+} catch (TypeError $e) {
+    echo $e->getMessage(); // Unsupported operand types: string * int
+}
+```
+
+See [Known incompatibilities with PHP](types.md#known-incompatibilities-with-php) for the
+remaining differences.
 
 This coercion is scoped to the arithmetic operators above. Unary negation (`-"5"`) and the
 bitwise operators with one string and one number (`"6" << 1`, `"6" & 3`) still require a numeric

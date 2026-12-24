@@ -1691,14 +1691,14 @@ fn test_float_plus_hex_spelling_string_uses_php_grammar() {
 }
 
 /// Verifies the `INF` spelling libc `strtod` accepts cannot reach the float path through a
-/// boxed `Mixed` operand: PHP has no `INF` numeric string, so the run is empty and the
-/// result stays finite.
+/// boxed `Mixed` operand: PHP has no `INF` numeric string and throws a `TypeError`.
 #[test]
 fn test_float_plus_inf_spelling_string_is_not_infinite() {
     let out = compile_and_run(
-        r#"<?php $a = ["x" => "INF", "y" => 1.5]; var_dump($a["y"] + $a["x"]);"#,
+        r#"<?php $a = ["x" => "INF", "y" => 1.5];
+try { var_dump($a["y"] + $a["x"]); } catch (TypeError $e) { echo $e->getMessage(); }"#,
     );
-    assert_eq!(out, "float(1.5)\n");
+    assert_eq!(out, "Unsupported operand types: float + string");
 }
 
 /// Verifies the underscore separator is not part of PHP's numeric-string grammar, so
@@ -1709,14 +1709,16 @@ fn test_underscore_separator_string_uses_numeric_prefix_only() {
     assert_eq!(out, "int(2)\n");
 }
 
-/// Pins the documented incompatibility for a **runtime** non-numeric string: PHP raises a
-/// `TypeError`, elephc coerces the missing numeric prefix to `0`. Only a constant string
-/// literal is rejected at compile time (see
+/// Verifies a **runtime** non-numeric string raises PHP's catchable `TypeError`. A constant string
+/// literal is rejected at compile time instead (see
 /// `error_tests::type_system::test_error_arithmetic_on_string`).
 #[test]
-fn test_runtime_non_numeric_string_coerces_to_zero() {
-    let out = compile_and_run(r#"<?php $x = $argc > 99 ? "1" : "hi"; var_dump($x + 1);"#);
-    assert_eq!(out, "int(1)\n");
+fn test_runtime_non_numeric_string_throws_type_error() {
+    let out = compile_and_run(
+        r#"<?php $x = $argc > 99 ? "1" : "hi";
+try { var_dump($x + 1); } catch (TypeError $e) { echo $e->getMessage(); }"#,
+    );
+    assert_eq!(out, "Unsupported operand types: string + int");
 }
 
 

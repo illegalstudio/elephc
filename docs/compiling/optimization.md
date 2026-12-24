@@ -716,8 +716,8 @@ disabled by `--no-ir-opt`. See `examples/buffer-loops/main.php`.
 
 ### Array operator operands
 
-A `+`, `-` or `*` on `mixed` values throws PHP's `Unsupported operand types` when
-either side is an array. `guard_array_operator_operands`
+A `+`, `-`, `*` or `**` on `mixed` values throws PHP's `Unsupported operand types`
+when a side is an array, a string without a numeric prefix, an object or a resource. `guard_array_operator_operands`
 (`src/ir_passes/array_operator_operands.rs`) runs once after the passes above,
 and also with `--no-ir-opt`. It publishes the boxed result of inner arithmetic
 as a call-operand owner across such an operator, so the `TypeError` releases it,

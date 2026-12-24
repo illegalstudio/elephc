@@ -1,6 +1,6 @@
 //! Purpose:
-//! Prepares the operands of a Mixed `+`, `-` or `*` that may throw PHP's
-//! `Unsupported operand types` for an array on its other side.
+//! Prepares the operands of a Mixed `+`, `-`, `*` or `**` that may throw PHP's
+//! `Unsupported operand types` for an array, string or object on its other side.
 //!
 //! Called from:
 //! - `crate::pipeline` once per module, after the optional optimization passes.
@@ -22,10 +22,10 @@ use crate::ir::{
 };
 use crate::types::PhpType;
 
-use super::numeric_domain::{self, NumericInputs};
+use super::numeric_domain::NumericInputs;
 use super::rewrite::defining_instruction;
 
-/// Guards the operands of every Mixed operator of the module that may meet an array.
+/// Guards the operands of every Mixed operator of the module that may refuse an operand.
 pub fn guard_array_operator_operands(module: &mut Module) {
     super::driver::for_each_function(module, |function, _| guard_function(function));
     #[cfg(debug_assertions)]
@@ -53,9 +53,14 @@ fn guard_function(function: &mut Function) -> bool {
     !sites.is_empty()
 }
 
+/// Recognizes the operators whose runtime entry refuses operands.
+fn may_throw(inst: &Instruction) -> bool {
+    inst.op == Op::MixedNumericBinop
+}
+
 /// Finds the operators that may throw and have an unpinned box or a narrowed `?int` operand.
 fn find_sites(function: &Function) -> Vec<Site> {
-    if !function.instructions.iter().any(numeric_domain::mixed) {
+    if !function.instructions.iter().any(may_throw) {
         return Vec::new();
     }
     let released: HashSet<ValueId> = function
@@ -72,7 +77,7 @@ fn find_sites(function: &Function) -> Vec<Site> {
         block.instructions.iter().enumerate().map(move |(position, id)| (block, position, id))
     }) {
         let inst = &function.instructions[id.as_raw() as usize];
-        if !numeric_domain::mixed(inst) || numeric.prove(&inst.operands) {
+        if !may_throw(inst) || numeric.prove(&inst.operands) {
             continue;
         }
         let operands: Vec<ValueId> =

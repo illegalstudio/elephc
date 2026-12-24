@@ -101,7 +101,12 @@ pub(super) fn parse_prefix(
         Token::Plus if crate::syntax::parser::runtime_fragment() => parse_unary(tokens, pos, span, |inner| {
             ExprKind::Runtime(Box::new(RuntimeExpr::UnaryPlus(*inner)))
         }, 35),
+        // PHP compiles `+$x` as `$x * 1`. A numeric literal keeps the constant-friendly `0 + n`.
         Token::Plus => parse_unary(tokens, pos, span, |inner| {
+            if !matches!(inner.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)) {
+                let one = Box::new(Expr::new(ExprKind::IntLiteral(1), inner.span));
+                return ExprKind::BinaryOp { left: inner, op: crate::syntax::parser::ast::BinOp::Mul, right: one };
+            }
             ExprKind::BinaryOp {
                 left: Box::new(Expr::new(ExprKind::IntLiteral(0), inner.span)),
                 op: crate::syntax::parser::ast::BinOp::Add,

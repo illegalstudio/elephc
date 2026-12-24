@@ -81,7 +81,7 @@ pub(super) fn call_boxed(
     live.extend([lhs.value, rhs.value]);
     let pins = super::expr::pin_in_flight_owners(ctx, &live, expr.span);
     let effects = Op::Call.default_effects();
-    let result = if result == PhpType::Int {
+    let result = if result != PhpType::Mixed {
         ctx.emit_value(Op::Call, operands, Some(Immediate::Data(callee)), result, effects, Some(expr.span))
     } else {
         ctx.emit_owned_value(Op::Call, operands, Some(Immediate::Data(callee)), result, effects, Some(expr.span))
@@ -174,11 +174,11 @@ fn statements(suffix: &str) -> Vec<Stmt> {
 
 /// The boxed helper's statements: bytes for two strings, else integers or a `TypeError`.
 fn dynamic_statements(op: BinOp, convertible: &[String]) -> Vec<Stmt> {
-    use super::bitwise_refusals::{both_integers, checked_operation, integers};
+    use super::bitwise_refusals::{both_integers, checked_operation, scalars};
     let is_string = |name: &str| e_call("is_string", vec![e_var(name)]);
     let text = |name: &str| e_cast(CastType::String, e_var(name));
     let mut body = vec![
-        s_if(both_integers(), vec![s_return(integers(&op))], Vec::new(), None),
+        s_if(both_integers(), vec![s_return(scalars(&op))], Vec::new(), None),
         s_if(e_binop(is_string("left"), BinOp::And, is_string("right")),
             vec![s_return(e_binop(text("left"), op.clone(), text("right")))], Vec::new(), None),
     ];

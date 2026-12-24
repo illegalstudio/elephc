@@ -36,8 +36,8 @@ pub(in crate::interpreter) fn eval_unary_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[expr], context, scope, values, |args, _, _, values| {
-        eval_unary_value(op, args[0], values)
+    with_eval_operands(&[expr], context, scope, values, |args, context, _, values| {
+        eval_unary_value(op, args[0], context, values)
     })
 }
 
@@ -45,6 +45,7 @@ pub(in crate::interpreter) fn eval_unary_expr(
 pub(in crate::interpreter) fn eval_unary_value(
     op: EvalUnaryOp,
     value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match op {
@@ -61,13 +62,10 @@ pub(in crate::interpreter) fn eval_unary_value(
                     }
                 }
             }
-            let zero = values.int(0)?;
-            let result = if op == EvalUnaryOp::Plus {
-                values.add(zero, value)
-            } else {
-                values.sub(zero, value)
-            };
-            let released = values.release(zero);
+            // PHP compiles `+$x` as `$x * 1` and `-$x` as `$x * -1`.
+            let factor = values.int(if op == EvalUnaryOp::Plus { 1 } else { -1 })?;
+            let result = super::expressions::eval_binary_result(EvalBinOp::Mul, value, factor, context, values);
+            let released = values.release(factor);
             match (result, released) {
                 (Err(status), _) => Err(status),
                 (Ok(result), Err(status)) => {

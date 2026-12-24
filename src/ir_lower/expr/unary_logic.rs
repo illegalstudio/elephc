@@ -46,17 +46,21 @@ pub(super) fn lower_numeric_unary(
             ctx.emit_value(int_op, vec![narrowed.value], None, PhpType::Int, int_op.default_effects(), Some(expr.span))
         }
         _ if int_op == Op::INeg => {
+            // PHP compiles `-$x` as `$x * -1`, which decides the sign of a zero float and the
+            // operands its `TypeError` names.
             let zero = lower_int_literal(ctx, 0, expr);
             if let Some(result) = object_operators::lower_dynamic_object_negate(
                 ctx, zero, value, expr, |ctx| {
-                    let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
+                    let factor = lower_int_literal(ctx, -1, expr);
+                    let result = lower_mixed_numeric_binary(ctx, value, factor, MixedNumericOp::Mul, expr);
                     release_binary_operand_temporary(ctx, value, expr.span);
                     result
                 },
             ) {
                 return result;
             }
-            let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
+            let factor = lower_int_literal(ctx, -1, expr);
+            let result = lower_mixed_numeric_binary(ctx, value, factor, MixedNumericOp::Mul, expr);
             // Mirror the binary mixed-op path: an owning boxed operand (e.g.
             // `-($i * 7 + 1)`, issue #500) must be released once consumed.
             release_binary_operand_temporary(ctx, value, expr.span);

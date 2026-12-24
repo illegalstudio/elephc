@@ -598,10 +598,8 @@ pub(super) fn lower_mixed_numeric_binop(
     let op = expect_mixed_numeric_op(inst)?;
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
-    if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul) {
-        if let (Some(left), Some(right)) = (operand_cell(&lhs_ty), operand_cell(&rhs_ty)) {
-            return lower_lent_mixed_operator(ctx, inst, op, (lhs, left), (rhs, right));
-        }
+    if let (Some(left), Some(right)) = (operand_cell(&lhs_ty), operand_cell(&rhs_ty)) {
+        return lower_lent_mixed_operator(ctx, inst, op, (lhs, left), (rhs, right));
     }
     let left_box_temp = !is_mixed_like(&lhs_ty);
     let right_box_temp = !is_mixed_like(&rhs_ty);
@@ -636,7 +634,7 @@ pub(super) fn lower_mixed_numeric_binop(
 /// Bytes of the Mixed-shaped stack cell (`[tag][low word][high word]`) lent for one raw operand.
 const LENT_CELL_BYTES: usize = 24;
 
-/// How an operand of a Mixed `+`, `-` or `*` reaches the operator runtime entry.
+/// How an operand of a Mixed `+`, `-`, `*` or `**` reaches the operator runtime entry.
 #[derive(Clone, Copy)]
 enum OperandCell {
     /// The operand already is a boxed Mixed pointer.
@@ -678,10 +676,10 @@ fn operand_cell(ty: &PhpType) -> Option<OperandCell> {
     })
 }
 
-/// Lowers a Mixed `+`, `-` or `*` whose raw operands are lent to the operator entry.
+/// Lowers a Mixed `+`, `-`, `*` or `**` whose raw operands are lent to the operator entry.
 ///
 /// The entry only reads its operands, so a raw payload is written to a temporary stack cell of
-/// the Mixed layout, borrowing any heap child, instead of a heap box. A `TypeError` for an array operand unwinds
+/// the Mixed layout, borrowing any heap child, instead of a heap box. A `TypeError` for a refused operand unwinds
 /// past this frame, where a heap box would be lost; the stack cell needs no release.
 fn lower_lent_mixed_operator(
     ctx: &mut FunctionContext<'_>,
@@ -834,6 +832,6 @@ fn mixed_numeric_helper(op: MixedNumericOp) -> &'static str {
         MixedNumericOp::Add => "__rt_mixed_operator_add",
         MixedNumericOp::Sub => "__rt_mixed_operator_sub",
         MixedNumericOp::Mul => "__rt_mixed_operator_mul",
-        MixedNumericOp::Pow => "__rt_mixed_numeric_pow",
+        MixedNumericOp::Pow => "__rt_mixed_operator_pow",
     }
 }

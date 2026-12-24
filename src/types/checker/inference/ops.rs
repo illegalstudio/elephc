@@ -124,6 +124,9 @@ impl Checker {
                     ));
                 }
                 self.check_arithmetic_string_operands(left, &lt, right, &rt, expr)?;
+                if matches!(op, BinOp::Div | BinOp::Mod) {
+                    self.observe_integer_operands(left, right);
+                }
                 // Division always returns float (PHP compat: 10/3 → 3.333...); keep that
                 // policy even when an operand is a numeric string.
                 if *op == BinOp::Div || lt == PhpType::Float || rt == PhpType::Float {

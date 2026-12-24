@@ -1,21 +1,22 @@
 //! Purpose:
-//! Emits `__rt_mixed_operator_add/sub/mul`, the boxed-Mixed helpers behind PHP's `+`, `-` and `*`
-//! operators, which unlike plain numeric arithmetic must also see the arrays a Mixed value holds.
+//! Emits `__rt_mixed_operator_add/sub/mul/pow`, the boxed-Mixed helpers behind PHP's `+`, `-`, `*`
+//! and `**` operators, which unlike plain numeric arithmetic must unite arrays and refuse operands.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` via `crate::codegen_support::runtime::arrays`.
 //! - `crate::codegen::lower_inst::arithmetic::lower_mixed_numeric_binop()`.
 //!
 //! Key details:
-//! - With no array operand each entry restores its operands and tail-jumps to
-//!   `__rt_mixed_numeric_add/sub/mul`, so numeric results, overflow promotion and the numeric-string
+//! - With only numeric operands each entry restores them and tail-jumps to
+//!   `__rt_mixed_numeric_add/sub/mul/pow`, so numeric results, overflow promotion and the numeric-string
 //!   rules are those helpers'. `array_sum()`, `array_product()`, string increment and the eval bridge
 //!   keep calling the numeric helpers directly: their array operands follow other PHP rules.
 //! - `array + array` is PHP's union. Two arrays held in Mixed values may store different element
 //!   types, so each operand is cloned and widened to Mixed elements before the union helper that
 //!   matches the two storage kinds runs; the clones are released and the fresh result is boxed. The
 //!   operands are only read.
-//! - Any other array operand, and two arrays under `-` or `*`, throw the catchable
+//! - Any other array operand, two arrays under another operator, a string without a numeric prefix,
+//!   an object, a closure and a resource throw the catchable
 //!   `TypeError: Unsupported operand types: <left> <op> <right>`, each operand named as
 //!   `get_debug_type()` names it (an object by its class). Control does not return.
 //! - Input cells are read-only and do not escape: either may be a headerless caller-stack cell that
@@ -29,11 +30,12 @@ use crate::codegen_support::sentinels::{
     emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
 };
 
-/// The three operator entries and the opcode each one hands the shared body.
-const ENTRIES: [(&str, i64); 3] = [
+/// The operator entries and the opcode each one hands the shared body.
+const ENTRIES: [(&str, i64); 4] = [
     ("__rt_mixed_operator_add", 0),
     ("__rt_mixed_operator_sub", 1),
     ("__rt_mixed_operator_mul", 2),
+    ("__rt_mixed_operator_pow", 3),
 ];
 
 /// Runtime tags and the label answering each one's name.
@@ -63,7 +65,7 @@ const TYPE_NAMES: [(&str, &str, usize); 9] = [
     ("__rt_mixed_operator_name_unknown", "_unser_type_unknown", 7),
 ];
 
-/// Emits `__rt_mixed_operator_add/sub/mul` and their helpers for the target.
+/// Emits `__rt_mixed_operator_add/sub/mul/pow` and their helpers for the target.
 ///
 /// Input:  AArch64 `x0` = left Mixed*, `x1` = right Mixed*; x86_64 `rax` = left, `rdi` = right.
 /// Output: a fresh owned boxed Mixed result in `x0` / `rax`, or a thrown `TypeError`.
@@ -92,10 +94,21 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // read the left runtime tag and payload
     emitter.instruction("str x0, [sp, #24]");                                   // save the left runtime tag
     emitter.instruction("str x1, [sp, #32]");                                   // save the left payload word
+    emitter.instruction("str xzr, [sp, #56]");                                  // no operand is refused so far
+    emitter.instruction("cbz x0, __rt_mixed_operator_left_checked");            // an integer is never refused
+    emitter.instruction("bl __rt_mixed_operator_refuses");                      // test the left operand, whose payload is still in x1/x2
+    emitter.instruction("str x0, [sp, #56]");                                   // remember whether PHP refuses the left operand
+    emitter.label("__rt_mixed_operator_left_checked");
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed right operand
     emitter.instruction("bl __rt_mixed_unbox");                                 // read the right runtime tag and payload
     emitter.instruction("str x0, [sp, #40]");                                   // save the right runtime tag
     emitter.instruction("str x1, [sp, #48]");                                   // save the right payload word
+    emitter.instruction("cbz x0, __rt_mixed_operator_right_checked");           // an integer is never refused
+    emitter.instruction("bl __rt_mixed_operator_refuses");                      // test the right operand, whose payload is still in x1/x2
+    emitter.instruction("ldr x9, [sp, #56]");                                   // reload the left operand's answer
+    emitter.instruction("orr x9, x9, x0");                                      // either refused operand decides the operation
+    emitter.instruction("str x9, [sp, #56]");                                   // keep the combined answer
+    emitter.label("__rt_mixed_operator_right_checked");
 
     // -- tags 4 and 5 are the indexed and associative arrays --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
@@ -107,7 +120,10 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #1");                                          // is only the right operand an array?
     emitter.instruction("b.ls __rt_mixed_operator_unsupported");                // a scalar beside an array is PHP's TypeError
 
-    // -- no array operand: the numeric helper computes the result with the original operands --
+    emitter.instruction("ldr x9, [sp, #56]");                                   // reload whether an operand is refused
+    emitter.instruction("cbnz x9, __rt_mixed_operator_unsupported");            // a refused operand is PHP's TypeError
+
+    // -- two numeric operands: the numeric helper computes the result with the original boxes --
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the boxed left operand
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the boxed right operand
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the operator opcode
@@ -120,8 +136,12 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_numeric_sub");                            // numeric subtraction returns to our caller
     emitter.label("__rt_mixed_operator_numeric_not_sub");
     emitter.instruction("cmp x9, #2");                                          // is this the multiplication entry?
-    emitter.instruction("b.ne __rt_mixed_operator_numeric_add");                // no: it is addition
+    emitter.instruction("b.ne __rt_mixed_operator_numeric_not_mul");            // no: try exponentiation
     emitter.instruction("b __rt_mixed_numeric_mul");                            // numeric multiplication returns to our caller
+    emitter.label("__rt_mixed_operator_numeric_not_mul");
+    emitter.instruction("cmp x9, #3");                                          // is this the exponentiation entry?
+    emitter.instruction("b.ne __rt_mixed_operator_numeric_add");                // no: it is addition
+    emitter.instruction("b __rt_mixed_numeric_pow");                            // numeric exponentiation returns to our caller
     emitter.label("__rt_mixed_operator_numeric_add");
     emitter.instruction("b __rt_mixed_numeric_add");                            // numeric addition returns to our caller
 
@@ -188,7 +208,7 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #96");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the fresh boxed Mixed result
 
-    // -- any other array operand: TypeError "Unsupported operand types: <left> <op> <right>" --
+    // -- a refused operand: TypeError "Unsupported operand types: <left> <op> <right>" --
     emitter.label("__rt_mixed_operator_unsupported");
     emitter.instruction("ldr x0, [sp, #24]");                                   // the left runtime tag
     emitter.instruction("ldr x1, [sp, #32]");                                   // the left payload word
@@ -207,7 +227,9 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the operator opcode
     emitter.instruction("add x9, x9, x9, lsl #1");                              // three bytes per operator spelling
     emitter.instruction("add x3, x3, x9");                                      // select the operator's spelling
-    emitter.instruction("mov x4, #3");                                          // the operator spelling's length
+    emitter.instruction("cmp x9, #9");                                          // is this the `**` spelling?
+    emitter.instruction("cset x4, eq");                                         // it is one byte longer than the others
+    emitter.instruction("add x4, x4, #3");                                      // the operator spelling's length
     emitter.instruction("bl __rt_concat");                                      // append the operator
     emitter.instruction("ldr x3, [sp, #72]");                                   // the right name pointer
     emitter.instruction("ldr x4, [sp, #0]");                                    // the right name length
@@ -234,6 +256,7 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
 
     emit_widen_aarch64(emitter);
+    emit_refuses_aarch64(emitter);
     emit_type_name_aarch64(emitter);
 }
 
@@ -265,6 +288,60 @@ fn emit_widen_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned widened copy
 }
 
+/// Emits `__rt_mixed_operator_refuses` for ARM64: `x0` = a runtime tag, `x1`/`x2` = its payload;
+/// returns 1 in `x0` for a scalar or object PHP's arithmetic refuses, else 0. Arrays answer 0,
+/// since `array + array` is allowed. A leaf: it calls nothing.
+fn emit_refuses_aarch64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_mixed_operator_refuses");
+    emitter.instruction("cmp x0, #1");                                          // is the operand a string?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_string");             // a string needs a numeric prefix
+    emitter.instruction("cmp x0, #6");                                          // is the operand an object?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_yes");                // an object without its own operator is refused
+    emitter.instruction("cmp x0, #9");                                          // is the operand a resource?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_yes");                // a resource is refused
+    emitter.instruction("cmp x0, #10");                                         // is the operand a closure?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_yes");                // a closure is refused
+    emitter.instruction("mov x0, xzr");                                         // every other scalar converts to a number
+    emitter.instruction("ret");                                                 // return the accepted answer
+    emitter.label("__rt_mixed_operator_refuses_string");
+    emitter.instruction("cbz x2, __rt_mixed_operator_refuses_yes");             // the string holds no number
+    emitter.instruction("ldrb w9, [x1]");                                       // load the next string byte
+    emitter.instruction("cmp w9, #32");                                         // is it a space?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_space");              // skip leading whitespace
+    emitter.instruction("sub w10, w9, #9");                                     // map tab through carriage return onto 0 to 4
+    emitter.instruction("cmp w10, #4");                                         // is it another whitespace byte?
+    emitter.instruction("b.hi __rt_mixed_operator_refuses_sign");               // the number has to start here
+    emitter.label("__rt_mixed_operator_refuses_space");
+    emitter.instruction("add x1, x1, #1");                                      // step past the consumed byte
+    emitter.instruction("sub x2, x2, #1");                                      // one string byte fewer remains
+    emitter.instruction("b __rt_mixed_operator_refuses_string");                // look at the next byte
+    emitter.label("__rt_mixed_operator_refuses_sign");
+    emitter.instruction("cmp w9, #43");                                         // is it a plus sign?
+    emitter.instruction("b.eq __rt_mixed_operator_refuses_signed");             // the number follows the sign
+    emitter.instruction("cmp w9, #45");                                         // is it a minus sign?
+    emitter.instruction("b.ne __rt_mixed_operator_refuses_point");              // the number is unsigned
+    emitter.label("__rt_mixed_operator_refuses_signed");
+    emitter.instruction("add x1, x1, #1");                                      // step past the consumed byte
+    emitter.instruction("sub x2, x2, #1");                                      // one string byte fewer remains
+    emitter.instruction("cbz x2, __rt_mixed_operator_refuses_yes");             // nothing follows, so there is no number
+    emitter.instruction("ldrb w9, [x1]");                                       // load the next string byte
+    emitter.label("__rt_mixed_operator_refuses_point");
+    emitter.instruction("cmp w9, #46");                                         // is it a decimal point?
+    emitter.instruction("b.ne __rt_mixed_operator_refuses_digit");              // a digit has to stand here
+    emitter.instruction("add x1, x1, #1");                                      // step past the consumed byte
+    emitter.instruction("sub x2, x2, #1");                                      // one string byte fewer remains
+    emitter.instruction("cbz x2, __rt_mixed_operator_refuses_yes");             // nothing follows, so there is no number
+    emitter.instruction("ldrb w9, [x1]");                                       // load the next string byte
+    emitter.label("__rt_mixed_operator_refuses_digit");
+    emitter.instruction("sub w9, w9, #48");                                     // map the ten digits onto 0 to 9
+    emitter.instruction("cmp w9, #9");                                          // is the byte a digit?
+    emitter.instruction("cset x0, hi");                                         // no digit means no numeric prefix
+    emitter.instruction("ret");                                                 // return the string's answer
+    emitter.label("__rt_mixed_operator_refuses_yes");
+    emitter.instruction("mov x0, #1");                                          // PHP refuses this operand
+    emitter.instruction("ret");                                                 // return the refused answer
+}
+
 /// Emits `__rt_mixed_operator_type_name` for ARM64: `x0` = a runtime tag, `x1` = its payload word;
 /// returns the operand's `get_debug_type()` name in `x1`/`x2`. A leaf: it calls nothing.
 fn emit_type_name_aarch64(emitter: &mut Emitter) {
@@ -289,6 +366,17 @@ fn emit_type_name_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x10, x10, x13, lsl #4");                           // select the 16-byte class-name row
     emitter.instruction("ldp x1, x2, [x10]");                                   // borrow the class-name pointer and byte length
     emitter.instruction("cbz x2, __rt_mixed_operator_name_object_fallback");    // an empty name has no spelling
+    // An anonymous class name ends in a unique `#` suffix that PHP does not print.
+    emitter.instruction("mov x9, xzr");                                         // start at the first name byte
+    emitter.label("__rt_mixed_operator_name_object_scan");
+    emitter.instruction("ldrb w10, [x1, x9]");                                  // load the next name byte
+    emitter.instruction("cmp w10, #35");                                        // does the unique suffix start here?
+    emitter.instruction("b.eq __rt_mixed_operator_name_object_cut");            // cut the name before it
+    emitter.instruction("add x9, x9, #1");                                      // advance past an ordinary name byte
+    emitter.instruction("cmp x9, x2");                                          // is the whole name scanned?
+    emitter.instruction("b.lo __rt_mixed_operator_name_object_scan");           // keep looking for the suffix
+    emitter.label("__rt_mixed_operator_name_object_cut");
+    emitter.instruction("mov x2, x9");                                          // the printed name's byte length
     emitter.instruction("ret");                                                 // PHP names an object operand by its class
     emitter.label("__rt_mixed_operator_name_object_fallback");
     abi::emit_symbol_address(emitter, "x1", "_unser_type_object");
@@ -296,7 +384,7 @@ fn emit_type_name_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the fallback name
 }
 
-/// Emits the Linux x86_64 `__rt_mixed_operator_add/sub/mul` (see the ARM64 twin above).
+/// Emits the Linux x86_64 `__rt_mixed_operator_add/sub/mul/pow` (see the ARM64 twin above).
 fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: mixed_operator_binops ---");
@@ -318,10 +406,21 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_unbox");                               // read the left runtime tag and payload
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the left runtime tag
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the left payload word
+    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // no operand is refused so far
+    emitter.instruction("test rax, rax");                                       // is the left operand an integer?
+    emitter.instruction("jz __rt_mixed_operator_left_checked_linux_x86_64");    // an integer is never refused
+    emitter.instruction("call __rt_mixed_operator_refuses");                    // test the left operand, whose payload is still in rdi/rdx
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // remember whether PHP refuses the left operand
+    emitter.label("__rt_mixed_operator_left_checked_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed right operand
     emitter.instruction("call __rt_mixed_unbox");                               // read the right runtime tag and payload
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the right runtime tag
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // save the right payload word
+    emitter.instruction("test rax, rax");                                       // is the right operand an integer?
+    emitter.instruction("jz __rt_mixed_operator_right_checked_linux_x86_64");   // an integer is never refused
+    emitter.instruction("call __rt_mixed_operator_refuses");                    // test the right operand, whose payload is still in rdi/rdx
+    emitter.instruction("or QWORD PTR [rbp - 64], rax");                        // either refused operand decides the operation
+    emitter.label("__rt_mixed_operator_right_checked_linux_x86_64");
 
     // -- tags 4 and 5 are the indexed and associative arrays --
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
@@ -333,7 +432,10 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, 1");                                          // is only the right operand an array?
     emitter.instruction("jbe __rt_mixed_operator_unsupported_linux_x86_64");    // a scalar beside an array is PHP's TypeError
 
-    // -- no array operand: the numeric helper computes the result with the original operands --
+    emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // is an operand refused?
+    emitter.instruction("jne __rt_mixed_operator_unsupported_linux_x86_64");    // a refused operand is PHP's TypeError
+
+    // -- two numeric operands: the numeric helper computes the result with the original boxes --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the boxed left operand
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // restore the boxed right operand
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the operator opcode
@@ -343,6 +445,8 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_numeric_sub");                           // numeric subtraction returns to our caller
     emitter.instruction("cmp r10, 2");                                          // is this the multiplication entry?
     emitter.instruction("je __rt_mixed_numeric_mul");                           // numeric multiplication returns to our caller
+    emitter.instruction("cmp r10, 3");                                          // is this the exponentiation entry?
+    emitter.instruction("je __rt_mixed_numeric_pow");                           // numeric exponentiation returns to our caller
     emitter.instruction("jmp __rt_mixed_numeric_add");                          // numeric addition returns to our caller
 
     emitter.label("__rt_mixed_operator_left_array_linux_x86_64");
@@ -407,7 +511,7 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the fresh boxed Mixed result
 
-    // -- any other array operand: TypeError "Unsupported operand types: <left> <op> <right>" --
+    // -- a refused operand: TypeError "Unsupported operand types: <left> <op> <right>" --
     emitter.label("__rt_mixed_operator_unsupported_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // the left runtime tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // the left payload word
@@ -424,11 +528,14 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // the left name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // the left name length
     emitter.instruction("call __rt_concat");                                    // build `<prefix><left>`
-    emitter.instruction("lea rdi, [rip + _unsupported_operands_ops]");          // the three operator spellings
+    emitter.instruction("lea rdi, [rip + _unsupported_operands_ops]");          // the operator spellings
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the operator opcode
     emitter.instruction("lea r10, [r10 + r10 * 2]");                            // three bytes per operator spelling
     emitter.instruction("add rdi, r10");                                        // select the operator's spelling
-    emitter.instruction("mov rsi, 3");                                          // the operator spelling's length
+    emitter.instruction("xor esi, esi");                                        // clear the length before testing the operator
+    emitter.instruction("cmp r10, 9");                                          // is this the `**` spelling?
+    emitter.instruction("sete sil");                                            // it is one byte longer than the others
+    emitter.instruction("add rsi, 3");                                          // the operator spelling's length
     emitter.instruction("call __rt_concat");                                    // append the operator
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // the right name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // the right name length
@@ -457,6 +564,7 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_throw_current");                              // unwind, or report it uncaught and exit like PHP
 
     emit_widen_linux_x86_64(emitter);
+    emit_refuses_linux_x86_64(emitter);
     emit_type_name_linux_x86_64(emitter);
 }
 
@@ -490,6 +598,61 @@ fn emit_widen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned widened copy
 }
 
+/// Emits `__rt_mixed_operator_refuses` for x86_64: `rax` = a runtime tag, `rdi`/`rdx` = its
+/// payload; answers in `rax` (see the ARM64 twin above).
+fn emit_refuses_linux_x86_64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_mixed_operator_refuses");
+    emitter.instruction("cmp rax, 1");                                          // is the operand a string?
+    emitter.instruction("je __rt_mixed_operator_refuses_string_linux_x86_64");  // a string needs a numeric prefix
+    emitter.instruction("cmp rax, 6");                                          // is the operand an object?
+    emitter.instruction("je __rt_mixed_operator_refuses_yes_linux_x86_64");     // an object without its own operator is refused
+    emitter.instruction("cmp rax, 9");                                          // is the operand a resource?
+    emitter.instruction("je __rt_mixed_operator_refuses_yes_linux_x86_64");     // a resource is refused
+    emitter.instruction("cmp rax, 10");                                         // is the operand a closure?
+    emitter.instruction("je __rt_mixed_operator_refuses_yes_linux_x86_64");     // a closure is refused
+    emitter.instruction("xor eax, eax");                                        // every other scalar converts to a number
+    emitter.instruction("ret");                                                 // return the accepted answer
+    emitter.label("__rt_mixed_operator_refuses_string_linux_x86_64");
+    emitter.instruction("test rdx, rdx");                                       // does any string byte remain?
+    emitter.instruction("jz __rt_mixed_operator_refuses_yes_linux_x86_64");     // the string holds no number
+    emitter.instruction("movzx ecx, BYTE PTR [rdi]");                           // load the next string byte
+    emitter.instruction("cmp ecx, 32");                                         // is it a space?
+    emitter.instruction("je __rt_mixed_operator_refuses_space_linux_x86_64");   // skip leading whitespace
+    emitter.instruction("lea r8d, [rcx - 9]");                                  // map tab through carriage return onto 0 to 4
+    emitter.instruction("cmp r8d, 4");                                          // is it another whitespace byte?
+    emitter.instruction("ja __rt_mixed_operator_refuses_sign_linux_x86_64");    // the number has to start here
+    emitter.label("__rt_mixed_operator_refuses_space_linux_x86_64");
+    emitter.instruction("add rdi, 1");                                          // step past the consumed byte
+    emitter.instruction("sub rdx, 1");                                          // one string byte fewer remains
+    emitter.instruction("jmp __rt_mixed_operator_refuses_string_linux_x86_64"); // look at the next byte
+    emitter.label("__rt_mixed_operator_refuses_sign_linux_x86_64");
+    emitter.instruction("cmp ecx, 43");                                         // is it a plus sign?
+    emitter.instruction("je __rt_mixed_operator_refuses_signed_linux_x86_64");  // the number follows the sign
+    emitter.instruction("cmp ecx, 45");                                         // is it a minus sign?
+    emitter.instruction("jne __rt_mixed_operator_refuses_point_linux_x86_64");  // the number is unsigned
+    emitter.label("__rt_mixed_operator_refuses_signed_linux_x86_64");
+    emitter.instruction("add rdi, 1");                                          // step past the consumed byte
+    emitter.instruction("sub rdx, 1");                                          // one string byte fewer remains
+    emitter.instruction("jz __rt_mixed_operator_refuses_yes_linux_x86_64");     // nothing follows, so there is no number
+    emitter.instruction("movzx ecx, BYTE PTR [rdi]");                           // load the next string byte
+    emitter.label("__rt_mixed_operator_refuses_point_linux_x86_64");
+    emitter.instruction("cmp ecx, 46");                                         // is it a decimal point?
+    emitter.instruction("jne __rt_mixed_operator_refuses_digit_linux_x86_64");  // a digit has to stand here
+    emitter.instruction("add rdi, 1");                                          // step past the consumed byte
+    emitter.instruction("sub rdx, 1");                                          // one string byte fewer remains
+    emitter.instruction("jz __rt_mixed_operator_refuses_yes_linux_x86_64");     // nothing follows, so there is no number
+    emitter.instruction("movzx ecx, BYTE PTR [rdi]");                           // load the next string byte
+    emitter.label("__rt_mixed_operator_refuses_digit_linux_x86_64");
+    emitter.instruction("sub ecx, 48");                                         // map the ten digits onto 0 to 9
+    emitter.instruction("xor eax, eax");                                        // clear the answer
+    emitter.instruction("cmp ecx, 9");                                          // is the byte a digit?
+    emitter.instruction("seta al");                                             // no digit means no numeric prefix
+    emitter.instruction("ret");                                                 // return the string's answer
+    emitter.label("__rt_mixed_operator_refuses_yes_linux_x86_64");
+    emitter.instruction("mov eax, 1");                                          // PHP refuses this operand
+    emitter.instruction("ret");                                                 // return the refused answer
+}
+
 /// Emits `__rt_mixed_operator_type_name` for x86_64: `rax` = a runtime tag, `rdi` = its payload
 /// word; returns the operand's `get_debug_type()` name in `rax`/`rdx`. A leaf: it calls nothing.
 fn emit_type_name_linux_x86_64(emitter: &mut Emitter) {
@@ -515,6 +678,16 @@ fn emit_type_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [r11 + r10 + 8]");                  // borrow the class-name byte length
     emitter.instruction("test rdx, rdx");                                       // is the name non-empty?
     emitter.instruction("jz __rt_mixed_operator_name_object_fallback_linux_x86_64"); // an empty name has no spelling
+    // An anonymous class name ends in a unique `#` suffix that PHP does not print.
+    emitter.instruction("xor r10d, r10d");                                      // start at the first name byte
+    emitter.label("__rt_mixed_operator_name_object_scan_linux_x86_64");
+    emitter.instruction("cmp BYTE PTR [rax + r10], 35");                        // does the unique suffix start here?
+    emitter.instruction("je __rt_mixed_operator_name_object_cut_linux_x86_64"); // cut the name before it
+    emitter.instruction("add r10, 1");                                          // advance past an ordinary name byte
+    emitter.instruction("cmp r10, rdx");                                        // is the whole name scanned?
+    emitter.instruction("jb __rt_mixed_operator_name_object_scan_linux_x86_64"); // keep looking for the suffix
+    emitter.label("__rt_mixed_operator_name_object_cut_linux_x86_64");
+    emitter.instruction("mov rdx, r10");                                        // the printed name's byte length
     emitter.instruction("ret");                                                 // PHP names an object operand by its class
     emitter.label("__rt_mixed_operator_name_object_fallback_linux_x86_64");
     emitter.instruction("lea rax, [rip + _unser_type_object]");                 // fall back to the bare word "object"

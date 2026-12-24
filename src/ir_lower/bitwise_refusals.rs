@@ -1,6 +1,6 @@
 //! Purpose:
-//! Raises PHP's `TypeError: Unsupported operand types` when a bitwise or shift operator meets a
-//! run-time operand it cannot convert: a non-numeric string beside a number, an array, a
+//! Raises PHP's `TypeError: Unsupported operand types` when a bitwise or shift operator, `%` or `/`
+//! meets a run-time operand it cannot convert: a non-numeric string beside a number, an array, a
 //! resource, or an object without an integer conversion.
 //!
 //! Called from:
@@ -14,6 +14,7 @@
 //!   around its own type name; the scalar is never boxed.
 //! - Operands proven numeric (`types::bitwise_operands`, `CheckResult::integer_operand_sites`)
 //!   keep the inline conversion, which leaves hash and mask loops unchanged.
+//! - `+`, `-`, `*` and `**` refuse operands in the runtime instead (`__rt_mixed_operator_*`).
 
 use crate::ir::{
     Immediate, IrHeapKind, IrType, MixedNumericOp, Module, Op, ValueId,
@@ -26,8 +27,9 @@ use crate::types::PhpType;
 
 const PREFIX: &str = "__eir_bitwise_operands@";
 const MESSAGE: &str = "Unsupported operand types: ";
-const OPERATORS: [BinOp; 5] =
-    [BinOp::BitAnd, BinOp::BitOr, BinOp::BitXor, BinOp::ShiftLeft, BinOp::ShiftRight];
+const OPERATORS: [BinOp; 7] = [
+    BinOp::BitAnd, BinOp::BitOr, BinOp::BitXor, BinOp::ShiftLeft, BinOp::ShiftRight, BinOp::Mod, BinOp::Div,
+];
 
 /// Returns the operator's helper suffix and PHP spelling.
 fn spelling(op: &BinOp) -> Option<(&'static str, &'static str)> {
@@ -37,7 +39,23 @@ fn spelling(op: &BinOp) -> Option<(&'static str, &'static str)> {
         BinOp::BitXor => Some(("xor", "^")),
         BinOp::ShiftLeft => Some(("shl", "<<")),
         BinOp::ShiftRight => Some(("shr", ">>")),
+        BinOp::Mod => Some(("mod", "%")),
+        BinOp::Div => Some(("div", "/")),
         _ => None,
+    }
+}
+
+/// Returns the scalar type `op` converts its operands to, which is also its result type.
+fn operand_type(op: &BinOp) -> PhpType {
+    if matches!(op, BinOp::Div) { PhpType::Float } else { PhpType::Int }
+}
+
+/// Converts a statically typed scalar to the operator's operand type.
+fn coerce_scalar(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, op: &BinOp, source: &Expr) -> LoweredValue {
+    if operand_type(op) == PhpType::Float {
+        super::expr::coerce_to_float_at_span(ctx, value, Some(source.span))
+    } else {
+        super::expr::coerce_to_int_at_span(ctx, value, Some(source.span))
     }
 }
 
@@ -82,7 +100,7 @@ fn static_type_name(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> Optio
 
 /// Applies the operator through a boxed helper when neither operand's type is known statically.
 ///
-/// The caller has excluded two strings, so the result is always an `int`. Builtin wrappers built
+/// The caller has excluded two strings, so the result is always an `int`, or a `float` for `/`. Builtin wrappers built
 /// during codegen (`_eir_`) keep the inline conversion: the module's helpers are sealed by then.
 pub(in crate::ir_lower) fn lower_pair(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
@@ -95,10 +113,10 @@ pub(in crate::ir_lower) fn lower_pair(
     {
         return None;
     }
-    super::string_bitwise::call_boxed(ctx, &format!("{PREFIX}{suffix}"), lhs, rhs, PhpType::Int, expr)
+    super::string_bitwise::call_boxed(ctx, &format!("{PREFIX}{suffix}"), lhs, rhs, operand_type(op), expr)
 }
 
-/// Converts both operands to integers when one of them may be refused and the other one is a
+/// Converts both operands to the operator's scalar type when one of them may be refused and the other one is a
 /// scalar whose type is known statically.
 pub(in crate::ir_lower) fn convert_operands(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
@@ -107,19 +125,24 @@ pub(in crate::ir_lower) fn convert_operands(
     let (_, symbol) = spelling(op)?;
     if ctx.builder.function().name.starts_with("_eir_") { return None; }
     if let (true, Some(other)) = (may_be_refused(ctx, lhs, left), static_type_name(ctx, rhs)) {
-        let lhs = convert(ctx, lhs, MESSAGE.to_string(), format!(" {symbol} {other}"), expr);
-        return Some((lhs, super::expr::coerce_to_int_at_span(ctx, rhs, Some(right.span))));
+        let lhs = convert(ctx, lhs, op, MESSAGE.to_string(), format!(" {symbol} {other}"), expr);
+        return Some((lhs, coerce_scalar(ctx, rhs, op, right)));
     }
     if let (Some(other), true) = (static_type_name(ctx, lhs), may_be_refused(ctx, rhs, right)) {
-        let rhs = convert(ctx, rhs, format!("{MESSAGE}{other} {symbol} "), String::new(), expr);
-        return Some((super::expr::coerce_to_int_at_span(ctx, lhs, Some(left.span)), rhs));
+        let rhs = convert(ctx, rhs, op, format!("{MESSAGE}{other} {symbol} "), String::new(), expr);
+        return Some((coerce_scalar(ctx, lhs, op, left), rhs));
     }
     None
 }
 
+/// Names the converting helper for the operator's scalar type.
+fn conversion(op: &BinOp) -> &'static str {
+    if matches!(op, BinOp::Div) { "float" } else { "int" }
+}
+
 /// Calls the converting helper with the message text around the operand's own type name.
 fn convert(
-    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, before: String, after: String, expr: &Expr,
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, op: &BinOp, before: String, after: String, expr: &Expr,
 ) -> LoweredValue {
     let boxed = if value.ir_type == IrType::Str {
         ctx.emit_value(Op::MixedBox, vec![value.value], None, PhpType::Mixed,
@@ -127,10 +150,10 @@ fn convert(
     } else { value };
     let before = super::expr::lower_expr(ctx, &e_str(&before));
     let after = super::expr::lower_expr(ctx, &e_str(&after));
-    let callee = ctx.intern_function_name(&format!("{PREFIX}int"));
+    let callee = ctx.intern_function_name(&format!("{PREFIX}{}", conversion(op)));
     let pins = super::expr::pin_in_flight_owners(ctx, &[value.value, boxed.value], expr.span);
     let result = ctx.emit_value(Op::Call, vec![boxed.value, before.value, after.value],
-        Some(Immediate::Data(callee)), PhpType::Int, Op::Call.default_effects(), Some(expr.span));
+        Some(Immediate::Data(callee)), operand_type(op), Op::Call.default_effects(), Some(expr.span));
     super::expr::unpin_in_flight_owners(ctx, pins, expr.span);
     if boxed.value != value.value {
         super::expr::release_binary_operand_temporary(ctx, boxed, expr.span);
@@ -206,7 +229,7 @@ fn throw(message: Vec<Expr>) -> Stmt {
     s_throw(e_new_fq("TypeError", vec![e_concat_all(message)]))
 }
 
-/// Statements that apply `op` to `$left` and `$right` as integers or throw. The left operand's
+/// Statements that apply `op` to `$left` and `$right` as scalars or throw. The left operand's
 /// failure and the right one's give the same message, so the order between them is not visible.
 pub(super) fn checked_operation(op: &BinOp, convertible: &[String]) -> Vec<Stmt> {
     let (_, symbol) = spelling(op).expect("a bitwise or shift operator");
@@ -219,13 +242,15 @@ pub(super) fn checked_operation(op: &BinOp, convertible: &[String]) -> Vec<Stmt>
     body.extend(refusal("right", convertible));
     body.push(s_if(e_binop(e_var("left_refused"), BinOp::Or, e_var("right_refused")),
         refused, Vec::new(), None));
-    body.push(s_return(integers(op)));
+    body.push(s_return(scalars(op)));
     body
 }
 
-/// `(int) $left <op> (int) $right`.
-pub(super) fn integers(op: &BinOp) -> Expr {
-    e_binop(e_cast(CastType::Int, e_var("left")), op.clone(), e_cast(CastType::Int, e_var("right")))
+/// `(int) $left <op> (int) $right`, with `(float)` for `/`.
+pub(super) fn scalars(op: &BinOp) -> Expr {
+    let cast = |name: &str| e_cast(
+        if matches!(op, BinOp::Div) { CastType::Float } else { CastType::Int }, e_var(name));
+    e_binop(cast("left"), op.clone(), cast("right"))
 }
 
 /// `is_int($left) && is_int($right)`.
@@ -240,29 +265,30 @@ pub(super) fn lower_requested(module: &mut Module) {
         let (suffix, _) = spelling(&op).expect("a bitwise or shift operator");
         let name = format!("{PREFIX}{suffix}");
         if super::string_bitwise::is_missing(module, &name) {
-            let mut body = vec![s_if(both_integers(), vec![s_return(integers(&op))], Vec::new(), None)];
+            let mut body = vec![s_if(both_integers(), vec![s_return(scalars(&op))], Vec::new(), None)];
             body.extend(checked_operation(&op, &convertible));
             super::string_bitwise::add_helper(module, &name, &[
                 ("left", PhpType::Mixed, t_mixed()), ("right", PhpType::Mixed, t_mixed()),
-            ], PhpType::Int, body);
+            ], operand_type(&op), body);
         }
     }
-    let name = format!("{PREFIX}int");
-    if super::string_bitwise::is_missing(module, &name) {
-        let integer = || s_return(e_cast(CastType::Int, e_var("value")));
+    for (cast, result) in [(CastType::Int, PhpType::Int), (CastType::Float, PhpType::Float)] {
+        let name = format!("{PREFIX}{}", if result == PhpType::Int { "int" } else { "float" });
+        if !super::string_bitwise::is_missing(module, &name) { continue; }
+        let converted = || s_return(e_cast(cast.clone(), e_var("value")));
         let mut body = vec![s_if(
             e_binop(e_call("is_int", vec![e_var("value")]), BinOp::Or, e_call("is_float", vec![e_var("value")])),
-            vec![integer()], Vec::new(), None,
+            vec![converted()], Vec::new(), None,
         )];
         body.extend(refusal("value", &convertible));
         let mut refused = type_name("value");
         refused.push(throw(vec![e_var("before"), e_var("value_type"), e_var("after")]));
         body.push(s_if(e_var("value_refused"), refused, Vec::new(), None));
-        body.push(integer());
+        body.push(converted());
         let text = crate::parser::ast::TypeExpr::Str;
         super::string_bitwise::add_helper(module, &name, &[
             ("value", PhpType::Mixed, t_mixed()), ("before", PhpType::Str, text.clone()),
             ("after", PhpType::Str, text),
-        ], PhpType::Int, body);
+        ], result, body);
     }
 }

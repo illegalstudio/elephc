@@ -255,7 +255,7 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
             let right = lower_expression(scope, *right)?;
             // PHP's compiler moves a literal to the right of a commutative operator, which the
             // `Unsupported operand types` message shows.
-            let exchanged = matches!(op, EvalBinOp::BitAnd | EvalBinOp::BitOr | EvalBinOp::BitXor)
+            let exchanged = matches!(op, EvalBinOp::Mul | EvalBinOp::BitAnd | EvalBinOp::BitOr | EvalBinOp::BitXor)
                 && is_literal(&left) && !is_literal(&right);
             let (left, right) = if exchanged { (right, left) } else { (left, right) };
             EvalExpr::Binary { op, left: Box::new(left), right: Box::new(right) }

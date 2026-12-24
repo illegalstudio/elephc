@@ -18,7 +18,11 @@ pub(in crate::interpreter) fn eval_binary_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if runtime_ops::object_operators::refuses_operands(values, op, left, right)? {
+        return throw_unsupported_operands(op, left, right, context, values);
+    }
     match op {
+        EvalBinOp::Add if is_array(left, values)? => array_union(left, right, values),
         EvalBinOp::Add => values.add(left, right),
         EvalBinOp::Sub => values.sub(left, right),
         EvalBinOp::Mul => values.mul(left, right),
@@ -29,12 +33,7 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::BitOr
         | EvalBinOp::BitXor
         | EvalBinOp::ShiftLeft
-        | EvalBinOp::ShiftRight => {
-            if runtime_ops::object_operators::refuses_bitwise(values, op, left, right)? {
-                return throw_unsupported_bitwise_operands(op, left, right, context, values);
-            }
-            values.bitwise_dispatch(op, left, right)
-        }
+        | EvalBinOp::ShiftRight => values.bitwise_dispatch(op, left, right),
         EvalBinOp::Concat => eval_concat_result(left, right, context, values),
         EvalBinOp::LogicalXor => {
             let left_truthy = values.truthy(left)?;
@@ -54,8 +53,40 @@ pub(in crate::interpreter) fn eval_binary_result(
     }
 }
 
-/// Raises PHP's `Unsupported operand types` error for a bitwise or shift operator.
-fn throw_unsupported_bitwise_operands(
+/// Returns whether a value is an indexed or associative array.
+fn is_array(value: RuntimeCellHandle, values: &mut impl RuntimeValueOps) -> Result<bool, EvalStatus> {
+    Ok(matches!(values.type_tag(value)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC))
+}
+
+/// Unites two arrays: the left one, then the entries of the right one whose keys it lacks.
+fn array_union(
+    left: RuntimeCellHandle, right: RuntimeCellHandle, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let left_len = values.array_len(left)?;
+    let right_len = values.array_len(right)?;
+    let mut result = values.assoc_new(left_len.saturating_add(right_len))?;
+    for (source, len, checked) in [(left, left_len, false), (right, right_len, true)] {
+        for position in 0..len {
+            let key = values.array_iter_key(source, position)?;
+            let present = checked && {
+                let present = values.array_key_exists(key, left)?;
+                let truthy = values.truthy(present)?;
+                values.release(present)?;
+                truthy
+            };
+            if !present {
+                let value = values.array_get_for_structural_copy(source, key)?;
+                result = values.array_set(result, key, value)?;
+                if !value.is_borrowed() { values.release(value)?; }
+            }
+            if !key.is_borrowed() { values.release(key)?; }
+        }
+    }
+    Ok(result)
+}
+
+/// Raises PHP's `Unsupported operand types` error for an arithmetic, bitwise or shift operator.
+pub(in crate::interpreter) fn throw_unsupported_operands(
     op: EvalBinOp,
     left: RuntimeCellHandle,
     right: RuntimeCellHandle,
@@ -63,6 +94,12 @@ fn throw_unsupported_bitwise_operands(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let symbol = match op {
+        EvalBinOp::Add => "+",
+        EvalBinOp::Sub => "-",
+        EvalBinOp::Mul => "*",
+        EvalBinOp::Div => "/",
+        EvalBinOp::Mod => "%",
+        EvalBinOp::Pow => "**",
         EvalBinOp::BitAnd => "&",
         EvalBinOp::BitOr => "|",
         EvalBinOp::BitXor => "^",
