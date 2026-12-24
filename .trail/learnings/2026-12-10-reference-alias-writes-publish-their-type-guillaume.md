@@ -1,0 +1,71 @@
+---
+title: Reference alias writes publish their type to the source
+author: Guillaume
+date: 2026-12-10
+branch: fix/2700-reference-alias-write
+id: l-b5a50b8b
+scope: repo
+status: active
+src: agent
+touches:
+  - docs/compiling/cli-reference.md
+  - docs/internals/the-type-checker.md
+  - docs/php/types.md
+  - src/ir/builder.rs
+  - src/ir_lower/context.rs
+  - src/ir_lower/expr/local_values.rs
+  - src/ir_lower/expr/property_access.rs
+  - src/ir_lower/function.rs
+  - src/ir_lower/function/builtin_wrappers.rs
+  - src/ir_lower/function/interface_adapters.rs
+  - src/ir_lower/stmt/local_assignments.rs
+  - src/ir_lower/stmt/mod.rs
+  - src/ir_lower/tests/exhaustive.rs
+  - src/optimize/tests/dce.rs
+  - src/optimize/tests/dce/alias_decisions.rs
+  - src/types/checker/binding_decision_ambiguity.rs
+  - src/types/checker/driver/init.rs
+  - src/types/checker/driver/mod.rs
+  - src/types/checker/functions/resolution/instantiate.rs
+  - src/types/checker/generic_new.rs
+  - src/types/checker/inference/expr/effects.rs
+  - src/types/checker/mixed_storage_scan.rs
+  - src/types/checker/mod.rs
+  - src/types/checker/numeric_regions.rs
+  - src/types/checker/stmt_check.rs
+  - src/types/checker/stmt_check/assignments/locals.rs
+  - src/types/checker/stmt_check/control_flow.rs
+  - src/types/checker/typed_scalar_locals.rs
+  - src/types/mod.rs
+  - src/types/result.rs
+  - tests/codegen/references.rs
+  - tests/codegen/support/projects.rs
+  - tests/error_tests/narrowing.rs
+  - tests/error_tests/reference_detach.rs
+  - tests/error_tests/type_system.rs
+---
+
+## Decided
+- R12 miss classes (panels on 7e92180e, verified against PHP and clean main 74b932d): (1) every `ExprKind::Variable` match on a call argument must unwrap NamedArg/ErrorSuppress before classifying by-reference positions — disqualify_root already did, the rejects-null mark arm did not, and named arguments resurrected the force-box miscompile (measured segfault and pointer-as-payload reads); (2) the mixed-storage scan runs BEFORE the body statements are checked, so checker state populated during the walk (static_local_names) is empty for the body's own statics at scan time — scan-time classes must be recorded syntactically (the static_local fact at the StaticVar arm), not read from walk-populated checker sets; (3) a static local in an alias component must keep the whole component Legacy AND out of the lowering force-box mark set — either alone leaves a segfault path (publishWithoutFilter: Mixed metadata on names whose cell is the static raw slot; filterWithoutLegacy: force-box widens the static slot while init_static_local stores the raw payload). Residual static-alias stale reads are main-identical and tracked in #3060; a clean-main SIGSEGV on the adjacent global rebind shape is tracked in #3061.
+- R13 miss classes (panels on c68ec3de, verified against PHP and clean main 74b932d): (1) a variable-callee call `$fn($d)` parses as `ClosureCall { var, args }`, NOT `ExprCall` — `ExprCall` is for complex callees (`$this(...)`, `(expr)(...)`); any scan-time marking on dynamic calls must target the ClosureCall arm, which was grouped with the New* arms disqualifying without marking passed_by_ref (measured pointer-as-payload `int(4451069496)` where PHP prints `int(1)`); (2) a null-initialized member that rebinds away at a straight-line (depth-0) site keeps the whole component Legacy — publication promotes the null-init source into a Mixed box and the straight-line rebind site releases that cell's owner while remaining members still point at it (measured UAF: segfault exit 139 + tagged-null sentinel leak `int(9223372036854775806)`); the membership-window check must require the closing site to be STRICTLY AFTER the member's first alias site, otherwise the pre-formation singleton window (which closes AT the formation site, depth 0) falsely fires on single-formation components like `localReturn`'s `$alias =& $x` and drops the published null store the return guard relies on; (3) never capture a command's exit code after a pipe (`cmd | tail; echo $?` returns tail's exit) — it masked an R13 compile error (E0277 u64/u32) and validated a stale binary. Residual $GLOBALS-source rebind stale reads are main-identical and tracked in #3064; the clean-main SIGSEGV on the property-source rebind shape is commented on #3061.
+- R10b miss classes (panels on fea7300b, both verified against PHP and a clean main build): (1) excluding a passed_by_ref component from the force-box set is NOT enough — the planner must also keep every generation of that component Legacy, otherwise the straight-line generation still publishes, promotes a null-initialized member into a Mixed cell and stamps whole-frame Mixed metadata on names whose cell stays raw on the by-ref path (measured segfault on the post-merge store through the rebound target, exit 139 where PHP and clean main print int(5)); (2) only a GENUINE by-reference position may mark passed_by_ref — a by-value position of a callee that declares any by-ref parameter keeps its pre-existing root disqualification without the mark (the blanket mark removed the force-box from a by-value name and segfaulted the same store). Both arms of both shapes are pinned per argument vector.
+- A supported explicit `$r = &$c` creates an alias group in the checker and in EIR lowering. A store through either name publishes the assigned type to every current member, so `$c` no longer keeps its pre-alias `null` type; `echo`, `var_dump` and property reads observe the runtime value. Every non-self rebind detaches the target first, including Legacy sites and non-plain sources after RHS evaluation; self-binding is a no-op. The independent non-plain payload-ABI corruption reproduced on base remains tracked in #3013.
+- EIR updates each member's logical local type and retypes slot/owner payload metadata only for non-`Mixed` owners, but leaves the ref-cell local slot's frame representation alone (`Builder::set_local_payload_php_type`): the slot must keep holding the cell pointer. Mixed owners stay boxed.
+- Groups are created only for the plain variable `$r = &$c` shape, not for reference returns, foreach value aliases or captures, so their owner/retain/release sequences are unchanged.
+- The syntactic pre-scan records an explicit `Publish`, `PublishConditional` or `Legacy` decision per `(body scope, span, target, source)`; an absent site defaults to `Legacy`. Straight-line eligible generations publish without reboxing, including the existing by-ref output path. Conditional ordinary writes through an unconditionally formed alias use `PublishConditional` when every member of that rebinding generation is frame-owned and all writes were modeled; its members are boxed from their ordinary stores. Those derived authorizations live in a separate `(body scope, assignment span, local name)` set, survive repeated lowering walks after the name became ref-bound, and cannot leak to a same-named local or generic clone in another body. Each generation is decided independently: an external member makes only its own generation `Legacy`, while a departed frame-owned cell keeps a readable layout; rebinding itself detaches only the target. Parameters, captures, external storage, eval, conditional unmodeled writes and conditional alias formation also keep the legacy lowering. A bare by-ref call intentionally retains the existing reference-output publication path; its scalar conditional behavior is pinned on both paths, while static object publication remains #2954.
+- The ambiguity tally follows the same function/method/closure body scopes as the decision key, using the checker's actual flattened method-body inventory for trait imports, aliases and instantiations. Span-keyed decisions are counted once on the original program; scope-keyed alias decisions use a separate tally over that inventory, so one trait node checked as several `Class::method` bodies neither collides across scopes nor multiplies span-keyed counts. Generic monomorphizations may keep one template span in several instantiated bodies; those are distinct decisions, not duplicate nodes. Live and retired derived stores are tallied by their scoped assignment keys, so duplicates within one body are still refused. Stores through either the target or source name are covered, including straight-line by-ref outputs through the source.
+
+- R5 hardening: the payload-metadata retype gate also consults a scan-recorded conditional-site inventory keyed by `(body scope, statement span, target)` — deliberately without the source name — so conditional rebinds onto NON-variable sources (array element, property, call), which lowering stages through a synthetic local and which therefore record no per-site publication decision, skip the whole-frame retype exactly like conditional variable-source sites already did. The segfault of a conditional array-element rebind followed by a store through the target reproduces on clean main (verified against a clean main build) and is tracked in #3038; its root cause is the whole-frame compile-time view update, not the retype.
+
+- R6 planner hardening (review R6 F-1/F-2, both verified as real regressions against a clean main build): the boxed-layout decision now also fires when the generation's exact stores span more than one representation class (generalizing the Int/Float numeric-span rule; null-literal Void stores excluded — the null-initialized promotion already re-boxes those cells) or when a member has an inexact store on a generation that established a concrete representation without any null-initialized member. Because the markable predicate refuses inexact members, those generations keep the legacy lowering — clean-main-identical output — instead of publishing a type the concrete cell cannot hold (measured before: pointer garbage on an int cell later stored a string, and an internal `local load from PHP type Object as Int` backend error, where clean main prints the PHP output). Regressions: test_reference_alias_store_class_change_keeps_legacy_lowering, test_reference_alias_object_store_on_int_cell_keeps_legacy_lowering, test_reference_alias_exact_store_class_mix_boxes_the_generation.
+
+- R7 (review panels on the rebased head): a generation holding both a null-literal store and a concrete exact store with no null-initialized member routes through the boxed-layout decision (publishing Void into a concrete cell's payload metadata corrupted the next store and the reads); membership windows compare per-statement walk ordinals instead of (source_id, line, col) spans, because included files are spliced in execution order and a span comparison mis-orders cross-file sites (measured silent wrong output where clean main refuses). Both verified as real regressions against a clean main build; the include-rebind refusal itself is a pre-existing main deviation tracked in #3045, and the straight-line null-store non-propagation on clean main in #3044.
+
+## Tried and ruled out
+- Reading every reference-bound `Void` local as `Mixed`: `LoadRefCellValue` returned zero for a raw cell, and the widening affected every ref-bound local.
+- Widening the ref-cell local slot's storage type to the payload: it destroyed the cell-pointer layout and segfaulted an object alias.
+- Publishing an alias formed in only one conditional arm: one path holds a ref-cell pointer while the other holds a raw boxed value, and a post-if logical widening does not convert either physical representation. This needs the path-sensitive merge tracked in #2953.
+
+## Watch out
+- `invalidSnapshot` keeps its original runtime TypeError coverage in `tests/codegen/types/nullable_fallback_flow.rs`. Parameter/external alias groups must not be accepted merely because the checker can spell their view as `Mixed`; the base diagnostic or runtime behavior is preserved unless lowering has the matching guard and layout.
+- Retyping an existing concrete alias cell remains the separate #2731/#2734 work: literal incompatible stores can hit the ordinary retype refusal, while runtime-`mixed` and post-control-flow payload changes can still be misread. Differential reproductions and exact base/candidate outputs are recorded on #2731 (issuecomment-7864883798), and #2734 must pin both shapes. Conditional alias formation, including `IncludeOnceGuard`, is tracked in #2953. Static object publication to the source after a straight-line by-ref call is tracked in #2954; the scalar runtime write is covered here. A member mentioned by an `unset()` anywhere in the body, or written through a compound shape such as `??=`, disqualifies its whole group from publication and keeps the legacy stale-view behavior even for earlier exactly-typed stores; this pre-existing family is tracked in #3022. A plain statement-form store whose value the pre-scan cannot spell exactly keeps the generation on the legacy lowering when the generation established a concrete representation (R6: clean main runs those programs correctly and the unboxed Publish printed garbage), while a null-initialized generation keeps publishing because its cell is re-boxed Mixed at the alias site. Publication is disabled under `--strict-locals` (verified: the candidate prints the legacy NULL NULL there, identical to a build without the feature). Review-hardened representation rules: slot/owner metadata derive from the cell's physical payload (`ref_cell_store_type`), not the published logical view (a joiner after a publication store otherwise compiles a raw store into a boxed cell — measured segfault); ref-bound loads of explicit group members read the tagged box when the logical view was published wider than the payload (in-place by-ref builtins such as `sort($r)` otherwise read a raw array from a boxed cell — measured segfault), with borrowed property/static cells and adopted reference-return cells keeping their authoritative fallback; and conditional-depth rebind participants (targets/sources of `LegacyConditional` sites whose target already participates in another alias site, closed transitively over the body's alias graph) are force-boxed whole-frame from function entry (parameters) or their first store (locals) so every path agrees on the representation (a conditional rebind otherwise compiles one path's store against the other path's cell — measured segfault on the candidate, silent corruption on clean main).

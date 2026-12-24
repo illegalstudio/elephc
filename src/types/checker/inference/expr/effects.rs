@@ -552,6 +552,10 @@ impl Checker {
                             // assignment must establish fresh cell provenance for the new binding.
                             self.definitely_bound_locals.remove(var);
                             self.invalidate_boxed_ref_alias_binding(var);
+                            // `unset($var)` ends this name's explicit alias-group membership
+                            // even inside a conditional body or when an escaped alias keeps the
+                            // name in `ref_aliased_locals`; the other members keep their cell.
+                            self.detach_ref_alias_group(var);
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.
                             if arg.span.identifies_a_node() {
@@ -598,8 +602,9 @@ impl Checker {
                                 // kills were lowered at all.
                                 //
                                 // Inserted into the span's SET of killed names rather than over
-                                // it: two DIFFERENT locals killed at one (line, column) in two
-                                // files are two decisions, and one used to evict the other.
+                                // it: parser-synthesized nodes and clones can give different
+                                // locals one span within a parsed source, and one must not evict
+                                // the other. Span source identity separates physical files.
                                 if arg.span.identifies_a_node() {
                                     self.local_bind_kill_sites
                                         .entry(arg.span)
@@ -617,11 +622,12 @@ impl Checker {
                                 // became visible later, say) would otherwise make lowering
                                 // abandon a slot the final check kept alive.
                                 //
-                                // Qualified by NAME for the same reason the insert above is: a
-                                // `Span` has no file identity, so an `unset($other)` at the same
-                                // (line, column) of another file must not disarm this one. Exactly
-                                // ONE name leaves the span's set, and the key itself goes only
-                                // when the set is empty.
+                                // Qualified by NAME for the same reason the insert above is:
+                                // parser-synthesized nodes and clones can give different locals
+                                // one span within a parsed source, so an `unset($other)` must not
+                                // disarm this one. Span source identity separates physical files.
+                                // Exactly ONE name leaves the span's set, and the key itself goes
+                                // only when the set is empty.
                                 if let Some(killed) = self.local_bind_kill_sites.get_mut(&arg.span)
                                 {
                                     killed.remove(var.as_str());

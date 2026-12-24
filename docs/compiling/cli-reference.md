@@ -753,9 +753,10 @@ compile error:
   the body, not only as its first statement; a CONDITIONAL `unset($a)` (one
   itself nested inside a branch or loop) does not kill, since the branch may
   never run. The name must also be never reference-aliased. A later read of a
-  killed `$a` is an `Undefined variable: $a` error, and a later assignment
-  binds `$a` fresh, at any type, with no warning. This is
-  **mode-independent** — it behaves identically under `--strict-locals`.
+  killed `$a` is diagnosed as an undefined variable: a compile error under
+  `--strict-locals`, and in the default permissive mode a program that compiles
+  and emits PHP's runtime `Undefined variable` warning, the read evaluating as
+  `null`. A later assignment binds `$a` fresh, at any type, with no warning.
 - **Straight-line retype.** A plain statement-form reassignment at the same
   eligibility (`$a = 0; $a = "ciao";`, and a compound form that parses as a
   plain assignment, such as `$x = 1; $x .= "a";`) re-binds the name to a fresh
@@ -901,32 +902,37 @@ eval('echo $b;');
 ```
 
 **Two statements at the same position.** elephc files each of these decisions
-against the source position of the statement that triggered it, and a position
-carries no file identity. So when two statements in the compiled program share a
-line *and* column *and* name the same variable — the same line:column in two
-different included files, or one retyping file pulled in twice with plain
-`require`, which splices its statements in again — elephc cannot tell which of
-the two it decided about. Rather than misapply the decision to one of them
+against the source position of the statement that triggered it, and every parsed
+file instance — each include execution, each autoloaded class file — lexes with
+its own source identity packed into its spans, so two statements at the same
+line and column of *different* files are distinct decision keys and never
+collide. A key can still name more than one node of a *single* parsed source
+(parser-synthesized duplicates, generic clones that keep one template span), and
+when such a collision lands on one of these decisions elephc cannot tell which
+node it decided about. Rather than misapply the decision to one of them
 silently, it rejects the program:
 
 ```text
-Cannot re-bind $a here: 2 statements in this program sit at line 2 column 1 and name $a. …
+Cannot re-bind $a here: 2 statements of this role have source identity 0, line 2 column 1 and name $a. …
 ```
 
-The message names both causes because it cannot distinguish them. Keep the two
-assignments type-compatible, or move one statement to a different line or column.
+The message names the source identity, line, column and variable so the
+colliding nodes can be found. Keep the two assignments type-compatible, or move
+one statement to a different line or column.
 
 **Migrating.** The `unset()` kill is the one shape that can reject code that
-compiled before. Reading a variable after a straight-line `unset()` of it is now
-`Undefined variable: $a` — in BOTH modes, since the kill is not gated by
-`--strict-locals` — where the read previously saw the nulled slot. That matches
-PHP, which warns on the same read and evaluates it as `null`. The idiomatic
-probe is `isset()` (or `empty()` / `??`), all of which stay legal on an unbound
-name and answer "not set":
+compiled before. Reading a variable after a straight-line `unset()` of it is
+diagnosed as an undefined variable — a compile error under `--strict-locals`,
+and in the default permissive mode a compiled program that emits PHP's runtime
+`Undefined variable` warning and evaluates the read as `null` — where the read
+previously saw the nulled slot silently. That matches PHP, which warns on the
+same read and evaluates it as `null`. The idiomatic probe is `isset()` (or
+`empty()` / `??`), all of which stay legal on an unbound name and answer
+"not set":
 
 ```php
 $a = "x"; unset($a);
-echo $a;                            // Undefined variable: $a — compile error
+echo $a;                            // permissive: runtime Warning + null; --strict-locals: compile error
 echo isset($a) ? "set" : "unset";   // fine: prints "unset"
 echo $a ?? "dflt";                  // fine: prints "dflt"
 ```

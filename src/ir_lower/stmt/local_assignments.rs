@@ -432,7 +432,22 @@ pub(super) fn local_has_loop_storage_contract(
 pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span) {
     match &source.kind {
         ExprKind::Variable(source_name) => {
+            // A plain-variable source needs no expression evaluation, so detach before forming the
+            // replacement group. Legacy sites detach too; self-binding remains a no-op. Non-variable
+            // sources detach in their lowering helper AFTER evaluating the source.
+            if target != source_name {
+                ctx.detach_ref_alias_group(target);
+            }
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
+            // Form the group before promotion only when the checker authorized publication at
+            // this exact site. Legacy sites retain the pre-group reference lowering.
+            if matches!(
+                ctx.ref_alias_group_decision(span, target, source_name),
+                crate::types::RefAliasGroupDecision::Publish
+                    | crate::types::RefAliasGroupDecision::PublishConditional
+            ) {
+                ctx.union_ref_aliases(target, source_name);
+            }
             ctx.alias_local_ref_cell(target, source_name, Some(span));
             if let Some(sig) = fiber_start_sig {
                 ctx.bind_fiber_start_sig(target, sig);

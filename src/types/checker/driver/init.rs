@@ -204,6 +204,7 @@ impl Checker {
             next_guard_binding_revision: 0,
             ref_aliased_locals: HashSet::new(),
             tagged_reference_locals: HashSet::new(),
+            ref_alias_groups: HashMap::new(),
             property_ref_aliased_locals: HashSet::new(),
             non_builtin_ref_aliased_locals: HashSet::new(),
             ref_assign_aliased_locals: HashSet::new(),
@@ -247,15 +248,19 @@ impl Checker {
             null_written_properties: HashSet::new(),
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
+            ref_alias_boxed_locals: HashSet::new(),
             guarded_union_types: HashMap::new(),
             pending_ref_capture_invalidations: HashSet::new(),
             mixed_storage_store_sites: HashMap::new(),
+            ref_alias_mixed_storage_store_sites: HashSet::new(),
+            ref_alias_group_decisions: Default::default(),
             buffer_read_observations: HashMap::new(),
             scalar_guard_arg_sites: HashSet::new(),
             summary_scalar_guard_arg_sites: HashSet::new(),
             entered_exception_region: false,
             binding_decision_warnings: HashMap::new(),
             retired_mixed_storage_store_sites: HashSet::new(),
+            retired_ref_alias_mixed_storage_store_sites: HashSet::new(),
         }
     }
 }

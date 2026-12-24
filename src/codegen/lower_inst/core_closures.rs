@@ -367,7 +367,21 @@ fn promote_local_slot_for_ref_cell(
     reject_multiword_ref_param_local(capture_ty, "capture")?;
     let local_ty = ctx.local_php_type(slot)?;
     let offset = ctx.local_offset(slot)?;
-    abi::emit_load(ctx.emitter, &local_ty, offset);
+    // A static local keeps its value in its `.comm` symbol, not in the frame word: the
+    // frame word only ever holds the cell pointer once the slot is promoted. Loading the
+    // frame offset here read uninitialized stack (measured int(414388416) where host PHP
+    // prints int(1) on `$r =& $s` with `static $s = 1`), and the release below would have
+    // freed that garbage.
+    let static_symbol = if ctx.local_kind(slot)? == crate::ir::LocalKind::StaticLocal {
+        Some(super::static_locals::static_local_symbol_for_slot(ctx, slot)?)
+    } else {
+        None
+    };
+    if let Some(symbol) = &static_symbol {
+        abi::emit_load_symbol_to_result(ctx.emitter, symbol, &local_ty);
+    } else {
+        abi::emit_load(ctx.emitter, &local_ty, offset);
+    }
     retain_promoted_ref_cell_value(ctx, &local_ty);
     abi::emit_push_result_value(ctx.emitter, &local_ty);
     abi::emit_load_int_immediate(
@@ -403,7 +417,9 @@ fn promote_local_slot_for_ref_cell(
     ));
     pop_result_value(ctx, &local_ty);
     store_current_result_to_ref_cell(ctx, cell_reg, &local_ty);
-    if release_replaced_value {
+    if release_replaced_value && static_symbol.is_none() {
+        // A static local's previous payload stays owned by its symbol; the promoted cell
+        // took its own retain above, so there is nothing to release from the frame word.
         release_replaced_promoted_local_value(ctx, &local_ty, offset, cell_reg);
     }
     abi::store_at_offset_scratch(

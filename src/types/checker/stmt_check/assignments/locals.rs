@@ -129,6 +129,7 @@ pub(super) fn check_assign(
     {
         checker.record_promotable_array_local(name);
     }
+    checker.propagate_ref_alias_group_type(name, env);
     Ok(())
 }
 
@@ -371,6 +372,7 @@ fn check_assign_value_type(
         // the current value's narrower type, without changing boxed parameter storage.
         if null_coalesce_default.is_some()
             && !checker.mixed_storage_locals.contains(name)
+            && !checker.ref_alias_boxed_locals.contains(name)
             && !checker.boxed_ref_aliased_locals.contains(name)
             && !checker.ref_aliased_locals.contains(name)
             && !checker.active_ref_params.contains(name)
@@ -498,6 +500,8 @@ pub(super) fn check_ref_assign(
             checker
                 .property_ref_aliased_locals
                 .insert(target.to_string());
+            // The source has been inferred; only now replace the target's old publication group.
+            checker.detach_ref_alias_group(target);
             clear_callable_metadata(checker, target);
             Ok(())
         }
@@ -507,6 +511,7 @@ pub(super) fn check_ref_assign(
             }
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed;
+            checker.detach_ref_alias_group(target);
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
             clear_callable_metadata(checker, target);
@@ -521,6 +526,7 @@ pub(super) fn check_ref_assign(
                 promote_ref_call_property_argument(checker, arg, env)?;
             }
             let target_ty = checker.infer_type_with_assignment_effects(source, env)?;
+            checker.detach_ref_alias_group(target);
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
             clear_callable_metadata(checker, target);
@@ -601,6 +607,7 @@ pub(super) fn check_ref_assign(
             // storage is boxed even when the element's PHP value type stays concrete.
             target_has_boxed_ref_provenance |= promoted_root;
             checker.record_operation_exception_flow(source, env);
+            checker.detach_ref_alias_group(target);
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
             clear_callable_metadata(checker, target);
@@ -732,7 +739,27 @@ fn check_ref_assign_variable(
     if target == source {
         return Ok(());
     }
+    // Detach even when this site stays Legacy; only the subsequent authorized join forms a group.
+    checker.detach_ref_alias_group(target);
     env.insert(target.to_string(), source_ty.clone());
+    let decision = checker
+        .ref_alias_group_decisions
+        .decisions
+        .get(&(
+            checker.current_loop_storage_scope.clone(),
+            span,
+            target.to_string(),
+            source.to_string(),
+        ))
+        .copied()
+        .unwrap_or(crate::types::RefAliasGroupDecision::Legacy);
+    if matches!(
+        decision,
+        crate::types::RefAliasGroupDecision::Publish
+            | crate::types::RefAliasGroupDecision::PublishConditional
+    ) {
+        checker.union_ref_alias_group(target, source);
+    }
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -778,7 +805,10 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let result = check_assign_value_type(self, name, value, span, env, false);
-        if result.is_ok() { self.definitely_bound_locals.insert(name.to_string()); }
+        if result.is_ok() {
+            self.definitely_bound_locals.insert(name.to_string());
+            self.propagate_ref_alias_group_type(name, env);
+        }
         result
     }
 }
@@ -1247,11 +1277,10 @@ fn merge_local_assignment_type(
     // Mirrors the `unset` kill sites in `inference::expr::effects`, and the per-scope clear
     // `loop_storage_types` does before each re-walk.
     //
-    // Qualified by NAME, because a `Span` has no file identity: the same (line, column) in an
-    // included file is an EQUAL span, and this visit must not drop the decision recorded for
-    // that unrelated assignment — a `$x = …` in the main file would otherwise silently disarm
-    // the retype of a `$w = …` at the same position in a library. Exactly ONE name leaves the
-    // span's set of re-bound locals; the key itself goes only once the set is empty.
+    // Qualified by NAME because parser-synthesized nodes and generic clones can give different
+    // locals one span within a parsed source; this visit must not drop another local's decision.
+    // Span source identity separates distinct physical files. Exactly ONE name leaves the span's
+    // set of re-bound locals; the key itself goes only once the set is empty.
     checker.numeric_region_retypes.remove(&(span, name.to_owned()));
     if checker.regex_output_rebind_sites.remove(&(span, name.to_owned())) {
         if let Some(boxed) = checker.mixed_storage_store_sites.get_mut(&span) {
@@ -1260,6 +1289,7 @@ fn merge_local_assignment_type(
                 checker.mixed_storage_store_sites.remove(&span);
             }
         }
+        checker.retire_ref_alias_mixed_storage_store(span, name);
     }
     if checker
         .local_retype_sites
@@ -1313,8 +1343,19 @@ fn merge_local_assignment_type(
         checker.local_retype_sites.retain(|_, names| !names.is_empty());
         checker.numeric_region_sites.retain(|_, names| !names.is_empty());
     }
+    // A conditional ref-alias generation boxes its members' slots, but the mark is only
+    // authoritative at the stores the generation windowed into
+    // `ref_alias_mixed_storage_store_sites`: once the name rebinds away, its cell belongs to
+    // another generation and absorbing (or boxing) a store here would write through a cell the
+    // new generation never boxed. `check_ref_assign_variable` has already reset the
+    // environment to the new source's type at the rebind, so an incompatible post-rebind store
+    // now fails the ordinary merge exactly like the straight-line path does.
+    let ref_alias_store_authorized = checker
+        .ref_alias_mixed_storage_store_sites
+        .contains(&(checker.current_loop_storage_scope.clone(), span, name.to_string()));
     if checker.mixed_storage_locals.contains(name)
         || checker.boxed_ref_aliased_locals.contains(name)
+        || ref_alias_store_authorized
     {
         // A marked name still needs its binding depth on its FIRST store, for the same reason the
         // fresh-insert branch below records one: it is the name's single authority on whether a
@@ -1483,9 +1524,9 @@ fn merge_local_assignment_type(
                 // at all); withholding only the span leaves the assignment on the storage
                 // widening path it used before retypes were lowered.
                 //
-                // Inserted into the span's SET of re-bound names rather than over it: two
-                // DIFFERENT locals re-bound at one (line, column) in two files are two decisions,
-                // and one used to evict the other.
+                // Inserted into the span's SET of re-bound names rather than over it:
+                // parser-synthesized nodes and clones can give different locals one span within a
+                // parsed source, and one must not evict the other. Source identity separates files.
                 if span.identifies_a_node() {
                     checker
                         .local_retype_sites

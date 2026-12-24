@@ -835,12 +835,7 @@ fn test_by_ref_null_recovery_compiles() {
     .is_ok());
 
     // Recovery 2: make BOTH the parameter and the variable nullable. A concrete int local
-    // also binds now (`?int &$slot` takes it with the parameter's tagged cell), but a local
-    // that only ever holds `null` is given boxed `mixed` storage by the pre-scan (so a callee
-    // can write any value through it), and a boxed cell cannot be the tagged cell a `?int`
-    // parameter reads. That is why the diagnostic names the variable in this branch too; the
-    // first version of the message said "declare the parameter nullable" and that advice did
-    // not compile for a bare `null` local.
+    // also binds now (`?int &$slot` takes it with the parameter's tagged cell).
     assert!(check_source(
         "<?php function out(?int &$slot) { $slot = 7; } ?int $value = null; out($value); echo $value;"
     )
@@ -849,8 +844,15 @@ fn test_by_ref_null_recovery_compiles() {
         "<?php function out(?int &$slot) { $slot = 7; } $value = 1; out($value); echo $value;"
     )
     .is_ok());
+    // An untyped null local passed to `?int &$slot` also compiles: the R19 classification
+    // narrowed `Promotable` to genuine boxed-Mixed types (`mixed`, standalone `null`),
+    // so `?int &$slot` is `ByRefRejectsNull` and the null local keeps its natural null
+    // storage — which the `?int` tagged cell accepts. PHP allows this (the callee writes
+    // 7 through the reference). Updated in PR #2706: the old expectation reflected the
+    // pre-R19 behavior where `?int` was classified `Promotable` and the null local was
+    // force-boxed to Mixed, which the tagged `?int` cell could not read.
     assert!(check_source(
         "<?php function out(?int &$slot) { $slot = 7; } $value = null; out($value);"
     )
-    .is_err());
+    .is_ok());
 }

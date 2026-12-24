@@ -81,9 +81,9 @@ impl Checker {
         // `current_loop_storage_scope`, which `generics::site_scope` rebuilds for the rename walk
         // — the same contract `instantiate_generic_call` documents for `generic_call_sites`.
         //
-        // Still a SET, for what the key cannot separate: a `Span` has no file identity, so two
-        // same-named functions in two included files collide, and that is an error rather than
-        // a choice.
+        // Still a SET for duplicated or cloned AST nodes that share one `(scope, span)` key
+        // within a body. Span source identity already separates same-named functions in distinct
+        // physical files; multiple instantiations at one remaining key are an error, not a choice.
         let scope = self.current_loop_storage_scope.clone();
         self.generic_new_sites
             .entry((scope, expr.span))

@@ -261,9 +261,9 @@ pub(crate) struct Checker {
     /// `generics::site_scope` rebuilds for the AST rename passes. All three generic site maps
     /// use it.
     ///
-    /// `Span` still carries no file identity, so two calls at the same position inside
-    /// same-named functions in two included files remain indistinguishable. That residue is a
-    /// hard error rather than a silent miscompile — see `instantiate_generic_call`.
+    /// Span source identity separates same-named functions in distinct physical files. Duplicate
+    /// AST nodes that share both the scope and span remain a hard error rather than a silent
+    /// miscompile — see `instantiate_generic_call`.
     pub generic_call_sites: HashMap<(String, Span), String>,
     /// The generic class templates, for inferring type arguments at `new Box(5)`.
     ///
@@ -305,9 +305,9 @@ pub(crate) struct Checker {
     /// place; once it has, the program names the instantiated class outright and every later
     /// pass — reachability included — sees an ordinary construction with nothing to re-derive.
     ///
-    /// The value is a SET because the key still cannot separate everything: a `Span` carries no
-    /// file identity, so two same-named functions in two included files collide. That residue
-    /// is a compile error naming both classes, not a choice between them.
+    /// The value is a SET because duplicated or synthesized nodes can share one `(scope, span)`
+    /// key within a parsed source. Span source identity separates distinct physical files; two
+    /// different answers for one remaining key are a compile error, not a choice between them.
     pub generic_new_sites: HashMap<(String, Span), std::collections::BTreeSet<String>>,
     /// Tracks callable signatures inferred for user-function callable returns.
     pub callable_return_sigs: HashMap<String, FunctionSig>,
@@ -775,6 +775,9 @@ pub(crate) struct Checker {
     /// already wrote through. Only frame-private names qualify; an explicit `=&` alias, a
     /// by-reference capture, a global, a static or a declared local keeps the refusal.
     pub tagged_reference_locals: HashSet<String>,
+    /// Alias-group root for every local joined by an explicit `$target =& $source`, so a store
+    /// through one name publishes its type to every local sharing the cell.
+    pub ref_alias_groups: HashMap<String, String>,
     /// Locals bound by `$local =& $object->property`.
     ///
     /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
@@ -840,15 +843,14 @@ pub(crate) struct Checker {
     pub typed_local_names: HashMap<String, PhpType>,
     /// The `unset()` ARGUMENTS whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed there. EIR lowering consults these to abandon the old frame slot instead of
-    /// null-storing into it. The name is half the key: a `Span` has no file identity and include
-    /// resolution does not rebase line numbers, so lowering has to confirm the decision is about
-    /// the variable in front of it — and two DIFFERENT names at one position are two decisions,
-    /// not one. See `CheckResult::local_bind_kill_sites`.
+    /// null-storing into it. The name is half the key because parser-synthesized nodes and clones
+    /// can give different locals one span within a parsed source; span source identity already
+    /// separates distinct physical files. See `CheckResult::local_bind_kill_sites`.
     pub local_bind_kill_sites: HashMap<Span, HashSet<String>>,
     /// Unconditional reference unsets that may retire a promoted ordinary local's binding.
     /// These do not relax escaped-reference type checking or ordinary kill eligibility.
     pub local_ref_detach_sites: HashMap<Span, HashSet<String>>,
-    /// Removed detach keys still participate in cross-file ambiguity checks.
+    /// Removed detach keys still participate in shared-span ambiguity checks.
     pub retired_ref_detach_sites: HashSet<(Span, String)>,
     /// Statement-form assignments the checker re-bound to a fresh binding of an incompatible
     /// type, as span -> the SET of local NAMES re-bound there. Carried in `CheckResult` from here
@@ -970,6 +972,16 @@ pub(crate) struct Checker {
     /// be authoritative rather than merely initial. Per-body, like every other field in
     /// [`SavedLocalBindingScope`].
     pub mixed_storage_locals: HashSet<String>,
+    /// Names whose frame slot is boxed because a conditional reference-alias generation marked
+    /// them (`mixed_storage_scan::plan_conditional_ref_alias_groups`). Unlike the ordinary
+    /// mixed-storage mark above, this mark is NOT authoritative on every assignment path: a
+    /// name that rebinds away from the generation keeps living in another cell, so
+    /// `merge_local_assignment_type` authorizes its `Mixed` absorption only at the stores the
+    /// generation windowed into `ref_alias_mixed_storage_store_sites`. This name-wide set only
+    /// keeps the adjacent consumers (numeric regions, scalar-parameter binding, coalescing
+    /// stores) aligned with the boxed layout while the name belongs to the generation.
+    /// Per-body, like every other field in [`SavedLocalBindingScope`].
+    pub ref_alias_boxed_locals: HashSet<String>,
     /// Union storage contracts retained while guards narrow reads of a local in the current body.
     pub guarded_union_types: HashMap<String, GuardedLocalStorage>,
     /// Reference captures discovered during immutable inference and awaiting the caller's effects walk.
@@ -980,17 +992,22 @@ pub(crate) struct Checker {
     /// like the other two decision maps — see `CheckResult::local_bind_kill_sites` for why the
     /// name is half the key.
     ///
-    /// The value is a SET rather than one name because a `Span` carries no file identity: two
-    /// different locals in two different files can be assigned at the same (line, column), and
-    /// both may be marked. A single-name value made the second body's insert EVICT the first's,
-    /// with no retirement (the retire loop only matches a decision carrying the same name), so the
-    /// evicted name left `CheckResult::mixed_storage_local_names` while the checker still typed the
-    /// local `Mixed` — the compiler then PANICKED (`strlen cannot lower checked operand type Int`)
-    /// on valid PHP. Same-name collisions are still ambiguous and still rejected; see
-    /// `retired_mixed_storage_store_sites`.
+    /// The value is a SET rather than one name because parser-synthesized nodes and clones can
+    /// mark different locals at one span within a parsed source. A single-name value could evict
+    /// another local's decision and leave `CheckResult::mixed_storage_local_names` inconsistent
+    /// with the checker. Span source identity separates distinct physical files; same-name nodes
+    /// sharing a key are still rejected through `retired_mixed_storage_store_sites`.
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
+    /// Ordinary stores boxed for conditional alias generations, keyed by body scope, span and
+    /// local name so generic clones cannot share or retire one another's derived decisions.
+    pub ref_alias_mixed_storage_store_sites: crate::types::RefAliasMixedStorageStoreSites,
+    /// Publication mode selected for each plain-local reference-alias site by the pre-scan,
+    /// plus the conditional-site inventory lowering consults for sources that record no
+    /// publication decision. Cumulative across bodies; absent sites default to the safe
+    /// `Legacy` lowering.
+    pub ref_alias_group_decisions: crate::types::RefAliasGroupDecisions,
     /// True only when every visit to an indexed-read span used native buffer storage.
-    /// Intersecting observations also fails closed when included files share a span.
+    /// Intersecting observations also fails closed when cloned nodes share a span.
     pub buffer_read_observations: HashMap<Span, bool>,
     /// Argument spans binding a `mixed`/union value to a declared scalar
     /// parameter, and returned-expression spans reaching a declared `string`/`float`/`bool`
@@ -1023,12 +1040,11 @@ pub(crate) struct Checker {
     /// `mixed_storage_store_sites`, kept for the checker's whole lifetime.
     ///
     /// The removal is a re-decision: a scan drops the decisions already filed against the sites
-    /// it is about to re-decide, so only the last walk's answer survives. A `Span` carries no
-    /// file identity, though, so the removal loop of ONE body also matches an equal `(span, name)`
-    /// recorded for a DIFFERENT body — and the decision then vanishes with nothing left for
-    /// `binding_decision_ambiguity` to check. Recording the retired keys is what keeps that
-    /// collision visible: a key that was legitimately re-decided names exactly one node, while a
-    /// key retired by collision names two or more.
+    /// it is about to re-decide, so only the last walk's answer survives. Span source identity
+    /// separates physical files, but a generic clone or synthesized node in another body can keep
+    /// an equal `(span, name)`. Recording retired keys keeps that collision visible to
+    /// `binding_decision_ambiguity`: a legitimate re-decision names one node, while a collision
+    /// names two or more. Conditional alias-derived stores use their own scope-keyed retired set.
     ///
     /// Only the mixed-storage map needs this. Losing a KILL or RETYPE decision costs a lowering
     /// optimization — the site falls back to the null-store / slot-widening path it used before
@@ -1038,6 +1054,9 @@ pub(crate) struct Checker {
     /// while the checker still types the local `Mixed`. That disagreement panicked the compiler
     /// (`strlen cannot lower checked operand type Int`) on valid PHP.
     pub retired_mixed_storage_store_sites: HashSet<(Span, String)>,
+    /// Scoped derived alias-store keys removed by a later scan, retained for the same
+    /// duplicate-within-one-scope ambiguity check as the live keys.
+    pub retired_ref_alias_mixed_storage_store_sites: crate::types::RefAliasMixedStorageStoreSites,
 }
 
 /// The per-body local-binding eligibility state, saved while a nested body is checked.
@@ -1058,6 +1077,7 @@ pub(crate) struct SavedLocalBindingScope {
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
     tagged_reference: HashSet<String>,
+    ref_alias_groups: HashMap<String, String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
@@ -1070,6 +1090,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
+    ref_alias_boxed: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1285,6 +1306,7 @@ impl Checker {
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
             tagged_reference: std::mem::take(&mut self.tagged_reference_locals),
+            ref_alias_groups: std::mem::take(&mut self.ref_alias_groups),
             non_builtin_ref_aliased: std::mem::take(
                 &mut self.non_builtin_ref_aliased_locals,
             ),
@@ -1304,6 +1326,7 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            ref_alias_boxed: std::mem::take(&mut self.ref_alias_boxed_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1340,6 +1363,7 @@ impl Checker {
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
         self.tagged_reference_locals = saved.tagged_reference;
+        self.ref_alias_groups = saved.ref_alias_groups;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
@@ -1352,6 +1376,7 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.ref_alias_boxed_locals = saved.ref_alias_boxed;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
@@ -1657,6 +1682,125 @@ impl Checker {
         }
     }
 
+    /// Removes `name` from its explicit alias group, leaving the other members sharing the cell.
+    ///
+    /// A fresh `$target =& $source` rebinds only the target, and `unset($name)` removes only that
+    /// name; neither operation joins or splits the other members' cell.
+    pub(crate) fn detach_ref_alias_group(&mut self, name: &str) {
+        let Some(root) = self.ref_alias_groups.remove(name) else { return; };
+        if root == name {
+            let mut survivors: Vec<String> = self.ref_alias_groups
+                .iter()
+                .filter(|(_, parent)| **parent == name)
+                .map(|(member, _)| member.clone())
+                .collect();
+            // Keep the promoted root deterministic across compilations; every survivor keeps
+            // the same cell, so any of them is a valid root.
+            survivors.sort();
+            if let Some(new_root) = survivors.first().cloned() {
+                for member in survivors {
+                    self.ref_alias_groups.insert(member, new_root.clone());
+                }
+            }
+        }
+    }
+
+    /// Joins `target` and `source` into one explicit `$target =& $source` alias group.
+    ///
+    /// Every member maps directly to one root so a later store through either name can publish
+    /// its type to the others (see [`Checker::propagate_ref_alias_group_type`]).
+    pub(crate) fn union_ref_alias_group(&mut self, target: &str, source: &str) {
+        if target == source {
+            return;
+        }
+        // The reference-assignment caller detaches the target before this join, including on
+        // Legacy sites. Keeping the operations separate avoids removing a newly formed group.
+        let target_root = self
+            .ref_alias_groups
+            .get(target)
+            .cloned()
+            .unwrap_or_else(|| target.to_string());
+        let source_root = self
+            .ref_alias_groups
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| source.to_string());
+        if target_root == source_root {
+            return;
+        }
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == source_root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            self.ref_alias_groups.insert(member, target_root.clone());
+        }
+        self.ref_alias_groups.insert(source_root, target_root.clone());
+        self.ref_alias_groups.insert(target_root.clone(), target_root.clone());
+        self.ref_alias_groups.insert(target.to_string(), target_root.clone());
+        self.ref_alias_groups.insert(source.to_string(), target_root);
+    }
+
+    /// Publishes an assignment through one reference alias to every local sharing its cell.
+    ///
+    /// `$r = &$c; $r = 1` changes the runtime value of both names; without this, a later
+    /// `$c->prop` or `var_dump($c)` is checked against the pre-alias `null` type.
+    pub(crate) fn propagate_ref_alias_group_type(&mut self, name: &str, env: &mut TypeEnv) {
+        let Some(ty) = env.get(name).cloned() else { return; };
+        let Some(root) = self.ref_alias_groups.get(name).cloned() else { return; };
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            if !env.contains_key(&member) { continue; }
+            env.insert(member.clone(), ty.clone());
+            self.definitely_bound_locals.insert(member);
+        }
+    }
+
+    /// Closes every alias group after an `if`/`switch`/`try`/loop.
+    ///
+    /// Alias membership is not path-merged across branches or loop iterations, so a member's
+    /// type after the construct is not the type one path published. Dynamically typed visible
+    /// members become `Mixed`; concrete bindings keep their representation. The group is then
+    /// forgotten so a later store cannot publish a path-local type to the others.
+    ///
+    /// `members_before` names the members present before the construct: a branch may have
+    /// detached one of them (`unset`), which removes it from the map but must still widen the
+    /// names bound on the other path.
+    pub(crate) fn widen_ref_alias_groups_for_control_flow(
+        &mut self,
+        members_before: &[String],
+        env: &mut TypeEnv,
+    ) {
+        if self.ref_alias_groups.is_empty() && members_before.is_empty() { return; }
+        let mut members = members_before.to_vec();
+        members.extend(self.ref_alias_groups.keys().cloned());
+        members.sort();
+        members.dedup();
+        for member in members {
+            // Only a dynamically typed binding needs a dynamic post-merge view. A concrete
+            // binding keeps its representation: replacing it would change the storage chosen
+            // for values produced before the construct (array literals in particular).
+            let dynamic = env.get(&member).is_some_and(|ty| matches!(ty.codegen_repr(),
+                PhpType::Void | PhpType::Never | PhpType::Mixed | PhpType::Union(_)));
+            if dynamic {
+                env.insert(member, PhpType::Mixed);
+            }
+        }
+        self.ref_alias_groups.clear();
+    }
+
+    /// Returns the locals currently sharing an explicit alias group.
+    pub(crate) fn ref_alias_group_members(&self) -> Vec<String> {
+        let mut members: Vec<String> = self.ref_alias_groups.keys().cloned().collect();
+        members.sort();
+        members
+    }
+
     /// Records the local root of a reference-producing expression and its origin category.
     fn record_reference_alias_root_with_origin(&mut self, expr: &Expr, non_builtin: bool) {
         let mut current = expr;
@@ -1877,7 +2021,8 @@ fn check_types_on_compiler_stack(
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<CheckResult, CompileError> {
-    let (mut checker, global_env) = driver::check_types_impl(program, target, options, generics)?;
+    let (mut checker, global_env, method_bodies) =
+        driver::check_types_impl(program, target, options, generics)?;
 
     // Generic class instantiation happened before this checker ran, and on purpose: its type
     // arguments are written, not inferred. What it could NOT do is decide whether `User`
@@ -1929,12 +2074,16 @@ fn check_types_on_compiler_stack(
     // the checker and lowering agree on exactly which programs are accepted.
     binding_decision_ambiguity::reject_ambiguous_local_binding_decisions(
         program,
+        &method_bodies,
         &checker.local_bind_kill_sites,
         &checker.local_ref_detach_sites,
         &checker.retired_ref_detach_sites,
         &checker.local_retype_sites,
         &checker.mixed_storage_store_sites,
         &checker.retired_mixed_storage_store_sites,
+        &checker.ref_alias_mixed_storage_store_sites,
+        &checker.retired_ref_alias_mixed_storage_store_sites,
+        &checker.ref_alias_group_decisions,
     )?;
 
     Ok(CheckResult {
@@ -1996,6 +2145,8 @@ fn check_types_on_compiler_stack(
         local_ref_detach_sites: checker.local_ref_detach_sites,
         local_retype_sites: checker.local_retype_sites,
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
+        ref_alias_mixed_storage_store_sites: checker.ref_alias_mixed_storage_store_sites,
+        ref_alias_group_decisions: checker.ref_alias_group_decisions,
         sparse_key_write_sites: checker.sparse_key_write_sites,
         array_layout_change_sites: checker.array_layout_change_sites,
         promotable_arrays: checker.promotable_arrays,

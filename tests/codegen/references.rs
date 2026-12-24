@@ -1987,3 +1987,1989 @@ for ($i = 0; $i < 2; $i++) {
     );
     assert_eq!(out, "int(2)\nNULL\nint(2)\nNULL\n");
 }
+
+/// A write through a plain local reference alias reaches the source name at runtime and in its
+/// static type: `$r = &$c; $r = 1;` must make `var_dump($c)` print int(1), and an object store
+/// through the alias must let the source read the object (#2700).
+#[test]
+fn test_local_reference_alias_write_updates_source_value_and_type() {
+    let out = compile_and_run(
+        r#"<?php
+class AliasObject { public int $n = 1; }
+
+$c = null;
+$r = &$c;
+$r = 1;
+var_dump($c);
+
+$o = null;
+$p = &$o;
+$p = new AliasObject();
+var_dump($o instanceof AliasObject, $o->n);
+
+$a = 1;
+$b = &$a;
+$transitive = &$a;
+$transitive = 2;
+echo $a, $b, $transitive, "\n";
+"#,
+    );
+    assert_eq!(out, "int(1)\nbool(true)\nint(1)\n222\n");
+}
+
+/// A fresh `$target =& $source` rebinds only the target: the target's previous cell and the
+/// names still bound to it keep their value (#2700 review).
+#[test]
+fn test_reference_alias_rebinding_leaves_previous_cell_untouched() {
+    let out = compile_and_run(
+        r#"<?php
+$a = null;
+$b = null;
+$r = &$a;
+$r = &$b;
+$r = 1;
+var_dump($a, $b);
+
+$left = "left";
+$right = "right";
+$alias = &$left;
+$alias = &$right;
+$alias = "changed";
+var_dump($left, $right);
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nint(1)\nstring(4) \"left\"\nstring(7) \"changed\"\n"
+    );
+}
+
+/// `unset($alias)` detaches that name only; the remaining name keeps the shared cell (#2700
+/// review).
+#[test]
+fn test_reference_alias_unset_detaches_only_the_unset_name() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r = &$c;
+unset($r);
+$r = 1;
+var_dump($c, $r);
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\n");
+}
+
+/// An alias store inside a branch or loop is visible through the other name after the merge, and
+/// a store on a path that does not run is not (#2700 review).
+#[test]
+fn test_reference_alias_store_inside_control_flow_is_visible_after_merge() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r = &$c;
+if ($argc > 0) {
+    $r = 1;
+}
+var_dump($c);
+
+$d = null;
+$s = &$d;
+if ($argc > 100) {
+    $s = "unreachable";
+}
+var_dump($d);
+
+$e = null;
+$t = &$e;
+for ($i = 0; $i < $argc; $i++) {
+    $t = 3;
+}
+var_dump($e);
+
+$f = null;
+$u = &$f;
+if ($argc > 0) {
+    $u = "ran";
+}
+var_dump($f);
+"#,
+    );
+    assert_eq!(out, "int(1)\nNULL\nint(3)\nstring(3) \"ran\"\n");
+}
+
+/// A null source retyped to a string through the alias stores and reads a real string payload;
+/// the old typed-cell path copied uninitialized registers and crashed (#2700 review).
+#[test]
+fn test_reference_alias_null_source_accepts_string_payload() {
+    let out = compile_and_run(
+        r#"<?php
+$d = null;
+$s = &$d;
+$s = "x";
+var_dump($d, $s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nstring(1) \"x\"\n");
+}
+
+/// `$b = &$b` is a no-op on an existing alias; the group must survive and keep publishing to
+/// the other name (#2700 review).
+#[test]
+fn test_reference_alias_self_binding_keeps_the_group() {
+    let out = compile_and_run(
+        r#"<?php
+$a = null;
+$b = &$a;
+$b = &$b;
+$b = 1;
+var_dump($a);
+"#,
+    );
+    assert_eq!(out, "int(1)\n");
+}
+
+/// Conditional writes through an unconditionally formed alias keep one physical layout on every
+/// path. Conditional alias formation itself stays on the legacy path (#2953); `branchInside`
+/// guards that path's existing behavior. The expected values are PHP 8.5 outputs; the local return
+/// also proves that an accepted `Mixed` return keeps PHP's runtime `TypeError` instead of
+/// converting null to an empty string (#2700 review).
+#[test]
+fn test_reference_alias_conditional_layout_and_return_guard_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+function branchInside(bool $take): void {
+    $c = "s";
+    $r = 1.5;
+    if ($take) { $r =& $c; } else { $c = "t"; }
+    var_dump($r, $c);
+}
+function branchBefore(bool $take): void {
+    $c = "s";
+    $r =& $c;
+    if ($take) { $r = 1.5; } else { $c = "t"; }
+    var_dump($r, $c);
+}
+function localReturn(bool $flag): string {
+    $x = "ok";
+    $alias =& $x;
+    if ($flag) { $alias = null; }
+    return $x;
+}
+branchInside(false);
+branchInside(true);
+branchBefore(false);
+branchBefore(true);
+var_dump(localReturn(false));
+try { localReturn(true); } catch (TypeError $error) { echo "return rejected\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "float(1.5)\nstring(1) \"t\"\nstring(1) \"s\"\nstring(1) \"s\"\nstring(1) \"t\"\nstring(1) \"t\"\nfloat(1.5)\nfloat(1.5)\nstring(2) \"ok\"\nreturn rejected\n",
+    );
+}
+
+/// A straight-line by-ref call keeps the publication behavior already present in this PR: the
+/// source reads the value written through the alias. Static object publication after such a call
+/// remains a separate pre-existing limitation tracked in #2954 rather than in this fixture.
+#[test]
+fn test_reference_alias_by_ref_call_publishes_scalar_to_source() {
+    let out = compile_and_run(
+        r#"<?php
+function clobberAlias(mixed &$value): void { $value = 42; }
+$c = null;
+$r =& $c;
+clobberAlias($r);
+var_dump($c);
+"#,
+    );
+    assert_eq!(out, "int(42)\n");
+}
+
+/// Divergent writes on the two arms use one boxed layout and match PHP on both paths (#2700).
+#[test]
+fn test_reference_alias_divergent_conditional_writes_match_php() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+$a = 0;
+$r =& $a;
+if ($argc > 1) { $a = 1; } else { $a = "x"; }
+var_dump($a, $r);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "string(1) \"x\"\nstring(1) \"x\"\n",
+            "int(1)\nint(1)\n",
+        ]
+    );
+}
+
+/// Stores through the SOURCE name publish to every other member just like target-name stores,
+/// including the existing straight-line by-ref output path (#2700 review).
+#[test]
+fn test_reference_alias_source_writes_update_every_member() {
+    let out = compile_and_run(
+        r#"<?php
+$x = null;
+$y = &$x;
+$x = "s";
+var_dump($x, $y);
+
+$a = 1;
+$b = &$a;
+$a = 2;
+var_dump($a, $b);
+
+function clobberSource(mixed &$value): void { $value = 42; }
+$c = null;
+$r = &$c;
+clobberSource($c);
+var_dump($c, $r);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"s\"\nstring(1) \"s\"\nint(2)\nint(2)\nint(42)\nint(42)\n"
+    );
+}
+
+/// Generic monomorphizations keep the template's source span but have distinct body scopes.
+/// The ambiguity tally must count each scope separately instead of refusing valid instantiations
+/// as duplicate alias decisions (#2700 review).
+#[test]
+fn test_reference_alias_generic_instantiations_keep_distinct_decision_scopes() {
+    let out = compile_and_run(
+        r#"<?php
+function aliasValue<T>(T $value): void {
+    $c = null;
+    $r = &$c;
+    $r = $value;
+    var_dump($c, $r);
+}
+aliasValue(1);
+aliasValue("s");
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nint(1)\nstring(1) \"s\"\nstring(1) \"s\"\n"
+    );
+}
+
+/// Every statement-level control-flow wrapper widens alias views after its own merge, not just
+/// `if`/`for`: switch, try/catch/finally, while/do-while/foreach and break/continue all match PHP
+/// on both runtime paths (#2700 review).
+#[test]
+fn test_reference_alias_control_flow_variants_match_php() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function switchAlias(bool $flag): void {
+    $c = null;
+    $r = &$c;
+    switch ($flag) {
+        case true:
+            $r = "switch";
+            break;
+        default:
+            $c = "default";
+    }
+    var_dump($c, $r);
+}
+function tryAlias(bool $flag): void {
+    $c = null;
+    $r = &$c;
+    try {
+        if ($flag) { throw new Exception("x"); }
+        $r = "try";
+    } catch (Exception $e) {
+        $c = "catch";
+        if ($e->getMessage() !== "x") { $c = "wrong"; }
+    } finally {
+        if (!$flag) { $r = "finally"; }
+    }
+    var_dump($c, $r);
+}
+function whileAlias(bool $flag): void {
+    $c = null;
+    $r = &$c;
+    $i = 0;
+    while ($i < 2) {
+        $i++;
+        if ($flag) { $r = "while"; continue; }
+        $c = "while-default";
+        break;
+    }
+    var_dump($c, $r);
+}
+function doWhileAlias(bool $flag): void {
+    $c = null;
+    $r = &$c;
+    $i = 0;
+    do {
+        $i++;
+        if ($flag) { $r = "do-while"; } else { $c = "do-default"; }
+    } while ($i < 1);
+    var_dump($c, $r);
+}
+function foreachAlias(bool $flag): void {
+    $c = null;
+    $r = &$c;
+    foreach ([1] as $value) {
+        if ($flag) { $r = "foreach"; } else { $c = "foreach-default"; }
+        if ($value !== 1) { $r = "wrong"; }
+    }
+    var_dump($c, $r);
+}
+$flag = $argc > 1;
+switchAlias($flag);
+tryAlias($flag);
+whileAlias($flag);
+doWhileAlias($flag);
+foreachAlias($flag);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "string(7) \"default\"\nstring(7) \"default\"\nstring(7) \"finally\"\nstring(7) \"finally\"\nstring(13) \"while-default\"\nstring(13) \"while-default\"\nstring(10) \"do-default\"\nstring(10) \"do-default\"\nstring(15) \"foreach-default\"\nstring(15) \"foreach-default\"\n",
+            "string(6) \"switch\"\nstring(6) \"switch\"\nstring(5) \"catch\"\nstring(5) \"catch\"\nstring(5) \"while\"\nstring(5) \"while\"\nstring(8) \"do-while\"\nstring(8) \"do-while\"\nstring(7) \"foreach\"\nstring(7) \"foreach\"\n",
+        ]
+    );
+}
+
+/// Closure scope names use line/column, so two included files can spell the same closure scope.
+/// Span source identity must still keep their alias decisions and ambiguity tallies distinct.
+#[test]
+fn test_reference_alias_closures_in_distinct_sources_keep_distinct_decisions() {
+    let closure = r#"<?php
+$f = function(): void {
+    $c = null;
+    $r = &$c;
+    $r = 1;
+    var_dump($c, $r);
+};
+$f();
+"#;
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\nrequire __DIR__ . '/a.php';\nrequire __DIR__ . '/b.php';\n",
+            ),
+            ("a.php", closure),
+            ("b.php", closure),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "int(1)\nint(1)\nint(1)\nint(1)\n");
+}
+
+/// Two generic instantiations share template spans but must not share conditional-store
+/// retirement or ambiguity tallies. Both flag paths run in both instantiations (#2700 review).
+#[test]
+fn test_reference_alias_generic_conditional_instantiations_run_both_paths() {
+    let out = compile_and_run(
+        r#"<?php
+function genericConditionalAlias<T>(T $value, bool $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r = 1; }
+    var_dump($c, $r);
+}
+genericConditionalAlias(1, true);
+genericConditionalAlias("s", false);
+genericConditionalAlias(1, false);
+genericConditionalAlias("s", true);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nint(1)\nNULL\nNULL\nNULL\nNULL\nint(1)\nint(1)\n"
+    );
+}
+
+/// Each rebind moves only the target to a new alias generation. Legacy and Publish decisions
+/// alternate without leaking a later store into the target's former cell (#2700 review).
+/// The publishToPublish arm deliberately carries no increment: a `$r++` disqualifies the
+/// target (PostIncrement sets alias_storage_external), which used to turn both of its
+/// generations Legacy and silently un-exercise the Publish-to-Publish alternation the arm
+/// exists to pin (review R13 GLM F-2). Increment-through-alias behavior stays pinned by
+/// test_reference_alias_compound_and_incdec_writes_read_php_exact.
+#[test]
+fn test_reference_alias_rebinding_generation_matrix_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+function legacyToPublish($p): void {
+    $c = null;
+    $r =& $p;
+    $r =& $c;
+    $r = 1;
+    var_dump($c, $r, $p);
+}
+function publishToPublish(): void {
+    $a = 1;
+    $b = 10;
+    $r =& $a;
+    $r = 2;
+    $r =& $b;
+    $r = 20;
+    $a = 30;
+    var_dump($a, $b, $r);
+}
+function publishToLegacy($p): void {
+    $a = 1;
+    $r =& $a;
+    $r = 2;
+    $r =& $p;
+    $r = 3;
+    var_dump($a, $r, $p);
+}
+function legacyToLegacy($p, $q): void {
+    $r =& $p;
+    $r =& $q;
+    $r = 3;
+    var_dump($p, $q, $r);
+}
+legacyToPublish("p");
+publishToPublish();
+publishToLegacy(1);
+legacyToLegacy(1, 2);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(1)\nint(1)\nstring(1) \"p\"\n",
+            "int(30)\nint(20)\nint(20)\n",
+            "int(2)\nint(3)\nint(3)\n",
+            "int(1)\nint(3)\nint(3)\n",
+        )
+    );
+}
+
+/// Conditional writes after rebinding update only the cell selected at runtime. Departed
+/// members, the rebound target, and a generation whose former source was a parameter all match
+/// PHP on both paths (#2700 review).
+#[test]
+fn test_reference_alias_conditional_write_after_rebinding_keeps_departed_cell() {
+    let out = compile_and_run(
+        r#"<?php
+function departedMember(bool $flag): void {
+    $a = null;
+    $b = null;
+    $r =& $a;
+    $s =& $r;
+    $r =& $b;
+    if ($flag) { $s = 1; }
+    var_dump($a, $s, $r, $b);
+}
+function reboundTarget(bool $flag): void {
+    $a = null;
+    $c = null;
+    $r =& $a;
+    $r =& $c;
+    if ($flag) { $r = 1; }
+    var_dump($a, $c, $r);
+}
+function externalGeneration($p, bool $flag): void {
+    $c = null;
+    $r =& $p;
+    $r =& $c;
+    if ($flag) { $r = 1; }
+    var_dump($p, $c, $r);
+}
+departedMember(false);
+departedMember(true);
+reboundTarget(false);
+reboundTarget(true);
+externalGeneration("p", false);
+externalGeneration("p", true);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "NULL\nNULL\nNULL\nNULL\nint(1)\nint(1)\nNULL\nNULL\n",
+            "NULL\nNULL\nNULL\nNULL\nint(1)\nint(1)\n",
+            "string(1) \"p\"\nNULL\nNULL\nstring(1) \"p\"\nint(1)\nint(1)\n",
+        )
+    );
+}
+
+/// A conditional by-ref call intentionally keeps the existing scalar reference-output path;
+/// both the skipped and executed paths match PHP (#2700 review).
+#[test]
+fn test_reference_alias_conditional_byref_call_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+function clobberConditionalAlias(mixed &$value): int { $value = 42; return $value; }
+function conditionalByrefAlias(bool $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { clobberConditionalAlias($r); }
+    var_dump($c, $r);
+}
+conditionalByrefAlias(false);
+conditionalByrefAlias(true);
+"#,
+    );
+    assert_eq!(out, "NULL\nNULL\nint(42)\nint(42)\n");
+}
+
+/// An include-once guard is a real conditional write boundary and a real runtime guard. The
+/// alias is formed unconditionally before it; the included store runs once and publishes to both
+/// names, while the second include produces neither output nor a second store (#2700 review).
+#[test]
+fn test_reference_alias_include_once_guard_lowers_and_runs() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+$c = null;
+$r =& $c;
+include_once 'write.php';
+include_once 'write.php';
+var_dump($c, $r);
+"#,
+            ),
+            ("write.php", "<?php\necho \"ran\\n\";\n$r = 1;\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "ran\nint(1)\nint(1)\n");
+}
+
+/// Rebinding onto a concretely typed parameter cell keeps the payload metadata of the cell the
+/// name now aliases: a compatible store through the rebound name writes the raw cell instead of
+/// emitting the boxed path against stale metadata (#2700 review; measured segfault before the
+/// rebind retyped the slot payload metadata). Both the straight-line and the conditional-write
+/// generation match PHP on every path.
+#[test]
+fn test_reference_alias_rebind_onto_typed_cell_keeps_the_new_cell_representation() {
+    let out = compile_and_run(
+        r#"<?php
+function straightRebind(int $p): void {
+    $c = null;
+    $r =& $c;
+    $r = 1;
+    $r =& $p;
+    $r = 5;
+    var_dump($p, $c);
+}
+function conditionalRebind(int $p, $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r = 1; }
+    $r =& $p;
+    $r = 5;
+    var_dump($p, $c);
+}
+straightRebind(10);
+conditionalRebind(10, true);
+conditionalRebind(10, false);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(5)\nint(1)\n",
+            "int(5)\nint(1)\n",
+            "int(5)\nNULL\n",
+        )
+    );
+}
+
+/// A member joining an alias group after a publication store must be declared with the shared
+/// cell's physical payload, not the published logical type: the cell stays boxed while the
+/// logical view widened, and declaring the joiner with the logical type made its next store
+/// compile the raw path into a boxed cell (#2700 review F1; measured segfault before the
+/// alias declaration derived slot and owner metadata from the physical payload).
+#[test]
+fn test_reference_alias_join_after_publication_uses_the_physical_cell_payload() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r =& $c;
+$r = 1;
+$s =& $c;
+$s = 2;
+var_dump($c, $s);
+"#,
+    );
+    assert_eq!(out, "int(2)\nint(2)\n");
+}
+
+/// A conditional-depth rebind makes the cell identity path-dependent while slot metadata is
+/// whole-frame: every path must agree on a boxed representation, hoisted to function entry for
+/// parameters and to the first store for locals (#2700 review F2; measured segfault — boxed
+/// store prologue dereferencing a raw int cell's payload word — and silent corruption on clean
+/// main before the conditional-rebind participants were force-boxed whole-frame).
+#[test]
+fn test_reference_alias_conditional_rebind_boxes_every_path() {
+    let out = compile_and_run(
+        r#"<?php
+function paramCell(int $p, bool $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r =& $p; }
+    $r = 5;
+    var_dump($p, $c);
+}
+function localCell(bool $flag): void {
+    $c = null;
+    $d = 10;
+    $r =& $c;
+    if ($flag) { $r =& $d; }
+    $r = 5;
+    var_dump($d, $c);
+}
+function stringCell(bool $flag): void {
+    $c = null;
+    $d = "hello";
+    $r =& $c;
+    if ($flag) { $r =& $d; }
+    $r = "world";
+    var_dump($d, $c);
+}
+paramCell(10, false);
+paramCell(10, true);
+localCell(false);
+localCell(true);
+stringCell(false);
+stringCell(true);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "int(10)\nint(5)\n",
+            "int(5)\nNULL\n",
+            "int(10)\nint(5)\n",
+            "int(5)\nNULL\n",
+            "string(5) \"hello\"\nstring(5) \"world\"\n",
+            "string(5) \"world\"\nNULL\n",
+        )
+    );
+}
+
+/// A conditional rebind between two differently-typed BY-VALUE parameters with no ordinary
+/// assignments must keep the LegacyConditional boxing path. Parameters have no `assigns`
+/// entries, so without the `local_binding_depth` check in `component_has_visible_assigns`
+/// the scan sees no type evidence and decides Legacy (no boxing) — then `$r` reads raw
+/// int/float bits through a Mixed-typed alias (Greptile P1/P2, SHA e65c20c370/b25b96b698;
+/// measured wrong output where PHP prints int(42)/float(3.14)).
+#[test]
+fn test_reference_alias_conditional_rebind_between_typed_params_without_assigns() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function f(int $a, float $b, bool $flag): void {
+    $r =& $a;
+    if ($flag) { $r =& $b; }
+    var_dump($r);
+}
+f(42, 3.14, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(42)\n",
+            "float(3.14)\n",
+        ]
+    );
+}
+
+/// An unrelated same-named method declaring a pointer parameter must not suppress the
+/// typed by-ref mark a legitimate call needs (Greptile P1, SHA 25ff042b1a: "Unrelated
+/// methods break reference calls"). The scan collects every class declaring the method
+/// name as candidates, so B::m(?ptr<u8> $n) sat alongside A::m(int &$n); the global
+/// any_pointer gate then skipped the passed_by_ref_rejects_null mark, the conditional
+/// component stayed in the force-box set, the entry hoist boxed $a, and A::m read the
+/// box pointer as the payload (measured int(4474472624) where PHP prints int(1)).
+/// The mark is now computed per candidate, independent of the pointer gate; the
+/// pointer candidate keeps its natural-storage protection via disqualify_root.
+#[test]
+fn test_reference_alias_unrelated_pointer_method_does_not_mask_typed_byref_call() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+class A { function m(int &$n): int { return $n; } }
+class B { function m(?ptr<u8> $n): int { return 0; } }
+$a = 1;
+$d = 2;
+$r =& $a;
+$flag = $argc > 1;
+if ($flag) { $r =& $d; }
+$obj = new A();
+var_dump($obj->m($a), $a, $d, $r);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(1)\nint(1)\nint(2)\nint(1)\n",
+            "int(1)\nint(1)\nint(2)\nint(2)\n",
+        ]
+    );
+}
+
+/// An in-place by-ref builtin argument read through a published alias must load the tagged box
+/// when the shared cell is boxed, not the published logical type (#2700 review F3; measured
+/// segfault — raw array load from a boxed Mixed cell — before ref-bound loads derived their
+/// representation from the physical payload for explicit group members).
+#[test]
+fn test_reference_alias_in_place_byref_builtin_reads_the_boxed_cell() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r =& $c;
+$r = [3, 1, 2];
+sort($r);
+var_dump($c);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "array(3) {\n",
+            "  [0]=>\n  int(1)\n",
+            "  [1]=>\n  int(2)\n",
+            "  [2]=>\n  int(3)\n",
+            "}\n",
+        )
+    );
+}
+
+/// A conditional rebind onto a by-reference parameter's cell cannot box the frame-owned
+/// members of the alias component: that cell belongs to the caller and keeps the
+/// representation the caller compiled, so the component keeps the legacy lowering
+/// (#2700 review R4.1; measured segfault on the candidate — boxed store prologue
+/// dereferencing the caller's raw int cell — before caller-owned components were excluded
+/// from every boxing path).
+#[test]
+fn test_reference_alias_conditional_rebind_onto_byref_param_keeps_caller_cell_raw() {
+    let out = compile_and_run(
+        r#"<?php
+function byrefRebind(int &$p, bool $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r =& $p; }
+    $r = 5;
+    var_dump($p, $c);
+}
+$a = 10;
+byrefRebind($a, true);
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\n");
+}
+
+/// Same hazard through a by-reference capture: the capture's cell is the enclosing
+/// frame's storage. This two-capture fixture (`use (&$c, &$p)`) prints `int(5) NULL` on
+/// clean main as well (verified: exit 0 on all three builds), so it pins the candidate's
+/// behavior rather than guarding a main crash; the shape clean main actually segfaults on
+/// is the single-capture variant pinned by the next test (review R8 GLM F-1: the earlier
+/// docblock overstated the base behavior for this fixture; #2700 review R4.1).
+#[test]
+fn test_reference_alias_rebind_onto_byref_capture_keeps_caller_cell_raw() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$p = 10;
+$f = function () use (&$c, &$p): void {
+    $r =& $c;
+    $r =& $p;
+    $r = 5;
+    var_dump($p, $c);
+};
+$f();
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\n");
+}
+
+/// The single-capture variant (`use (&$p)` only): the rebind target's cell is the
+/// enclosing frame's storage and clean main SEGFAULTS on this shape (verified: exit 139),
+/// where the candidate prints PHP's output. This is the fixture the R4.1 caller-owned gate
+/// actually guards (review R8 GLM F-1; #2700 review R4.1).
+#[test]
+fn test_reference_alias_rebind_onto_single_byref_capture_keeps_caller_cell_raw() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$p = 10;
+$f = function () use (&$p): void {
+    $r =& $c;
+    $r =& $p;
+    $r = 5;
+    var_dump($p, $c);
+};
+$f();
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\n");
+}
+
+/// Heap-clean pin for stores published through alias cells: publication retypes slot and
+/// owner payload metadata, which drives frame cleanup, so the object/string/rebind shapes
+/// must release every replaced occupant (review R8 GLM F-3). Clean main refuses the object
+/// shapes at compile time ("Property access requires an object or typed pointer"); the
+/// candidate runs them PHP-exact with a clean leak summary (verified with --heap-debug on
+/// the exact head).
+#[test]
+fn test_reference_alias_published_stores_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class N { public $x = 1; }
+$c = null;
+$r = &$c;
+$r = new N();
+$r = new N();
+var_dump($c->x);
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "int(1)\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$c = null;
+$r = &$c;
+$r = str_repeat("ab", 100);
+$r = str_repeat("cd", 100);
+var_dump(strlen($c));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "int(200)\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class N { public $x = 1; }
+$c = null;
+$r = &$c;
+$r = new N();
+$d = 5;
+$r = &$d;
+$r = 6;
+var_dump($d, $c->x);
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "int(6)\nint(1)\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// Heap-clean pin for a conditional rebind onto a by-value container parameter: the
+/// function-entry hoist already promotes such a parameter to an owned boxed cell, and the
+/// by-value shadow machinery must not privatize it a second time — doing so cloned the
+/// payload into a second cell the frame cleanup never released (measured: 3 live blocks
+/// per call on the taken path — payload, tag and cell — for string, array and object
+/// payloads where clean main is heap-clean and the untaken path stays clean; review R9
+/// GLM F-1, fixed by skipping the shadow for parameters that already own a ref-cell).
+/// Both arms run per argument vector (`$argc > 1` keeps the branch runtime-conditional
+/// through the post-typecheck optimizer).
+#[test]
+fn test_reference_alias_conditional_rebind_onto_container_param_is_heap_clean() {
+    let runs = compile_and_run_with_heap_debug_per_argv(
+        r#"<?php
+class N { public function __construct(public int $x) {} }
+function ob(?N $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } var_dump($p?->x, $c?->x); }
+ob(new N(1), $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    for out in &runs {
+        assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+        assert_eq!(out.stdout, "int(1)\nNULL\n");
+        assert!(
+            out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+            "{}",
+            out.stderr
+        );
+    }
+
+    let runs = compile_and_run_with_heap_debug_per_argv(
+        r#"<?php
+function ob(?string $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } var_dump($p, $c); }
+ob("hello", $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    for out in &runs {
+        assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+        assert_eq!(out.stdout, "string(5) \"hello\"\nNULL\n");
+        assert!(
+            out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+            "{}",
+            out.stderr
+        );
+    }
+
+    let runs = compile_and_run_with_heap_debug_per_argv(
+        r#"<?php
+function ob(?array $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } var_dump($p, $c); }
+ob([1, 2], $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    for out in &runs {
+        assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+        assert_eq!(
+            out.stdout,
+            "array(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n}\nNULL\n"
+        );
+        assert!(
+            out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+            "{}",
+            out.stderr
+        );
+    }
+}
+
+/// A typed by-reference callee on a local that a conditional rebind participates in must
+/// read the local's real payload, not a box pointer: the checker types such names
+/// concretely (it refuses to box names passed by reference), so lowering must not
+/// force-box them either. Before R10 the lowering's force-box set ignored the
+/// passed-by-reference fact and boxed the local anyway — measured int(4517970904)
+/// where PHP and clean main print int(1) (#2700 review R10 GLM F-1, reproduced on the
+/// exact head; fixed by plumbing the scan's passed_by_ref set into the lowering's
+/// force-box filter, including the null-rejecting by-ref positions such as `int &$x`).
+/// Both arms run per argument vector ($argc > 1 keeps the branch runtime-conditional
+/// through the post-typecheck optimizer).
+#[test]
+fn test_reference_alias_typed_byref_callee_on_conditional_rebind_local_reads_php() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function inner(int &$x): int { return $x; }
+function q(bool $f): void { $c = null; $r =& $c; $d = 1;
+    if ($f) { $r =& $d; } else { $r =& $c; }
+    var_dump(inner($d), $d, $c, $r); }
+q($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(1)\nint(1)\nNULL\nNULL\n",
+            "int(1)\nint(1)\nNULL\nint(1)\n",
+        ]
+    );
+}
+
+/// The writing variant: a typed by-reference callee that WRITES through the parameter of
+/// a conditionally-rebound parameter must not segfault — before R10 the force-boxed
+/// parameter made the callee write through the box pointer (measured exit 139 where PHP
+/// and clean main print int(42); #2700 review R10 GLM F-1, fixed by the same
+/// passed-by-reference filter).
+#[test]
+fn test_reference_alias_typed_byref_callee_write_on_conditional_rebind_param() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function setv(int &$n, int $v): void { $n = $v; }
+function q(int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } setv($p, 42); var_dump($p, $c); }
+q(1, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(42)\nNULL\n", "int(42)\nNULL\n"]);
+}
+
+/// Nullable by-ref parameter variant of the caller-owned component gate
+/// (#2700 review R4.1 fixtures).
+#[test]
+fn test_reference_alias_conditional_rebind_onto_nullable_byref_param() {
+    let out = compile_and_run(
+        r#"<?php
+function nullableByrefRebind(?int &$p, bool $flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r =& $p; }
+    $r = 5;
+    var_dump($p, $c);
+}
+$a = 10;
+nullableByrefRebind($a, true);
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\n");
+}
+
+/// A store through an explicit alias whose value representation differs from the cell's
+/// (Int vs Float) boxes the generation whole-frame, like a conditional write, so the
+/// publication that follows the store stays truthful (#2700 review R4.2; measured
+/// float(1.0E-323) where PHP prints float(2.5) on an int cell, and the mirror
+/// int(4611686018427387904) on a float cell, before numeric-span generations were boxed).
+#[test]
+fn test_reference_alias_numeric_span_store_boxes_the_generation() {
+    let out = compile_and_run(
+        r#"<?php
+$a = 1;
+$r =& $a;
+$r = 2.5;
+var_dump($a);
+$b = 1.5;
+$s =& $b;
+$s = 2;
+var_dump($b);
+"#,
+    );
+    assert_eq!(out, "float(2.5)\nint(2)\n");
+}
+
+/// Closure scope keys carry the span's source identity next to line and column: two
+/// included files spelling the same closure at the same coordinates get distinct scopes,
+/// so the second file's pre-scan cannot retire the first file's derived-store decisions
+/// (#2700 review R4.3; measured wrong output then segfault on the candidate, and a compile
+/// refusal on clean main, before source identity joined the scope key).
+#[test]
+fn test_reference_alias_closure_scopes_keep_source_identity() {
+    let closure = r#"<?php
+$f = function () use ($flag): void {
+    $c = "hello";
+    $r =& $c;
+    if ($flag) { $r = 1; } else { $r = "x"; }
+    var_dump($c, $r);
+};
+$f();
+"#;
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\n$flag = true;\nrequire __DIR__ . '/a.php';\nrequire __DIR__ . '/b.php';\n",
+            ),
+            ("a.php", closure),
+            ("b.php", closure),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "int(1)\nint(1)\nint(1)\nint(1)\n");
+}
+
+/// A store through an alias that changes the cell's representation class must not publish
+/// onto a concrete cell: the planner now routes such generations to the legacy lowering
+/// (the markable predicate refuses inexact members), which is what clean main runs.
+/// Before R6 the candidate published the string store onto the int cell and printed
+/// pointer garbage where PHP and clean main both print `3,3:4` (#2700 review R6 F-1,
+/// verified against a clean main build: main compiled and ran this program correctly).
+#[test]
+fn test_reference_alias_store_class_change_keeps_legacy_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+function render(int $base, string $label): string {
+    $value = 0; $ref =& $value;
+    $ref = $base; $ref = $value + 1; $ref = $label; $ref = 3;
+    return implode(",", [$value, $ref]) . ":" . ($value + 1);
+}
+echo render(5, "name"), "\n";
+"#,
+    );
+    assert_eq!(out, "3,3:4\n");
+}
+
+/// Same class on an object store: before R6 the candidate failed with an internal
+/// "local load from PHP type Object as Int" backend error where PHP and clean main both
+/// print `3` (#2700 review R6 F-2, verified against a clean main build).
+#[test]
+fn test_reference_alias_object_store_on_int_cell_keeps_legacy_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+class Tag { public $n = 1; }
+function t05(): int {
+    $value = 0; $ref =& $value;
+    $ref = $value + 1; $ref = new Tag(); $ref = 3;
+    return $value;
+}
+echo t05(), "\n";
+"#,
+    );
+    assert_eq!(out, "3\n");
+}
+
+/// An all-exact store mix (int literal then string literal) boxes the generation
+/// whole-frame (PublishConditional) instead of publishing onto the concrete cell: PHP
+/// prints the string on both names, where clean main refuses the program outright
+/// ("cannot reassign $r from int to string") — verified on both binaries at R6.
+#[test]
+fn test_reference_alias_exact_store_class_mix_boxes_the_generation() {
+    let out = compile_and_run(
+        r#"<?php
+$a = 1; $r =& $a; $r = 2; $r = "s"; var_dump($a, $r);
+"#,
+    );
+    assert_eq!(out, "string(1) \"s\"\nstring(1) \"s\"\n");
+}
+
+/// A PublishConditional (boxed) alias member read inside a numeric expression must not be
+/// treated as a numeric-region local: `numeric_expression` excludes `ref_alias_boxed_locals`
+/// members from the Mixed-numeric path (numeric_regions.rs), and the read must observe the
+/// boxed cell's runtime value. PHP prints 42 then 43; clean main prints 1 then 1 (legacy
+/// stale view), and the candidate matches PHP in default mode (#2700 review R6 F-4; the
+/// typed-scalar and null-coalesce consumers of the same set are unreachable because declared
+/// typed locals and `??=` shapes force the legacy lowering and never enter the set).
+#[test]
+fn test_reference_alias_boxed_member_in_numeric_expression_reads_the_cell() {
+    let out = compile_and_run(
+        r#"<?php
+function g(bool $flag): void {
+    $c = null; $r =& $c;
+    if ($flag) { $r = 41; } else { $r = 42; }
+    echo $c + 1, "\n";
+}
+g(true); g(false);
+"#,
+    );
+    assert_eq!(out, "42\n43\n");
+}
+
+/// A straight-line `null` store through an alias whose cell was concrete before the alias
+/// must not publish `Void` into the payload metadata: doing so retypes the slot and owner,
+/// so the next store writes no payload and the reads reinterpret the old bits. The planner
+/// now routes such a generation (Void store + concrete exact store, no null-initialized
+/// member) through the boxed-layout decision, and each store carries its own representation.
+/// Before R7 the candidate printed `string(1) "` then exited 255 where PHP and clean main
+/// print `string(1) "b"` on a string cell, and float(5.0E-324) where both print float(2.5)
+/// on a float cell (#2700 review R7 F-1, verified against a clean main build).
+#[test]
+fn test_reference_alias_null_store_on_concrete_cell_boxes_the_generation() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+$r = null;
+$r = "b";
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"b\"\n");
+
+    let out = compile_and_run(
+        r#"<?php
+$s = 1.5;
+$r = &$s;
+$r = null;
+$r = 2.5;
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "float(2.5)\n");
+}
+
+/// The boxed null store writes through the alias like PHP: the read between the two stores
+/// observes the null. Clean main keeps the pre-alias view there (it prints `ab` where PHP
+/// prints `b` — tracked in #3044); the candidate matches PHP (#2700 review R7 F-1).
+#[test]
+fn test_reference_alias_null_store_propagates_through_the_boxed_alias() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+$r = null;
+echo $s;
+$r = "b";
+echo $s;
+"#,
+    );
+    assert_eq!(out, "b");
+}
+
+/// Control for the R7 void-on-concrete rule: a generation whose only concrete evidence is a
+/// null-initialized member keeps publishing, because the null-initialized promotion re-boxes
+/// the cell to Mixed at the alias site, which already carries every store's own
+/// representation. PHP prints `string(1) "b"`; clean main prints NULL (tracked in #3032).
+#[test]
+fn test_reference_alias_null_store_on_null_initialized_cell_keeps_publishing() {
+    let out = compile_and_run(
+        r#"<?php
+$s = null;
+$r = &$s;
+$r = null;
+$r = "b";
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"b\"\n");
+}
+
+/// Membership windows are compared by walk-order ordinal, not by `(source_id, line, col)`:
+/// included files are spliced into the flat program in execution order, so a main-file store
+/// after a `require` sorts AFTER the included rebind. Before R7 the span ordering treated the
+/// post-include store as inside the window, authorized a boxed store through the abandoned
+/// cell and printed silent wrong output (`int(0) int(1) int(0)`) where PHP prints
+/// `string(5) "hello" int(1) string(5) "hello"`. The candidate now refuses the program with
+/// the same diagnostic as clean main; the refusal itself is a pre-existing main deviation
+/// from PHP tracked in #3045 (#2700 review R7 P1, verified against a clean main build).
+#[test]
+fn test_reference_alias_include_rebind_then_store_refuses_like_main() {
+    let message = check_files_error_message(
+        &[
+            (
+                "p.php",
+                "<?php\nclass Holder { public $n = 7; }\nfunction t(Holder $h): void {\n    $c = null;\n    $r = &$c;\n    $r = 1;\n    require __DIR__ . '/incq.php';\n    $r = \"hello\";\n    var_dump($h->n, $c, $r);\n}\nt(new Holder());\n",
+            ),
+            ("incq.php", "<?php\n$q = &$h->n;\n$r = &$q;\n"),
+        ],
+        "p.php",
+    );
+    assert!(
+        message.contains("cannot reassign $r from int to string"),
+        "unexpected diagnostic: {}",
+        message
+    );
+}
+
+/// Disqualifying write shapes on an alias member keep the legacy lowering, and the legacy
+/// lowering is PHP-exact for these forms: compound assignment and increment read back the
+/// written value through the source name on every build (clean main included). Pins the
+/// disqualify path so a future planner change cannot silently route these forms into
+/// publication (#2700 review R7 F-2).
+#[test]
+fn test_reference_alias_compound_and_incdec_writes_read_php_exact() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+$r .= "b";
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(2) \"ab\"\n");
+
+    let out = compile_and_run(
+        r#"<?php
+$i = 1;
+$r = &$i;
+$r++;
+var_dump($i);
+"#,
+    );
+    assert_eq!(out, "int(2)\n");
+}
+
+/// Same pin for the unpack write forms: list assignment, foreach by value and foreach by
+/// reference over a named array all read PHP-exact on clean main and on the candidate
+/// (#2700 review R7 F-2; the by-reference foreach rebinds the member to the array elements,
+/// which detaches it from the aliased cell exactly like PHP).
+#[test]
+fn test_reference_alias_list_and_foreach_writes_read_php_exact() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+[$r] = ["b"];
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"b\"\n");
+
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+foreach (["x", "y"] as $r) { }
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"y\"\n");
+
+    let out = compile_and_run(
+        r#"<?php
+$s = "a";
+$r = &$s;
+$arr = ["x", "y"];
+foreach ($arr as &$r) { }
+var_dump($s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"a\"\n");
+}
+
+/// End-to-end pin for the conditional-site inventory's lowering consumer: a conditional
+/// rebind onto a NON-variable source (array element) files a conditional site, and lowering
+/// skips the whole-frame payload-metadata retype inside the arm. The condition is runtime
+/// (`$argc > 1`, run per argument vector) so the branch survives the post-typecheck optimizer
+/// down to lowering — a literal flag is constant-folded and never exercises the gate (review
+/// R8 deepseek F-1: the previous literal-flag fixture was vacuous). On the taken path the
+/// alias forms at runtime and the following store writes through to the array element; on the
+/// untaken path the store stays a plain local store. Both arms read PHP-exact on clean main
+/// and on the candidate (verified on all three builds; #2700 review R7 F-3; the inventory
+/// itself is pinned by the lib test
+/// `conditional_non_variable_rebind_files_the_conditional_site_inventory`).
+#[test]
+fn test_reference_alias_conditional_array_element_rebind_runs_php_exact_on_both_paths() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+$arr = [0];
+$r = 1;
+if ($argc > 1) { $r = &$arr[0]; }
+$r = 5;
+var_dump($r, $arr[0]);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(5)\nint(0)\n", "int(5)\nint(5)\n"]);
+}
+
+/// Rebinding onto a NON-variable source (array element) keeps the legacy lowering:
+/// the previous source local is untouched and no publication group forms — the
+/// detach branches on those paths are defensive no-ops (review R10 deepseek F-1:
+/// the docs over-sold the detach). PHP, clean main and the candidate all print the
+/// same output on this shape (verified on the exact head); the write through the
+/// new alias still reaches the array element through the legacy path.
+#[test]
+fn test_reference_alias_non_variable_rebind_keeps_previous_source_untouched() {
+    let out = compile_and_run(
+        r#"<?php
+$c = "c";
+$r =& $c;
+$arr = [0];
+$r =& $arr[0];
+$r = 5;
+var_dump($c, $r, $arr[0]);
+"#,
+    );
+    assert_eq!(out, "string(1) \"c\"\nint(5)\nint(5)\n");
+}
+
+/// A typed by-reference callee on a conditionally-rebound parameter, followed by a store
+/// through the rebound target after the merge: the whole alias component keeps the legacy
+/// lowering (review R10b GLM F-1). Before the component-Legacy planner rule, the R10
+/// force-box filter removed the component from the boxed set while the straight-line
+/// generation still published — the null-initialized source was promoted into a Mixed cell
+/// and the shared name carried whole-frame Mixed metadata, so the post-merge store compiled
+/// a boxed store into the by-ref parameter's raw int cell on the taken path (measured
+/// segfault exit 139 where PHP and clean main print int(5)). The taken arm is PHP-exact;
+/// the untaken arm is main-identical (clean main prints int(42)/NULL/NULL where PHP
+/// propagates the store — the pre-existing #3032/#3044 stale family, not expanded here).
+#[test]
+fn test_reference_alias_typed_byref_callee_store_through_rebound_target_runs_main_identical() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function setv(int &$n, int $v): void { $n = $v; }
+function q(int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } setv($p, 42); $r = 5; var_dump($p, $r, $c); }
+q(10, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(42)\nNULL\nNULL\n", "int(5)\nint(5)\nNULL\n"]);
+}
+
+/// A by-value argument of a callee that declares a by-reference parameter is NOT marked
+/// passed_by_ref (review R10b GLM F-2 / deepseek F-1): only a genuine by-reference
+/// position may exclude an alias component from force-boxing. The blanket mark removed
+/// the force-box from the by-value name, left the straight-line generation publishing,
+/// and segfaulted the post-merge store through the rebound target (measured exit 139
+/// where PHP and clean main print int(5)). Both arms are PHP-exact after the tri-state
+/// fix — on the untaken arm better than clean main, which keeps the stale NULL view.
+#[test]
+fn test_reference_alias_byvalue_argument_of_byref_callee_keeps_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function takes2(int &$n, int $v): int { return $v; }
+function q(int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } $t = 0; takes2($t, $p); $r = 5; var_dump($p, $r, $c, $t); }
+q(10, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        ["int(10)\nint(5)\nint(5)\nint(0)\n", "int(5)\nint(5)\nNULL\nint(0)\n"]
+    );
+}
+
+/// The documented candidate-only refusal (#3050): a store published onto a null-initialized
+/// generation makes a later type-changing store fail the ordinary merge. Clean main compiles
+/// the program with a stale view (measured on the exact head); the candidate refuses with
+/// the ordinary merge diagnostic. Pins the documented behavior so a planner change cannot
+/// silently accept or silently miscompile the shape (review R10b GLM F-3: the refusal was
+/// documented in types.md but had no fixture).
+#[test]
+fn test_reference_alias_null_init_generation_type_change_store_refuses_as_documented() {
+    let message = check_files_error_message(
+        &[(
+            "main.php",
+            "<?php\n$c = null;\n$r = &$c;\n$r = 1;\n$c = $argv[0];\nvar_dump($c, $r);\n",
+        )],
+        "main.php",
+    );
+    assert!(
+        message.contains("cannot reassign $c from int to string"),
+        "unexpected diagnostic: {}",
+        message
+    );
+}
+
+/// `--strict-locals` disables publication: a publication-only program keeps the legacy
+/// stale-view behavior there, main-identical (measured on the exact head: clean main prints
+/// NULL/NULL in both modes; the default-mode candidate publishes and prints int(5)/int(5),
+/// PHP-exact). Pins the documented mode carve-out (review R10b GLM F-4).
+#[test]
+fn test_reference_alias_strict_locals_keeps_publication_only_programs_main_identical() {
+    let source = r#"<?php
+$c = null;
+$r =& $c;
+$r = 5;
+var_dump($c, $r);
+"#;
+    assert_eq!(compile_and_run(source), "int(5)\nint(5)\n");
+    assert_eq!(
+        compile_cli_file_and_run_with_flags(source, &["--strict-locals"]),
+        "NULL\nNULL\n"
+    );
+}
+
+/// A conditional rebind still force-boxes under `--strict-locals` (the LegacyConditional
+/// decision precedes the strict-locals clause), so the candidate stays PHP-exact on both
+/// arms where clean main keeps the stale view on the untaken arm (measured on the exact
+/// head: clean main --strict-locals prints int(10)/NULL/NULL untaken). Pins the mode nuance
+/// review R10b flagged (GLM F-4 / deepseek secondary): "identical to a build without this
+/// feature" holds for publication-only programs, not for conditional-rebind force-box
+/// shapes.
+#[test]
+fn test_reference_alias_strict_locals_conditional_rebind_force_box_stays_php_exact() {
+    let outputs = compile_cli_file_and_run_with_flags_per_argv(
+        r#"<?php
+function q(int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } $r = 5; var_dump($p, $r, $c); }
+q(10, $argc > 1);
+"#,
+        &["--strict-locals"],
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(10)\nint(5)\nint(5)\n", "int(5)\nint(5)\nNULL\n"]);
+}
+
+/// A NAMED argument to a typed by-reference position that rejects null carries the same
+/// passed_by_ref marks as the positional form (review R12 deepseek F-1): the scan unwraps
+/// NamedArg/ErrorSuppress before classifying, exactly like disqualify_root does. Before the
+/// unwrap the marks were lost, the component stayed in the force-box set and the typed
+/// callee read the box pointer as the payload — measured segfault exit 139 on both arms
+/// where PHP and clean main print int(42). Both arms are PHP-exact after the fix.
+#[test]
+fn test_reference_alias_named_argument_typed_byref_callee_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function setv(int &$n, int $v): void { $n = $v; }
+function q(int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } setv(n: $p, v: 42); var_dump($p, $r, $c); }
+q(10, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(42)\nNULL\nNULL\n", "int(42)\nint(42)\nNULL\n"]);
+}
+
+/// The read-only named-argument variant: `inner(x: $d)` on a conditionally-rebound local.
+/// Pre-fix the lost marks force-boxed the local and the callee printed the box pointer as
+/// the payload (measured int(4450649048) where PHP and clean main print int(1)); after the
+/// unwrap both arms are PHP-exact (review R12 deepseek F-1).
+#[test]
+fn test_reference_alias_named_argument_byref_read_on_rebound_local_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function inner(int &$x): int { return $x; }
+function q(bool $f): void { $c = null; $r =& $c; $d = 1; if ($f) { $r =& $d; } else { $r =& $c; } var_dump(inner(x: $d), $d, $c, $r); }
+q($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        ["int(1)\nint(1)\nNULL\nNULL\n", "int(1)\nint(1)\nNULL\nint(1)\n"]
+    );
+}
+
+/// A STATIC local inside a conditional rebind keeps the whole alias component on the legacy
+/// lowering (review R12 GLM F-1): the static's slot outlives the call and keeps its declared
+/// representation, so force-boxing or publishing would stamp Mixed metadata on names whose
+/// cell is the static's raw slot on the taken path — measured segfault exit 139 where PHP
+/// and clean main exit 0. The taken arm is PHP-exact: the promotion reads the static's
+/// payload from its `.comm` symbol, where clean main read the uninitialized frame word —
+/// garbage that happened to equal argc on macOS (int(2)) and pointer garbage on linux.
+/// Write-through visibility back into the static's symbol remains the tracked static-alias
+/// stale-read family, not expanded here.
+#[test]
+fn test_reference_alias_static_local_in_conditional_rebind_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function f(bool $x): void { static $s = 1; $c = null; $r =& $c; if ($x) { $r =& $s; } var_dump($s, $c, $r); }
+f($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(1)\nNULL\nNULL\n", "int(1)\nNULL\nint(1)\n"]);
+}
+
+/// The store variant of the static shape: a post-merge store through the rebound target.
+/// Pre-fix the taken arm segfaulted (exit 139) and the untaken arm published PHP-exact;
+/// the component-Legacy rule makes BOTH arms main-identical (clean main prints
+/// int(1)/NULL/NULL untaken and int(1)/NULL/int(5) taken) — the sound whole-frame choice,
+/// since the shared name's cell is the static's raw slot on the taken path (review R12
+/// GLM F-1).
+#[test]
+fn test_reference_alias_static_local_rebind_store_runs_main_identical() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function f(bool $x): void { static $s = 1; $c = null; $r =& $c; if ($x) { $r =& $s; } $r = 5; var_dump($s, $c, $r); }
+f($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(1)\nNULL\nNULL\n", "int(1)\nNULL\nint(5)\n"]);
+}
+
+/// A null-initialized source that rebinds away at a later STRAIGHT-LINE site keeps the whole
+/// component on the legacy lowering (review R13 GLM F-1): publication would promote the
+/// null-init source into a Mixed box, and the straight-line rebind site releases that cell's
+/// owner while the remaining member still points at it — measured segfault exit 139 where
+/// PHP prints int(5)/int(1)/int(5) and clean main exits 0 with int(5)/NULL/int(5). After the
+/// component-Legacy rule the candidate is main-identical (the remaining member's stale NULL
+/// read is clean main's pre-existing store-through-alias family, tracked in #3044's family).
+#[test]
+fn test_reference_alias_null_init_source_rebind_straight_line_runs_main_identical() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null; $r =& $c; $other = 5; $c =& $other; $r = 1; var_dump($c, $r, $other);
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\nint(5)\n");
+}
+
+/// The read-only variant of the null-init source rebind: pre-fix the remaining member read
+/// the tagged-null sentinel as an integer (measured bool(false) + int(9223372036854775806)
+/// where PHP and clean main print bool(true) + NULL); after the component-Legacy rule the
+/// candidate is PHP-exact and main-identical on this shape (review R13 GLM F-1).
+#[test]
+fn test_reference_alias_null_init_source_rebind_read_is_php_exact() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null; $r =& $c; $other = 5; $c =& $other; $x = $r; var_dump($x === null, $c, $r, $other);
+"#,
+    );
+    assert_eq!(out, "bool(true)\nint(5)\nNULL\nint(5)\n");
+}
+
+/// A variable-callee call (`$fn($d)` parses as ClosureCall, not ExprCall) on an alias-component
+/// member carries both passed_by_ref marks (review R13): the runtime callee may bind the
+/// argument by reference, so the component keeps the legacy lowering instead of force-boxing
+/// the local — pre-fix the first-store hoist boxed `$d` and the runtime-resolved typed by-ref
+/// callee read the box pointer as the payload (measured int(4451069496) where PHP and clean
+/// main print int(1)). Both arms are main-identical after the fix (clean main prints the same
+/// stale NULL for the rebound target on the taken arm).
+#[test]
+fn test_reference_alias_dynamic_callee_call_on_component_member_runs_main_identical() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function inner(int &$x): int { return $x; }
+function q(bool $f): void { $c = null; $r =& $c; $d = 1; $fn = 'inner'; if ($f) { $r =& $d; } var_dump($fn($d), $d, $c, $r); }
+q($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        ["int(1)\nint(1)\nNULL\nNULL\n", "int(1)\nint(1)\nNULL\nNULL\n"]
+    );
+}
+
+/// A by-value `?int` (tagged-ABI) parameter inside a conditional-rebind component stays
+/// PHP-exact on both arms (review R13 deepseek F-2 adjacent-fixture gap; measured on the
+/// exact head: clean main keeps the stale NULL view on the untaken arm, the candidate
+/// publishes PHP-exact). Pins the tagged-parameter class the R9 heap-clean fixture covers
+/// for object/string/array payloads.
+#[test]
+fn test_reference_alias_tagged_nullable_param_in_conditional_rebind_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function q(?int $p, bool $f): void { $c = null; $r =& $c; if ($f) { $r =& $p; } $r = 5; var_dump($p, $r, $c); }
+q(10, $argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(outputs, ["int(10)\nint(5)\nint(5)\n", "int(5)\nint(5)\nNULL\n"]);
+}
+
+/// Rebinding onto a property source keeps the previous source local untouched and writes
+/// through the new alias (review R13 deepseek F-2 adjacent-fixture gap, generalizing the
+/// array-element rebind fixture; measured on the exact head: the candidate prints
+/// string(1) "keep"/int(5)/int(5), PHP-exact — clean main SIGSEGVs on this shape, tracked
+/// in #3061's family).
+#[test]
+fn test_reference_alias_property_source_rebind_keeps_previous_source_untouched() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public $v = 9; }
+$o = new P();
+$s = "keep";
+$r =& $s;
+$r =& $o->v;
+$r = 5;
+var_dump($s, $r, $o->v);
+"#,
+    );
+    assert_eq!(out, "string(4) \"keep\"\nint(5)\nint(5)\n");
+}
+
+/// A conditional rebind onto a by-ref closure capture, called multiple times with different
+/// flag values, keeps the whole component on the legacy lowering (review R13 deepseek F-1):
+/// the capture's cell belongs to the enclosing frame and keeps its representation, so
+/// publication would stamp whole-frame metadata on names whose cell is the capture's raw
+/// cell on the taken path — measured segfault exit 139 on the third call where PHP prints
+/// int(5)/NULL/int(5) and clean main exits 0 with the main-identical stale view. The scan
+/// exports `active_ref_params` (which includes by-ref captures via `closure_ref_params`)
+/// because `by_ref_captured_locals` is taken by `enter_local_binding_scope` before the scan
+/// runs; the planner routes every generation of a component holding a caller-owned name
+/// Legacy, and the lowering's `caller_owned_ref_locals` unions the same export.
+#[test]
+fn test_reference_alias_conditional_rebind_onto_byref_capture_multi_call_runs_main_identical() {
+    let out = compile_and_run(
+        r#"<?php
+function run(bool $flag): void {
+    $p = 10;
+    $f = function () use (&$p, $flag): void {
+        $c = null; $r =& $c;
+        if ($flag) { $r =& $p; }
+        $r = 5;
+        var_dump($p, $c, $r);
+    };
+    $f();
+}
+run(true);
+run(false);
+run(true);
+"#,
+    );
+    assert_eq!(out, "int(5)\nNULL\nNULL\nint(10)\nNULL\nNULL\nint(5)\nNULL\nNULL\n");
+}
+
+/// A conditional rebind onto a foreign cell (property source) followed by a store through
+/// the target keeps the whole component on the legacy lowering (review R13 GLM F-1): the
+/// property cell belongs to the object and keeps its raw representation, so publication
+/// would compile a boxed store into it — measured segfault exit 139 on the second call
+/// where PHP prints int(5)/int(5)/int(9) and clean main exits 0 with the main-identical
+/// stale view. The scan records `foreign_cell_bound` at the non-variable RefAssign arm and
+/// exports it; the planner routes every generation of a component holding such a name
+/// Legacy, and the lowering's mark set excludes the same components.
+#[test]
+fn test_reference_alias_conditional_rebind_onto_property_cell_multi_call_runs_main_identical() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public $v = 9; }
+function run(bool $flag): void {
+    $c = null; $r =& $c; $o = new P(); $p =& $o->v;
+    if ($flag) { $r =& $p; }
+    $r = 5;
+    var_dump($c, $r, $o->v);
+}
+run(false);
+run(true);
+"#,
+    );
+    assert_eq!(out, "NULL\nNULL\nint(9)\nNULL\nint(5)\nint(5)\n");
+}
+
+/// A constructor argument that a typed by-ref `__construct` parameter receives carries both
+/// passed_by_ref marks (review R14 GLM F-1): the scan runs before the typed walk resolves the
+/// constructor signature, so without the marks the component stays in the force-box set, the
+/// entry hoist boxes the local, and the constructor reads the box pointer as the payload —
+/// measured segfault exit 139 where PHP and clean main print int(42). The `NewScopedObject` /
+/// `NewObject` / `NewGeneric` arm now calls `mark_dynamic_call_args_passed_by_ref` like the
+/// `ClosureCall` and `ExprCall` arms.
+#[test]
+fn test_reference_alias_constructor_byref_param_on_component_member_runs_php_exact() {
+    let out = compile_and_run(
+        r#"<?php
+class K { public function __construct(int &$n) { $n = 42; } }
+function run(bool $flag): void {
+    $c = null; $r =& $c; $p = 1;
+    if ($flag) { $r =& $p; }
+    $k = new K($p);
+    var_dump($p, $c, $r);
+}
+run(false);
+run(true);
+"#,
+    );
+    assert_eq!(out, "int(42)\nNULL\nNULL\nint(42)\nNULL\nint(42)\n");
+}
+
+/// A null-initialized local JOINING a concrete cell does not get the null-init carve-out
+/// (review R15 GLM F-1): the carve-out applies only when the cell the generation formed on
+/// — the source of its first formation site — is itself null-initialized. Here `$r = null`
+/// joins `$a`'s concrete int cell via `$r =& $a`, so the int/str class mix boxes the
+/// generation and every store writes through the shared cell — PHP-exact on every platform.
+///
+/// The stores must stay exactly typed by the syntactic pre-scan: an inexact store
+/// (arithmetic on a local, array fetch, call return) disqualifies the generation from
+/// boxing and keeps the legacy lowering, which miscompiles the type-mismatched store on
+/// every platform — clean main included (its macOS `int(1) int(1)` came from the backend
+/// storing the state-flag register, linux stored the raw string pointer). That family is
+/// tracked in issue #3131, not expanded here.
+#[test]
+fn test_reference_alias_null_init_joiner_on_concrete_cell_boxes_and_writes_through() {
+    let out = compile_and_run(
+        r#"<?php
+$r = null; $a = 1; $r =& $a; $r = 2; $r = "hello"; var_dump($a, $r);
+"#,
+    );
+    assert_eq!(out, "string(5) \"hello\"\nstring(5) \"hello\"\n");
+}
+
+/// A builtin in-place by-ref argument (sort($a)) followed by a conditional alias rebind
+/// onto the mutated array and a post-merge store keeps the component boxable and
+/// publishing (review R16 deepseek P1): builtin by-ref storage is compiler-managed and
+/// boxable, so sort() takes the boxed cell. The old broader passed_by_ref_locals export
+/// (every passed_by_ref, not just rejects_null) desynchronized the lowering filter from
+/// the planner — the component was published but excluded from the force-box set, so the
+/// post-merge store wrote a box pointer into the raw array cell (measured
+/// array(4){0,0,0,0} where PHP prints array(1){9}). The export is now narrowed to
+/// rejects-null positions only, matching the planner's component_passed_by_ref predicate.
+#[test]
+fn test_reference_alias_builtin_byref_then_conditional_rebind_store_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function f(bool $flag): void {
+  $a = [3, 1, 2];
+  sort($a);
+  $c = null; $r = &$c;
+  if ($flag) { $r = &$a; }
+  $r = [9];
+  var_dump($a, $c, $r);
+}
+f($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "array(3) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n  [2]=>\n  int(3)\n}\narray(1) {\n  [0]=>\n  int(9)\n}\narray(1) {\n  [0]=>\n  int(9)\n}\n",
+            "array(1) {\n  [0]=>\n  int(9)\n}\nNULL\narray(1) {\n  [0]=>\n  int(9)\n}\n",
+        ]
+    );
+}
+
+/// A named method call with a typed by-ref parameter that rejects null carries both
+/// passed_by_ref marks (review R18 sub-agent planner P1): disqualify_named_method_arguments
+/// previously set only passed_by_ref (via disqualify_call_arguments), never
+/// passed_by_ref_rejects_null — unlike the function-call path (declared_by_ref_null_promotion)
+/// which classifies each position. The planner's component_passed_by_ref did not fire and the
+/// lowering export missed the name, desynchronizing the two sides: the component stayed in the
+/// force-box set, the entry hoist boxed the local, and the typed by-ref method callee read the
+/// box pointer as the payload (measured segfault exit 139 on both argv paths where PHP and
+/// clean main exit 0; control with a plain function m(int &$n) passes, isolating the method
+/// path). The fix sets passed_by_ref_rejects_null when any candidate signature has a by-ref
+/// non-pointer param whose type rejects null, unwrapping NamedArg/ErrorSuppress like the
+/// function path.
+#[test]
+fn test_reference_alias_named_method_typed_byref_rejects_null_runs_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+class C { public function m(int &$n): void { $n = 42; } }
+function f(bool $flag): void {
+    $x = 1; $z = 2;
+    $y =& $x;
+    if ($flag) { $y =& $z; }
+    $c = new C();
+    $c->m($x);
+    var_dump($x, $y, $z);
+}
+f($argc > 1);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(42)\nint(42)\nint(2)\n",
+            "int(42)\nint(2)\nint(2)\n",
+        ]
+    );
+}
+
+/// A nullable scalar by-ref parameter (`?int &$n`) expects inline tagged-scalar storage,
+/// not boxed Mixed (Greptile PR #2706 issue 1, P1): the old `Promotable` classification
+/// treated any null-admitting type as boxed-Mixed-compatible, so a conditional rebind
+/// force-boxed the caller's local and the callee read the box pointer as the tagged
+/// scalar payload (measured int(4519097048) where PHP prints int(1)). The `Promotable`
+/// classification is now reserved for types that genuinely use boxed Mixed storage
+/// (`mixed`, standalone `null`); nullable scalars and typed non-scalars are
+/// `ByRefRejectsNull` and keep the legacy lowering.
+#[test]
+fn test_reference_alias_nullable_scalar_byref_call_reads_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function inner(?int &$n): ?int { return $n; }
+$c = null; $r =& $c; $d = 1;
+var_dump(inner($d));
+$flag = $argc > 1;
+if ($flag) { $r =& $d; }
+var_dump($d, $c, $r);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(1)\nint(1)\nNULL\nNULL\n",
+            "int(1)\nint(1)\nNULL\nint(1)\n",
+        ]
+    );
+}
+
+/// A named argument to a typed by-ref method parameter must receive both
+/// passed_by_ref marks (Greptile PR #2706 R20+P2 review, P1): the old
+/// disqualify_named_method_arguments early-returned for any NamedArg/Spread
+/// with a blanket disqualify_call_arguments that set passed_by_ref but NOT
+/// passed_by_ref_rejects_null. A local used in a conditional rebind could
+/// still be force-boxed, and the typed by-ref method callee would read the
+/// box pointer as the payload. The fix resolves named arguments to their
+/// parameter index by name and applies the same per-argument classification
+/// as positional arguments.
+#[test]
+fn test_reference_alias_named_method_arg_typed_byref_rejects_null_runs_php_exact() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+class K { public function inner(int &$n): int { $n = 42; return $n; } }
+$c = null; $r =& $c; $d = 1;
+$flag = $argc > 1;
+if ($flag) { $r =& $d; }
+$o = new K();
+var_dump($o->inner(n: $d));
+var_dump($d, $c, $r);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(42)\nint(42)\nNULL\nNULL\n",
+            "int(42)\nint(42)\nNULL\nint(42)\n",
+        ]
+    );
+}
+
+/// Rebinding a name onto another cell must not damage the values earlier aliases of the
+/// abandoned cell still hold (Greptile P1, SHA 3d84dc5ef6: "Rebinding damages earlier alias
+/// values"). The whole-frame payload retype this review flagged narrowed the target slot's
+/// metadata Str->Int at the rebind, so the pre-rebind `store_local`/"promote_local_ref_cell"
+/// lowered against the retyped metadata: measured backend error `local load from PHP type Int
+/// as Str` on the head, and a silent string(0) "" miscompile when only the load proof was
+/// fixed. The fix records rebinds in an era-sequential binding proof table
+/// (`ref_cell_bindings`) instead of retyping whole-frame metadata, so every era keeps the
+/// monotonic widening its own lowering reads.
+#[test]
+fn test_reference_alias_rebind_keeps_earlier_alias_value() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $p): void { $r = "keep"; $s =& $r; $r =& $p; var_dump($s); }
+f(42);
+"#,
+    );
+    assert_eq!(out, "string(4) \"keep\"\n");
+}
+
+/// Same rebind damage through a typed-property source: the earlier alias must keep the
+/// abandoned cell's string while the rebound name reads the property's int (measured backend
+/// error InstId(29) on the retyped head; PHP prints string(4) "keep"/int(9)/int(9)).
+#[test]
+fn test_reference_alias_rebind_onto_typed_property_keeps_earlier_alias() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public int $v = 9; }
+function f(): void { $o = new P(); $r = "keep"; $s =& $r; $r =& $o->v; var_dump($s, $r, $o->v); }
+f();
+"#,
+    );
+    assert_eq!(out, "string(4) \"keep\"\nint(9)\nint(9)\n");
+}
+
+/// A write through the rebound name after the rebind must land in the NEW cell (the int
+/// parameter's) while the earlier alias keeps the abandoned cell's string (clean main
+/// SIGSEGVs on this shape; the retyped head printed it correctly only because the whole-frame
+/// retype poisoned the earlier era's metadata).
+#[test]
+fn test_reference_alias_rebind_then_write_lands_in_new_cell() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $p): void { $r = "keep"; $s =& $r; $r =& $p; $r = 7; var_dump($s, $r, $p); }
+f(42);
+"#,
+    );
+    assert_eq!(out, "string(4) \"keep\"\nint(7)\nint(7)\n");
+}
+
+/// A write through the EARLIER alias after the rebind must land in the abandoned cell, which
+/// the rebind's whole-frame widening re-shaped to a boxed cell: the store must compile the
+/// boxed path. Measured string(0) "" on clean main AND on the first era-sequential candidate
+/// (the alias's binding proof kept the pre-widening Str payload while the cell had been
+/// re-shaped whole-frame); the governing-slot propagation in `set_local_type_impl` widens
+/// every binding derived from a re-shaped slot, and PHP prints string(7) "changed".
+#[test]
+fn test_reference_alias_write_through_old_alias_after_rebind_uses_reshaped_cell() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $p): void { $r = "keep"; $s =& $r; $r =& $p; $s = "changed"; var_dump($s, $r, $p); }
+f(42);
+"#,
+    );
+    assert_eq!(out, "string(7) \"changed\"\nint(42)\nint(42)\n");
+}
+
+/// Two successive rebinds move the name across three cells; the first alias must keep the
+/// original cell's value and each write domain must stay isolated (measured on the era-
+/// sequential candidate: string(1) "a"/int(2)/int(1)/int(2), PHP-exact).
+#[test]
+fn test_reference_alias_double_rebind_keeps_first_alias_value() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $p1, int $p2): void { $r = "a"; $s =& $r; $r =& $p1; $r =& $p2; var_dump($s, $r, $p1, $p2); }
+f(1, 2);
+"#,
+    );
+    assert_eq!(out, "string(1) \"a\"\nint(2)\nint(1)\nint(2)\n");
+}
+
+/// A conditional rebind followed by a write must work on BOTH paths: the not-taken path
+/// writes through the original shared cell (both aliases see int(7)), the taken path writes
+/// into the parameter's cell (the earlier alias keeps string(4) "keep"). Measured PHP-exact
+/// on the era-sequential candidate for both argv shapes.
+#[test]
+fn test_reference_alias_conditional_rebind_then_write_both_paths() {
+    let outputs = compile_and_run_per_argv(
+        r#"<?php
+function f(int $p): void { $r = "keep"; $s =& $r; if ($GLOBALS['flag']) { $r =& $p; } $r = 7; var_dump($s, $r, $p); }
+$GLOBALS['flag'] = $argc > 1;
+f(42);
+"#,
+        &[&[], &["x"]],
+    );
+    assert_eq!(
+        outputs,
+        [
+            "int(7)\nint(7)\nint(42)\n",
+            "string(4) \"keep\"\nint(7)\nint(7)\n",
+        ]
+    );
+}
