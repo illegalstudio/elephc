@@ -1029,7 +1029,7 @@ implement it as a bridge crate and register a `--with-<crate>` flag** instead of
 hand-writing it in the runtime. A *bridge crate* is a `staticlib` under
 `crates/elephc-<name>/` that elephc links into compiled PHP programs on demand.
 The whole linking model is table-driven from the `BRIDGES` table in
-`src/linker.rs`, so wiring a new bridge is a single table entry plus the PHP-facing
+`src/linker/bridges.rs`, so wiring a new bridge is a single table entry plus the PHP-facing
 surface.
 
 Follow these technical specifications in full.
@@ -1211,7 +1211,7 @@ cannot see it.
 
 ### 6. Tests
 
-- Unit-test the `BRIDGES`/flag mapping in `src/linker.rs` and the CLI parsing in
+- Unit-test the `BRIDGES`/flag mapping in `src/linker/bridges.rs` and the CLI parsing in
   `src/cli.rs` (both are fast, no assembler/linker).
 - Add codegen/end-to-end tests that exercise the feature, and error tests for
   argument-count/usage diagnostics, per the test-coverage rules in `CLAUDE.md`.

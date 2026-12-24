@@ -30,7 +30,7 @@ The compiler outputs a native binary next to the source file (e.g., `file.php` �
 
 **Every feature must have tests before it's considered done.** The test suite is the primary quality gate.
 
-Local agent runs should stay focused. By default, run only the build checks and tests needed to validate the implementation or regression you touched, then rely on CI for the complete matrix. Do **not** run the full local suite (`cargo test`, `cargo test -- --include-ignored`, or full Linux Docker scripts) unless the user explicitly asks for it, you are doing a release/pre-release verification, CI is unavailable for the needed signal, or a broad/high-risk change cannot be validated responsibly with focused tests.
+Local agent runs should stay focused. By default, run only the build checks and tests needed to validate the implementation or regression you touched, then rely on CI for the complete matrix. Do **not** run the full local suite (`cargo test`, `cargo test -- --include-ignored`, or full Linux Docker scripts) unless the user explicitly asks for it, CI is unavailable for the needed signal, or a broad/high-risk change cannot be validated responsibly with focused tests.
 
 ### Running tests
 
@@ -56,7 +56,7 @@ necessary local target validation.
 ./scripts/test-linux-arm64.sh --rebuild            # rebuild the Docker image first
 ```
 
-Some tests are marked `#[ignore]` because they require external libraries (e.g., SDL2) not available in CI. Run ignored tests only when the change touches that surface, during explicit release verification, or when the user asks for them.
+Some tests are marked `#[ignore]` because they require external libraries (e.g., SDL2) not available in CI. Run ignored tests only when the change touches that surface or when the user asks for them.
 
 ### Test strategy during development
 
@@ -146,7 +146,7 @@ by EIR lowering and `src/codegen/`.
 | `crates/elephc-chopper/src/syntax/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
 | `crates/elephc-chopper/src/syntax/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
 | `src/magic_constants/`, `src/magic_constants.rs` | `substitute_file_and_scope_constants()` | Lowers PHP magic constants before resolver/name-resolver/optimizer passes |
-| `src/conditional.rs` | `apply()` | Applies compiler `ifdef` conditional branches |
+| `src/conditional/` | `apply()` | Applies compiler `ifdef` conditional branches |
 | `src/goto_lowering.rs`, `src/goto_lowering/` | `lower_program()` | Validates each file's `goto` jumps and rewrites them into dispatch loops (`while` + `continue N`) before any pass that reads control flow; no `StmtKind::Goto` survives it |
 | `src/resolver/` | `resolve()` | Resolves `include`/`require`, discovers declarations, and tracks include-loaded function variants. Runs before namespace/name canonicalization |
 | `src/name_resolver/` | `resolve()` | Applies namespace/use rules, rewrites references to canonical fully-qualified names, handles PHP-style builtin fallback, and flattens namespace-only AST nodes before type checking |
@@ -158,7 +158,7 @@ by EIR lowering and `src/codegen/`.
 | `src/codegen/` | `generate()` | Active EIR → target assembly backend |
 | `src/codegen_support/abi/` | ABI helpers | Target-specific argument materialization, frame layout, registers, stack slots, symbols, and call helpers |
 | `src/codegen_support/runtime/` | Runtime emitters | Shared `__rt_*` helpers and runtime data used by generated programs |
-| `src/codegen/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
+| `src/codegen_support/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
 | `src/runtime_cache.rs` | `prepare_runtime_object()` | Builds/reuses the target runtime object before final linking |
 | `src/errors/` | `report()` | Error formatting with line:col |
 | `crates/elephc-chopper/src/syntax/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
@@ -201,7 +201,7 @@ the bridge's `flag_name` (`crate_name` minus the `elephc-` prefix): `--with-pdo`
 entry point). An unknown `--with-<name>` is a hard CLI error listing the valid
 crates. The end-to-end wiring is CLI (`src/cli.rs`, `with_crates`) → pipeline
 (`src/pipeline.rs`: force-link + prelude forcing) → linker
-(`src/linker.rs`: `forced_whole_archive`).
+(`src/linker/mod.rs`: `forced_whole_archive`).
 
 `--with-regex` is the explicit non-bridge exception: it enables
 `RuntimeFeatures::regex` for opaque dynamic eval source, resolves the managed
@@ -319,7 +319,7 @@ Common places to audit:
 - Namespace/use/FQN rewriting in `src/name_resolver/`
 - Type checking, inference, return analysis, warnings, and type compatibility in `src/types/`
 - Optimizer folding, propagation, DCE, control-flow normalization, and effect modeling in `src/optimize/`
-- Program usage scans in `src/codegen/program_usage/`
+- Program usage scans in `src/codegen_support/program_usage/`
 - Local/hidden-slot declaration in `src/ir_lower/context.rs` and frame placement in `src/codegen/`
 - Ownership metadata in `src/ir_lower/ownership.rs`, EIR ownership lowering in `src/codegen/lower_inst/ownership.rs`, and related runtime/GC paths
 - EIR lowering in `src/ir_lower/` plus EIR backend lowering in `src/codegen/`
@@ -669,7 +669,7 @@ sidebar:
 - **Do not edit `CHANGELOG.md` during ordinary development.** Feature, fix, refactor, documentation, dependency, and maintenance Pull Requests must not add entries under `[Unreleased]` or a numbered release.
 - Keep `[Unreleased]` empty between releases. Do not accumulate one changelog bullet per Pull Request.
 - Only an explicit release-preparation task may add, move, rewrite, or remove changelog bullets.
-- Before cutting a release, run the `prepare-release-changelog` skill. It must reconcile every merged Pull Request and direct commit since the latest published release against the exact candidate SHA, then write the approved user-facing bullets directly under the numbered candidate release section. An incomplete source ledger or unresolved commit is a release blocker.
+- Before cutting a release, run the `doc-update` skill and then the `elephc-release` skill. Release preparation is a static audit: it runs no local test suite and takes build and test evidence from CI on the exact candidate commit. `elephc-release` must reconcile every merged Pull Request and direct commit since the latest published release against the exact candidate SHA, then write the approved user-facing bullets directly under the numbered candidate release section. An incomplete source ledger or unresolved commit is a release blocker.
 - If the target version is not known, stop and ask for it before editing the changelog. Do not use `[Unreleased]` as a staging section for a known release.
 
 When cutting a release:
