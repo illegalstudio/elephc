@@ -41,6 +41,24 @@ pub(crate) fn lower_elephc_phar_archive_error(
     )
 }
 
+/// Lowers `__elephc_phar_archive_valid(path, is_data)` into the archive-validity probe bridge.
+///
+/// The bridge takes `(path_ptr, path_len, is_data)` and returns 1 when the archive is
+/// valid under the current `phar.require_hash` policy, so it reuses the same
+/// `(string, int) -> bool` shape as the signing hash bridge.
+pub(crate) fn lower_elephc_phar_archive_valid(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_archive_valid_function_pointer(ctx);
+    emit_phar_path_int_to_bool_bridge(
+        ctx,
+        inst,
+        "__elephc_phar_archive_valid",
+        "_elephc_phar_archive_valid_fn",
+    )
+}
+
 /// Lowers `__elephc_phar_has_entry(path, name)` into the `Phar::offsetExists()` bridge.
 ///
 /// The bridge takes `(path_ptr, path_len, name_ptr, name_len)` and returns 1 when the

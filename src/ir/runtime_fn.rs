@@ -242,6 +242,7 @@ pub enum RuntimeFnId {
     ElephcPharRegisterAlias,
     ElephcPharSetZipPassword,
     ElephcPharArchiveError,
+    ElephcPharArchiveValid,
     ElephcPharHiddenCount,
     ElephcPharSignHash,
     ElephcPharSignOpenssl,
@@ -2705,6 +2706,7 @@ impl RuntimeFnId {
             | RuntimeFnId::BcSqrt | RuntimeFnId::BcNumberSqrt
             | RuntimeFnId::BcSub | RuntimeFnId::BcNumberSub
             | RuntimeFnId::ElephcPharArchiveError
+            | RuntimeFnId::ElephcPharArchiveValid
             | RuntimeFnId::ElephcPharHiddenCount
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
@@ -2915,6 +2917,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharRegisterAlias => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetZipPassword => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharArchiveError => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharArchiveValid => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharHiddenCount => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignOpenssl => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3354,6 +3357,7 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::ElephcPharArchiveError
+                | RuntimeFnId::ElephcPharArchiveValid
                 | RuntimeFnId::ElephcPharHiddenCount
                 | RuntimeFnId::ElephcPharListEntries
                 | RuntimeFnId::ElephcPharHasEntry
@@ -3568,6 +3572,8 @@ impl RuntimeFnId {
                 // `in_array()` answers a bool, so no result temporary may keep an owned haystack
                 // alive (the default bucket did when `$strict` was written).
                 | RuntimeFnId::InArray
+                // The PHAR archive-validity probe answers a bare boolean.
+                | RuntimeFnId::ElephcPharArchiveValid
         ) {
             return BuiltinResultOwnership::NonHeap;
         }
@@ -4250,6 +4256,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharRegisterAlias => "__elephc_phar_register_alias",
             RuntimeFnId::ElephcPharSetZipPassword => "__elephc_phar_set_zip_password",
             RuntimeFnId::ElephcPharArchiveError => "__elephc_phar_archive_error",
+            RuntimeFnId::ElephcPharArchiveValid => "__elephc_phar_archive_valid",
             RuntimeFnId::ElephcPharHiddenCount => "__elephc_phar_hidden_count",
             RuntimeFnId::ElephcPharSignHash => "__elephc_phar_sign_hash",
             RuntimeFnId::ElephcPharSignOpenssl => "__elephc_phar_sign_openssl",

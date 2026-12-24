@@ -103,6 +103,9 @@ pub(super) fn lower(
         RuntimeFnId::ElephcPharArchiveError => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_archive_error(ctx, inst)
         }),
+        RuntimeFnId::ElephcPharArchiveValid => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_archive_valid(ctx, inst)
+        }),
         RuntimeFnId::ElephcPharHiddenCount => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_hidden_count(ctx, inst)
         }),
