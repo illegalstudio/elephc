@@ -70,6 +70,9 @@ pub(super) fn lower(
         RuntimeFnId::GetoptLongOptionsGuard => Some({
             crate::codegen::lower_inst::builtins::getopt::lower_getopt_long_options_guard(ctx, inst)
         }),
+        RuntimeFnId::GetoptTakeThrow => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_throw(ctx, inst)
+        }),
         RuntimeFnId::GetoptSettle => Some({
             crate::codegen::lower_inst::builtins::getopt::lower_getopt_settle(ctx, inst)
         }),

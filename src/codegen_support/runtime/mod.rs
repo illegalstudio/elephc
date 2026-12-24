@@ -76,7 +76,7 @@ pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
-pub(crate) use system::GETOPT_REST_INDEX;
+pub(crate) use system::{GETOPT_DEFERRED_THROW, GETOPT_REST_INDEX};
 /// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
 /// and `getlastmod()`.
 pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
