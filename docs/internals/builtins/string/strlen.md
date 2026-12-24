@@ -20,8 +20,8 @@ description: "Compiler internals for strlen(): lowering path, type checks, and r
 ## Semantic descriptor
 
 - **Target strategy**: `eir_graph`
-- **Validation**: `shared`
-- **Result type source**: `declared`
+- **Validation**: `checker_hook`
+- **Result type source**: `checked`
 - **Result ownership**: `non_heap`
 - **Effects**: `shared`
 - **Requirements**: `static (0 requirements)`
