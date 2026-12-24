@@ -145,7 +145,7 @@ fn names_a_builtin(module: &Module, function: &Function, inst: &Instruction) -> 
         };
         match literal {
             Some(literal) => literal_names_an_assertion_builtin(module, literal),
-            None => may_hold_a_name(&value.php_type),
+            None => may_hold_a_name(module, &value.php_type),
         }
     };
     match inst.op {
@@ -169,12 +169,20 @@ fn literal_names_an_assertion_builtin(module: &Module, inst: &Instruction) -> bo
     })
 }
 
-/// Returns whether a value of this type can be a string naming a function: a declared
-/// `callable` can (lowering erases it only after the resolvers are lowered), a `Closure` cannot.
-fn may_hold_a_name(php_type: &PhpType) -> bool {
+/// Returns whether a value of this type can be a string naming one of `ASSERTION_BUILTINS`.
+///
+/// A string or `mixed` value can name any builtin, a `Closure` none. A declared `callable`
+/// (lowering erases the type only after the resolvers are lowered) resolves only the builtins
+/// written as string literals at declared callables (`Module::declared_callable_names`), as its
+/// conversion does.
+fn may_hold_a_name(module: &Module, php_type: &PhpType) -> bool {
     match php_type {
-        PhpType::Str | PhpType::Mixed | PhpType::DeclaredCallable => true,
-        PhpType::Union(members) => members.iter().any(may_hold_a_name),
+        PhpType::Str | PhpType::Mixed => true,
+        PhpType::DeclaredCallable => module
+            .declared_callable_names
+            .iter()
+            .any(|name| ASSERTION_BUILTINS.contains(&php_symbol_key(name.trim_start_matches('\\')).as_str())),
+        PhpType::Union(members) => members.iter().any(|member| may_hold_a_name(module, member)),
         _ => false,
     }
 }
@@ -257,6 +265,8 @@ mod tests {
         let class = "class A { public function m(): void { assert(false); } }";
         assert!(resolvers_of(&format!("<?php {class} $f = fn(): int => 1; echo $f();")).is_empty());
         assert!(resolvers_of(&format!("<?php {class} $a = ['b', 'a']; usort($a, 'strcmp');")).is_empty());
+        let relay = "function relay(callable $f): void { $f(); }";
+        assert!(resolvers_of(&format!("<?php {class} {relay} relay(function (): void {{}}); relay('phpversion');")).is_empty());
         let opaque = resolvers_of(&format!("<?php {class} $f = trim(' assert_options '); $f(ASSERT_ACTIVE);"));
         assert_eq!(opaque.len(), 2, "{opaque:?}");
         for parameter in ["callable", "?callable", "callable|false"] {
