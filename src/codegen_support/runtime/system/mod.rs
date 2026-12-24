@@ -91,7 +91,9 @@ pub(crate) use date::emit_date;
 pub(crate) use date_data::emit_date_data;
 pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
-pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
+pub(crate) use getopt::{
+    emit_getopt, GETOPT_ARRAY_TEXT, GETOPT_DEFERRED_THROW, GETOPT_REST_INDEX,
+};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
 pub(crate) use process_title::{emit_process_title, emit_process_title_data};
 pub(crate) use syslog::{emit_syslog, emit_syslog_data};

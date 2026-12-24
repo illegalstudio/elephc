@@ -274,3 +274,182 @@ echo count($copy), " ", count($options), " ", $rest, "\n";
     assert_eq!(output.stdout, "5 1 12\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `$rest_index` takes 1 after the `$long_options` type check and before the conversions, so
+/// an error handler sees 1 through a reference or a `global`, and a conversion that throws
+/// leaves only once the final index is stored (#2817); a boxed non-array `$long_options`
+/// throws first and leaves the variable alone; named arguments and a `$rest_index` that is
+/// also the `$long_options` variable follow the same order, and nothing leaks.
+#[test]
+fn test_getopt_sets_rest_index_before_converting_and_throws_after_parsing() {
+    let source = r#"<?php
+for ($i = 0; $i < 3; $i++) {
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass()], $rest);
+    } catch (Error $e) {
+        echo "throw ", $rest, "\n";
+    }
+    $rest = 99;
+    set_error_handler(function () use (&$rest) {
+        echo "handler ", $rest, "\n";
+        return true;
+    });
+    getopt("", [["x"]], $rest);
+    restore_error_handler();
+    echo "after ", $rest, "\n";
+}
+$long = $argc > 100 ? [] : "x";
+$rest = 99;
+try {
+    getopt("a", $long, $rest);
+} catch (TypeError $e) {
+    echo "type ", $rest, "\n";
+}
+function inner() {
+    global $g;
+    set_error_handler(function () {
+        global $g;
+        echo "global ", $g, "\n";
+        return true;
+    });
+    getopt("a", [["x"]], $g);
+    restore_error_handler();
+    echo "inner ", $g, "\n";
+}
+$g = 50;
+inner();
+$rest = 99;
+try {
+    getopt(rest_index: $rest, long_options: [new stdClass()], short_options: "a");
+} catch (Error $e) {
+    echo "named ", $rest, "\n";
+}
+$x = [str_repeat("b", 1), "cc:"];
+$options = getopt("a", $x, $x);
+echo implode(",", array_keys($options)), " ", $x, "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a", "b"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "throw 2\n\
+         handler 1\n\
+         after 2\n\
+         throw 2\n\
+         handler 1\n\
+         after 2\n\
+         throw 2\n\
+         handler 1\n\
+         after 2\n\
+         type 99\n\
+         global 1\n\
+         inner 2\n\
+         named 2\n\
+         a 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// After a conversion threw, the later ones run no PHP code, as php-src's do with the
+/// exception pending: an object becomes an empty name without its `__toString()` or a new
+/// `Error`, and an array becomes `Array` without calling the error handler, which records
+/// nothing, while with no handler the warning still takes the default path. Only the first
+/// exception leaves, without a previous one, also through a first-class callable.
+#[test]
+fn test_getopt_converts_quietly_after_a_conversion_threw() {
+    let source = r#"<?php
+class Loud {
+    public function __toString(): string {
+        throw new RuntimeException("loud");
+    }
+}
+class Echoes {
+    public function __toString(): string {
+        echo "toString\n";
+        return "e";
+    }
+}
+function report($e, $rest) {
+    echo get_class($e), ": ", $e->getMessage(), $e->getPrevious() ? " (previous)" : "", " | ", $rest, "\n";
+}
+function last() {
+    $last = error_get_last();
+    echo $last === null ? "none" : $last["message"] . " @" . $last["line"], "\n";
+    error_clear_last();
+}
+error_reporting(E_ALL & ~E_WARNING);
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[new stdClass(), new Loud(), new Echoes(), "b"], [new Loud(), function () {}, new stdClass()]] as $long) {
+        $rest = 99;
+        try {
+            getopt("a", $long, $rest);
+        } catch (Throwable $e) {
+            report($e, $rest);
+        }
+    }
+    set_error_handler(function ($level, $message) {
+        echo "handler: ", $message, "\n";
+        return true;
+    });
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass(), ["x"]], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    set_error_handler(function ($level, $message) {
+        throw new ErrorException($message);
+    });
+    $rest = 99;
+    try {
+        getopt("a", [["x"], ["y"], new Loud()], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    restore_error_handler();
+    restore_error_handler();
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass(), ["x"]], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    $parse = getopt(...);
+    try {
+        $parse("a", [new stdClass()]);
+    } catch (Throwable $e) {
+        report($e, "-");
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a", "b"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Error: Object of class stdClass could not be converted to string | 2\n\
+         RuntimeException: loud | 2\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         none\n\
+         ErrorException: Array to string conversion | 2\n\
+         none\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         Array to string conversion @56\n\
+         Error: Object of class stdClass could not be converted to string | -\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         RuntimeException: loud | 2\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         none\n\
+         ErrorException: Array to string conversion | 2\n\
+         none\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         Array to string conversion @56\n\
+         Error: Object of class stdClass could not be converted to string | -\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
