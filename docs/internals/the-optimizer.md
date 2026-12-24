@@ -1320,35 +1320,100 @@ implementation is byte-equivalent to PHP for the literal types we accept.
 Non-ASCII strings, `NaN`/infinity floats, and `i64::MIN` for `abs` fall
 back to the runtime call so PHP semantics are preserved.
 
-### First-class-callable short-circuit (codegen-side)
+### First-class-callable direct calls (EIR lowering)
 
-Tracked from the optimizer's perspective because the type checker's
-`first_class_callable_targets` map is mirrored into the codegen `Context`
-and used to bypass the closure wrapper at call sites. `$cb = foo(...)`
-followed by `$x |> $cb` lowers to a direct `bl _fn_foo` instead of an
-indirect call through the FCC wrapper. The same short-circuit fires for
-`$cb(args)` outside the pipe operator — `array_map`, `call_user_func`, or
-plain `$cb()` calls all benefit.
+The third layer is not an optimizer pass. It is a set of decisions that EIR
+lowering (`src/ir_lower/expr/`) makes at each call site, so it applies with
+`--ir-opt` on or off. Whenever the target of a callable is known at compile
+time, the call is lowered as the direct call the source could have written,
+instead of an invocation through the callable's runtime descriptor.
 
-`self::method(...)` and `parent::method(...)` are pre-resolved to
-`Named(class)` at FCC variable storage time, so the short-circuit applies
-to them too. `static::method(...)` keeps its `Static` receiver in storage
-and the call site re-uses the caller-scope's `__elephc_fcc_called_class_id`
-/ `__elephc_called_class_id` / `__elephc_fcc_this` / `$this` chain — the
-exact same chain the closure wrapper would consult, just without the
-wrapper trampoline.
+A literal first-class callable that is piped into, or invoked on the spot,
+never becomes a value. `lower_pipe` (`pipe.rs`) stores the piped value in a
+hidden temp and lowers a synthetic `FunctionCall`, `StaticMethodCall`, or
+`MethodCall` on it, so `$x |> foo(...)` produces the EIR of `foo($x)`.
+`lower_first_class_callable_expr_call` (`descriptor_calls.rs`) does the same
+for `foo(...)($x)` (through `lower_function_call`, unless
+`builtin_callable_needs_runtime_arity` keeps an mbstring arity error on the
+runtime path) and for `Calc::quad(...)($x)` (through
+`lower_static_method_call`). `$obj->m(...)($x)` is the exception: it builds
+the receiver-bound descriptor and invokes it.
 
-### Dead-wrapper stubbing
+A callable stored in a local is tracked by lowering itself. When the
+right-hand side of an assignment is a first-class callable, a callable string
+or array literal, or another tracked local, `static_callable_binding_for_expr`
+(`callable_tracking.rs`) resolves it to a `StaticCallableBinding`
+(`src/ir_lower/context.rs`): a user function, an extern function, a builtin, a
+closure, a static method, or an instance method. The value is still lowered
+and stored (a first-class callable becomes `Op::FirstClassCallableNew`), and
+`bind_static_callable_local` records the binding for that local in
+`static_callable_locals`. The type checker keeps a similar
+`first_class_callable_targets` map, but it only serves inference inside
+`src/types/checker/`; the backend does not read it.
 
-When a first-class callable is assigned to a local and every read of that
-local is short-circuited (the variable never reaches `emit_variable`,
-`emit_closure_call`'s fallback path, `call_user_func`, `array_map`,
-`Fiber::new`, etc.), the deferred wrapper body is replaced by a tiny
-`mov #0; ret` stub. The address load at the assignment site stays
-resolvable, the slot still receives a value, and the binary loses the
-~50–100 instructions of dead prologue/body/epilogue per uninvoked
-wrapper. `Context::mark_fcc_used` is the central hook every "this FCC
-value escapes" path calls.
+Call sites that find a binding hand it to `lower_static_callable_call`
+(`callable_resolution.rs`): `$cb(args)` (`lower_closure_call`), `$x |> $cb`
+(`lower_pipe_callable_variable`), and `call_user_func($cb, ...)` or
+`call_user_func_array($cb, [...])` with a literal argument array
+(`lower_static_call_user_func`). What it emits depends on the binding:
+
+- user function: `Op::Call` on the function name, which codegen turns into a
+  direct call to the function's symbol (the assembly checks in
+  `tests/codegen/callables/pipe.rs` look for `bl _fn_triple`)
+- builtin: the builtin's ordinary lowering (`emit_builtin_call_value`, after
+  the specialized builtin paths that precede it)
+- extern function: `Op::ExternCall`
+- static method: `lower_static_method_call` with the receiver exactly as
+  written, so `self::`, `parent::`, and `static::` resolve the way a
+  source-level static call in the same frame does, late static binding
+  included
+- closure: `Op::Call` on the closure's function, with the captured values
+  appended as hidden operands
+
+Instance-method callables are the deliberate exception. `$cb = $obj->m(...)`
+records only the method signature (`direct_call: false`), so that the
+receiver captured at creation is read from descriptor storage instead of the
+source local. `$cb(args)` then emits `Op::ClosureCall` on the descriptor, with
+arguments typed by that signature, and `$x |> $cb` emits `Op::PipeCall`. A
+callable array literal `[$obj, 'm']` assigned to a local is different:
+`lower_callable_array_for_assignment` parks the receiver in a hidden temp, and
+the binding (`direct_call: true`) lowers the call as `Op::MethodCall`.
+
+`lower_static_callable_call` can also decline, and the call then falls back to
+descriptor invocation (`Op::CallableDescriptorInvoke`, or `Op::PipeCall` for a
+pipe). That happens for a closure with a by-reference capture
+(`static_callable_call_lowers_directly`), for a user function called with more
+positional arguments than it declares and no variadic parameter, and for a
+loop-carried closure binding that fails
+`loop_closures::direct_call_is_eligible`. `call_user_func*` keeps the
+descriptor when the call has named or spread arguments or the callee has
+by-reference parameters (`call_user_func_should_use_descriptor`).
+
+Bindings are flow-sensitive facts, not types. A later store to the local or an
+`unset` drops its binding (`clear_static_callable_local`), conditionals
+snapshot and restore the map around each arm, loops and `try` regions clear
+it (after a `try`, `restore_unchanged_static_closure_locals` puts back only
+the closure bindings that nothing in the region wrote), and `eval` or a
+runtime `include` invalidates every binding
+(`invalidate_static_callable_locals`). A callable read back from an array
+element or a property has no binding and is invoked through its descriptor.
+The rules that let a closure binding survive a `for` or `while` loop are
+described under
+[What the optimizer does not do yet](#what-the-optimizer-does-not-do-yet).
+
+A direct call does not remove the callable value it bypasses. The assignment
+still emits `Op::FirstClassCallableNew` and stores the result. That opcode
+allocates (`ALLOC_HEAP`), so `dead-inst`, which only removes pure
+instructions, keeps it, and `dead-store` skips lifetime-tracked slots such as
+callables. Codegen therefore still emits everything the descriptor needs
+(`lower_first_class_callable_new` in
+`src/codegen/lower_inst/callable_descriptors.rs`): the static descriptor data,
+the runtime descriptor allocation, a descriptor invoker shared per signature
+shape, and an entry wrapper for builtin and static-method targets (the
+descriptor of a user function points at the function's own symbol). The
+assembly comment `uninvoked FCC wrapper $cb (stubbed by EIR direct pipe call)`
+that `lower_pipe_callable_variable` emits through an `Op::Nop` marker only
+tags the direct pipe call for those assembly checks; no code is stubbed.
 
 ## What the optimizer does not do yet
 
@@ -1359,7 +1424,7 @@ The current optimizer is still intentionally local. It does not yet implement:
 - exact exception inference for unresolved/dynamic calls, open instance-dispatch sets, and runtime operand types beyond the current explicit-throw, exact-callable, and statically proven operator cases
 - control-flow normalization that reasons across sibling statements (merging adjacent `if` statements on the same pure condition, for instance), which needs the reference-volatility ledger the DCE guard state carries
 - backend-specific peephole cleanup
-- elimination of the `adrp/add/stur` instruction triple at the FCC assignment site when the wrapper is stubbed (the stub address still gets loaded and stored even though both are dead)
+- removal of a first-class callable's descriptor when every call through its local was lowered to a direct call: the `FirstClassCallableNew` instruction, its store, and the descriptor data, entry wrapper, and invoker that codegen emits for it all remain
 
 Those remain roadmap items for later optimization work.
 
