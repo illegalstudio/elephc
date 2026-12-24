@@ -606,6 +606,8 @@ The differences from php-src:
 - a callback object that replaces itself while it runs is released once its call returns, so its
   destructor runs then; php-src releases it inside the `assert_options()` or `ini_set()` call
   that replaces it;
+- under `--web`, a callback object that calls `exit()` while `assert()` calls it is not destroyed
+  when the request ends; php-src destroys it then (#3155);
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 

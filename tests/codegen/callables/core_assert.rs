@@ -1622,3 +1622,45 @@ restore_error_handler();
          A::priv method\nbool(false)\n"
     );
 }
+
+/// A failed assertion's warning and `AssertionError` name the `assert()` line even when the
+/// failure binding's drop runs the replaced callback's destructor, which reports its own notice,
+/// as PHP 8.5.12 does.
+#[test]
+fn test_core_assert_failure_binding_drop_keeps_the_assert_site() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message, string $file, int $line): bool {
+    if ($no === E_WARNING || $no === E_USER_NOTICE) { echo $message, " (line ", $line, ")\n"; }
+    return true;
+});
+class Cb {
+    public function __invoke($file, $line, $code, $description = null) { echo "callback ", $description, "\n"; assert_options(ASSERT_CALLBACK, null); }
+    public function __destruct() { trigger_error("destructor notice", E_USER_NOTICE); }
+}
+class K {
+    public static function warn() {
+        assert(false, "warning");
+    }
+    public static function raise() {
+        try {
+            assert(false, "exception");
+        } catch (AssertionError $e) { echo get_class($e), " (line ", $e->getLine(), ")\n"; }
+    }
+}
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "1");
+call_user_func('assert_options', ASSERT_CALLBACK, new Cb);
+K::warn();
+ini_set("assert.exception", "1");
+call_user_func('assert_options', ASSERT_CALLBACK, new Cb);
+K::raise();
+restore_error_handler();
+"##,
+    );
+    assert_eq!(
+        out,
+        "callback warning\ndestructor notice (line 8)\nassert(): warning failed (line 12)\n\
+         callback exception\ndestructor notice (line 8)\nAssertionError (line 16)\n"
+    );
+}

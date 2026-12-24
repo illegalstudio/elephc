@@ -325,8 +325,9 @@ fn raise_with(a: &mut Asm<'_>, symbol: &str) {
     a.call("__rt_diag_warning");
 }
 
-/// Emits `__rt_assert_reset`: frees the texts and the callback the program installed, releases
-/// an exception still waiting in `_assert_deferred_throw`, and puts the startup values back. The prologues call it before any PHP code, the exit path, the end
+/// Emits `__rt_assert_reset`: frees the texts and the callback the program installed, drops the
+/// binding a failed assertion's callback left when it exited, releases an exception still
+/// waiting in `_assert_deferred_throw`, and puts the startup values back. The prologues call it before any PHP code, the exit path, the end
 /// of a web request and the next request's reset after the shutdown functions.
 fn emit_reset(emitter: &mut Emitter) {
     emitter.blank();
@@ -353,6 +354,10 @@ fn emit_reset(emitter: &mut Emitter) {
     a.call("__rt_decref_mixed");
     a.label("unbind");
     drop_current_binding(&mut a);
+    a.note("-- an exit inside a failed assertion's callback leaves its failure binding --");
+    let which = a.arg(0);
+    a.li(which, BINDING_FAILURE);
+    a.call("__rt_assert_callback_drop");
     a.note("-- a deferred exception no binding settled goes with the program or request --");
     a.symbol(t1, "_assert_deferred_throw");
     a.load_word(ret, t1, 0);
@@ -1094,9 +1099,12 @@ fn call_callback(a: &mut Asm<'_>) {
     let which = a.arg(0);
     a.li(which, BINDING_FAILURE);
     a.call("__rt_ini_assert_unbind");
-    a.bri(Cond::Eq, ret, 0, "callback_kept");
+    a.bri(Cond::Eq, ret, 0, "callback_unbound");
     a.note("-- a destructor's throw takes the pending exception as its previous --");
     chain_thrown(a, A_PENDING, "callback_unbind_thrown");
+    a.label("callback_unbound");
+    a.note("-- a destructor's calls republished their own sites: the warning names the assert() --");
+    restore_diagnostic_site(a);
     a.label("callback_kept");
 }
 
@@ -1831,6 +1839,32 @@ mod tests {
                 body[deferred..].contains("__rt_decref_object"),
                 "{target:?}: the deferred exception is released"
             );
+        }
+    }
+
+    /// The reset that ends a program or a web request drops the failure binding as well as the
+    /// current one: a callback that exits while a failed assertion calls it never reaches the
+    /// drop in `__rt_assert`, and the next request must not release a descriptor that lived in
+    /// the previous request's heap arena.
+    #[test]
+    fn assert_reset_drops_the_failure_binding() {
+        for target in [
+            Target::new(Platform::Linux, Arch::X86_64),
+            Target::new(Platform::Linux, Arch::AArch64),
+            Target::new(Platform::MacOS, Arch::AArch64),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_assertions(&mut emitter);
+            let asm = emitter.output();
+            let start = asm.find("__rt_assert_reset:\n").expect("__rt_assert_reset is emitted");
+            let end = start + asm[start..].find("__rt_ini_assert_get:\n").expect("ini_assert_get follows");
+            let body = &asm[start..end];
+            let failure = body.find("failure binding").unwrap_or_else(|| panic!("{target:?}: no failure drop"));
+            assert!(
+                body[failure..].contains("__rt_assert_callback_drop"),
+                "{target:?}: the failure binding is dropped"
+            );
+            assert_eq!(body.matches("__rt_assert_callback_drop").count(), 2, "{target:?}");
         }
     }
 }
