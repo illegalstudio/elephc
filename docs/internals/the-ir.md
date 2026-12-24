@@ -1952,6 +1952,77 @@ write path's. Only the value of a prefix expression on an int element stays a ch
 the integer range; the store beside it is still typed. Loops of such updates now pass the
 `buffer_access` allowlist, so their handle resolution is hoisted like any other buffer loop.
 
+### Builtin Result Sinks and Hoists
+
+After checked integer sink specialization the driver registers a family of small
+passes, each bound to one builtin call shape. They cover a call whose heap result
+(a string or an array) is never observed as a value: the program only takes its
+length or count, or every input is known at compile time. A sink retargets the
+call to an allocation-free runtime operation or folds it to a constant; a hoist
+moves it out of a loop. The cast-observed sinks, the other length and count sinks
+and the loop-invariant array caches of the same family are described in
+[the optimizer](the-optimizer.md#eir-cast-observed-integer-sinks). The sixteen
+passes below share these rules:
+
+- **Candidate-driven.** Every pass overrides `is_applicable` with one scan of the
+  instruction table for its builtin, or for a `str_len` / `count` observer, so a
+  function without a candidate pays for neither the analysis nor the debug-build
+  validation.
+- **Typed targets.** A builtin is recognized by the `RuntimeFnId` of a direct or
+  profiled `runtime_call` and by its exact operand count. `token_get_all()` is an
+  ordinary `call` and is matched by its function name.
+- **Sole observer.** A sink scans the uses of the produced value. Apart from the
+  one observer (`str_len`, `count`, or a cast) only `release` and temporary-slot
+  scaffolding may use it. An output, a store to a PHP local, a second observer or
+  any other instruction keeps the original call.
+- **Compile-time strings.** A *string literal* is a `const_str`, optionally
+  behind one `acquire`. A *literal local* is a `load_local` of a slot that has
+  exactly one `store_local`, in the entry block, of a string literal, and that no
+  other instruction names except `load_local` and `release_local_slot`; a second
+  store, an `unset_local` or a reference-cell promotion fails the proof. An
+  *immutable literal* is either of the two (`const_local_string` in
+  `src/ir_passes/string_len_sink.rs`). Folds that depend on character positions
+  also require ASCII operands and a literal `UTF-8` encoding (compared without
+  regard to ASCII case), so a character offset equals a byte offset.
+- **Representation preserved.** Length and count results are raw `int` values
+  (`I64`, `NonHeap`). A fold of a builtin declared `int|false` becomes a
+  `mixed_box` of a new `const_i64`, so its consumers keep reading a boxed
+  `Mixed`, and the case that would yield `false` is left to the runtime call. A
+  sink that retargets a call keeps the original operands, so argument coercion
+  and diagnostics stay at the original point.
+- **In-place edits.** Retired instructions become `nop`, and a `load_local` that
+  a fold leaves without users is neutralized with them.
+- **Hoists.** The three hoists skip functions with exception handlers,
+  generators, fiber wrappers and dynamic `eval`, need a loop preheader and visit
+  loops innermost first. `HashAlgosCountHoist` and `TokenGetAllCountHoist` move an
+  allocation, so they also require a function with no other user-function call,
+  no method, extern, language-construct or eval call, and no memory-statistics
+  builtin (`MemoryGetUsage`, `MemoryGetPeakUsage`, `MemoryResetPeakUsage`,
+  `MemoryGetAllocations`, `MemoryGetFrees`). Each of the two moves one range per
+  run and leaves further candidates to later driver sweeps.
+
+The table lists the passes in registration order. All source files are under
+`src/ir_passes/`.
+
+| Pass | Source | Matches | Becomes |
+|---|---|---|---|
+| `MbCatalogCountSink` | `mb_catalog_count_sink.rs` | `count(mb_encoding_aliases($e))` and `count(mb_list_encodings())`, where the array is used only by that one-operand `count` and by `release` and `store_local` instructions | The `count` call is retargeted to `MbEncodingAliasesCount` (keeping the encoding operand) or `MbListEncodingsCount` and returns a raw `int`; the array-producing call, the releases and the stores are retired |
+| `MbDetectOrderSingleSink` | `mb_detect_order_single_sink.rs` | `mb_detect_order(["UTF-8"])`: the argument is an `array_new` with exactly one `array_push` of a `const_str` equal to `UTF-8` without regard to ASCII case. The array, its acquired copy and its owned exception guard token have no user besides the push, the call, the guard/unguard pair and releases, and the construction, the guard pair and the releases sit in the call's block. The call result is used only by releases and by at most one `(int)` cast | The call is retargeted to `MbDetectOrderSingle` with the literal as its only operand; the array construction, the guard pair and the releases are retired. With the cast present, the call returns a raw `int` that replaces the cast result |
+| `GzLiteralRoundtripLenSink` | `gz_literal_roundtrip_len_sink.rs` | `str_len` of the string `cast` of a one-argument `gzuncompress()` / `gzinflate()` whose operand loads a local stored exactly once, in the entry block, from a one-argument `gzcompress()` / `gzdeflate()` of a string literal. The decompressed value and its cast are used only by each other, that `str_len` and releases | The `str_len` becomes a `const_i64` holding the literal's byte length; the decompression call, the cast and the releases are retired. The compressed local keeps its producer and its slot. A second argument (`max_length`, a level) keeps the calls |
+| `GzLenHoist` | `gz_len_hoist.rs` | In a loop, `strlen(gzcompress($s))` or `strlen(gzdeflate($s))` with one or two operands, where `$s` is a string PHP local with a single entry-block store and otherwise only loads and scope cleanup. A level operand must be defined outside the loop and be a `const_i64` in `-1..=9`. Inside the loop the compressed string is used only by the call's `str_len` and by exactly one `release` | The subject load, the call, the `str_len` and the release move together to the loop preheader |
+| `HashAlgosCountHoist` | `hash_algos_count_hoist.rs` | In a loop, `count(hash_algos())` where the contiguous run from the call through the count and its trailing cleanup holds only temporary-slot staging and cleanup, and no instruction outside the run names its temporary slots | The whole run moves to the loop preheader |
+| `HashConstSink` | `hash_const_sink.rs` | `hash("sha256", $data)` with two operands and `hash_hmac("sha256", $data, $key)` with three: the algorithm is a string literal equal to `sha256` without regard to ASCII case, and the data and the key are immutable literals | The call becomes a persistent `const_str` holding the lowercase hexadecimal digest, interned in the data pool. Other algorithms, other operand counts and dynamic inputs keep the call |
+| `IconvMimeLiteralSink` | `iconv_mime_literal_sink.rs` | (1) `str_len` of the string `cast` of `iconv_mime_decode($s, 0, "UTF-8")`, where `$s` is an immutable literal holding exactly one RFC 2047 `=?UTF-8?B?...?=` word whose base64 payload decodes to valid UTF-8; the call result is used only by casts and releases, the cast only by `str_len` and releases. (2) `count(iconv_mime_decode_headers($h, 0, "UTF-8"))`, where `$h` is an immutable literal with no CR or LF and a nonempty name of ASCII letters, digits and `-` before its first `:` | (1) The `str_len` becomes a `const_i64` holding the decoded byte length. (2) The `count` becomes `const_i64 1`. In both cases the call, its releases and its temporary argument slots are retired, and in case (1) the cast as well |
+| `IconvPositionConstSink` | `iconv_position_const_sink.rs` | `iconv_strpos($h, $n, 0, "UTF-8")` and `iconv_strrpos($h, $n, "UTF-8")`: the haystack and the nonempty needle are immutable ASCII literals, the `iconv_strpos()` offset is a literal `0`, and the needle occurs in the haystack | The call becomes a `mixed_box` of a new `const_i64` position. A miss, a nonzero offset, an empty needle, non-ASCII text and other encodings keep the call |
+| `MbParseStrLiteralSink` | `mb_parse_str_literal_sink.rs` | `mb_parse_str("k=v&...", $out)`: the query is a string literal of `&`-separated `key=value` pairs with unique, nonempty keys made of ASCII letters, digits, `_`, `.` and `-` (a value may also contain spaces). `$out` is a reference cell whose only other instructions are its promotion, its scope cleanup and `load_ref_cell` reads in the call's block; every such read feeds only generic `Mixed` array reads with a literal key present in the query, and at least one exists | Each array read becomes a `mixed_box` of the parsed value: a persistent `const_str`, or a `const_i64` when the value is a canonical decimal integer and the read is used only by `Mixed` `+`, `-`, `*` and releases. The call becomes `const_bool true`; the query's guard and acquire scaffolding, the dead cell loads and the promotions are retired |
+| `MbStrlenConstLocalSink` | `mb_strlen_const_local_sink.rs` | A call with a literal `UTF-8` encoding whose subject is a literal local, to one of: `MbStrlen` (valid UTF-8 subject), `MbStrwidth` (ASCII subject), `MbCheckEncoding`, `MbSubstrCount` (ASCII subject, nonempty ASCII string-literal needle), `MbStrSplitCount` (ASCII subject, positive `const_i64` chunk length), `MbStrposInt` / `MbStriposInt` (ASCII subject, nonempty ASCII string-literal needle, `const_i64` offset within `0..=length`), `MbStrrposInt` / `MbStrriposInt` (the same with offset `0`) | A `const_i64`: the code point count, the byte width, `1` or `0`, the non-overlapping occurrence count, `ceil(length / chunk)`, or the match position (`0` on a miss) |
+| `OpensslCbcLenSink` | `openssl_cbc_len_sink.rs` | `str_len` of the string `cast` of a five-operand `openssl_encrypt()` or `openssl_decrypt()`: the cipher is an immutable literal naming `aes-128-cbc`, `aes-192-cbc` or `aes-256-cbc`, the options operand is a literal `0`, and the IV is an immutable 16-byte literal. For encryption the plaintext is an immutable literal. For decryption the ciphertext loads a local stored once, in the entry block, from such an `openssl_encrypt()` with the same cipher, key and IV. The call result is used only by casts and releases, the cast only by `str_len` and releases | The `str_len` becomes a `const_i64`: for encryption the base64 length `4 * ceil(padded / 3)` of the PKCS#7-padded ciphertext, with `padded = (length / 16 + 1) * 16`; for decryption the plaintext length. The call, the cast, the releases and the call's temporary argument slots are retired |
+| `OpensslCipherIvLengthConstSink` | `openssl_cipher_iv_length_const_sink.rs` | `openssl_cipher_iv_length("name")` with a string-literal operand whose ASCII-lowercased name is in the pass's pinned table of 135 OpenSSL default-provider cipher names | The call becomes a `mixed_box` of a new `const_i64`. A name outside the table and a dynamic name keep the call, which preserves PHP's `false` and alias behavior |
+| `MbNumericentityLenSink` | `mb_numericentity_len_sink.rs` | `strlen(mb_encode_numericentity(...))` and `strlen(mb_decode_numericentity(...))` with three operands, where the string is used only by that `str_len` and releases | The call is retargeted to `MbEncodeNumericentityLen` or `MbDecodeNumericentityLen` with the same operands and returns a raw `int` that replaces the `str_len` result |
+| `MbStrimwidthLenSink` | `mb_strimwidth_len_sink.rs` | `strlen(mb_strimwidth(...))` with five operands and `strlen(mb_regex_set_options($o))` with one, under the same sole-observer rule | The call is retargeted to `MbStrimwidthLen` or `MbRegexSetOptionsLen` with the same operands and returns a raw `int` that replaces the `str_len` result |
+| `TokenGetAllCountHoist` | `token_get_all_count_hoist.rs` | In a loop, `count(token_get_all($src, 0))`: the flags operand is a literal `0`, and the source is an immutable literal of at most 1 MiB that the compiler's own lexer and parser accept, which proves the call cannot throw `ParseError`. The contiguous run (argument staging that starts with `push_call_operand_owner`, the call, the count, the cleanup) holds nothing else, and no instruction outside the run names its temporary slots | The whole run moves to the loop preheader |
+| `MbStrstrLenConstSink` | `mb_strstr_len_const_sink.rs` | A four-operand `MbStrstrLen`, `MbStristrLen`, `MbStrrchrLen` or `MbStrrichrLen` call, the length forms that `strstr_len_sink` produces for `strlen(mb_strstr(...))` and its siblings: the haystack and the needle are immutable ASCII literals, the before-needle flag is a `const_bool`, and the encoding is a literal `UTF-8`. The two reverse searches fold only with the flag `false` and a nonempty needle | A `const_i64` holding the byte length of the part the search returns, `0` when the needle is absent |
+
 ### Bounded Mixed Counters
 
 `src/ir_passes/bounded_mixed_counter.rs` considers ordinary Mixed locals updated
@@ -2099,6 +2170,157 @@ numeric cleanup path, including heap decref.
 Process-entry initialization also revokes this EIR-only proof when it publishes
 a heap box for `$argc` or `$argv`, so their first explicit overwrite still
 releases the implicit owner. Unrelated numeric slots retain direct retirement.
+
+### Typed-Array Count Hoisting
+
+`CountHoist` (`src/ir_passes/count_hoist.rs`) runs after canonical loop
+optimization and moves a `count()` out of a loop condition when the loop cannot
+change what it counts. It looks only at the loop header, for a one-argument
+`Count` runtime call whose operand is a `load_local`. The slot must be an
+ordinary PHP local of array or associative-array type, the only instruction in
+the loop's blocks that names it must be `load_local`, and every use of those
+loads inside the loop must be a read-only container operation with the load as
+its container operand: a one-argument `count`, `array_len` / `hash_len`,
+`array_get` / `hash_get` and their silent forms, `array_get_unchecked`,
+`array_isset` / `hash_isset`, or `array_key_exists`. A store, an append, a call
+that receives the array, an unset or a reference operation in the loop keeps the
+count in the header. So does a function with exception handlers, a generator, a
+fiber wrapper, dynamic `eval` or a runtime include.
+
+The receiver load and the count move together to the loop's preheader, innermost
+loops first; a loop without a preheader is left alone. Both instructions are
+marked with the `count_hoist` pass origin. The two passes that follow accept a
+loop bound only when it carries that origin.
+
+### Unchecked Typed-Array Reads
+
+`ArrayGetBounds` (`src/ir_passes/array_get_bounds.rs`) runs right after count
+hoisting. It rewrites the element read of
+`while ($i < count($data)) { ... $data[$i] ... }` to `array_get_unchecked` when
+the loop condition and the array's construction prove that the index is in
+range. Three proofs must hold:
+
+- **Bound.** The loop header ends in a `cond_br` whose taken edge stays in the
+  loop and whose condition is an `icmp` or `php_rel_cmp` with the strict `Slt`
+  predicate. The left operand is a header block parameter with `I64` storage and
+  PHP `int` type. The right operand is a `count` hoisted by `CountHoist`, defined
+  in the preheader or the header, over a slot that passes the loop-invariance
+  proof of count hoisting.
+- **Induction.** The preheader passes a `const_i64` of zero or more for that
+  parameter, the loop has a single latch, and the latch passes an `iadd` or
+  `ichecked_add` of the parameter and a positive constant, or a `str_inc_dec`
+  increment of the parameter.
+- **Receiver.** The slot is a non-parameter PHP local with array storage whose
+  element type is `int` or still empty. Every instruction naming it is a
+  `load_local`, a `release_local_slot`, or a `store_local` whose value traces
+  through ownership wrappers (`acquire`, `borrow`, `move`, `ensure_owned`) to an
+  `array_new` of such a type or to a load of the same slot. Every use of a load
+  is a count, a length, an element read, an `array_isset` / `array_key_exists`,
+  an `array_sum_int`, an `array_push_reserved`, or an `array_push` of an
+  `int`-typed value. A load that reaches a terminator or any other instruction is
+  an alias outside the proof.
+
+A read qualifies when it is an `array_get` in a non-header block of that loop,
+indexes a load of the bound slot typed `array<int>` with the header parameter
+itself, and has a result used only by casts to `int`. The pass changes the
+opcode, retypes the result to a raw `int` (`I64`, `NonHeap`), redirects the
+casts' results to the read and retires the casts: they are the null-as-zero
+narrowing of the guarded read's `TaggedScalar` result, which the bounds proof
+makes redundant.
+
+An inclusive bound (`$i <= count($data)`) can read one past the end, so it keeps
+the guarded `array_get` and its undefined-key warning. A negative seed, a
+negative step, an index other than the header parameter, a consumer that is not
+an `int` cast, a parameter or `Mixed` receiver, and a receiver that is stored or
+appended to inside the loop keep it as well, and so does every function with
+exception handlers, a generator, a fiber wrapper, dynamic `eval` or a runtime
+include. The lowering of the unchecked op is described in
+[the codegen](the-codegen.md#unchecked-typed-array-reads).
+
+### Typed-Array Reduction Loops
+
+`ArraySumLoop` (`src/ir_passes/array_sum_loop.rs`) runs after integer range
+analysis and replaces the whole loop
+`while ($i < count($data)) { $sum += $data[$i]; $i += 1; }` with one
+`array_sum_int` instruction, which lowers to the `__rt_array_sum_int` helper.
+It reuses the bound and receiver proofs of
+[unchecked typed-array reads](#unchecked-typed-array-reads), with a hoisted
+`count` that sits in the preheader, and adds its own:
+
+- The loop has exactly two blocks, the header and one body block. The header's
+  exit edge passes no arguments and the exit block takes no parameters.
+- The induction starts at a `const_i64` of zero or more and its single latch is
+  an `iadd` of the header parameter and the constant `1`.
+- The body holds only the reduction scaffold: the receiver load, one
+  `array_get_unchecked` of it at the header parameter, the accumulator load, one
+  `mixed_numeric_binop` add of those two values, an optional `mixed_clone` of
+  the sum, one `acquire`, one `release_local_slot` and one `store_local` of the
+  accumulator slot, releases of the sum or its clone, and the latch `iadd`.
+  `nop` and `concat_reset` are ignored; any other instruction rejects the loop.
+- The accumulator is a non-parameter PHP local with `Mixed` storage, and
+  `numeric_domain::inputs` proves that the sum's value graph holds only PHP
+  integers and floats.
+- The receiver load feeds only the read, and the read and the accumulator load
+  feed only the add.
+- The induction value has no use outside the loop, because the helper does not
+  return it.
+
+Since the body must already contain `array_get_unchecked`, the rewrite only
+fires on a loop that `ArrayGetBounds` has proven. The pass appends to the
+preheader a load of the accumulator, `array_sum_int(array, start, count, seed)`
+with an owned `Mixed` result, and a `release_local_slot` and `store_local` that
+publish the result to the accumulator slot, then retargets the preheader's
+branch to the loop exit. The loop blocks become unreachable and
+[branch simplification](#branch-simplification) neutralizes them. The helper
+adds left to right from the seed with PHP's integer-to-float promotion, so an
+overflowing sum, a float seed, an empty range (the seed is kept) and a nonzero
+start index give the same value and type as the loop. Its lowering is described
+in [the codegen](the-codegen.md#typed-array-reduction-helper).
+
+A step other than `1`, an induction value read after the loop, an extra body
+instruction and a non-numeric accumulator keep the boxed loop, and so does every
+function with exception handlers, a generator, a fiber wrapper, dynamic `eval`
+or a runtime include.
+
+### Reserved Fill Loops
+
+`ArrayFillLoop` (`src/ir_passes/array_fill_loop.rs`) runs after the reduction
+rewrite. For a fill loop with a constant trip count,
+`while ($i < N) { $data[] = <int expression>; $i += 1; }`, it sizes the array's
+`array_new` to the final element count and rewrites the append to
+`array_push_reserved`. The conditions are:
+
+- The loop is not nested in another loop and has exactly two blocks. Its header
+  compares a block parameter with a `const_i64` bound of zero or more, through
+  `icmp` or `php_rel_cmp` with `Slt`; the exit edge passes no arguments and the
+  exit block takes no parameters. The induction is the unit induction of the
+  reduction rewrite: a constant start of zero or more and a single latch `iadd`
+  by `1`, with no use of the induction value outside the loop.
+- The body contains exactly one load of an array-typed PHP local. That slot
+  passes the receiver proof of
+  [unchecked typed-array reads](#unchecked-typed-array-reads), has exactly one
+  `store_local` in the function, whose value traces through ownership wrappers
+  to an `array_new`, and the block of that store dominates the loop preheader.
+- The body contains exactly one `array_push`, its receiver is that load, and it
+  is the only `array_push` on a load of the slot in the whole function.
+- The pushed value has PHP type `int`, and the body holds nothing that can
+  throw, warn or promote: `const_i64`, loads of the array slot or of
+  `int`-typed locals, `ismod` by a nonzero constant, `ibit_and` / `ibit_or` /
+  `ibit_xor`, `ishl` / `ishr_a` by a constant in `0..=63`, and `iadd` / `isub` /
+  `imul` only when integer range analysis rewrote them from checked arithmetic
+  (or for the latch itself). `nop` and `concat_reset` are ignored; any other instruction rejects
+  the loop, so preallocating cannot move an observable failure.
+- The capacity `N - start` is between `0` and `i32::MAX`.
+
+The pass then sets the `array_new` capacity immediate to that count, types the
+new array as `array<int>`, and changes the append to `array_push_reserved`,
+which stores one integer and advances the length without a copy-on-write check,
+growth, metadata checks or a writeback to the source local (see
+[the codegen](the-codegen.md#reserved-typed-array-append)). A runtime bound, an
+induction value observed after the loop and an earlier append to the same array
+keep the checked `array_push` and the original capacity, as does every function
+with exception handlers, a generator, a fiber wrapper, dynamic `eval` or a
+runtime include.
 
 ### Boxed Numeric Chain Fusion
 
