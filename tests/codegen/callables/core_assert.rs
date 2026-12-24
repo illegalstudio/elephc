@@ -1550,3 +1550,75 @@ restore_error_handler();
          destruct two\nLogicException: from the destructor <- from the callback\n"
     );
 }
+
+/// A global helper's `assert()` resolves the callback in the global scope even when the EIR
+/// inliner could splice the helper into a method, as PHP 8.5.12 does: a private method the class
+/// installed is called by the method's own failed assertion and refused by the helper's, with
+/// the optimizer on and off. The fixture catches nothing, since a module that catches keeps
+/// every raising callee a call.
+#[test]
+fn test_core_assert_callback_of_an_inlinable_global_helper_resolves_globally() {
+    let source = r##"<?php
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+function fail(): void { assert(false, "global helper"); }
+class A {
+    private function priv($file, $line, $code, ?string $description = null): void { echo "A::priv ", $description, "\n"; }
+    public function install(): void { assert_options(ASSERT_CALLBACK, [$this, "priv"]); }
+    public function direct(): void { assert(false, "method"); }
+    public function viaHelper(): void { fail(); }
+}
+$a = new A;
+$a->install();
+$a->direct();
+$a->viaHelper();
+echo "unreachable\n";
+"##;
+    for out in [compile_and_run_capture(source), without_ir_opt(|| compile_and_run_capture(source))] {
+        // The codegen harness reports the uncaught fatal on stderr.
+        let all = format!("{}{}", out.stdout, out.stderr);
+        assert!(all.contains("A::priv method\n"), "{all}");
+        assert!(all.contains("Uncaught Error: Invalid callback A::priv, "), "{all}");
+        assert!(!all.contains("global helper\n"), "{all}");
+        assert!(!all.contains("unreachable"), "{all}");
+    }
+}
+
+/// A private method installed from inside its class is refused by a failed direct `assert()`
+/// outside the class, as PHP 8.5.12 does: the callback is resolved where the assertion fails,
+/// not where it was installed, and the method's own failures still call it (#2875).
+#[test]
+fn test_core_assert_private_callback_installed_in_its_class_is_refused_outside() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class A {
+    private function priv($file, $line, $code, ?string $description = null): void { echo "A::priv ", $description, "\n"; }
+    public function install(): void { assert_options(ASSERT_CALLBACK, [$this, "priv"]); }
+    public function direct(): void { var_dump(assert(false, "method")); }
+}
+function outside(): void { assert(false, "function"); }
+$a = new A;
+$a->install();
+$a->direct();
+foreach (["global scope", "function"] as $where) {
+    try {
+        $where === "function" ? outside() : assert(false, $where);
+        echo $where, ": called\n";
+    } catch (Error $e) {
+        echo $where, ": ", get_class($e), str_starts_with($e->getMessage(), "Invalid callback A::priv, ") ? " refused" : " " . $e->getMessage(), "\n";
+    }
+}
+$a->direct();
+assert_options(ASSERT_CALLBACK, null);
+restore_error_handler();
+"##,
+    );
+    assert_eq!(
+        out,
+        "A::priv method\nbool(false)\nglobal scope: Error refused\nfunction: Error refused\n\
+         A::priv method\nbool(false)\n"
+    );
+}

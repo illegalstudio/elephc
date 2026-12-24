@@ -20,7 +20,9 @@
 //!   argument, reproduces the call's receiver null check (`Call to a member
 //!   function m() on null`), hides the method's local names from the host, and
 //!   records the method's class in `Function::inlined_scopes` so scope-sensitive
-//!   codegen still resolves properties as the method would. Method bodies are
+//!   codegen still resolves properties as the method would. A free function's body
+//!   records no scope, so when the program resolves `assert.callback` callbacks a
+//!   free function with a direct `assert()` stays a call in a host of another scope. Method bodies are
 //!   limited to frame-independent ops (see `methods`), and modules that can observe
 //!   PHP frames through backtraces keep every method call. Modules that can read a
 //!   Throwable's trace text keep every callee that can raise one (see `crate::ir::throwable_traces`).
@@ -1362,6 +1364,8 @@ struct Callees<'a> {
     recursive: &'a HashSet<String>,
     /// Whether a callee that can raise a Throwable must keep the frame its trace lists.
     keep_raising_frames: bool,
+    /// Whether a failed direct `assert()` resolves its callback in the scope it runs in.
+    keep_assert_scopes: bool,
 }
 
 /// One resolved inline candidate: a free function or a statically bound method body.
@@ -1392,6 +1396,24 @@ impl Callees<'_> {
             CalleeRef::Method(index) => &self.methods.bodies()[index],
         }
     }
+}
+
+/// Returns whether splicing `callee` into `host` would run one of its direct `assert()` calls
+/// in another class scope.
+///
+/// A failed direct `assert()` resolves `assert.callback` in the scope its instruction runs in
+/// (`FunctionContext::lexical_class`). A method splice records the method's class for every
+/// spliced instruction, and an instruction spliced into the callee earlier carries its own
+/// record; a free function's own instructions record nothing, so they would take the host's
+/// scope, and a global helper's `assert()` inside a method could call the class's private
+/// methods.
+fn splice_moves_assert_scope(host: &Function, callee: &Function, receiver: bool) -> bool {
+    !receiver
+        && host.lexical_class != callee.lexical_class
+        && callee.instructions.iter().enumerate().any(|(index, inst)| {
+            !callee.inlined_scopes.contains_key(&InstId::from_raw(index as u32))
+                && crate::ir_lower::assert_resolvers::is_direct_assert(inst)
+        })
 }
 
 /// Scan one host and inline all eligible call sites, re-scanning after each splice.
@@ -1425,6 +1447,7 @@ fn inline_into_function(host: &mut Function, callees: &Callees<'_>, data: &mut D
                 let receiver = matches!(target, CalleeRef::Method(_));
                 if is_eligible_callee(callee, callees.recursive, receiver)
                     && !(callees.keep_raising_frames && callee.can_raise_throwable())
+                    && !(callees.keep_assert_scopes && splice_moves_assert_scope(host, callee, receiver))
                     && (loops.loop_depth(block.id) == 0
                         || !callee_stores_a_refcounted_local(callee))
                     && site_is_inlinable(callee, has_result, inst.result_ownership)
@@ -1481,6 +1504,10 @@ pub(crate) fn inline_small_functions(module: &mut Module) -> bool {
         methods: &methods,
         recursive: &recursive,
         keep_raising_frames: module.reads_throwable_traces(),
+        keep_assert_scopes: module
+            .functions
+            .iter()
+            .any(|function| crate::ir_lower::assert_resolvers::is_resolver_name(&function.name)),
     };
 
     // Every body table can host call sites to small helpers. They are distinct module
