@@ -632,6 +632,7 @@ pub(super) fn lower_promoted_spread_key_sort(
     emit_builtin_spread_arity_guard(
         ctx,
         staged.value,
+        1,
         required_positional_spread_len(sig, 1, regular),
         sig.variadic.is_none().then_some(regular - 1),
         canonical,

@@ -1150,6 +1150,44 @@ echo $p->$method(...$named);      // 0,7
 echo $class::origin(...$named);   // 0,7
 ```
 
+The same binding applies to a variadic callee and to a builtin with optional parameters. A
+variadic declared `int`, `float`, `string` or `bool` checks each collected value with the rules
+of a direct argument (weak coercion, `strict_types`, a `TypeError` naming the value's argument
+number), and a builtin reports PHP's arity message:
+
+```php
+<?php
+function total(int ...$values): int { return array_sum($values); }
+function forward(array $values): int { return total(...$values); }
+echo forward([2, "4"]);           // 6
+
+function pad(array $args): string { return str_pad(...$args); }
+echo pad(["a", 3, "-"]);          // a--
+echo pad([]);                     // str_pad() expects at least 2 arguments, 0 given
+```
+
+A `Traversable` (a generator, an `Iterator`, an `IteratorAggregate`) unpacks like an array. Any
+other object throws PHP's `TypeError`:
+
+```php
+<?php
+function numbers() { yield 1; yield 2; }
+function add($a, $b) { return $a + $b; }
+echo add(...numbers());           // 3
+```
+
+Some limits remain:
+
+- A variadic declared with another type (`?int`, `array`, a class, a union), or declared
+  scalar on a method that an override can replace, does not check values unpacked from an array
+  known only at run time, and refuses a `Traversable` at compile time.
+- A `Traversable` cannot be unpacked into a callee with by-reference parameters, nor into a
+  builtin whose parameters need separate or typed operands (`str_replace()`); both are
+  reported at compile time.
+- A string key known only at run time reaches a declared scalar variadic's collector, but
+  `foreach` in the callee reads that collector as a list and yields wrong values. Declare the
+  variadic untyped or `mixed` to read such keys.
+
 ## echo
 
 `echo` is a PHP language construct statement. It writes each operand to stdout

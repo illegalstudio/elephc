@@ -564,7 +564,14 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
             *is_static,
         ),
         ExprKind::NamedArg { value, .. } => lower_expr(ctx, value),
-        ExprKind::Spread(inner) => lower_expr(ctx, inner),
+        ExprKind::Spread(inner) => {
+            // A call surface that reaches here passes the source as one operand; only the
+            // run-time binder and the descriptor walk iterate a `Traversable`.
+            if dynamic_spreads::traversable_spread_source(ctx, inner) {
+                dynamic_spreads::refuse_traversable_spread(std::slice::from_ref(expr));
+            }
+            lower_expr(ctx, inner)
+        }
         ExprKind::ClosureCall { var, args } => lower_closure_call(ctx, var, args, expr),
         ExprKind::ExprCall { callee, args } => lower_expr_call(ctx, callee, args, expr),
         ExprKind::ConstRef(name) => constants::lower_const_ref(ctx, name, expr),
