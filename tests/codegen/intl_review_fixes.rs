@@ -297,6 +297,26 @@ echo "after=", intl_get_error_code(), "\n";
     );
 }
 
+/// Verifies `MessageFormatter`'s prelude constructor reports PHP's exact arity for surplus
+/// arguments from `new $c(...)` instead of reading its adapter defaults as optional parameters.
+#[test]
+fn test_review_dynamic_new_surplus_message_formatter_reports_exact_arity() {
+    if skip_without_intl("test_review_dynamic_new_surplus_message_formatter_reports_exact_arity") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(1, 2, 3); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("MessageFormatter");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: MessageFormatter::__construct() expects exactly 2 arguments, 3 given\n"
+    );
+}
+
 /// Verifies an IntlListFormatter arity refusal preserves the preceding Intl error state.
 #[test]
 fn test_review_dynamic_new_intl_list_formatter_preserves_error_state() {

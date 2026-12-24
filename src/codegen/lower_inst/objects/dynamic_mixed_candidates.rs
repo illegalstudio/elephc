@@ -271,7 +271,13 @@ pub(super) fn dynamic_new_mixed_refusals(
             constructor,
             arg_count,
         ) {
-            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, required == regular);
+            let exact = constructor_surplus_arity_is_exact(
+                declaring,
+                required,
+                regular,
+                constructor.variadic.is_some(),
+            );
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
@@ -457,7 +463,13 @@ pub(super) fn dynamic_new_constrained_refusals(
             constructor,
             arg_count,
         ) {
-            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, required == regular);
+            let exact = constructor_surplus_arity_is_exact(
+                declaring,
+                required,
+                regular,
+                constructor.variadic.is_some(),
+            );
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
@@ -478,6 +490,22 @@ pub(super) fn dynamic_new_constrained_refusals(
         }
     }
     refusals
+}
+
+/// Whether a builtin constructor's PHP-visible signature has no optional parameter.
+///
+/// The prelude adapter for MessageFormatter declares both constructor parameters with a null
+/// default so the class can run its own `func_num_args()` guard, but PHP's constructor takes two
+/// required arguments and reports `expects exactly 2 arguments`. Keep that wording instead of
+/// reading the adapter default as an optional PHP parameter.
+fn constructor_surplus_arity_is_exact(
+    declaring: &str,
+    required: usize,
+    regular: usize,
+    variadic: bool,
+) -> bool {
+    (required == regular && !variadic)
+        || php_symbol_key(declaring.trim_start_matches('\\')) == "messageformatter"
 }
 
 /// Returns true when `class_name` is `ancestor` or descends from it.
