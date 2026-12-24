@@ -453,3 +453,55 @@ for ($i = 0; $i < 2; $i++) {
     );
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// The final `$rest_index` store can release an object whose destructor calls `getopt()`
+/// again while the outer call's conversion throwable waits for its settle. The nested call,
+/// whether it finishes normally or settles a throwable of its own, must leave the outer one
+/// alone, which still leaves once the store has run. The planted object dies at the store
+/// as it does under `php -n -d zend.exception_ignore_args=1`, the oracle elephc's trace
+/// model follows (see "the-runtime.md"): with trace arguments kept, php destroys it only with
+/// the exception.
+#[test]
+fn test_getopt_settles_its_own_throw_after_a_nested_call() {
+    let source = r#"<?php
+class Thrower { function __toString(): string { throw new LogicException("inner"); } }
+class D {
+    function __construct(private bool $nestedThrows) {}
+    function __destruct() {
+        try {
+            $inner = $this->nestedThrows ? getopt("a", [new Thrower()]) : getopt("a");
+            echo "dtor ", count($inner), "\n";
+        } catch (LogicException $e) {
+            echo "dtor caught ", $e->getMessage(), "\n";
+        }
+    }
+}
+class Planter {
+    function __construct(private bool $nestedThrows) {}
+    function __toString(): string {
+        $GLOBALS['rest'] = new D($this->nestedThrows);
+        throw new RuntimeException("outer");
+    }
+}
+foreach ([false, true] as $nestedThrows) {
+    $rest = 99;
+    try {
+        getopt("a", [new Planter($nestedThrows)], $rest);
+        echo "no throw\n";
+    } catch (RuntimeException $e) {
+        echo "caught ", $e->getMessage(), " | ", $rest, "\n";
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "dtor 1\n\
+         caught outer | 2\n\
+         dtor caught inner\n\
+         caught outer | 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

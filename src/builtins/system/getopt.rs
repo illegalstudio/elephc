@@ -18,6 +18,10 @@
 //! - The order is php-src's `PHP_FUNCTION(getopt)`: the `$long_options` type check, then `1`
 //!   into `$rest_index`, then the parse, whose long option conversions can run PHP code that
 //!   reads it, then the final index, and only then what a conversion threw (the settle).
+//! - What a conversion threw leaves the runtime's data word right after the call
+//!   (`GetoptTakeThrow`) and reaches the settle as an operand: the final store can release
+//!   an object whose destructor calls `getopt()` again, and that call must neither see nor
+//!   settle this one's throwable.
 
 use crate::builtins::semantics::{
     BuiltinArgumentLowering, BuiltinCallablePolicy, BuiltinEffects, BuiltinLowering,
@@ -125,7 +129,7 @@ fn lower(
         .copied()
         .filter(|target| !is_omitted_output_default(ctx, *target));
     if let Some(long) = long {
-        emit_void_runtime_call(ctx, RuntimeFnId::GetoptLongOptionsGuard, long, span);
+        emit_void_runtime_call(ctx, RuntimeFnId::GetoptLongOptionsGuard, vec![long], span);
         operands.push(long);
     }
     if let Some(target) = target {
@@ -146,6 +150,16 @@ fn lower(
         RuntimeFnId::Getopt.effects(),
         span,
     );
+    let thrown = long.map(|_| {
+        ctx.emit_runtime_call(
+            RuntimeCallTarget::Function(RuntimeFnId::GetoptTakeThrow),
+            vec![options.value],
+            PhpType::Int,
+            RuntimeFnId::GetoptTakeThrow.effects(),
+            span,
+        )
+        .value
+    });
     if let Some(target) = target {
         let rest_index = ctx.emit_runtime_call(
             RuntimeCallTarget::Function(RuntimeFnId::GetoptRestIndex),
@@ -156,22 +170,22 @@ fn lower(
         );
         store_rest_index(ctx, target, rest_index.value, span)?;
     }
-    if long.is_some() {
-        emit_void_runtime_call(ctx, RuntimeFnId::GetoptSettle, options.value, span);
+    if let Some(thrown) = thrown {
+        emit_void_runtime_call(ctx, RuntimeFnId::GetoptSettle, vec![options.value, thrown], span);
     }
     Ok(options)
 }
 
-/// Emits a runtime operation that answers nothing on its one operand.
+/// Emits a runtime operation that answers nothing on `operands`.
 fn emit_void_runtime_call(
     ctx: &mut dyn BuiltinLoweringContext,
     function: RuntimeFnId,
-    operand: ValueId,
+    operands: Vec<ValueId>,
     span: Option<crate::span::Span>,
 ) {
     ctx.emit_runtime_call(
         RuntimeCallTarget::Function(function),
-        vec![operand],
+        operands,
         PhpType::Void,
         function.effects(),
         span,
