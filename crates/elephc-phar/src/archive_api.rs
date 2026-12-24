@@ -340,14 +340,21 @@ fn extract_archive_entry(
 /// raw entry-name bytes. This keeps the C ABI simple while letting generated
 /// code build a PHP string array without knowing the archive format. An entry whose payload
 /// does not read is still listed ([`parse_archive_listing_path`]), as php lists it.
+///
+/// Each name is the key php gives the entry ([`ArchiveEntry::key`]): a directory record loses
+/// its trailing `/`, matching how `has_entry`, `url_stat` and the entry ops look the same
+/// record up. Listing the raw stored name instead keyed a directory as `dir/` while every
+/// other lookup keyed it as `dir`, so iteration handed the PHP level a name no other API
+/// would find.
 pub fn entry_names_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let archive_path = std::str::from_utf8(archive_path).ok()?;
-    let entries = parse_archive_listing_path(std::path::Path::new(archive_path))?.1.entries;
+    let archive = parse_archive_listing_path(std::path::Path::new(archive_path))?.1;
     let mut out = Vec::new();
-    for entry in entries {
-        let name_len = u64::try_from(entry.name.len()).ok()?;
+    for entry in &archive.entries {
+        let key = entry.key(archive.format);
+        let name_len = u64::try_from(key.len()).ok()?;
         out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&entry.name);
+        out.extend_from_slice(key);
     }
     Some(out)
 }

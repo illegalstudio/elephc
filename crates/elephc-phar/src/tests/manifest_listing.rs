@@ -89,3 +89,39 @@ pub(super) fn a_repeated_native_name_keeps_its_first_record() {
     assert_eq!(extract_url_bytes(a.as_bytes()).as_deref(), Some(&b"first\n"[..]));
     std::fs::remove_file(&path).unwrap();
 }
+
+/// php 8.5.10 keys a directory record without its trailing `/` in every public surface:
+/// iteration, `count()`, `offsetExists()` and `phar://` lookups all use `dir`, never `dir/`.
+/// elephc's `entry_names_bytes` listed the raw stored name (`dir/`), so the PHP iteration
+/// list held a name no other API would find. The listing now uses the same key every other
+/// lookup uses.
+#[test]
+pub(super) fn directory_entries_are_listed_without_their_trailing_slash() {
+    let _policy = RequireHashGuard::relaxed();
+    // A native API 1.1.1 phar holding `a.ini` and the directory record `dir/`.
+    let native = NativeLayout::with(&[(b"dir/", b"", 0)]).bytes();
+    // A stored zip holding `a.ini` and the directory record `empty/`.
+    let zip = build_zip(&[("a.ini", b"k=from-zip\n", false), ("empty/", b"", false)]);
+    for (file, bytes, dir) in [("dirs.phar", native, "dir"), ("dirs.zip", zip, "empty")] {
+        let path = std::env::temp_dir().join(format!(
+            "elephc_phar_listing_{}_{file}",
+            std::process::id()
+        ));
+        std::fs::write(&path, &bytes).unwrap();
+        // The directory lists under its key, without the trailing `/` php drops.
+        assert_eq!(
+            listed(&path),
+            Some(vec!["a.ini".to_owned(), dir.to_owned()]),
+            "{file}"
+        );
+        // The same key the listing reports is the one `has_entry` and `url_stat` find.
+        let archive = path.to_string_lossy().into_owned();
+        assert!(has_entry(archive.as_bytes(), dir.as_bytes()), "{file}");
+        assert_eq!(
+            url_stat_kind(format!("phar://{archive}/{dir}").as_bytes()),
+            URL_STAT_DIRECTORY,
+            "{file}"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+}
