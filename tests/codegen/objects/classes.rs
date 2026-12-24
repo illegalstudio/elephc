@@ -2006,6 +2006,7 @@ try {
 fn test_dynamic_new_surplus_arguments_to_weak_map_are_ignored() {
     let out = compile_and_run(
         r#"<?php
+function accept_map(WeakMap $map): void {}
 function make_map(string $c) { return new $c(1, "extra"); }
 $map = make_map("WeakMap");
 echo get_class($map), ":", count($map), "\n";
@@ -2020,12 +2021,49 @@ echo get_class($map), ":", count($map), "\n";
 fn test_dynamic_new_surplus_arguments_to_dom_node_list_are_ignored() {
     let out = compile_and_run(
         r#"<?php
+function accept_list(DOMNodeList $list): void {}
 function make_list(string $c) { return new $c(1, "ignored"); }
 $list = make_list("DOMNodeList");
 echo get_class($list), ":", count($list), "\n";
 "#,
     );
     assert_eq!(out, "DOMNodeList:0\n");
+}
+
+/// ZipArchive exposes no PHP constructor; its compiler adapter takes a filename, so surplus
+/// arguments to `new $c(...)` are ignored as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_zip_archive_are_ignored() {
+    let out = compile_and_run(
+        r#"<?php
+function accept_zip(ZipArchive $zip): void {}
+function make_zip(string $c) { return new $c(1, "ignored"); }
+$zip = make_zip("ZipArchive");
+echo get_class($zip), "\n";
+"#,
+    );
+    assert_eq!(out, "ZipArchive\n");
+}
+
+/// XMLParser's guard-only constructor still throws its direct-instantiation Error when
+/// `new $c(...)` passes surplus arguments.
+#[test]
+fn test_dynamic_new_direct_instantiation_of_xml_parser_throws_guard_error() {
+    let out = compile_and_run(
+        r#"<?php
+function accept_parser(XMLParser $parser): void {}
+function make_parser(string $c) { return new $c(1, "ignored"); }
+try {
+    make_parser("XMLParser");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Cannot directly construct XMLParser, use xml_parser_create() or xml_parser_create_ns() instead\n"
+    );
 }
 
 /// A descendant `__call` does not intercept an inherited method that actually exists.

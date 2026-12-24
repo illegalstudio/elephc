@@ -233,6 +233,9 @@ pub(super) fn dynamic_new_mixed_refusals(
         };
         let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
             .map_or(constructor_class_name, String::as_str);
+        if constructor_is_compiler_only(declaring) {
+            continue;
+        }
         // SAME DEFINITION THE CHECKER USES for a static call — `checker::functions::
         // call_validation` — reusing its `regular_param_count` rather than restating it. Two
         // details make a hand-rolled count wrong, and both would REFUSE A CALL PHP ACCEPTS:
@@ -426,6 +429,9 @@ pub(super) fn dynamic_new_constrained_refusals(
         };
         let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
             .map_or(constructor_class_name, String::as_str);
+        if constructor_is_compiler_only(declaring) {
+            continue;
+        }
         let regular = crate::types::call_args::regular_param_count(constructor);
         let required = constructor
             .defaults
@@ -548,11 +554,15 @@ fn too_few_arguments_message(
 
 /// Returns true when a prelude constructor must run without a generic PHP arity bound.
 fn constructor_is_compiler_only(declaring: &str) -> bool {
-    // WeakMap and DOMNodeList expose no PHP constructor; WeakReference's constructor
-    // only throws its direct-instantiation Error.
+    // A PHP-visible constructor gets PHP's arity rules. A compiler-injected constructor is
+    // an implementation adapter: the class exposes no PHP constructor, or the constructor
+    // itself throws the direct-instantiation Error, so it must run without an arity bound.
     matches!(
         php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
-        "weakmap" | "domnodelist" | "weakreference"
+        "weakmap" | "domnodelist" | "weakreference" | "ziparchive" | "xmlparser"
+            | "ftp\\connection" | "curlhandle" | "curlmultihandle" | "curlsharehandle"
+            | "curlsharepersistenthandle" | "pgsql\\connection" | "pgsql\\result"
+            | "pgsql\\lob" | "pdostatement" | "pdorow" | "gdimage" | "tidynode"
     )
 }
 
