@@ -428,18 +428,10 @@ impl Checker {
                         }
                     }
                 } else if let PhpType::Object(class_name) = &arr_ty {
-                    // An instantiation inferred THIS round is not in the class table yet; the
-                    // next monomorphization round checks the loop against the spliced class.
-                    let pending = self.awaits_generic_instantiation(class_name);
-                    if !pending && !self.object_type_implements_iterable(class_name) {
-                        return Err(CompileError::new(
-                            stmt.span,
-                            &format!(
-                                "foreach over object requires {} to implement Iterator or IteratorAggregate",
-                                class_name
-                            ),
-                        ));
-                    }
+                    // A class that is neither an Iterator nor an IteratorAggregate is iterated
+                    // over its properties visible from the calling scope, as php does; keys and
+                    // values are only known at run time. `foreach_object_key_value_types` answers
+                    // `Mixed` for both in that case.
                     let (key_ty, value_ty) =
                         self.foreach_object_key_value_types(class_name, array);
                     self.bind_foreach_iteration(array, value_var, value_ty,
@@ -504,9 +496,28 @@ impl Checker {
                 // aggregate (FFI), so there is no engine reference binding to reject.
                 let ffi_receiver = matches!(&arr_ty, PhpType::Object(name)
                     if name.eq_ignore_ascii_case("FFI\\CData") || name.eq_ignore_ascii_case("FFI"));
-                if *value_by_ref && !ffi_receiver
-                    && (matches!(arr_ty, PhpType::Object(_))
-                        || (arr_ty == PhpType::Iterable && !boxed_iterable_source)) {
+                // A `stdClass` or generic `object` source is iterated over its property hash at run
+                // time, so a reference reaches the object's properties. A named user class keeps
+                // its declared properties in fixed slots that a reference loop cannot alias, so
+                // the loop is rewritten (see `by_ref_object_foreach_sites`).
+                if *value_by_ref && !ffi_receiver {
+                    if let PhpType::Object(class_name) = &arr_ty {
+                        let name = class_name.trim_start_matches('\\');
+                        if !self.object_type_implements_iterable(name)
+                            && !name.is_empty()
+                            && !name.eq_ignore_ascii_case("object")
+                            && !crate::types::checker::builtin_stdclass::is_stdclass(name)
+                        {
+                            // php iterates the visible properties by reference. The pipeline
+                            // rewrites this statement into a by-reference loop over the property
+                            // projection that writes each value back, then re-checks.
+                            self.by_ref_object_foreach_sites.insert(stmt.span);
+                        }
+                    }
+                }
+                if *value_by_ref && !ffi_receiver && ((matches!(&arr_ty, PhpType::Object(class_name)
+                        if self.object_type_implements_iterable(class_name)))
+                    || (arr_ty == PhpType::Iterable && !boxed_iterable_source)) {
                     return Err(CompileError::new(
                         stmt.span,
                         "by-reference foreach over Iterator/IteratorAggregate objects or iterable-typed values is not supported; use an array source or remove &",

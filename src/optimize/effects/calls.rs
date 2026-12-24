@@ -20,6 +20,13 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
         effects.get(name).copied()))
     .unwrap_or_else(|| {
         if let Some(def) = crate::builtins::registry::lookup(name) {
+            // A builtin the compile target lacks lowers to PHP's `Error: Call to undefined
+            // function name()`: never pure, always observable.
+            if crate::optimize::active_compile_target().is_some_and(|target|
+                !crate::types::checker::builtins::builtin_is_available_for_target(name, target))
+            {
+                return conservative_call_effect().with_may_throw();
+            }
             let arg_types = semantic_optimizer_arg_types(def, args);
             let input = crate::builtins::semantics::BuiltinSemanticInput {
                 name: def.name,

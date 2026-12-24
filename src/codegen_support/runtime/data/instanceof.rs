@@ -22,7 +22,11 @@ pub(super) fn emit_instanceof_target_lookup_data(
     sorted_interfaces: &[(&String, &InterfaceInfo)],
     sorted_classes: &[(&String, &ClassInfo)],
 ) {
-    let entry_count = (sorted_classes.len() + sorted_interfaces.len()) * 2;
+    // A `class_alias()` name is another name of its original, so the runtime lookup finds the
+    // ORIGINAL's id and kind under the alias spelling (`new $name`, `is_a($o, $name)`,
+    // `$o instanceof $name` with `$name = 'Alias'`).
+    let alias_entries = alias_target_entries(sorted_interfaces, sorted_classes);
+    let entry_count = (sorted_classes.len() + sorted_interfaces.len() + alias_entries.len()) * 2;
     out.push_str(".globl _instanceof_target_count\n_instanceof_target_count:\n");
     out.push_str(&format!("    .quad {}\n", entry_count));
     out.push_str(".globl _instanceof_target_entries\n_instanceof_target_entries:\n");
@@ -55,6 +59,25 @@ pub(super) fn emit_instanceof_target_lookup_data(
         out.push_str(&format!("    .quad {}\n", interface_info.interface_id));
         out.push_str("    .quad 1\n");
     }
+    for (index, (alias, id, kind)) in alias_entries.iter().enumerate() {
+        out.push_str(&format!("    .quad _instanceof_name_alias_{}\n", index));
+        out.push_str(&format!("    .quad {}\n", alias.len()));
+        out.push_str(&format!("    .quad {}\n", id));
+        out.push_str(&format!("    .quad {}\n", kind));
+        out.push_str(&format!("    .quad _instanceof_name_alias_abs_{}\n", index));
+        out.push_str(&format!("    .quad {}\n", alias.len() + 1));
+        out.push_str(&format!("    .quad {}\n", id));
+        out.push_str(&format!("    .quad {}\n", kind));
+    }
+    for (index, (alias, _, _)) in alias_entries.iter().enumerate() {
+        out.push_str(&format!("_instanceof_name_alias_{}:\n", index));
+        out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(alias)));
+        out.push_str(&format!("_instanceof_name_alias_abs_{}:\n", index));
+        out.push_str(&format!(
+            "    .ascii \"{}\"\n",
+            escaped_ascii(&format!("\\{}", alias))
+        ));
+    }
     for (class_name, class_info) in sorted_classes {
         out.push_str(&format!(
             ".globl _instanceof_name_class_{}\n_instanceof_name_class_{}:\n",
@@ -86,6 +109,34 @@ pub(super) fn emit_instanceof_target_lookup_data(
         ));
     }
     out.push_str("    .p2align 3\n");
+}
+
+/// The `(alias spelling, target id, target kind)` of every `class_alias()` name whose original
+/// class (kind 0) or interface (kind 1) is part of the program.
+fn alias_target_entries(
+    sorted_interfaces: &[(&String, &InterfaceInfo)],
+    sorted_classes: &[(&String, &ClassInfo)],
+) -> Vec<(String, u64, u8)> {
+    use crate::names::php_symbol_key;
+    let mut entries = Vec::new();
+    for (alias, _) in crate::class_aliases::all() {
+        let Some(original) = crate::class_aliases::resolve(&alias) else {
+            continue;
+        };
+        let key = php_symbol_key(&original);
+        if let Some((_, info)) = sorted_classes
+            .iter()
+            .find(|(name, _)| php_symbol_key(name.trim_start_matches('\\')) == key)
+        {
+            entries.push((alias, info.class_id, 0));
+        } else if let Some((_, info)) = sorted_interfaces
+            .iter()
+            .find(|(name, _)| php_symbol_key(name.trim_start_matches('\\')) == key)
+        {
+            entries.push((alias, info.interface_id, 1));
+        }
+    }
+    entries
 }
 
 /// Converts a string to an assembly-friendly ASCII escape sequence, delegating to `escaped_bytes`.

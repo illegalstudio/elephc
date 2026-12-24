@@ -38,6 +38,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         }
     };
     let ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
+    // `$case_insensitive` only decides php 8's "is ignored" warning; it never changes the constant.
+    if let Some(case_insensitive) = cx.args.get(2) {
+        cx.checker.infer_type(case_insensitive, cx.env)?;
+    }
     cx.checker.constants.entry(name_str).or_insert(ty);
     Ok(PhpType::Bool)
 }

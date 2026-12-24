@@ -46,6 +46,7 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the stream descriptor
+    emitter.instruction("str xzr, [sp, #72]");                                  // short-metadata flag (no wrapper_type/uri) starts clear
 
     if user_stream_wrapper {
         // -- synthetic user-wrapper descriptors (including zip://) --
@@ -130,9 +131,37 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     }
     emitter.instruction(&plat.branch_on_syscall_success("__rt_sgmd_seekable")); // lseek ok: the stream is seekable
 
-    // -- not seekable: socket-like stream --
+    // -- not seekable: classify with fstat (FIFO -> STDIO, socket -> tcp_socket) --
     emitter.instruction("mov x9, #0");                                          // seekable = false
     emitter.instruction("str x9, [sp, #16]");                                   // save the seekable flag
+    emitter.instruction("ldr x0, [sp, #0]");                                    // fstat takes the descriptor in x0
+    emitter.instruction("sub sp, sp, #160");                                    // scratch room for struct stat
+    emitter.instruction("mov x1, sp");                                          // fstat buffer pointer
+    emitter.syscall(339);                                                       // fstat(fd, buf)
+    emitter.instruction("mov x10, x0");                                         // remember the fstat result
+    emitter.instruction("mov x9, #0");                                          // default: unknown mode
+    emitter.instruction("cbnz x10, __rt_sgmd_fstat_done");                      // failed fstat keeps the unknown mode
+    emitter.instruction(&plat.stat_mode_load_instr("w9", "sp", plat.stat_mode_offset())); // load st_mode
+    emitter.label("__rt_sgmd_fstat_done");
+    emitter.instruction("add sp, sp, #160");                                    // release the scratch room
+    emitter.instruction("and x9, x9, #0xF000");                                 // keep the file-type bits
+    emitter.instruction("cmp x9, #0x1000");                                     // S_IFIFO?
+    emitter.instruction("b.eq __rt_sgmd_fifo");                                 // pipes are STDIO streams
+    emitter.instruction("cmp x9, #0xC000");                                     // S_IFSOCK?
+    emitter.instruction("b.eq __rt_sgmd_socket");                               // sockets name their transport
+    emitter.instruction("b __rt_sgmd_other");                                   // anything else keeps the legacy socket-like answer
+    emitter.label("__rt_sgmd_fifo");
+    emitter.instruction("mov x9, #1");                                          // short metadata: no wrapper_type, no uri
+    emitter.instruction("str x9, [sp, #72]");                                   // save the short flag
+    abi::emit_symbol_address(emitter, "x10", "_meta_stype_stdio");              // load page of the "STDIO" literal
+    emitter.instruction("str x10, [sp, #56]");                                  // save the stream_type pointer
+    emitter.instruction("mov x10, #5");                                         // length of "STDIO"
+    emitter.instruction("str x10, [sp, #64]");                                  // save the stream_type length
+    emitter.instruction("b __rt_sgmd_seek_done");                               // classification done
+    emitter.label("__rt_sgmd_socket");
+    emitter.instruction("mov x9, #1");                                          // short metadata: no wrapper_type, no uri
+    emitter.instruction("str x9, [sp, #72]");                                   // save the short flag
+    emitter.label("__rt_sgmd_other");
     abi::emit_symbol_address(emitter, "x10", "_meta_stype_socket");             // load page of the "tcp_socket" literal
     emitter.instruction("str x10, [sp, #56]");                                  // save the stream_type pointer
     emitter.instruction("mov x10, #10");                                        // length of "tcp_socket"
@@ -196,16 +225,23 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     emitter.instruction("bl __rt_hash_new");                                    // allocate the hash; x0 = hash pointer
     emitter.instruction("str x0, [sp, #8]");                                    // save the hash pointer
 
-    // -- keys in php-src's insertion order --
+    // PHP's key order: timed_out, blocked, eof, wrapper_type, stream_type, mode,
+    // unread_bytes, seekable, uri; pipes and sockets carry neither wrapper_type nor uri.
     emit_set_bool_const(emitter, "_meta_key_timed_out", 9, 0);
     emit_set_bool_slot(emitter, "_meta_key_blocked", 7, 24);
     emit_set_bool_slot(emitter, "_meta_key_eof", 3, 32);
+    emitter.instruction("ldr x9, [sp, #72]");                                   // short-metadata flag
+    emitter.instruction("cbnz x9, __rt_sgmd_no_wrapper");                       // pipes and sockets omit wrapper_type
     emit_set_str_const(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_plainfile", 9);
+    emitter.label("__rt_sgmd_no_wrapper");
     emit_set_str_slots(emitter, "_meta_key_stream_type", 11, 56, 64);
     emit_set_str_slots(emitter, "_meta_key_mode", 4, 40, 48);
     emit_set_int_const(emitter, "_meta_key_unread_bytes", 12);
     emit_set_bool_slot(emitter, "_meta_key_seekable", 8, 16);
+    emitter.instruction("ldr x9, [sp, #72]");                                   // short-metadata flag
+    emitter.instruction("cbnz x9, __rt_sgmd_no_uri");                           // pipes and sockets omit uri
     emit_set_str_const(emitter, "_meta_key_uri", 3, "_meta_wrapper_plainfile", 0);
+    emitter.label("__rt_sgmd_no_uri");
     emitter.instruction("b __rt_sgmd_return");                                  // return the completed hash
 
     // -- opendir() handles: php-src's dir stream shape, which has no uri key --
@@ -379,6 +415,7 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("sub rsp, 96");                                         // reserve the metadata spill slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the stream descriptor
+    emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // short-metadata flag (no wrapper_type/uri) starts clear
 
         if user_stream_wrapper {
         // -- synthetic user-wrapper descriptors (including zip://) --
@@ -464,6 +501,31 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emitter.instruction("jns __rt_sgmd_seekable_x86");                          // lseek ok: the stream is seekable
 
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // seekable = false
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // fstat takes the descriptor first
+    emitter.instruction("sub rsp, 144");                                        // scratch room for struct stat (keeps 16-byte alignment)
+    emitter.instruction("mov rsi, rsp");                                        // fstat buffer pointer
+    emitter.instruction("call fstat");                                          // libc fstat()
+    emitter.instruction("xor r9d, r9d");                                        // default: unknown mode
+    emitter.instruction("test eax, eax");                                       // did fstat succeed?
+    emitter.instruction("jnz __rt_sgmd_fstat_done_x86");                        // failed fstat keeps the unknown mode
+    emitter.instruction("mov r9d, DWORD PTR [rsp + 24]");                       // load st_mode
+    emitter.label("__rt_sgmd_fstat_done_x86");
+    emitter.instruction("add rsp, 144");                                        // release the scratch room
+    emitter.instruction("and r9d, 0xF000");                                     // keep the file-type bits
+    emitter.instruction("cmp r9d, 0x1000");                                     // S_IFIFO?
+    emitter.instruction("je __rt_sgmd_fifo_x86");                               // pipes are STDIO streams
+    emitter.instruction("cmp r9d, 0xC000");                                     // S_IFSOCK?
+    emitter.instruction("je __rt_sgmd_socket_x86");                             // sockets name their transport
+    emitter.instruction("jmp __rt_sgmd_other_x86");                             // anything else keeps the legacy socket-like answer
+    emitter.label("__rt_sgmd_fifo_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 80], 1");                         // short metadata: no wrapper_type, no uri
+    abi::emit_symbol_address(emitter, "r10", "_meta_stype_stdio");              // address of the "STDIO" literal
+    emitter.instruction("mov QWORD PTR [rbp - 64], r10");                       // save the stream_type pointer
+    emitter.instruction("mov QWORD PTR [rbp - 72], 5");                         // save the stream_type length
+    emitter.instruction("jmp __rt_sgmd_seek_done_x86");                         // classification done
+    emitter.label("__rt_sgmd_socket_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 80], 1");                         // short metadata: no wrapper_type, no uri
+    emitter.label("__rt_sgmd_other_x86");
     abi::emit_symbol_address(emitter, "r10", "_meta_stype_socket");             // address of the "tcp_socket" literal
     emitter.instruction("mov QWORD PTR [rbp - 64], r10");                       // save the stream_type pointer
     emitter.instruction("mov QWORD PTR [rbp - 72], 10");                        // save the stream_type length
@@ -532,12 +594,18 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     emit_set_bool_const_x86(emitter, "_meta_key_timed_out", 9, 0);
     emit_set_bool_slot_x86(emitter, "_meta_key_blocked", 7, 32);
     emit_set_bool_slot_x86(emitter, "_meta_key_eof", 3, 40);
+    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // short-metadata flag
+    emitter.instruction("jne __rt_sgmd_no_wrapper_x86");                        // pipes and sockets omit wrapper_type
     emit_set_str_const_x86(emitter, "_meta_key_wrapper_type", 12, "_meta_wrapper_plainfile", 9);
+    emitter.label("__rt_sgmd_no_wrapper_x86");
     emit_set_str_slots_x86(emitter, "_meta_key_stream_type", 11, 64, 72);
     emit_set_str_slots_x86(emitter, "_meta_key_mode", 4, 48, 56);
     emit_set_int_const_x86(emitter, "_meta_key_unread_bytes", 12);
     emit_set_bool_slot_x86(emitter, "_meta_key_seekable", 8, 24);
+    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // short-metadata flag
+    emitter.instruction("jne __rt_sgmd_no_uri_x86");                            // pipes and sockets omit uri
     emit_set_str_const_x86(emitter, "_meta_key_uri", 3, "_meta_wrapper_plainfile", 0);
+    emitter.label("__rt_sgmd_no_uri_x86");
     emitter.instruction("jmp __rt_sgmd_return_x86");                            // return the completed hash
 
     // -- opendir() handles: php-src's dir stream shape, which has no uri key --

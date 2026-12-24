@@ -711,7 +711,11 @@ fn guard_boxed_object_reference_argument(
 /// parameter, which its typed slot could not hold.
 fn boxed_reference_param_type(ty: &PhpType) -> bool {
     match ty {
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Object(_) => true,
+        // `iterable` holds an array or a Traversable object: its slot is a boxed Mixed cell, so
+        // a by-reference `iterable` / `?iterable` parameter (thecodingmachine/safe's
+        // `?iterable &$matches`) must receive the caller's promoted cell like `mixed` does.
+        // Passing the bare value let the callee write into a copy, and the caller crashed.
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Object(_) | PhpType::Iterable => true,
         PhpType::Union(members) => {
             let objects_only = members.iter().any(|member| matches!(member, PhpType::Object(_)))
                 && members
@@ -726,6 +730,7 @@ fn boxed_reference_param_type(ty: &PhpType) -> bool {
                                 | PhpType::Object(_)
                                 | PhpType::Array(_)
                                 | PhpType::AssocArray { .. }
+                                | PhpType::Iterable
                                 | PhpType::Float
                         )
                 });

@@ -71,6 +71,8 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_wrapper_unregister(emitter);
     io::emit_stream_registry(emitter);
     io::emit_stream_socket_server(emitter);
+    io::emit_connect_timed(emitter);
+    io::emit_socket_error_text(emitter);
     io::emit_stream_socket_client(emitter);
     io::emit_unix_socket_server(emitter);
     io::emit_unix_socket_client(emitter);

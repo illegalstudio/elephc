@@ -135,17 +135,13 @@ fn curl_multi_add_handle_requires_both_arguments() {
 }
 
 /// `curl_multi_get_handles()` is PHP 8.5 SURFACE ONLY: compiled for
-/// 8.4 the prelude must not declare it, so the call is an ordinary "undefined function"
-/// error — exactly what that runtime reports — while 8.5 accepts it.
+/// 8.4 the prelude must not declare it, so the call is an ordinary undefined function: it
+/// compiles and raises PHP's `Call to undefined function` Error when it runs, while 8.5 resolves it.
 #[test]
 fn curl_multi_get_handles_is_undefined_before_php_85() {
     let source = "<?php $mh = curl_multi_init(); $h = curl_multi_get_handles($mh);";
-    let error = check_source_for_php_version(source, elephc::php_version::PhpVersion::Php84)
-        .expect_err("8.4 must not declare curl_multi_get_handles");
-    assert!(
-        error.contains("Undefined function") && error.contains("curl_multi_get_handles"),
-        "8.4 must report an undefined function, got: {error}"
-    );
+    check_source_for_php_version(source, elephc::php_version::PhpVersion::Php84)
+        .expect("8.4 compiles the call as an undefined function that throws at run time");
     assert!(
         check_source_for_php_version(source, elephc::php_version::PhpVersion::Php85).is_ok(),
         "8.5 must declare curl_multi_get_handles"
@@ -246,13 +242,8 @@ fn curl_multi_exec_accepts_an_int_seeded_still_running() {
 #[test]
 fn curl_share_init_persistent_is_undefined_before_php_85() {
     let function_source = "<?php $sh = curl_share_init_persistent([CURL_LOCK_DATA_DNS]);";
-    let error =
-        check_source_for_php_version(function_source, elephc::php_version::PhpVersion::Php84)
-            .expect_err("8.4 must not declare curl_share_init_persistent");
-    assert!(
-        error.contains("Undefined function") && error.contains("curl_share_init_persistent"),
-        "8.4 must report an undefined function, got: {error}"
-    );
+    check_source_for_php_version(function_source, elephc::php_version::PhpVersion::Php84)
+        .expect("8.4 compiles the call as an undefined function that throws at run time");
     assert!(
         check_source_for_php_version(function_source, elephc::php_version::PhpVersion::Php85)
             .is_ok(),

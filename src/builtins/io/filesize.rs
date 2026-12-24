@@ -22,6 +22,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Filesize,
     ),
+    requirements: crate::builtins::semantics::phar_stat_requirements,
 }
 
 /// Returns `Union(Int, False)` reflecting that `filesize` can return a byte count or `false`.

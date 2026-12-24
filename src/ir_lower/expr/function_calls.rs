@@ -40,8 +40,29 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     value
 }
 
+/// Lowers an expression the checker recorded in `undefined_function_calls` (a direct call or a
+/// first-class callable over a missing function) as `throw new Error(message)`, or returns `None`
+/// for any other expression. Operands are never lowered: PHP raises the error before them.
+pub(super) fn lower_undefined_function_throw(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> Option<LoweredValue> {
+    let message = ctx.undefined_function_calls.get(&expr.span)?.clone();
+    let exception = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::unqualified("Error"),
+            args: vec![Expr::new(ExprKind::StringLiteral(message), expr.span)],
+        },
+        expr.span,
+    );
+    Some(lower_expr(ctx, &Expr::new(ExprKind::Throw(Box::new(exception)), expr.span)))
+}
+
 /// Lowers a function call without the promotable-result view `lower_function_call` applies.
 pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    // The checker proved no function of this name exists (and eval cannot define it). PHP raises
+    // the catchable `Error` when the call runs, before any argument is evaluated, so the whole
+    // call becomes `throw new Error(message)` and the arguments are never lowered.
+    if let Some(value) = lower_undefined_function_throw(ctx, expr) {
+        return value;
+    }
     if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
         return value;
     }

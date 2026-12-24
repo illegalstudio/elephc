@@ -1529,6 +1529,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_elephc_tls_last_error_fn", 8, target));
     out.push_str(&comm_directive("_elephc_tls_clear_error_fn", 8, target));
     out.push_str(&comm_directive("_stream_error_code", 8, target));
+    out.push_str(&comm_directive("_shell_exec_status", 8, target));
+    // _stream_connect_timeout_us/_stream_connect_flags: stream_socket_client()'s `$timeout`
+    // (microseconds + 1, 0 = unset) and `$flags`, published by the lowering and consumed by
+    // `__rt_connect_timed`.
+    out.push_str(&comm_directive("_stream_connect_timeout_us", 8, target));
+    out.push_str(&comm_directive("_stream_connect_flags", 8, target));
     out.push_str(&comm_directive("_stream_close_silent", 8, target));
     out.push_str(&comm_directive("_stream_error_tls", 8, target));
     out.push_str(&comm_directive("_stream_empty_error", 1, target));
@@ -1654,6 +1660,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // published with the reader: an include-style open asks it whether a `phar://`
     // include_path candidate whose entry did not read still stands, as php's url_stat decides.
     out.push_str(".p2align 3\n.globl _elephc_phar_url_stat_fn\n_elephc_phar_url_stat_fn:\n    .quad 0\n");
+    // _elephc_phar_stat_fn: indirect pointer to the elephc-phar `stat()` bridge used by the
+    // stat family (`__rt_phar_stat_array`) for `phar://` URLs; published only by the stat-family
+    // builtins that may receive such a path.
+    out.push_str(".p2align 3\n.globl _elephc_phar_stat_fn\n_elephc_phar_stat_fn:\n    .quad 0\n");
     // _elephc_phar_put_entry_fn: indirect pointer to the elephc-phar native
     // writer bridge. phar:// write paths publish it so finalize can preserve
     // existing native PHAR entries instead of regenerating a single-entry file.
@@ -1681,8 +1691,12 @@ pub(crate) fn emit_runtime_data_fixed(
     // _elephc_phar_entry_op_fn: the elephc-phar bridge behind the other ArrayAccess methods
     // and Phar::delete().
     out.push_str(".p2align 3\n.globl _elephc_phar_entry_op_fn\n_elephc_phar_entry_op_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_hidden_count_fn\n_elephc_phar_hidden_count_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_get_stub_fn\n_elephc_phar_get_stub_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_get_alias_fn\n_elephc_phar_get_alias_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_alias_archive_fn\n_elephc_phar_alias_archive_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_stub_fn\n_elephc_phar_set_stub_fn:\n    .quad 0\n");
+    out.push_str(".p2align 3\n.globl _elephc_phar_register_alias_fn\n_elephc_phar_register_alias_fn:\n    .quad 0\n");
     // Per-file (PharFileInfo) metadata read/write bridges.
     out.push_str(".p2align 3\n.globl _elephc_phar_get_file_metadata_fn\n_elephc_phar_get_file_metadata_fn:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _elephc_phar_set_file_metadata_fn\n_elephc_phar_set_file_metadata_fn:\n    .quad 0\n");
@@ -2238,6 +2252,10 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _filetype_fifo\n_filetype_fifo:\n    .ascii \"fifo\"\n");
     out.push_str(".globl _filetype_socket\n_filetype_socket:\n    .ascii \"socket\"\n");
     out.push_str(".globl _filetype_unknown\n_filetype_unknown:\n    .ascii \"unknown\"\n");
+    // Platform strerror() texts `__rt_socket_error_text` hands back as `$errstr`.
+    for (label, text) in crate::codegen_support::runtime::io::SOCKET_ERROR_TEXTS {
+        out.push_str(&format!(".globl {label}\n{label}:\n    .ascii \"{text}\"\n"));
+    }
     out.push_str(".globl _stat_key_dev\n_stat_key_dev:\n    .ascii \"dev\"\n");
     out.push_str(".globl _stat_key_ino\n_stat_key_ino:\n    .ascii \"ino\"\n");
     out.push_str(".globl _stat_key_mode\n_stat_key_mode:\n    .ascii \"mode\"\n");

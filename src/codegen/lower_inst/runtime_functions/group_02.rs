@@ -103,6 +103,15 @@ pub(super) fn lower(
         RuntimeFnId::ElephcPharArchiveError => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_archive_error(ctx, inst)
         }),
+        RuntimeFnId::ElephcPharHiddenCount => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_hidden_count(ctx, inst)
+        }),
+        RuntimeFnId::ElephcPharAliasArchive => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_alias_archive(ctx, inst)
+        }),
+        RuntimeFnId::ElephcPharGetAlias => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_get_alias(ctx, inst)
+        }),
         RuntimeFnId::ElephcPharGetStub => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_get_stub(ctx, inst)
         }),
@@ -126,6 +135,9 @@ pub(super) fn lower(
         }),
         RuntimeFnId::ElephcPharSetMetadata => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_set_metadata(ctx, inst)
+        }),
+        RuntimeFnId::ElephcPharRegisterAlias => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_register_alias(ctx, inst)
         }),
         RuntimeFnId::ElephcPharSetStub => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_set_stub(ctx, inst)

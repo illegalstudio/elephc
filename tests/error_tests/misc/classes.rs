@@ -613,16 +613,6 @@ fn test_error_private_static_property_outside_class() {
     );
 }
 
-/// Verifies the error diagnostic for wrong constructor args.
-#[test]
-fn test_error_wrong_constructor_args() {
-    // missing arguments to a constructor produce the expected argument-count error.
-    expect_error(
-        "<?php class Point { public function __construct($x) {} } $p = new Point();",
-        "Constructor 'Point::__construct' expects 1 arguments, got 0",
-    );
-}
-
 /// Verifies the error diagnostic for parent outside class scope.
 #[test]
 fn test_error_parent_outside_class_scope() {

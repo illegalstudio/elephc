@@ -1007,10 +1007,9 @@ fn test_error_relative_name_in_use_import() {
 /// `namespace\` with no name after it is a syntax error (#825).
 #[test]
 fn test_error_relative_name_has_no_global_fallback_and_needs_a_name() {
-    expect_error(
-        "<?php namespace App; echo namespace\\strlen(\"abc\");",
-        "Undefined function: App\\strlen",
-    );
+    // PHP compiles it and raises `Call to undefined function App\strlen()` when it runs.
+    check_source("<?php namespace App; echo namespace\\strlen(\"abc\");")
+        .expect("an undefined relative function call fails at run time, not at compile time");
     expect_error(
         "<?php namespace App; echo namespace\\;",
         "Expected identifier after '\\' in qualified name",

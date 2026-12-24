@@ -31,10 +31,12 @@ const PHAR_API_MIN_DIR: u16 = 0x1110;
 const PHAR_ENT_COMPRESSION_MASK: u32 = 0x0000_F000;
 
 /// A native PHAR manifest as php's loader keeps it: where it starts (the stub is every byte
-/// before), its global metadata, its records in manifest order, and whether the archive is
-/// signed (its trailer then authenticated).
+/// before), its alias, its global metadata, its records in manifest order, and whether the
+/// archive is signed (its trailer then authenticated).
 pub(super) struct NativeManifest<'a> {
     pub(super) manifest_start: usize,
+    /// The alias stored in the manifest (empty when none), validated as php validates it.
+    pub(super) alias: &'a [u8],
     pub(super) metadata: &'a [u8],
     pub(super) records: Vec<NativeRecord<'a>>,
     pub(super) signed: bool,
@@ -42,9 +44,9 @@ pub(super) struct NativeManifest<'a> {
 
 /// One record of a native PHAR manifest: the name as stored (a directory's trailing `/`
 /// included), whether php takes it for a directory, its stored bytes (cut at the end of the
-/// file, `complete` telling whether all of them are there), the flags and uncompressed size
-/// its payload decodes with, its CRC-32, whether php takes that CRC as already checked (a
-/// signed archive), and its metadata. The slices borrow the archive.
+/// file, `complete` telling whether all of them are there), the flags, uncompressed size and
+/// timestamp its payload and `stat()` answer reads with, its CRC-32, whether php takes that
+/// CRC as already checked (a signed archive), and its metadata. The slices borrow the archive.
 pub(super) struct NativeRecord<'a> {
     pub(super) name: &'a [u8],
     pub(super) directory: bool,
@@ -52,6 +54,8 @@ pub(super) struct NativeRecord<'a> {
     pub(super) complete: bool,
     pub(super) flags: u32,
     pub(super) uncompressed: usize,
+    /// The record's timestamp, what `stat()` reports as the entry's mtime.
+    pub(super) timestamp: u32,
     pub(super) crc32: u32,
     pub(super) crc_checked: bool,
     pub(super) metadata: &'a [u8],
@@ -198,7 +202,7 @@ pub(super) fn native_manifest<'a>(
         let name = manifest.take(name_len)?;
         let directory = api >= PHAR_API_MIN_DIR && name.ends_with(b"/");
         let uncompressed = manifest.u32()? as usize;
-        manifest.u32()?; // timestamp
+        let timestamp = manifest.u32()?;
         let compressed = manifest.u32()? as usize;
         let crc32 = manifest.u32()?;
         let flags = manifest.u32()?;
@@ -217,11 +221,12 @@ pub(super) fn native_manifest<'a>(
             complete: end <= data.len(),
             flags,
             uncompressed,
+            timestamp,
             crc32,
             crc_checked: signed,
             metadata: entry_metadata,
         });
         offset = end;
     }
-    Some(NativeManifest { manifest_start, metadata, records, signed })
+    Some(NativeManifest { manifest_start, alias, metadata, records, signed })
 }

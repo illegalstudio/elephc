@@ -235,6 +235,24 @@ pub(super) fn lower_foreach(
     lower_foreach_selected(ctx, array, key_var, value_var, value_by_ref, body, loop_span);
 }
 
+/// Reports whether a statically object-typed `foreach` source must iterate its properties.
+///
+/// The generic `object` type and every class or interface that is not an `Iterator`,
+/// `IteratorAggregate` or `Traversable` qualify; the runtime still sends an `Iterator` object that
+/// hides behind such a type through the iterator protocol.
+fn object_source_needs_property_iteration(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    if name.is_empty() || name.eq_ignore_ascii_case("object") {
+        return true;
+    }
+    if !ctx.classes.contains_key(name) && !ctx.interfaces.contains_key(name) {
+        return false;
+    }
+    !(ctx.type_is_or_implements_interface(name, "Iterator")
+        || ctx.type_is_or_implements_interface(name, "IteratorAggregate")
+        || ctx.type_is_or_implements_interface(name, "Traversable"))
+}
+
 /// Iterates through the selected native layout while by-value sources retain copy semantics.
 #[allow(clippy::too_many_arguments)]
 fn lower_foreach_selected(
@@ -347,6 +365,13 @@ fn lower_foreach_selected(
     // reference on an object source. Borrowed fetch-for-write sources are containers, never
     // objects, so `retain_object_foreach_source` returns them untouched and the flag still
     // describes `source`.
+    // An object that is not a Traversable is iterated over its visible properties, which only the
+    // runtime dispatch on the boxed value knows how to do (stdClass hash, declared slots).
+    if let PhpType::Object(name) = ctx.builder.value_php_type(source.value).codegen_repr() {
+        if object_source_needs_property_iteration(ctx, &name) {
+            source = ctx.box_value_as_mixed(source, PhpType::Mixed, Some(array.span));
+        }
+    }
     let source = retain_object_foreach_source(ctx, source, array.span);
     // Iterator initialization can invoke user code before the loop frame exists.
     // Publish temporary sources first so a same-frame catch can unwind them.

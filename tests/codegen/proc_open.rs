@@ -833,3 +833,24 @@ echo proc_close($p);
     );
     assert_eq!(out, "1:hi\nerr\n0");
 }
+
+/// php-compatible `m_meta_pipes` scenario.
+#[test]
+fn test_proc_open_meta_pipes() {
+    let out = compile_and_run(r####"<?php
+$p = proc_open("cat", [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+echo json_encode(stream_get_meta_data($pipes[0])), "\n";
+echo json_encode(stream_get_meta_data($pipes[1])), "\n";
+fclose($pipes[0]);
+stream_get_contents($pipes[1]);
+proc_close($p);
+$h = popen("echo x", "r");
+echo json_encode(stream_get_meta_data($h)), "\n";
+stream_get_contents($h);
+pclose($h);
+"####);
+    assert_eq!(out, r####"{"timed_out":false,"blocked":true,"eof":false,"stream_type":"STDIO","mode":"w","unread_bytes":0,"seekable":false}
+{"timed_out":false,"blocked":true,"eof":false,"stream_type":"STDIO","mode":"r","unread_bytes":0,"seekable":false}
+{"timed_out":false,"blocked":true,"eof":false,"stream_type":"STDIO","mode":"r","unread_bytes":0,"seekable":false}
+"####);
+}

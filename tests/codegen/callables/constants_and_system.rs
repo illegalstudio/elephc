@@ -2842,3 +2842,138 @@ fn test_passthru() {
     let out = compile_and_run("<?php passthru(\"echo bye\");");
     assert_eq!(out, "bye\n");
 }
+
+// Expectations below come from `php -n` 8.5 on the same scripts.
+
+/// `exec()` returns the last line, appends every trimmed line to a pre-filled `$output`
+/// and reports a non-zero exit status through `$result_code`.
+#[test]
+fn test_exec_last_line_output_array_and_result_code() {
+    let out = compile_and_run(
+        r#"<?php
+$o = ["pre"];
+$r = exec("printf 'a  \nb \t\n\nlast  '; exit 3", $o, $c);
+var_dump($r, $o, $c);
+var_dump(exec("true"));
+$n = 5;
+exec("echo hi", $n);
+var_dump($n);
+exec("echo hi", $undef, $uc);
+var_dump($undef, $uc);
+var_dump(exec("printf ''", $z), $z);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(4) \"last\"\narray(5) {\n  [0]=>\n  string(3) \"pre\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(1) \"b\"\n  [3]=>\n  string(0) \"\"\n  [4]=>\n  string(4) \"last\"\n}\nint(3)\nstring(0) \"\"\narray(1) {\n  [0]=>\n  string(2) \"hi\"\n}\narray(1) {\n  [0]=>\n  string(2) \"hi\"\n}\nint(0)\nstring(0) \"\"\narray(0) {\n}\n"
+    );
+}
+
+/// `system()` streams through the output layer (so `ob_start()` captures it), returns the
+/// last line trimmed and sets `$result_code`.
+#[test]
+fn test_system_output_buffering_return_and_result_code() {
+    let out = compile_and_run(
+        r#"<?php
+ob_start();
+$r = system("printf 'x\ny  \n'; exit 2", $c);
+$b = ob_get_clean();
+var_dump($r, $b, $c);
+"#,
+    );
+    assert_eq!(out, "string(1) \"y\"\nstring(6) \"x\ny  \n\"\nint(2)\n");
+}
+
+/// `passthru()` streams raw output, returns null and sets `$result_code`.
+#[test]
+fn test_passthru_null_return_and_result_code() {
+    let out = compile_and_run(
+        r#"<?php
+ob_start();
+$r = passthru("printf 'q\n'; exit 4", $c);
+$b = ob_get_clean();
+var_dump($r, $b, $c);
+"#,
+    );
+    assert_eq!(out, "NULL\nstring(2) \"q\n\"\nint(4)\n");
+}
+
+/// An empty command throws php's `ValueError` from all three builtins.
+#[test]
+fn test_exec_system_passthru_empty_command_throws_value_error() {
+    let out = compile_and_run(
+        r#"<?php
+try { exec(''); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { system(''); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { passthru(''); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "exec(): Argument #1 ($command) must not be empty\nsystem(): Argument #1 ($command) must not be empty\npassthru(): Argument #1 ($command) must not be empty\n"
+    );
+}
+
+/// thecodingmachine/safe's wrappers forward their own `?int &$result_code` / `?array &$output`
+/// parameters to the builtins' `mixed` by-reference parameters. The `int|null` slot is boxed
+/// into the call's cell and written back as an int or null. Output matches php -n 8.5.10.
+#[test]
+fn test_nullable_int_by_ref_parameter_forwards_to_a_mixed_by_ref_builtin() {
+    let out = compile_and_run(
+        r#"<?php
+function safe_exec(string $command, ?array &$output = null, ?int &$result_code = null): string {
+    $r = \exec($command, $output, $result_code);
+    if ($r === false) { throw new \RuntimeException('exec failed'); }
+    return $r;
+}
+function safe_system(string $command, ?int &$result_code = null): string {
+    $r = \system($command, $result_code);
+    if ($r === false) { throw new \RuntimeException('system failed'); }
+    return $r;
+}
+function run(int $argc): void {
+    $code = $argc > 5 ? 1 : null;
+    $out = $argc > 5 ? ['x'] : null;
+    echo safe_exec("printf 'a\\nb  \\n'; exit 3", $out, $code), "|", count($out), "|", $out[1], "|", $code, "\n";
+    echo "[", safe_system("echo sys; exit 2", $code), "]", $code, "\n";
+    echo safe_exec("echo plain"), "\n";
+}
+run($argc);
+"#,
+    );
+    assert_eq!(out, "b|2|b|3\n[sys\nsys]2\nplain\n");
+}
+
+/// An omitted `&$r = null` argument of a function returning a heap value no longer crashes the
+/// caller: the default's one-word cell used to pop a value that was never pushed, shifting the
+/// call staging area over the result guard's owner record. Output matches php -n 8.5.10.
+#[test]
+fn test_omitted_null_default_by_ref_argument_with_heap_return() {
+    let out = compile_and_run(
+        r#"<?php
+function arr(&$r = null) { return [1, 2]; }
+function arr_written(&$r = null) { $r = [1]; return [1, 2]; }
+function str_written(&$r = null) { $r = "s"; return "t"; }
+var_dump(arr()[0], arr_written()[1], str_written());
+$x = arr_written();
+echo count($x), "\n";
+"#,
+    );
+    assert_eq!(out, "int(1)\nint(2)\nstring(1) \"t\"\n2\n");
+}
+
+/// A by-reference `?iterable` parameter receives the caller's promoted cell like `mixed` does:
+/// forwarding it to a function that writes an array reaches the caller's variable. The bare
+/// value used to be passed, the callee wrote into a copy and the caller crashed.
+#[test]
+fn test_nullable_iterable_by_ref_parameter_writes_back_to_the_caller() {
+    let out = compile_and_run(
+        r#"<?php
+function fill(&$x) { $x = ["k" => 1, 2]; }
+function fwd(?iterable &$m = null): void { fill($m); }
+function run(): void { fwd($a); var_dump($a); $b = null; fwd($b); echo count($b), "\n"; }
+run();
+"#,
+    );
+    assert_eq!(out, "array(2) {\n  [\"k\"]=>\n  int(1)\n  [0]=>\n  int(2)\n}\n2\n");
+}

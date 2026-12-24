@@ -140,3 +140,80 @@ pub(super) fn split_write_url_entry(rest: &[u8]) -> Option<(&[u8], Vec<u8>)> {
 pub fn php_write_entry_name(path_with_slash: &[u8]) -> Option<Vec<u8>> {
     php_open_entry_name(&php_internal_file(path_with_slash)).map(<[u8]>::to_vec)
 }
+
+/// Returns the process-global table mapping registered archive aliases to archive paths.
+fn alias_table() -> &'static Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>> {
+    static ALIASES: OnceLock<Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>> = OnceLock::new();
+    ALIASES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Registers `alias` for the archive at `path` so `phar://alias/entry` URLs resolve to it.
+///
+/// Mirrors PHP's `new Phar($file, $flags, $alias)` and `Phar::setAlias()`: an alias already bound
+/// to a different archive is refused, rebinding it to the same archive is accepted, and an archive
+/// holds one alias at a time (its previous binding is dropped). An empty alias records "no alias"
+/// for the archive: the empty key is unreachable from a URL, but it makes
+/// `registered_alias_for_path` answer an empty alias that overrides the one stored on disk.
+pub(super) fn register_alias(path: &[u8], alias: &[u8]) -> Option<()> {
+    if alias.contains(&b'/') {
+        return None;
+    }
+    let mut table = alias_table().lock().ok()?;
+    match table.get(alias) {
+        Some(existing) if !alias.is_empty() && existing.as_slice() != path => None,
+        _ => {
+            let wanted = canonical_archive_path(path);
+            table.retain(|_, bound| {
+                bound.as_slice() != path && canonical_archive_path(bound) != wanted
+            });
+            table.insert(alias.to_vec(), path.to_vec());
+            Some(())
+        }
+    }
+}
+
+/// Returns the canonical form of an archive path when it exists, else the path as given.
+fn canonical_archive_path(path: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(path)
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| p.to_str().map(|s| s.as_bytes().to_vec()))
+        .unwrap_or_else(|| path.to_vec())
+}
+
+/// Returns the alias registered for the archive at `path`, comparing canonical paths so a
+/// relative and an absolute spelling of one archive agree.
+pub(super) fn registered_alias_for_path(path: &[u8]) -> Option<Vec<u8>> {
+    let table = alias_table().lock().ok()?;
+    let wanted = canonical_archive_path(path);
+    table
+        .iter()
+        .find(|(_, bound)| bound.as_slice() == path || canonical_archive_path(bound) == wanted)
+        .map(|(alias, _)| alias.clone())
+}
+
+/// Returns the archive bound to `alias`, canonicalized like php's "already used for archive"
+/// diagnostic reports it.
+pub(super) fn archive_path_for_alias(alias: &[u8]) -> Option<Vec<u8>> {
+    if alias.is_empty() {
+        return None;
+    }
+    let table = alias_table().lock().ok()?;
+    table.get(alias).map(|path| canonical_archive_path(path))
+}
+
+/// Rewrites a leading registered alias in a `phar://` URL body to its archive path.
+pub(super) fn resolve_alias(rest: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
+    if end == 0 {
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    if let Ok(table) = alias_table().lock() {
+        if let Some(path) = table.get(&rest[..end]) {
+            let mut out = path.clone();
+            out.extend_from_slice(&rest[end..]);
+            return std::borrow::Cow::Owned(out);
+        }
+    }
+    std::borrow::Cow::Borrowed(rest)
+}

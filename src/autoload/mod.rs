@@ -161,6 +161,8 @@ fn run_collecting_included_on_compiler_stack(
         }
     }
 
+    // A file resolved before an alias was registered may still name the alias.
+    let program = crate::class_aliases::rewrite_program(program);
     included.extend(nested_includes);
     let mut loaded_files: Vec<PathBuf> = included.into_iter().collect();
     loaded_files.sort();

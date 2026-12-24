@@ -472,7 +472,7 @@ PHP-compatible Standard PHP Library coverage, rolled out in phases.
 - [x] Top-level `if (...)` whose condition folds to a literal bool flattens before rule collection — guard your register call with `if (true)`, `if (false)/else`, or chained `elseif` and the chosen branch is inlined at compile time
 - [x] `sprintf`, `dirname`, `basename` are supported by the symbolic interpreter — common autoloader patterns like `require_once sprintf("%s/%s.php", __DIR__, $name)` and `dirname(__DIR__) . '/lib/' . $name . '.php'` fold at compile time
 - [x] `get_declared_classes` / `get_declared_interfaces` / `get_declared_traits` return AOT introspection snapshots of the compiled symbol set
-- [x] `class_alias($orig, $alias)` synthesises a subclass at compile time so `new $alias()` and `instanceof $alias` work as the user expects
+- [x] `class_alias($orig, $alias)` registers a compile-time alias: the name resolver rewrites it to the original class, so alias and original are one class as in PHP
 - [x] `autoload.exclude-from-classmap` skips matching paths during classmap scanning. Supports glob patterns (`*`, `**`, `?`) plus the trailing-slash directory shorthand
 - [x] PSR-4 empty namespace prefix `""` (root namespace) verified working
 - [x] `realpath` and `pathinfo` (with `PATHINFO_*` flags) added to the symbolic interpreter

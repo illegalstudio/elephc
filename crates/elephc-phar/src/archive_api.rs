@@ -24,6 +24,7 @@ pub(crate) fn strip_phar_scheme(url: &[u8]) -> Option<&[u8]> {
 /// extension list.
 pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
     let rest = strip_phar_scheme(url)?;
+    let rest = &*resolve_alias(rest);
     let (archive_path, internal) = split_archive_entry(rest)?;
     // php's open checks the name first (`phar_get_entry_info_dir()`); the root names no file.
     let entry = php_open_entry_name(&internal)?;
@@ -392,6 +393,7 @@ pub fn put_entry_bytes(
 /// archive/entry separator.
 pub fn put_url_bytes(url: &[u8], payload: &[u8]) -> Option<usize> {
     let rest = strip_phar_scheme(url)?;
+    let rest = &*resolve_alias(rest);
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
     put_entry_bytes(archive_path, &entry_name, payload)
 }
@@ -433,6 +435,7 @@ pub fn delete_entry_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<()> 
 /// Removes one entry described by a full `phar://` URL.
 pub fn delete_url_bytes(url: &[u8]) -> Option<()> {
     let rest = strip_phar_scheme(url)?;
+    let rest = &*resolve_alias(rest);
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
     delete_entry_bytes(archive_path, &entry_name)
 }
@@ -472,6 +475,21 @@ pub fn set_archive_compression(archive_path: &[u8], compression_code: usize) -> 
 pub(super) fn get_metadata_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let path = std::str::from_utf8(archive_path).ok()?;
     Some(parse_archive_listing_path(std::path::Path::new(path))?.1.metadata)
+}
+
+/// Reads an archive's alias: the one bound by `new Phar(..., $alias)` for this path, else the
+/// one stored in the archive (its native manifest or `.phar/alias.txt` record; empty when none).
+pub(super) fn get_alias_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
+    if let Some(alias) = registered_alias_for_path(archive_path) {
+        return Some(alias);
+    }
+    let path = std::str::from_utf8(archive_path).ok()?;
+    Some(parse_archive_path(std::path::Path::new(path))?.alias)
+}
+
+/// Returns the archive `alias` is bound to, canonicalized as php reports it.
+pub(super) fn alias_archive_bytes(alias: &[u8]) -> Option<Vec<u8>> {
+    archive_path_for_alias(alias)
 }
 
 /// Reads an archive's stub bytes (empty when unset / default), also when an entry's payload
@@ -548,6 +566,53 @@ pub(super) fn empty_archive_for_path(path: &std::path::Path) -> Archive {
         format,
         metadata: Vec::new(),
         stub: Vec::new(),
+        alias: path
+            .to_str()
+            .and_then(|p| registered_alias_for_path(p.as_bytes()))
+            .unwrap_or_default(),
         signature_flag,
+        stats: Vec::new(),
+        max_timestamp: 0,
     }
+}
+
+/// Counts the reserved `.phar/*` control entries php keeps in a tar or zip phar's manifest and
+/// therefore reports through `count($phar)`, while hiding them from iteration.
+///
+/// php's tar and zip manifests hold, besides the visible files, `.phar/stub.php` (every
+/// executable `Phar` that holds an entry; a `PharData` has none), `.phar/alias.txt` (an alias was
+/// set) and, for tar only, `.phar/.metadata.bin` (global metadata) plus one
+/// `.phar/.metadata/<entry>/.metadata.bin` per entry carrying metadata; zip keeps those two in
+/// the archive comment and the entry comments instead. `.phar/signature.bin` is consumed while
+/// the archive is opened and never counted. A native phar keeps all of it in its manifest header.
+pub fn hidden_entry_count(archive_path: &[u8], is_data: bool) -> usize {
+    let Ok(path) = std::str::from_utf8(archive_path) else {
+        return 0;
+    };
+    let Some(archive) = parse_archive_path(std::path::Path::new(path)) else {
+        return 0;
+    };
+    if matches!(archive.format, ArchiveFormat::NativePhar) {
+        return 0;
+    }
+    let mut hidden = 0;
+    // php materializes the stub entry together with the first real entry, so an archive that
+    // only exists because its constructor wrote the default stub still counts as empty.
+    if !archive.entries.is_empty() && (!is_data || !archive.stub.is_empty()) {
+        hidden += 1;
+    }
+    if !archive.alias.is_empty() {
+        hidden += 1;
+    }
+    if matches!(archive.format, ArchiveFormat::Tar) {
+        if !archive.metadata.is_empty() {
+            hidden += 1;
+        }
+        hidden += archive
+            .entries
+            .iter()
+            .filter(|entry| !entry.metadata.is_empty())
+            .count();
+    }
+    hidden
 }

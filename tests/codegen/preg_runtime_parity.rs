@@ -165,3 +165,33 @@ echo "\n";
     );
     assert_eq!(out, "|a|b|c|\n|a|b|\nà|b\n|aa\na@0 b@1 c@2 \n");
 }
+
+/// A callback local assigned in the body types the declared `: string` return from its own
+/// assignment, not from the parameter-only environment.
+#[test]
+fn test_preg_callback_returns_body_local_under_declared_type() {
+    let out = compile_and_run(
+        r##"<?php
+final class Enc {
+    private const RESERVED = '/?#';
+    public static function decode(string $path): string {
+        return (string) preg_replace_callback(
+            '/%(?!25[A-Fa-f0-9]{2})[A-Fa-f0-9]{2}/',
+            static function (array $matches): string {
+                $encodedChar = strtoupper($matches[0]);
+                $decodedChar = rawurldecode($encodedChar);
+                return str_contains(self::RESERVED, $decodedChar) ? $encodedChar : $decodedChar;
+            },
+            $path,
+        );
+    }
+}
+echo Enc::decode('a%41b%2fc'), "\n";
+echo preg_replace_callback('/%[0-9a-f]{2}/i', static function (array $m): string {
+    $e = strtoupper($m[0]);
+    return $e;
+}, 'x%2fy'), "\n";
+"##,
+    );
+    assert_eq!(out, "aAb%2Fc\nx%2Fy\n");
+}

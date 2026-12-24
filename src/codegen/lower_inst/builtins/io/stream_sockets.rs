@@ -9,17 +9,15 @@
 
 use super::*;
 
-/// Lowers `stream_socket_server(address [, &$error_code, &$error_message])` and boxes
-/// `resource|false`.
-///
-/// The by-reference error outputs are accepted (so the checker declares them and callers may
-/// read them) but not written back: the runtime reports only a descriptor-or-false, and the
-/// fixtures read the outputs solely on the failure path.
+/// Lowers `stream_socket_server(address, &error_code, &error_message, flags, context)` and boxes
+/// `resource|false`; a failed bind/listen leaves its errno in `_stream_error_code`, which feeds the
+/// by-reference `$error_code` / `$error_message` outputs (flags and context are accepted only).
 pub(crate) fn lower_stream_socket_server(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::super::ensure_arg_count_between(inst, "stream_socket_server", 1, 3)?;
+    ensure_arg_count_between(inst, "stream_socket_server", 1, 5)?;
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_stream_error_code", 0);       // forget any earlier socket errno
     let address = expect_operand(inst, 0)?;
     load_string_to_result(ctx, address, "stream_socket_server address")?;
     match ctx.emitter.target.arch {
@@ -33,16 +31,97 @@ pub(crate) fn lower_stream_socket_server(
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_stream_socket_server");
+    store_socket_error_outputs_with(ctx, inst, 1, "__rt_socket_error_text_server")?;
     box_stream_fd_or_false_result(ctx, "stream_socket_server");
     store_if_result(ctx, inst)
 }
 
-/// Lowers `stream_socket_client(address)` and records the connected host for TLS defaults.
+/// Publishes `stream_socket_client()`'s `$timeout` (operand 3) and `$flags` (operand 4) for
+/// `__rt_connect_timed`, which consumes and clears both slots.
+///
+/// The timeout travels as microseconds plus one so the zero-initialized slot means "not given"
+/// (php then uses `default_socket_timeout`, 60 s). `null`, an omitted argument and a value whose
+/// static type is not a plain int or float leave the slot untouched, i.e. the default.
+fn publish_socket_client_timeout_and_flags(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    if let Some(timeout) = inst.operands.get(3).copied() {
+        match ctx.raw_value_php_type(timeout)?.codegen_repr() {
+            PhpType::Int => {
+                ctx.load_value_to_result(timeout)?;
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction("mov x9, #0x4240");             // low half of 1_000_000 microseconds per second
+                        ctx.emitter.instruction("movk x9, #0xF, lsl #16");      // complete the 1_000_000 multiplier
+                        ctx.emitter.instruction("mul x0, x0, x9");              // timeout seconds -> microseconds
+                        ctx.emitter.instruction("add x0, x0, #1");              // bias by one so zero stays "unset"
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("imul rax, rax, 1000000");      // timeout seconds -> microseconds
+                        ctx.emitter.instruction("add rax, 1");                  // bias by one so zero stays "unset"
+                    }
+                }
+                abi::emit_store_reg_to_symbol(
+                    ctx.emitter,
+                    abi::int_result_reg(ctx.emitter),
+                    "_stream_connect_timeout_us",
+                    0,
+                );
+            }
+            PhpType::Float => {
+                ctx.load_value_to_result(timeout)?;
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction("mov x9, #0x4240");             // low half of 1_000_000 microseconds per second
+                        ctx.emitter.instruction("movk x9, #0xF, lsl #16");      // complete the 1_000_000 multiplier
+                        ctx.emitter.instruction("scvtf d1, x9");                // multiplier as a double
+                        ctx.emitter.instruction("fmul d0, d0, d1");             // timeout seconds -> microseconds
+                        ctx.emitter.instruction("fcvtzs x0, d0");               // truncate like php's (zend_long) cast
+                        ctx.emitter.instruction("add x0, x0, #1");              // bias by one so zero stays "unset"
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("mov rcx, 1000000");            // microseconds per second
+                        ctx.emitter.instruction("cvtsi2sd xmm1, rcx");          // multiplier as a double
+                        ctx.emitter.instruction("mulsd xmm0, xmm1");            // timeout seconds -> microseconds
+                        ctx.emitter.instruction("cvttsd2si rax, xmm0");         // truncate like php's (zend_long) cast
+                        ctx.emitter.instruction("add rax, 1");                  // bias by one so zero stays "unset"
+                    }
+                }
+                abi::emit_store_reg_to_symbol(
+                    ctx.emitter,
+                    abi::int_result_reg(ctx.emitter),
+                    "_stream_connect_timeout_us",
+                    0,
+                );
+            }
+            _ => {}
+        }
+    }
+    if let Some(flags) = inst.operands.get(4).copied() {
+        if matches!(ctx.raw_value_php_type(flags)?.codegen_repr(), PhpType::Int) {
+            ctx.load_value_to_result(flags)?;
+            abi::emit_store_reg_to_symbol(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                "_stream_connect_flags",
+                0,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Lowers `stream_socket_client(address, &error_code, &error_message, timeout, flags, context)`: the
+/// `$timeout` and `$flags` ride into the connect through `publish_socket_client_timeout_and_flags`
+/// (the context is applied through the runtime's single global slot), the by-reference outputs
+/// receive the error, and the connected host is recorded for TLS defaults.
 pub(crate) fn lower_stream_socket_client(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::super::ensure_arg_count(inst, "stream_socket_client", 1)?;
+    ensure_arg_count_between(inst, "stream_socket_client", 1, 6)?;
+    publish_socket_client_timeout_and_flags(ctx, inst)?;
     let address = expect_operand(inst, 0)?;
     load_string_to_result(ctx, address, "stream_socket_client address")?;
     match ctx.emitter.target.arch {
@@ -53,6 +132,7 @@ pub(crate) fn lower_stream_socket_client(
             ctx.emitter.instruction("mov x0, x1");                              // pass the socket address pointer as the first runtime argument
             ctx.emitter.instruction("mov x1, x2");                              // pass the socket address byte length as the second runtime argument
             abi::emit_call_label(ctx.emitter, "__rt_stream_socket_client");
+            store_socket_error_outputs(ctx, inst, 1)?;
             ctx.emitter.instruction("ldr x1, [sp, #0]");                        // reload the address pointer for host stashing
             ctx.emitter.instruction("ldr x2, [sp, #8]");                        // reload the address byte length for host stashing
             ctx.emitter.instruction("add sp, sp, #16");                         // release the address scratch storage
@@ -65,6 +145,7 @@ pub(crate) fn lower_stream_socket_client(
             ctx.emitter.instruction("mov rdi, rax");                            // pass the socket address pointer as the first runtime argument
             ctx.emitter.instruction("mov rsi, rdx");                            // pass the socket address byte length as the second runtime argument
             abi::emit_call_label(ctx.emitter, "__rt_stream_socket_client");
+            store_socket_error_outputs(ctx, inst, 1)?;
             ctx.emitter.instruction("mov rdi, rax");                            // pass the connected fd to the host-stash helper
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");            // reload the address pointer for host stashing
             ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // reload the address byte length for host stashing

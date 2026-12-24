@@ -49,6 +49,8 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let class_name = class_name.to_string();
+        // Consumed here so a `new` nested in the arguments never inherits it.
+        let arity_deferred = std::mem::take(&mut self.constructor_arity_deferred);
         // `new Box(5)` on a generic class, BEFORE the unknown-class check below: a template is
         // stripped from the program, so the class table has no entry for it and the ordinary
         // path would report it as undefined. Written arguments never reach here — those were
@@ -183,6 +185,17 @@ impl Checker {
                             ));
                         }
                     }
+                }
+                if arity_deferred
+                    && self.classes.get(declaring_class).is_some_and(|info| !info.is_internal)
+                    && Self::call_statically_too_short(sig, args, expr.span)
+                {
+                    // PHP raises ArgumentCountError when the `new` runs, not when the file
+                    // compiles; the call is lowered to that throw. Arguments still type-check.
+                    for arg in args {
+                        self.infer_type(arg, env)?;
+                    }
+                    return Ok(PhpType::Object(class_name));
                 }
                 let declared_flags =
                     Self::declared_method_param_flags(owner_info, "__construct", false);

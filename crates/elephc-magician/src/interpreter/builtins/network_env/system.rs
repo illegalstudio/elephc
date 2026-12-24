@@ -12,19 +12,10 @@ use super::*;
 eval_builtin! {
     contract: "system",
     area: NetworkEnv,
-    direct: NetworkEnv,
+    direct: none,
     values: NetworkEnv,
 }
 
-/// Evaluates `system($command)` over one eval expression.
-pub(in crate::interpreter) fn eval_builtin_system(
-    args: &[EvalExpr],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_process_command("system", args, context, scope, values)
-}
 
 /// Evaluates already materialized `system()` command arguments.
 pub(in crate::interpreter) fn eval_system_result(

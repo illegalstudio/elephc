@@ -123,3 +123,60 @@ echo App\B::load(), "|", App\A::go(), "|", helper(), "\n";
         String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "b|app|global\n");
 }
+
+/// Box's shape: the same alias guarded by `if (false === class_exists(Alias::class))` in an
+/// `autoload.files` function AND in an autoloaded class's static method. php creates the alias on
+/// the first guard and skips the second; the alias pass runs per file, so the second file must
+/// not declare the class again. `get_class()` is left out on purpose: the alias is a subclass in
+/// the AOT class table, a documented difference. Expected values match php -n 8.5.10.
+#[test]
+fn test_guarded_class_alias_in_two_autoloaded_files_declares_the_alias_once() {
+    let project = AutoloadFilesProject(make_cli_test_dir("elephc_guarded_class_alias"));
+    let dir = &project.0;
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(dir.join("composer.json"),
+        r#"{"autoload":{"psr-4":{"App\\":"src/"},"files":["functions.php"]}}"#).unwrap();
+    fs::write(dir.join("src/Finder.php"), r#"<?php
+namespace App;
+class Finder { public function name(): string { return "finder"; } }
+"#).unwrap();
+    fs::write(dir.join("functions.php"), r#"<?php
+namespace App;
+use App\Finder as AppFinder;
+use Isolated\App\Finder as IsolatedFinder;
+function register_aliases(): void {
+    if (false === class_exists(IsolatedFinder::class)) {
+        class_alias(AppFinder::class, IsolatedFinder::class);
+    }
+}
+"#).unwrap();
+    fs::write(dir.join("src/Bootstrap.php"), r#"<?php
+namespace App;
+use App\Finder as AppFinder;
+use Isolated\App\Finder as IsolatedFinder;
+final class Bootstrap {
+    public static function registerAliases(): void {
+        if (!class_exists(IsolatedFinder::class)) {
+            class_alias(AppFinder::class, IsolatedFinder::class);
+        }
+    }
+}
+"#).unwrap();
+    fs::write(dir.join("main.php"), r#"<?php
+App\Bootstrap::registerAliases();
+App\register_aliases();
+$finder = new Isolated\App\Finder();
+echo $finder->name(), "|", $finder instanceof App\Finder ? "is-finder" : "not-finder", "|",
+    class_exists('Isolated\App\Finder') ? "exists" : "missing", "\n";
+"#).unwrap();
+    let compiled = elephc_cli_command(dir)
+        .args(["--target", target().as_str(), "main.php"])
+        .output()
+        .expect("run compiler");
+    assert!(compiled.status.success(), "guarded alias compilation failed: {}",
+        String::from_utf8_lossy(&compiled.stderr));
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert!(output.status.success(), "guarded alias execution failed: {}",
+        String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "finder|is-finder|exists\n");
+}

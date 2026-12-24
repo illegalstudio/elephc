@@ -49,6 +49,7 @@ struct NativeCatalog {
     native_property_default_errors: Rc<HashMap<(String, String), String>>,
     native_class_default_errors: Rc<HashMap<String, String>>,
     native_property_attributes: Rc<HashMap<(String, String), Vec<EvalAttribute>>>,
+    class_aliases: Rc<HashMap<String, EvalClassAlias>>,
 }
 
 impl ElephcEvalContext {
@@ -84,6 +85,8 @@ impl ElephcEvalContext {
             self.native_property_default_errors = SharedNative::from_shared(catalog.native_property_default_errors);
             self.native_class_default_errors = SharedNative::from_shared(catalog.native_class_default_errors);
             self.native_property_attributes = SharedNative::from_shared(catalog.native_property_attributes);
+            self.class_aliases = (*catalog.class_aliases).clone();
+            self.native_class_alias_count = self.class_aliases.len();
             self.native_catalog_ready = true;
         }
     }
@@ -113,7 +116,7 @@ impl ElephcEvalContext {
         if self.native_catalog_generation == 0 || self.native_catalog_ready
             || self.native_catalog_registration_failed || !self.classes.is_empty()
             || !self.interfaces.is_empty() || !self.traits.is_empty() || !self.enums.is_empty()
-            || !self.class_aliases.is_empty() || !self.functions.is_empty()
+            || self.class_aliases.len() != self.native_class_alias_count || !self.functions.is_empty()
             || !self.closures.is_empty() || !self.constants.is_empty()
         {
             return false;
@@ -139,6 +142,7 @@ impl ElephcEvalContext {
             native_property_default_errors: self.native_property_default_errors.share(),
             native_class_default_errors: self.native_class_default_errors.share(),
             native_property_attributes: self.native_property_attributes.share(),
+            class_aliases: Rc::new(self.class_aliases.clone()),
         };
         NATIVE_CATALOGS.with(|cache| {
             let mut cache = cache.borrow_mut();

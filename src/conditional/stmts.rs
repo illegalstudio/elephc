@@ -117,18 +117,28 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
         StmtKind::RefAssign { target, source } => StmtKind::RefAssign { target, source },
         StmtKind::If {
             condition,
-            then_body,
-            elseif_clauses,
-            else_body,
-        } => StmtKind::If {
-            condition: rewrite_expr(condition, defines),
-            then_body: apply_stmts(then_body, defines),
-            elseif_clauses: elseif_clauses
-                .into_iter()
-                .map(|(cond, body)| (rewrite_expr(cond, defines), apply_stmts(body, defines)))
-                .collect(),
-            else_body: else_body.map(|body| apply_stmts(body, defines)),
-        },
+            mut then_body,
+            mut elseif_clauses,
+            mut else_body,
+        } => {
+            // Before the bodies are walked: a body the profile can never run must not reach the
+            // resolver, which would load its includes and declare their functions.
+            super::profile::prune_profile_branches(
+                &condition,
+                &mut then_body,
+                &mut elseif_clauses,
+                &mut else_body,
+            );
+            StmtKind::If {
+                condition: rewrite_expr(condition, defines),
+                then_body: apply_stmts(then_body, defines),
+                elseif_clauses: elseif_clauses
+                    .into_iter()
+                    .map(|(cond, body)| (rewrite_expr(cond, defines), apply_stmts(body, defines)))
+                    .collect(),
+                else_body: else_body.map(|body| apply_stmts(body, defines)),
+            }
+        }
         StmtKind::While { condition, body } => StmtKind::While {
             condition: rewrite_expr(condition, defines),
             body: apply_stmts(body, defines),

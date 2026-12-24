@@ -370,15 +370,6 @@ fn test_error_class_implements_requires_literal_or_object() {
     );
 }
 
-/// Verifies that error class parents requires literal autoload flag.
-#[test]
-fn test_error_class_parents_requires_literal_autoload_flag() {
-    expect_error(
-        r#"<?php $autoload = true; class_parents("DateTime", $autoload);"#,
-        "class_parents() autoload argument must be a literal bool or int in AOT mode",
-    );
-}
-
 /// Verifies that error class uses wrong args.
 #[test]
 fn test_error_class_uses_wrong_args() {

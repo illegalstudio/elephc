@@ -360,7 +360,7 @@ mod tests {
             .find(|record| record["name"] == "strlen")
             .expect("strlen present");
         assert_eq!(strlen["semantics"]["target_support_kind"], "all");
-        for name in ["system", "passthru", "exec", "shell_exec", "popen", "pclose"] {
+        for name in ["shell_exec", "popen", "pclose"] {
             let process_builtin = records
                 .iter()
                 .find(|record| record["name"] == name)

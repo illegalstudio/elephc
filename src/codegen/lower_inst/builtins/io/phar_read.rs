@@ -64,7 +64,12 @@ fn emit_file_get_contents_bytes(
     let path = expect_operand(inst, 0)?;
     let path_literal = optional_const_string_operand(ctx, path)?;
     if let Some(path_literal) = path_literal.as_deref() {
-        if path_literal.starts_with("phar://") {
+        // An entry readable while compiling is embedded. One that is not (an alias bound by
+        // `new Phar(..., $alias)`, an archive the program writes before reading it) is read at
+        // run time like a computed URL, as php always does, instead of compiling to `false`.
+        if path_literal.starts_with("phar://")
+            && crate::codegen::phar_stream::extract_phar_entry(path_literal).is_some()
+        {
             emit_literal_phar_file_get_contents_bytes(ctx, path_literal, persist_literal_bytes);
             return Ok(());
         }
@@ -102,7 +107,12 @@ fn emit_file_get_contents_bytes(
         .as_deref()
         .is_some_and(|literal| !literal.contains("://"));
     match path_literal.as_deref() {
-        Some(literal) => publish_literal_stream_decoders(ctx, literal),
+        Some(literal) => {
+            publish_literal_stream_decoders(ctx, literal);
+            if literal.starts_with("phar://") {
+                publish_dynamic_phar_function_pointers(ctx);
+            }
+        }
         None => publish_dynamic_phar_function_pointers(ctx),
     }
     load_string_to_result(ctx, path, "file_get_contents filename")?;
@@ -531,6 +541,15 @@ pub(super) fn publish_phar_entry_op_function_pointer(ctx: &mut FunctionContext<'
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
+/// Publishes the hidden-control-entry count bridge used by `Phar::count()`.
+pub(super) fn publish_phar_hidden_count_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[(
+        "elephc_phar_hidden_count",
+        "_elephc_phar_hidden_count_fn",
+    )];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
 /// Publishes the archive global-metadata read bridge.
 pub(super) fn publish_phar_get_metadata_function_pointer(ctx: &mut FunctionContext<'_>) {
     const ENTRIES: &[(&str, &str)] =
@@ -563,6 +582,13 @@ pub(super) fn publish_phar_get_stub_function_pointer(ctx: &mut FunctionContext<'
 /// Publishes the archive stub write bridge.
 pub(super) fn publish_phar_set_stub_function_pointer(ctx: &mut FunctionContext<'_>) {
     const ENTRIES: &[(&str, &str)] = &[("elephc_phar_set_stub", "_elephc_phar_set_stub_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the archive alias registration bridge.
+pub(super) fn publish_phar_register_alias_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] =
+        &[("elephc_phar_register_alias", "_elephc_phar_register_alias_fn")];
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
@@ -680,3 +706,15 @@ pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     store_if_result(ctx, inst)
 }
 
+/// Publishes the archive alias read bridge.
+pub(super) fn publish_phar_get_alias_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[("elephc_phar_get_alias", "_elephc_phar_get_alias_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
+/// Publishes the alias-to-archive lookup bridge.
+pub(super) fn publish_phar_alias_archive_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] =
+        &[("elephc_phar_alias_archive", "_elephc_phar_alias_archive_fn")];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}

@@ -18,4 +18,5 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::IsWriteable,
     ),
+    requirements: crate::builtins::semantics::phar_stat_requirements,
 }

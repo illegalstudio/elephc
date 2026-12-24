@@ -93,6 +93,29 @@ try {
     );
 }
 
+/// `get_parent_class()` on an eval-built object without a parent answers `false` and releases
+/// the bridge's empty-name cell (it leaked one boxed string per call).
+#[test]
+fn test_get_parent_class_of_parentless_eval_object_is_false_without_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class LeakBase {}
+class LeakChild extends LeakBase {}
+$orphan = eval('return new LeakBase();');
+$child = eval('return new LeakChild();');
+var_dump(get_parent_class($orphan));
+echo get_parent_class($child), "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\nLeakBase\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected the empty parent-name cell to be released, got: {}",
+        out.stderr
+    );
+}
+
 /// Verifies `get_parent_class()` shares the corrected TypeError behavior while
 /// retaining object and runtime class-string lookup for valid child classes.
 #[test]
@@ -124,6 +147,67 @@ try {
 TypeError: get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, int given\n\
 TypeError: get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, int given\n"
     );
+}
+
+/// Verifies `get_parent_class()` answers `string|false` like php 8.5: `false` (not "") when
+/// there is no parent, for objects, class-name literals and runtime class-name strings, and a
+/// runtime string that names no class is a TypeError.
+#[test]
+fn test_get_parent_class_returns_false_without_parent_and_accepts_runtime_names() {
+    let out = compile_and_run(
+        r#"<?php
+interface I {}
+class A implements I {}
+class B extends A {}
+var_dump(get_parent_class(new A()));
+var_dump(get_parent_class(new B()));
+var_dump(get_parent_class('A'));
+var_dump(get_parent_class('B'));
+$o = new A();
+$p = get_parent_class($o);
+var_dump($p === false, $p);
+$name = 'B';
+var_dump(get_parent_class($name));
+$name = 'A';
+var_dump(get_parent_class($name));
+$name = 'Missing';
+try {
+    get_parent_class($name);
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+$f = function () {};
+var_dump(get_parent_class($f));
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nstring(1) \"A\"\nbool(false)\nstring(1) \"A\"\nbool(true)\nbool(false)\nstring(1) \"A\"\nbool(false)\n\
+get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, string given\nbool(false)\n"
+    );
+}
+
+/// Verifies no-argument `get_parent_class()` inside a method yields the parent or `false` and
+/// reports php 8.3+'s deprecation.
+#[test]
+fn test_get_parent_class_without_arguments_is_deprecated_and_false_without_parent() {
+    let output = compile_and_run_capture(
+        r#"<?php
+class A {}
+class B extends A {}
+class C extends B {
+    public function p() { return get_parent_class(); }
+    public function q() { return get_parent_class($this); }
+}
+class D { public function p() { return get_parent_class(); } }
+var_dump((new C())->p(), (new C())->q());
+var_dump((new D())->p());
+"#,
+    );
+    let all = format!("{}{}", output.stdout, output.stderr);
+    assert!(all.contains("Deprecated: Calling get_parent_class() without arguments is deprecated in "), "{all}");
+    assert!(all.contains("string(1) \"B\"\nstring(1) \"B\"\n"), "{all}");
+    assert!(all.contains("bool(false)"), "{all}");
 }
 
 /// Verifies PHP's `$object->staticMethod()` shape resolves statically: the receiver is
@@ -1971,5 +2055,63 @@ t(fn() => e4("Exception")); t(fn() => e4("MyEx")); t(fn() => s2("MyInfo")); t(fn
     assert_eq!(
         out,
         "ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: SplFileInfo::__construct() expects exactly 1 argument, 2 given\nU /tmp\nU ok\n"
+/// PHP compiles a `new` with too few arguments and raises `ArgumentCountError` only when it
+/// runs, so a guarded branch that never executes must not stop the build, and an executed one
+/// throws a catchable error with php-src's message (declaring class, call site, bound word).
+#[test]
+fn test_new_with_too_few_arguments_is_a_runtime_argument_count_error() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public function __construct(public int $x) {} }
+class Q { public function __construct(int $a, int $b) {} }
+class R { public function __construct(int $a, int $b = 2) {} }
+class S extends R {}
+function side() { echo "side\n"; return 1; }
+if (class_exists('NopeConfig')) { $p = new P(); } else { $p = new P(3); }
+echo $p->x, "\n";
+try { $p = new P(); } catch (ArgumentCountError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+try { $q = new Q(side()); } catch (ArgumentCountError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+try { $s = new S(); } catch (ArgumentCountError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "3\nToo few arguments to function P::__construct(), 0 passed in F on line 9 and exactly 1 expected\nside\nToo few arguments to function Q::__construct(), 1 passed in F on line 10 and exactly 2 expected\nToo few arguments to function R::__construct(), 0 passed in F on line 11 and at least 1 expected\nend\n"
+    );
+}
+
+/// The runtime arity error names the class that DECLARES the constructor (php-src), whether it
+/// is inherited publicly, inherited from a private-constructor ancestor, or the class's own.
+/// These programs were compile-time diagnostics before the shortage became a run-time throw.
+#[test]
+fn test_new_too_few_arguments_names_the_declaring_class() {
+    let out = compile_and_run(
+        r#"<?php
+class Owner {
+    private function __construct(int $n) {}
+    public static function makeChild(): Owner { return new Child(); }
+}
+class Child extends Owner {}
+class Root { private function __construct(int $n) {} public static function makeLeaf(): Root { return new Leaf(); } }
+class Middle extends Root {}
+class Leaf extends Middle {}
+class Own { public function __construct(int $n) {} }
+class Base { public function __construct(int $n) {} }
+class Sub extends Base {}
+$tries = [
+    fn() => Owner::makeChild(),
+    fn() => Root::makeLeaf(),
+    fn() => new Own(),
+    fn() => new Sub(),
+];
+foreach ($tries as $try) {
+    try { $try(); } catch (ArgumentCountError $e) { echo str_replace(__FILE__, 'F', $e->getMessage()), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Too few arguments to function Owner::__construct(), 0 passed in F on line 4 and exactly 1 expected\nToo few arguments to function Root::__construct(), 0 passed in F on line 7 and exactly 1 expected\nToo few arguments to function Own::__construct(), 0 passed in F on line 16 and exactly 1 expected\nToo few arguments to function Base::__construct(), 0 passed in F on line 17 and exactly 1 expected\n"
     );
 }

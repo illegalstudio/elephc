@@ -220,7 +220,37 @@ tar/zip. `setStub()` requires the stub to contain `__HALT_COMPILER();` (matching
 `PharData::setStub()` is rejected with `UnexpectedValueException`, as in PHP, because a
 plain tar/zip container has no executable stub; `PharData::getStub()` reports `""` until
 an archive that carries one is opened.
-The reserved `.phar/*` control entries are hidden from the entry listing and iteration.
+The reserved `.phar/*` control entries are hidden from the entry listing and iteration,
+but, as in PHP, `count($phar)` on a tar or zip phar still counts them: the stub of an
+executable `Phar` holding at least one entry, the alias, and for tar only the global
+metadata and each entry's metadata (a native phar keeps all of those in its manifest header,
+so its count is the entry count).
+
+`new Phar($file, $flags, $alias)` accepts PHP's three-argument constructor. A non-null
+`$alias` binds `phar://alias/entry` URLs to the archive for the rest of the process
+(`getAlias()` returns it); an alias already bound to a different archive, or one that is
+empty or contains `/`, throws `UnexpectedValueException`. Aliases resolve for runtime-built
+URLs: a string-literal `phar://` URL is still resolved at compile time, so it must name the
+archive path. `Phar::setAlias($alias)` rebinds the archive (one alias at a time, an empty
+string clears it), validates the name like php (`/`, `\`, `:` and `;` throw
+`UnexpectedValueException`), refuses an alias bound to another archive with `PharException`, and
+rewrites the archive so the alias is recorded in its manifest; `PharData` refuses it.
+`startBuffering()`, `stopBuffering()` and `isBuffering()` track php's flag, but every change is
+still written to the archive immediately instead of at `stopBuffering()`. `Phar::apiVersion()`
+returns `"1.1.1"`, and `Phar::unlinkArchive($file)` deletes a readable phar and returns
+`true`, throwing `PharException` for a missing file or one that is not a phar.
+
+The stat family reads `phar://` URLs like PHP's phar stream wrapper, for literal and
+computed paths alike (and through registered aliases): `file_exists()`, `is_file()`,
+`is_dir()`, `is_readable()`, `is_writable()`, `is_executable()`, `filesize()`, `filemtime()`,
+`fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()`, `fileinode()`,
+`stat()` and `lstat()`. An entry reports its uncompressed size, its entry timestamp and its
+permission bits (`0444` while `phar.readonly` is on, the default; `ELEPHC_PHAR_READONLY=0`
+lifts it), every prefix of an entry name is a directory (`040555`; the mtime of a native
+phar's virtual directories is the archive's `max_timestamp`, 0 for tar and zip), and the
+archive root is a directory too. `dev` is 12, `nlink` 1, `rdev`/`blksize`/`blocks` -1, and `ino`
+follows php's per-entry inode (a hash of the archive name and the entry-name length). A missing
+entry or archive is `false`. `filetype()` answers `file` or `dir` for a `phar://` URL (and `false` for a missing entry) through the same path.
 
 Per-file metadata persists the same way through the `PharFileInfo` returned by
 ArrayAccess: `$phar["entry"]->setMetadata(...)`, `getMetadata()`, `hasMetadata()`,
@@ -635,8 +665,8 @@ type, or as `mixed`, when returning associative stat arrays with string keys.
 | Function | Signature | Description |
 |---|---|---|
 | `stream_get_transports()` | `stream_get_transports(): array` | Return recognized socket transports: `tcp`, `udp`, `unix`, `udg`, `tls`, `ssl`, `sslv2`, `sslv3`, `tlsv1.0`, `tlsv1.1`, `tlsv1.2`, and `tlsv1.3`. TLS-version names all use rustls default negotiation. |
-| `stream_socket_server()` | `stream_socket_server(string $address, mixed &$error_code = null, mixed &$error_message = null): resource\|false` | Bind a server socket for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. TCP and Unix-stream sockets listen; UDP and Unix-datagram sockets only bind. The error outputs are accepted so the arity matches PHP; they are not written back yet. |
-| `stream_socket_client()` | `stream_socket_client($address): resource\|false` | Open a client stream for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. |
+| `stream_socket_server()` | `stream_socket_server($address, &$error_code = null, &$error_message = null, $flags = STREAM_SERVER_BIND \| STREAM_SERVER_LISTEN, $context = null): resource\|false` | Bind a server socket for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. TCP and Unix-stream sockets listen; UDP and Unix-datagram sockets only bind. The by-reference error outputs are filled like php: `0` and `""` on success, and after a failed bind `$error_code` stays `0` while `$error_message` carries the platform's `strerror()` text of the cause (`Address already in use`, `Permission denied`, ...) or `""` for a cause php does not name. `$flags` and `$context` are accepted. |
+| `stream_socket_client()` | `stream_socket_client($address, &$error_code = null, &$error_message = null, $timeout = null, $flags = STREAM_CLIENT_CONNECT, $context = null): resource\|false` | Open a client stream for `[tcp://]host:port`, `udp://host:port`, `unix:///path`, or `udg:///path`. Named arguments work, and the by-reference error outputs are filled like `fsockopen()` with the platform's `strerror()` text (a refused connect is `Connection refused`, a connect that does not complete within `$timeout` is `Operation timed out` on macOS and `Connection timed out` on Linux). `$timeout` (int or float seconds, `default_socket_timeout`'s 60 s when `null` or omitted, negative for no limit) bounds the TCP/IPv6 connect through a non-blocking connect and `select()`, then restores blocking mode; `STREAM_CLIENT_ASYNC_CONNECT` returns the stream as soon as the connect is in progress (blocking mode, so a write waits for the connection); `STREAM_CLIENT_PERSISTENT` is accepted. `$context` is applied through the runtime's single global context slot. |
 | `stream_socket_accept()` | `stream_socket_accept($socket): resource\|false` | Accept the next pending connection from a listening stream. |
 | `stream_socket_enable_crypto()` | `stream_socket_enable_crypto(resource $stream, bool $enable, int $crypto_method = null, resource $session_stream = null): bool` | Attach TLS to an already-connected TCP fd. `$enable=false` unwinds the session (sends `close_notify` and clears the per-fd TLS handle), leaving the fd a plain TCP socket, then reports `true`; it is a no-op when no session is attached. |
 | `fsockopen()` | `fsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): resource\|false` | Open a TCP connection to `$hostname:$port`, writing optional by-reference error outputs. The timeout arg is evaluated but the OS default connect timeout is used in v1. |

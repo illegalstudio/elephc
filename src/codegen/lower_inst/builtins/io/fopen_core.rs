@@ -40,7 +40,9 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             if literal_fopen_mode_is_write(ctx, mode)? {
                 return lower_literal_phar_fopen_write(ctx, inst, path);
             }
-            return lower_literal_phar_fopen_read(ctx, inst, path);
+            if literal_phar_entry_is_embeddable(path) {
+                return lower_literal_phar_fopen_read(ctx, inst, path);
+            }
         }
         if path.starts_with("http://") {
             return lower_literal_http_fopen(ctx, inst, path);
@@ -49,7 +51,12 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
         // `__rt_fopen_maybe_phar`, which applies each wrapper's mode rules.
     }
     match filename_literal.as_deref() {
-        Some(literal) => publish_literal_stream_decoders(ctx, literal),
+        Some(literal) => {
+            publish_literal_stream_decoders(ctx, literal);
+            if literal.starts_with("phar://") {
+                publish_dynamic_phar_function_pointers(ctx);
+            }
+        }
         None => {
             publish_dynamic_phar_function_pointers(ctx);
             publish_dynamic_phar_write_function_pointer(ctx);
@@ -136,12 +143,22 @@ pub(super) fn emit_literal_fopen_result(
         if literal_fopen_mode_is_write(ctx, mode)? {
             return emit_literal_phar_fopen_write_result(ctx, path);
         }
-        return emit_literal_phar_fopen_read_result(ctx, path);
+        if literal_phar_entry_is_embeddable(path) {
+            return emit_literal_phar_fopen_read_result(ctx, path);
+        }
+        publish_dynamic_phar_function_pointers(ctx);
     }
     if path.starts_with("http://") {
         return emit_literal_http_fopen_result(ctx, path);
     }
     emit_runtime_fopen_literal_result(ctx, path, mode)
+}
+
+/// Whether a literal read-mode `phar://` entry is readable while compiling and can be embedded.
+/// An alias bound by `new Phar(..., $alias)` or an archive the program writes before opening it
+/// is not, and is opened at run time like a computed URL — php always opens it then.
+fn literal_phar_entry_is_embeddable(path: &str) -> bool {
+    crate::codegen::phar_stream::extract_phar_entry(path).is_some()
 }
 
 /// Emits a runtime `fopen()` call for a literal path and the caller's mode operand.

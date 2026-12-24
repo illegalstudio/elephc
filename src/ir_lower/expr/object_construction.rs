@@ -95,6 +95,9 @@ pub(super) fn lower_new_object(
     }
     let sig = constructor_signature(ctx, class_name).cloned();
     let php_type = PhpType::Object(class_name.as_str().to_string());
+    if let Some(value) = lower_too_few_constructor_arguments(ctx, class_name, sig.as_ref(), args, expr, &php_type) {
+        return value;
+    }
     let result_staging = prepublish_user_call_result(
         ctx,
         sig.as_ref(),
@@ -819,4 +822,56 @@ pub(super) fn constructor_signature<'a>(
     let key = php_symbol_key("__construct");
     crate::types::constructor_owner(ctx.classes, class_name.as_str().trim_start_matches('\\'))
         .and_then(|(_, class_info)| class_info.methods.get(&key))
+}
+
+/// Lowers a `new C(...)` whose user constructor statically receives too few positional
+/// arguments to PHP's run-time `ArgumentCountError`.
+///
+/// PHP only reports the shortage when the `new` executes, so a call in a branch that never runs
+/// (`class_exists()` guards) still compiles. The checker lets such a call through; this throws
+/// with php-src's message, `passed in <file> on line <n>` included, after evaluating the
+/// supplied arguments once. Returns `None` for any other construction.
+fn lower_too_few_constructor_arguments(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: &Name,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    expr: &Expr,
+    php_type: &PhpType,
+) -> Option<LoweredValue> {
+    let sig = sig?;
+    let normalized = class_name.as_str().trim_start_matches('\\');
+    let (owner_name, owner_info) = crate::types::constructor_owner(ctx.classes, normalized)?;
+    let declaring = owner_info
+        .method_declaring_classes
+        .get("__construct")
+        .cloned()
+        .unwrap_or_else(|| owner_name.to_string());
+    // Internal classes (preludes included) keep their own arity diagnostics.
+    if ctx.classes.get(declaring.as_str()).is_none_or(|info| info.is_internal) {
+        return None;
+    }
+    if !super::selected_method_arguments::reject_invalid_at_call_site(
+        ctx, &declaring, "__construct", sig, args, expr.span,
+    ) {
+        return None;
+    }
+    // The throw terminated the block; the rest of the expression lowers into an unreachable one.
+    let dead = ctx.builder.create_named_block("ctor.argc.dead", Vec::new());
+    ctx.builder.position_at_end(dead);
+    let ir_type = crate::ir_lower::context::value_ir_type(php_type);
+    let value = ctx
+        .builder
+        .emit_with_effects(
+            Op::ConstNull,
+            Vec::new(),
+            None,
+            ir_type,
+            php_type.clone(),
+            Ownership::Borrowed,
+            Op::ConstNull.default_effects(),
+            Some(expr.span),
+        )
+        .expect("const_null produces a value");
+    Some(LoweredValue { value, ir_type, })
 }

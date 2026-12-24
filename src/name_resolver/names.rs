@@ -354,6 +354,22 @@ pub(super) fn resolved_class_name(
     imports: &Imports,
     symbols: &Symbols,
 ) -> String {
+    let resolved = resolved_class_name_unaliased(name, current_namespace, imports, symbols);
+    // A `class_alias()` name is the same class as its original, not a subclass: every static
+    // mention resolves to the original so the rest of the compiler sees ONE class. `X::class`
+    // goes through `resolved_class_constant_name` instead and keeps the spelling written.
+    match crate::class_aliases::resolve(&resolved) {
+        Some(original) => symbols.canonical_class_like(&original).unwrap_or(original),
+        None => resolved,
+    }
+}
+
+fn resolved_class_name_unaliased(
+    name: &Name,
+    current_namespace: Option<&str>,
+    imports: &Imports,
+    symbols: &Symbols,
+) -> String {
     if name.is_fully_qualified() {
         let candidate = name.as_canonical();
         return symbols

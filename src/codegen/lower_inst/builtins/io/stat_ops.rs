@@ -135,17 +135,12 @@ pub(crate) fn lower_fileinode(
     lower_stat_int_with_wrapper(ctx, inst, "fileinode", "__rt_fileinode", URL_STAT_FIELD_INO)
 }
 
-/// Lowers `filetype(path)` and boxes the runtime string-or-false result.
+/// Lowers `filetype(path)` through a wrapper's `url_stat()` or the native lstat helper.
 pub(crate) fn lower_filetype(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::super::ensure_arg_count(inst, "filetype", 1)?;
-    let path = expect_operand(inst, 0)?;
-    load_string_to_result(ctx, path, "filetype")?;
-    abi::emit_call_label(ctx.emitter, "__rt_filetype");
-    box_stat_string_or_false_result(ctx);
-    store_if_result(ctx, inst)
+    super::wrapper_dispatch::lower_filetype_with_wrapper(ctx, inst)
 }
 
 /// Lowers `stat(path)` and boxes the runtime stat array or PHP false result.

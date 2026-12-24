@@ -55,6 +55,14 @@ pub(super) fn lower(
             php_symbol_key(name.trim_start_matches('\\')) == target_key)
         { candidates.insert(name.trim_start_matches('\\').to_string()); }
     }
+    // A subject spelled as a `class_alias()` name is the same class as its original.
+    for (alias, _) in crate::class_aliases::all() {
+        let original = crate::class_aliases::resolve(&alias).unwrap_or_default();
+        let original_key = php_symbol_key(original.trim_start_matches('\\'));
+        if candidates.iter().any(|name| php_symbol_key(name) == original_key) {
+            candidates.insert(alias);
+        }
+    }
     let matched = ctx.next_label("class_string_relation_match");
     let done = ctx.next_label("class_string_relation_done");
     abi::emit_reserve_temporary_stack(ctx.emitter, 32);
@@ -559,6 +567,29 @@ fn ancestor_table(
     // `Closure` has no class-info entry; as a name it is a class whose only ancestor is itself.
     if !exclude_self && !table.keys().any(|name| php_symbol_key(name) == php_symbol_key("Closure")) {
         table.insert("Closure".to_string(), std::collections::BTreeSet::from(["Closure".to_string()]));
+    }
+    // A `class_alias()` name is another spelling of its original, so wherever the original is
+    // an ancestor the alias is one too (`is_a($object, $name)` with `$name = 'Alias'`).
+    // An alias also works as the string SUBJECT: `is_a('Alias', 'Original', true)`.
+    for (alias, _) in crate::class_aliases::all() {
+        let Some(original) = crate::class_aliases::resolve(&alias) else { continue; };
+        let original_key = php_symbol_key(original.trim_start_matches('\\'));
+        let found = table
+            .iter()
+            .find(|(name, _)| php_symbol_key(name) == original_key)
+            .map(|(_, ancestors)| ancestors.clone());
+        if let Some(ancestors) = found {
+            table.entry(alias.clone()).or_insert(ancestors);
+        }
+    }
+    for (alias, _) in crate::class_aliases::all() {
+        let Some(original) = crate::class_aliases::resolve(&alias) else { continue; };
+        let original_key = php_symbol_key(original.trim_start_matches('\\'));
+        for ancestors in table.values_mut() {
+            if ancestors.iter().any(|ancestor| php_symbol_key(ancestor) == original_key) {
+                ancestors.insert(alias.clone());
+            }
+        }
     }
     table
 }

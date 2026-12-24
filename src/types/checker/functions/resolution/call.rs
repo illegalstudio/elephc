@@ -59,6 +59,15 @@ impl Checker {
     /// `function_exists()`, which already recognizes these names — instead of the misleading
     /// "Undefined function". Non-alias names keep the plain "Undefined function" diagnostic.
     pub(in crate::types::checker) fn unresolved_function_call_error(&self, name: &str, span: crate::span::Span) -> CompileError {
+        self.precise_unresolved_call_error(name, span)
+            .unwrap_or_else(|| CompileError::new(span, &format!("Undefined function: {}", name)))
+    }
+
+    /// The diagnostics for an unresolved call that are NOT "this function does not exist": the
+    /// procedural date alias arity errors and the `--strict-php` hidden-extension notice. Both
+    /// name something PHP (or the selected profile) really has, so they stay compile errors.
+    /// `None` means the name is plainly undefined.
+    fn precise_unresolved_call_error(&self, name: &str, span: crate::span::Span) -> Option<CompileError> {
         if let Some((min, max)) = crate::name_resolver::date_procedural_alias_arity(name) {
             let bare = name.rsplit('\\').next().unwrap_or(name);
             let message = if min == max {
@@ -73,7 +82,7 @@ impl Checker {
             } else {
                 format!("{}() takes {} to {} arguments", bare, min, max)
             };
-            return CompileError::new(span, &message);
+            return Some(CompileError::new(span, &message));
         }
         // Under `--strict-php`, a name that would resolve to an extension builtin
         // lands here as undefined. Name the disabled extension so users understand
@@ -81,15 +90,109 @@ impl Checker {
         let bare = name.rsplit('\\').next().unwrap_or(name);
         let key = crate::names::php_symbol_key(bare);
         if crate::types::checker::builtins::strict_php_hidden_builtin(&key) {
-            return CompileError::new(
+            return Some(CompileError::new(
                 span,
                 &format!(
                     "Undefined function: {} ({}() exists as an elephc extension; it is disabled by --strict-php)",
                     name, key
                 ),
-            );
+            ));
         }
-        CompileError::new(span, &format!("Undefined function: {}", name))
+        None
+    }
+
+    /// Accepts a direct call to a function that does not exist, as PHP does.
+    ///
+    /// PHP compiles `nope(side())` and fails only when the call RUNS, with a catchable
+    /// `Error: Call to undefined function nope()` raised before any argument is evaluated. The
+    /// call is recorded in `undefined_function_calls` and typed `mixed`; lowering replaces it by
+    /// the throw. Returns `Ok(None)` when the call must go through ordinary resolution: the name
+    /// is a user function, an extern, a builtin available on the target, or the program is past
+    /// an eval barrier (eval may still define it). The precise non-"missing" diagnostics
+    /// (`precise_unresolved_call_error`) are left to `check_function_call` so they stay errors.
+    ///
+    /// Arguments are still type-inferred so closures and variables inside them are registered
+    /// the way an eval-barrier call registers them, and malformed named/spread order still
+    /// fails at compile time, which PHP also rejects.
+    pub(in crate::types::checker) fn accept_undefined_direct_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: crate::span::Span,
+        env: &TypeEnv,
+        builtin_checked: bool,
+    ) -> Result<Option<PhpType>, CompileError> {
+        // A name carrying written type arguments (`f<int>()`) is resolved, or refused, by the
+        // generic machinery inside `check_function_call`.
+        if self.eval_barrier_active
+            || name.contains('<')
+            || self.canonical_extern_function_name_folded(name).is_some()
+            || self.canonical_function_name_folded(name).is_some()
+            || self.precise_unresolved_call_error(name, span).is_some()
+        {
+            return Ok(None);
+        }
+        let is_registry_builtin = crate::builtins::registry::lookup(name).is_some();
+        // Before `check_builtin`: only a registry builtin the target lacks qualifies. After it:
+        // `check_builtin` declined the name, so nothing implements it.
+        let missing = if builtin_checked {
+            !is_registry_builtin
+        } else {
+            is_registry_builtin
+                && !crate::types::checker::builtins::builtin_is_available_for_target(name, self.target)
+        };
+        if !missing {
+            return Ok(None);
+        }
+        // A wrong argument count is diagnosed before target availability, as `check_builtin`
+        // does, so the same source fails identically on every target. Unpacked and named
+        // arguments have no static count.
+        if is_registry_builtin
+            && !args
+                .iter()
+                .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }))
+        {
+            crate::builtins::registry::check_arity(name, args.len(), span)?;
+        }
+        self.require_valid_unresolved_call_argument_order(args, &format!("Function '{name}'"))?;
+        for arg in args {
+            self.infer_type(arg, env)?;
+        }
+        let shown = name.trim_start_matches('\\');
+        self.undefined_function_calls
+            .insert(span, format!("Call to undefined function {shown}()"));
+        Ok(Some(PhpType::Mixed))
+    }
+
+    /// Accepts the first-class callable `nope(...)` over a function that does not exist.
+    ///
+    /// PHP raises the same `Error: Call to undefined function nope()` when the `nope(...)`
+    /// expression is evaluated, so the expression is recorded in `undefined_function_calls`
+    /// (keyed by the `FirstClassCallable` expression) and lowering throws instead of building a
+    /// descriptor. Only the syntax form qualifies: a string callable `'nope'` is checked at its
+    /// use site and keeps its compile-time diagnostic. Returns whether the span was recorded.
+    pub(in crate::types::checker) fn accept_undefined_first_class_callable(
+        &mut self,
+        name: &str,
+        span: crate::span::Span,
+    ) -> bool {
+        if self.eval_barrier_active
+            || self.canonical_extern_function_name_folded(name).is_some()
+            || self.canonical_function_name_folded(name).is_some()
+            || self.precise_unresolved_call_error(name, span).is_some()
+        {
+            return false;
+        }
+        let missing = match crate::builtins::registry::lookup(name) {
+            Some(_) => !crate::types::checker::builtins::builtin_is_available_for_target(name, self.target),
+            None => !crate::name_resolver::is_builtin_function(name),
+        };
+        if missing {
+            let shown = name.trim_start_matches('\\');
+            self.undefined_function_calls
+                .insert(span, format!("Call to undefined function {shown}()"));
+        }
+        missing
     }
 
     /// Checks a function call, including externs, declared functions, variants,

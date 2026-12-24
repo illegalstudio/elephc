@@ -853,7 +853,11 @@ pub(super) fn update_callable_assignment_metadata(
             } else {
                 checker.callable_captures.remove(name);
             }
-            if let ExprKind::FirstClassCallable(target) = &callable_source.kind {
+            if matches!(&callable_source.kind, ExprKind::FirstClassCallable(_))
+                && checker.undefined_function_calls.contains_key(&callable_source.span)
+            {
+                checker.first_class_callable_targets.remove(name);
+            } else if let ExprKind::FirstClassCallable(target) = &callable_source.kind {
                 checker
                     .first_class_callable_targets
                     .insert(name.to_string(), target.clone());

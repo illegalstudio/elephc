@@ -1,7 +1,8 @@
 //! Purpose:
 //! Collects top-level `class_alias("Original", "Alias")` calls whose class names are
 //! compile-time constants.
-//! Synthesizes subclass declarations that approximate alias use in the AOT class table.
+//! Registers each one in `crate::class_aliases` so the name resolver rewrites the alias to the
+//! original class: an alias is one class under two names, as in PHP.
 //!
 //! Called from:
 //! - `crate::autoload::registry::Registry::build()`
@@ -15,13 +16,17 @@
 //! - Runtime-dynamic alias calls are left in the program and rejected by the checker.
 //! - Disabled autoload is diagnosed on eligible source forms before constant folding.
 //! - Resolver-created include wrappers still count as top-level for included-file aliases.
-//! - The alias is a subclass, not a true PHP runtime alias, so identity checks differ in documented cases.
+//! - No class declaration is synthesized: `get_class()`, `instanceof`, reflection and
+//!   `get_parent_class()` all see the original class. `Alias::class` keeps the spelling written.
+//! - The guarded idiom `if (!class_exists(Alias::class)) { class_alias(Orig::class, Alias::class); }`
+//!   is lowered the same way wherever it appears (function and method bodies too), once per
+//!   alias per compile, since every later guard is the branch php skips.
 
 use std::collections::HashMap;
 
 use crate::errors::CompileError;
 
-use crate::names::{php_symbol_key, Name, NameKind};
+use crate::names::{php_symbol_key, Name};
 use crate::parser::ast::{
     BinOp, Expr, ExprKind, Program, StaticReceiver, Stmt, StmtKind, UseKind,
 };
@@ -42,48 +47,41 @@ struct AliasScope {
 }
 
 /// Walk top-level statements for `class_alias("Orig", "Alias")` calls
-/// (with compile-time-constant arguments). Strip every collected call and append a
-/// synthesized `class Alias extends Orig {}` declaration. Calls with
-/// runtime-dependent arguments stay in the program and are rejected by the checker.
+/// (with compile-time-constant arguments). Strip every collected call and register the pair in
+/// [`crate::class_aliases`]. Calls with runtime-dependent arguments stay in the program and are
+/// rejected by the checker.
 pub fn collect_aliases(program: Program) -> Program {
-    let mut alias_decls: Vec<Stmt> = Vec::new();
-    let mut cleaned =
-        collect_aliases_in_top_level(program, AliasScope::default(), &mut alias_decls);
-    cleaned.extend(alias_decls);
-    cleaned
+    collect_aliases_in_top_level(program, AliasScope::default())
 }
 
 /// Iterates over top-level statements, removing each `class_alias("Orig", "Alias")`
-/// call with constant arguments and appending the corresponding synthesized
-/// `class Alias extends Orig {}` declaration to `alias_decls`. Returns the
-/// filtered statements; `collect_aliases` appends the collected declarations at the end.
+/// call with constant arguments and registering the pair. Returns the filtered statements.
 /// Runtime-dependent `class_alias` calls remain in the program and are not
 /// collected; the caller is responsible for rejecting them.
 fn collect_aliases_in_top_level(
     program: Program,
     mut scope: AliasScope,
-    alias_decls: &mut Vec<Stmt>,
 ) -> Program {
     program
         .into_iter()
-        .filter_map(|stmt| collect_aliases_in_stmt(stmt, &mut scope, alias_decls))
+        .filter_map(|stmt| collect_aliases_in_stmt(stmt, &mut scope))
         .collect()
 }
 
-/// Inspects a single statement for a `class_alias` call. If found, pushes the
-/// synthesized subclass declaration to `alias_decls` and returns `None` to remove
+/// Inspects a single statement for a `class_alias` call. If found, registers the alias and
+/// returns `None` to remove
 /// the original call from the program. Updates `scope` for namespace and `use`
 /// statements, descends into `NamespaceBlock`, `IncludeOnceGuard`, and `Synthetic`
 /// wrappers, and returns every other statement kind unchanged after the alias check.
 fn collect_aliases_in_stmt(
-    stmt: Stmt,
+    mut stmt: Stmt,
     scope: &mut AliasScope,
-    alias_decls: &mut Vec<Stmt>,
 ) -> Option<Stmt> {
     if let Some((orig, alias)) = extract_class_alias(&stmt, scope) {
-        alias_decls.push(synthesise_alias_decl(&orig, &alias, stmt.span));
+        crate::class_aliases::register(&orig, &alias);
         return None;
     }
+    collect_guarded_aliases_in_stmt(&mut stmt, scope);
 
     let span = stmt.span;
     let source_mode = stmt.source_mode;
@@ -110,15 +108,15 @@ fn collect_aliases_in_stmt(
             };
             StmtKind::NamespaceBlock {
                 name,
-                body: collect_aliases_in_top_level(body, block_scope, alias_decls),
+                body: collect_aliases_in_top_level(body, block_scope),
             }
         }
         StmtKind::IncludeOnceGuard { label, body } => StmtKind::IncludeOnceGuard {
             label,
-            body: collect_aliases_in_top_level(body, scope.clone(), alias_decls),
+            body: collect_aliases_in_top_level(body, scope.clone()),
         },
         StmtKind::Synthetic(body) => {
-            StmtKind::Synthetic(collect_aliases_in_top_level(body, scope.clone(), alias_decls))
+            StmtKind::Synthetic(collect_aliases_in_top_level(body, scope.clone()))
         }
         kind => kind,
     };
@@ -129,6 +127,117 @@ fn collect_aliases_in_stmt(
         strict_types,
         attributes,
     })
+}
+
+/// Lowers the guarded alias idiom wherever it appears, function and method bodies included:
+///
+/// ```php
+/// if (false === class_exists(Alias::class)) {   // or `!class_exists(...)`, `... == false`
+///     class_alias(Original::class, Alias::class);
+/// }
+/// ```
+///
+/// php creates the alias the first time the guard runs and every later run skips it. The AOT
+/// class table has no run-time aliases, so the alias is registered up front (exactly what a
+/// top-level call does) and the call is removed; the guard stays and, the alias now existing,
+/// skips its empty body. A second guard for the same alias in another file finds the name taken
+/// and is a no-op, which is php's skipped branch. The one observable difference is a
+/// `class_exists()` on the alias made BEFORE the guard first runs, which answers true here.
+///
+/// Only a body made solely of `class_alias` calls with constant names, each defining the very
+/// class the guard tests, is lowered: anything else keeps its current handling.
+fn collect_guarded_aliases_in_stmt(stmt: &mut Stmt, scope: &AliasScope) {
+    match &mut stmt.kind {
+        StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
+            if elseif_clauses.is_empty() && else_body.is_none() {
+                if let Some(pairs) = guarded_alias_pairs(condition, then_body, scope) {
+                    for (orig, alias) in pairs {
+                        crate::class_aliases::register(&orig, &alias);
+                    }
+                    then_body.clear();
+                    return;
+                }
+            }
+            collect_guarded_aliases_in_body(then_body, scope);
+            for (_, body) in elseif_clauses.iter_mut() {
+                collect_guarded_aliases_in_body(body, scope);
+            }
+            if let Some(body) = else_body {
+                collect_guarded_aliases_in_body(body, scope);
+            }
+        }
+        StmtKind::FunctionDecl { body, .. } => collect_guarded_aliases_in_body(body, scope),
+        StmtKind::ClassDecl { methods, .. } | StmtKind::TraitDecl { methods, .. } => {
+            for method in methods.iter_mut() {
+                collect_guarded_aliases_in_body(&mut method.body, scope);
+            }
+        }
+        StmtKind::Try { try_body, catches, finally_body } => {
+            collect_guarded_aliases_in_body(try_body, scope);
+            for catch in catches.iter_mut() {
+                collect_guarded_aliases_in_body(&mut catch.body, scope);
+            }
+            if let Some(body) = finally_body {
+                collect_guarded_aliases_in_body(body, scope);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`collect_guarded_aliases_in_stmt`] over every statement of a body.
+fn collect_guarded_aliases_in_body(body: &mut [Stmt], scope: &AliasScope) {
+    for stmt in body.iter_mut() {
+        collect_guarded_aliases_in_stmt(stmt, scope);
+    }
+}
+
+/// The `(original, alias)` pairs of a guarded alias block, when `condition` is a negated
+/// `class_exists(ALIAS)` and `body` holds only constant `class_alias(…, ALIAS)` calls.
+fn guarded_alias_pairs(
+    condition: &Expr,
+    body: &[Stmt],
+    scope: &AliasScope,
+) -> Option<Vec<(String, String)>> {
+    let tested = negated_class_exists_target(condition, scope)?;
+    if body.is_empty() {
+        return None;
+    }
+    body.iter()
+        .map(|stmt| {
+            let (orig, alias) = extract_class_alias(stmt, scope)?;
+            let same = php_symbol_key(alias.trim_start_matches('\\'))
+                == php_symbol_key(tested.trim_start_matches('\\'));
+            same.then_some((orig, alias))
+        })
+        .collect()
+}
+
+/// The class a `!class_exists(X)` / `false === class_exists(X)` / `class_exists(X) == false`
+/// condition tests, with `X` a compile-time-constant class name.
+fn negated_class_exists_target(condition: &Expr, scope: &AliasScope) -> Option<String> {
+    let call = match &condition.kind {
+        ExprKind::Not(inner) => inner.as_ref(),
+        ExprKind::BinaryOp { left, op: BinOp::StrictEq | BinOp::Eq, right } => {
+            match (&left.kind, &right.kind) {
+                (ExprKind::BoolLiteral(false), _) => right.as_ref(),
+                (_, ExprKind::BoolLiteral(false)) => left.as_ref(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let ExprKind::FunctionCall { name, args } = &call.kind else {
+        return None;
+    };
+    if !name.as_canonical().trim_start_matches('\\').eq_ignore_ascii_case("class_exists")
+        || args.is_empty()
+        || args.len() > 2
+        || args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)))
+    {
+        return None;
+    }
+    constant_class_name(&args[0], scope)
 }
 
 /// Returns the canonical text of a namespace declaration name, empty for the global namespace.
@@ -244,7 +353,7 @@ fn constant_class_name(expr: &Expr, scope: &AliasScope) -> Option<String> {
 /// compiles it to.
 ///
 /// Follows `crate::name_resolver::names::resolved_class_name` without its symbol-table
-/// spelling pass (the synthesized declaration goes through the name resolver afterwards): a
+/// spelling pass (the registered alias is canonicalised by the name resolver afterwards): a
 /// fully qualified name is taken as written, an unqualified name through a class import of the
 /// same alias, a qualified name through an import of its first segment, and anything else is
 /// placed in the current namespace.
@@ -277,62 +386,6 @@ fn resolve_class_reference(name: &Name, scope: &AliasScope) -> String {
         }
         _ => name.as_canonical(),
     }
-}
-
-/// Synthesize `class Alias extends Original {}` for the given pair of
-/// FQNs. The declaration is always wrapped in a `NamespaceBlock` for the alias
-/// name's own namespace (the global one when it has none): the declarations are
-/// appended after the program's last statement, which may sit under a statement-form
-/// `namespace X;` that must not capture a global alias name.
-fn synthesise_alias_decl(orig: &str, alias: &str, span: crate::span::Span) -> Stmt {
-    let orig_parts: Vec<String> = orig
-        .trim_start_matches('\\')
-        .split('\\')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect();
-    let alias_parts: Vec<String> = alias
-        .trim_start_matches('\\')
-        .split('\\')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect();
-
-    let alias_local = alias_parts.last().cloned().unwrap_or_default();
-    let alias_namespace_parts = alias_parts
-        .iter()
-        .take(alias_parts.len().saturating_sub(1))
-        .cloned()
-        .collect::<Vec<_>>();
-
-    let extends_name = Name::from_parts(NameKind::FullyQualified, orig_parts);
-
-    let class_stmt = Stmt::new(
-        StmtKind::ClassDecl {
-            generics: None,
-            name: alias_local,
-            extends: Some(extends_name),
-            implements: Vec::new(),
-            is_abstract: false,
-            is_final: false,
-            is_readonly_class: false,
-            trait_uses: Vec::new(),
-            properties: Vec::new(),
-            methods: Vec::new(),
-            constants: Vec::new(),
-        },
-        span,
-    );
-
-    let ns_name = (!alias_namespace_parts.is_empty())
-        .then(|| Name::from_parts(NameKind::Qualified, alias_namespace_parts));
-    Stmt::new(
-        StmtKind::NamespaceBlock {
-            name: ns_name,
-            body: vec![class_stmt],
-        },
-        span,
-    )
 }
 
 #[cfg(test)]

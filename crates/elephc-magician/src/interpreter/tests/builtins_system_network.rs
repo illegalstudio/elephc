@@ -692,11 +692,11 @@ fn execute_program_dispatches_process_builtins() {
     let program = parse_fragment(
         br#"echo shell_exec("printf shell"); echo ":";
 echo exec(command: "printf exec"); echo ":";
-echo system("printf system") === "" ? "empty" : "bad"; echo ":";
+echo system("printf system") === "system" ? "last" : "bad"; echo ":";
 echo passthru(command: "printf pass") === null ? "null" : "bad"; echo ":";
 echo call_user_func("shell_exec", "printf call"); echo ":";
 echo call_user_func_array("exec", ["command" => "printf spread"]); echo ":";
-echo call_user_func("system", "printf dynsys") === "" ? "dyn-empty" : "bad"; echo ":";
+echo call_user_func("system", "printf dynsys") === "dynsys" ? "dyn-last" : "bad"; echo ":";
 echo call_user_func_array("passthru", ["command" => "printf dynpass"]) === null ? "dyn-null" : "bad"; echo ":";
 echo function_exists("exec"); echo function_exists("shell_exec"); echo function_exists("system");
 return function_exists("passthru");"#,
@@ -709,11 +709,34 @@ return function_exists("passthru");"#,
 
     assert_eq!(
         values.output,
-        "shell:exec:systemempty:passnull:call:spread:dynsysdyn-empty:dynpassdyn-null:111",
+        "shell:exec:systemlast:passnull:call:spread:dynsysdyn-last:dynpassdyn-null:111",
         "process warnings: {:?}",
         values.warnings,
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+/// Verifies eval `exec`, `system` and `passthru` fill their by-reference outputs like php.
+#[test]
+fn execute_program_writes_process_by_reference_outputs() {
+    let program = parse_fragment(
+        br#"$o = ["pre"];
+echo exec("printf 'a  \nb \t\n\nlast  '; exit 3", $o, $c), "|", implode(",", $o), "|", $c, ":";
+echo system("printf 'x\ny  \n'; exit 2", $s), "|", $s, ":";
+passthru("printf 'q\n'; exit 4", $p);
+echo $p, ":";
+try { exec(""); } catch (ValueError $e) { echo $e->getMessage(); }
+return true;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "last|pre,a,b,,last|3:x\ny  \ny|2:q\n4:exec(): Argument #1 ($command) must not be empty",
+    );
 }
 /// Verifies eval sleep builtins dispatch without delaying focused tests.
 #[test]
@@ -1059,7 +1082,7 @@ fn a_successful_command_with_no_output_keeps_its_php_return_value() {
     for (name, expected) in cases {
         let mut values = FakeOps::default();
         let result =
-            eval_process_outcome_result(name, EvalShellOutcome::Ran(Vec::new()), &mut values)
+            eval_process_outcome_result(name, EvalShellOutcome::Ran(Vec::new(), 0), &mut values)
                 .expect("a successful empty command must be a value");
         assert_eq!(
             values.get(result),

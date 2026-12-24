@@ -14,7 +14,7 @@ use crate::span::Span;
 
 use super::stmts::{walk_program, walk_stmt};
 use super::call_types::{walk_function_name, walk_method_name};
-use super::{walk_static_receiver, Pass};
+use super::{walk_static_receiver, walk_static_receiver_with, Pass};
 
 /// Recursively walks an expression AST, applying `pass` transformations to magic constants and
 /// string literals, and recursing into all expression subtrees.
@@ -86,10 +86,14 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             prelude: prelude.into_iter().map(|stmt| walk_stmt(stmt, pass)).collect(),
             conditional_value_temp,
         },
-        ExprKind::FunctionCall { name, args } => ExprKind::FunctionCall {
-            name: walk_function_name(name, pass, span),
-            args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
-        },
+        ExprKind::FunctionCall { name, args } => {
+            let callee = name.as_canonical().trim_start_matches('\\').to_ascii_lowercase();
+            let args: Vec<Expr> = args.into_iter().map(|a| walk_expr(a, pass)).collect();
+            ExprKind::FunctionCall {
+                name: walk_function_name(name, pass, span),
+                args: pass.transform_call_args(&callee, args),
+            }
+        }
         ExprKind::ArrayLiteral(items) => {
             ExprKind::ArrayLiteral(items.into_iter().map(|i| walk_expr(i, pass)).collect())
         }
@@ -206,10 +210,15 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             callee: Box::new(walk_expr(*callee, pass)),
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
-        ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: pass.transform_constructed_class(class_name, span),
-            args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
-        },
+        ExprKind::NewObject { class_name, args } => {
+            let class_name = pass.rewrite_class_mention(pass.transform_constructed_class(class_name, span));
+            let callee = class_name.as_canonical().trim_start_matches('\\').to_ascii_lowercase();
+            let args: Vec<Expr> = args.into_iter().map(|a| walk_expr(a, pass)).collect();
+            ExprKind::NewObject {
+                class_name,
+                args: pass.transform_call_args(&format!("new {callee}"), args),
+            }
+        }
         ExprKind::NewGeneric { class_type, args } => {
             let class_type = pass.transform_type(class_type, span);
             let args: Vec<Expr> = args.into_iter().map(|a| walk_expr(a, pass)).collect();
@@ -315,7 +324,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             len: Box::new(walk_expr(*len, pass)),
         },
         ExprKind::ClassConstant { receiver } => ExprKind::ClassConstant {
-            receiver: walk_static_receiver(receiver, pass, span),
+            receiver: walk_static_receiver_with(receiver, pass, span, false),
         },
         ExprKind::ObjectClassName { object } => ExprKind::ObjectClassName {
             object: Box::new(walk_expr(*object, pass)),
@@ -370,7 +379,7 @@ fn walk_instanceof_target<P: Pass>(
     span: Span,
 ) -> InstanceOfTarget {
     match target {
-        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(pass.transform_instanceof_reference(name)),
+        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(pass.rewrite_class_mention(pass.transform_instanceof_reference(name))),
         // A target that is no longer generic is an ordinary named target, and collapsing it
         // here keeps `InstanceOfTarget::Generic` out of every pass after instantiation.
         InstanceOfTarget::Generic(class_type) => {

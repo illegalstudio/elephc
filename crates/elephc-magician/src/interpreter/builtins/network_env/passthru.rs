@@ -12,19 +12,10 @@ use super::*;
 eval_builtin! {
     contract: "passthru",
     area: NetworkEnv,
-    direct: NetworkEnv,
+    direct: none,
     values: NetworkEnv,
 }
 
-/// Evaluates `passthru($command)` over one eval expression.
-pub(in crate::interpreter) fn eval_builtin_passthru(
-    args: &[EvalExpr],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_process_command("passthru", args, context, scope, values)
-}
 
 /// Evaluates already materialized `passthru()` command arguments.
 pub(in crate::interpreter) fn eval_passthru_result(

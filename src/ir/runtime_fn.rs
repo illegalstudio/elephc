@@ -229,6 +229,8 @@ pub enum RuntimeFnId {
     ElephcPharGetMetadata,
     ElephcPharGetSignatureHash,
     ElephcPharGetSignatureType,
+    ElephcPharAliasArchive,
+    ElephcPharGetAlias,
     ElephcPharGetStub,
     ElephcPharGzipArchive,
     ElephcPharHasEntry,
@@ -237,8 +239,10 @@ pub enum RuntimeFnId {
     ElephcPharSetFileMetadata,
     ElephcPharSetMetadata,
     ElephcPharSetStub,
+    ElephcPharRegisterAlias,
     ElephcPharSetZipPassword,
     ElephcPharArchiveError,
+    ElephcPharHiddenCount,
     ElephcPharSignHash,
     ElephcPharSignOpenssl,
     ElephcUnserializeStoreProperty,
@@ -1001,6 +1005,7 @@ pub enum RuntimeFnId {
     Define,
     Defined,
     Dl,
+    Exec,
     ErrorClearLast,
     ErrorGetLast,
     /// `getopt()`: parses the process arguments and boxes the array of options it found.
@@ -1029,9 +1034,10 @@ pub enum RuntimeFnId {
     PhpIniScannedFiles,
     SetIncludePath,
     SetTimeLimit,
+    /// Internal `__elephc_shell_exec_status`: the raw `pclose()` wait status of the last `Exec`.
+    ShellExecStatus,
     Assert,
     AssertOptions,
-    Exec,
     ExtensionLoaded,
     Getdate,
     Getenv,
@@ -1063,7 +1069,6 @@ pub enum RuntimeFnId {
     MemoryResetPeakUsage,
     Microtime,
     Mktime,
-    Passthru,
     PhpUname,
     Phpversion,
     PregLastError,
@@ -1083,7 +1088,6 @@ pub enum RuntimeFnId {
     ShellExec,
     Sleep,
     Strtotime,
-    System,
     Time,
     Unserialize,
     Usleep,
@@ -2701,6 +2705,7 @@ impl RuntimeFnId {
             | RuntimeFnId::BcSqrt | RuntimeFnId::BcNumberSqrt
             | RuntimeFnId::BcSub | RuntimeFnId::BcNumberSub
             | RuntimeFnId::ElephcPharArchiveError
+            | RuntimeFnId::ElephcPharHiddenCount
             | RuntimeFnId::ElephcPharBzip2Archive
             | RuntimeFnId::ElephcPharDecompressArchive
             | RuntimeFnId::ElephcPharEntryOp
@@ -2708,6 +2713,8 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharGetMetadata
             | RuntimeFnId::ElephcPharGetSignatureHash
             | RuntimeFnId::ElephcPharGetSignatureType
+            | RuntimeFnId::ElephcPharAliasArchive
+            | RuntimeFnId::ElephcPharGetAlias
             | RuntimeFnId::ElephcPharGetStub
             | RuntimeFnId::ElephcPharGzipArchive
             | RuntimeFnId::ElephcPharHasEntry
@@ -2716,6 +2723,7 @@ impl RuntimeFnId {
             | RuntimeFnId::ElephcPharSetFileMetadata
             | RuntimeFnId::ElephcPharSetMetadata
             | RuntimeFnId::ElephcPharSetStub
+            | RuntimeFnId::ElephcPharRegisterAlias
             | RuntimeFnId::ElephcPharSetZipPassword
             | RuntimeFnId::ElephcPharSignHash
             | RuntimeFnId::ElephcPharSignOpenssl
@@ -2894,6 +2902,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetSignatureType => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharAliasArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharGetAlias => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGzipArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharHasEntry => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -2902,8 +2912,10 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharSetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetStub => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharRegisterAlias => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSetZipPassword => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharArchiveError => &[BuiltinRequirement::Bridge("elephc_phar")],
+            RuntimeFnId::ElephcPharHiddenCount => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignHash => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharSignOpenssl => &[BuiltinRequirement::Bridge("elephc_phar")],
             // Every curl operation needs the `elephc_curl` bridge, which in turn makes
@@ -3342,13 +3354,17 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::ElephcPharArchiveError
+                | RuntimeFnId::ElephcPharHiddenCount
                 | RuntimeFnId::ElephcPharListEntries
                 | RuntimeFnId::ElephcPharHasEntry
                 | RuntimeFnId::ElephcPharEntryOp
                 | RuntimeFnId::ElephcPharGetMetadata
+                | RuntimeFnId::ElephcPharAliasArchive
+                | RuntimeFnId::ElephcPharGetAlias
                 | RuntimeFnId::ElephcPharGetStub
                 | RuntimeFnId::ElephcPharSetMetadata
                 | RuntimeFnId::ElephcPharSetStub
+                | RuntimeFnId::ElephcPharRegisterAlias
                 | RuntimeFnId::ElephcPharGetFileMetadata
                 | RuntimeFnId::ElephcPharSetFileMetadata
                 | RuntimeFnId::ElephcPharGzipArchive
@@ -4220,6 +4236,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharGetMetadata => "__elephc_phar_get_metadata",
             RuntimeFnId::ElephcPharGetSignatureHash => "__elephc_phar_get_signature_hash",
             RuntimeFnId::ElephcPharGetSignatureType => "__elephc_phar_get_signature_type",
+            RuntimeFnId::ElephcPharAliasArchive => "__elephc_phar_alias_archive",
+            RuntimeFnId::ElephcPharGetAlias => "__elephc_phar_get_alias",
             RuntimeFnId::ElephcPharGetStub => "__elephc_phar_get_stub",
             RuntimeFnId::ElephcPharGzipArchive => "__elephc_phar_gzip_archive",
             RuntimeFnId::ElephcPharEntryOp => "__elephc_phar_entry_op",
@@ -4229,8 +4247,10 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcPharSetFileMetadata => "__elephc_phar_set_file_metadata",
             RuntimeFnId::ElephcPharSetMetadata => "__elephc_phar_set_metadata",
             RuntimeFnId::ElephcPharSetStub => "__elephc_phar_set_stub",
+            RuntimeFnId::ElephcPharRegisterAlias => "__elephc_phar_register_alias",
             RuntimeFnId::ElephcPharSetZipPassword => "__elephc_phar_set_zip_password",
             RuntimeFnId::ElephcPharArchiveError => "__elephc_phar_archive_error",
+            RuntimeFnId::ElephcPharHiddenCount => "__elephc_phar_hidden_count",
             RuntimeFnId::ElephcPharSignHash => "__elephc_phar_sign_hash",
             RuntimeFnId::ElephcPharSignOpenssl => "__elephc_phar_sign_openssl",
             RuntimeFnId::ElephcUnserializeStoreProperty => "__elephc_unserialize_store_property",
@@ -4371,7 +4391,7 @@ impl RuntimeFnId {
             RuntimeFnId::StreamSocketEnableCrypto => "stream_socket_enable_crypto",
             RuntimeFnId::StreamSocketGetName => "stream_socket_get_name",
             RuntimeFnId::StreamSocketPair => "stream_socket_pair",
-            RuntimeFnId::StreamSocketRecvfrom => "stream_socket_recvfrom",
+            RuntimeFnId::StreamSocketRecvfrom => "__elephc_stream_socket_recvfrom",
             RuntimeFnId::StreamSocketSendto => "stream_socket_sendto",
             RuntimeFnId::StreamSocketServer => "stream_socket_server",
             RuntimeFnId::StreamSocketShutdown => "stream_socket_shutdown",
@@ -4845,6 +4865,8 @@ impl RuntimeFnId {
             RuntimeFnId::Define => "define",
             RuntimeFnId::Defined => "defined",
             RuntimeFnId::Dl => "dl",
+            RuntimeFnId::Exec => "__elephc_exec",
+            RuntimeFnId::ShellExecStatus => "__elephc_shell_exec_status",
             RuntimeFnId::ErrorClearLast => "error_clear_last",
             RuntimeFnId::ErrorGetLast => "error_get_last",
             RuntimeFnId::Getopt => "getopt",
@@ -4864,7 +4886,6 @@ impl RuntimeFnId {
             RuntimeFnId::SetTimeLimit => "set_time_limit",
             RuntimeFnId::Assert => "assert",
             RuntimeFnId::AssertOptions => "assert_options",
-            RuntimeFnId::Exec => "exec",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",
             RuntimeFnId::Getenv => "getenv",
@@ -4889,7 +4910,6 @@ impl RuntimeFnId {
             RuntimeFnId::MemoryResetPeakUsage => "memory_reset_peak_usage",
             RuntimeFnId::Microtime => "microtime",
             RuntimeFnId::Mktime => "mktime",
-            RuntimeFnId::Passthru => "passthru",
             RuntimeFnId::PhpUname => "php_uname",
             RuntimeFnId::Phpversion => "phpversion",
             RuntimeFnId::PregLastError => "preg_last_error",
@@ -4906,7 +4926,6 @@ impl RuntimeFnId {
             RuntimeFnId::ShellExec => "shell_exec",
             RuntimeFnId::Sleep => "sleep",
             RuntimeFnId::Strtotime => "strtotime",
-            RuntimeFnId::System => "system",
             RuntimeFnId::Time => "time",
             RuntimeFnId::Unserialize => "unserialize",
             RuntimeFnId::Usleep => "usleep",

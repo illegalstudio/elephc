@@ -43,6 +43,9 @@ pub(super) fn lower(
         RuntimeFnId::Exec => Some({
             crate::codegen::lower_inst::builtins::system::lower_exec(ctx, inst)
         }),
+        RuntimeFnId::ShellExecStatus => Some({
+            crate::codegen::lower_inst::builtins::system::lower_shell_exec_status(ctx, inst)
+        }),
         RuntimeFnId::ExtensionLoaded => Some({
             crate::codegen::lower_inst::builtins::lower_extension_loaded(ctx, inst)
         }),
@@ -195,9 +198,6 @@ pub(super) fn lower(
         }),
         RuntimeFnId::Mktime => Some({
             crate::codegen::lower_inst::builtins::system::lower_mktime(ctx, inst)
-        }),
-        RuntimeFnId::Passthru => Some({
-            crate::codegen::lower_inst::builtins::system::lower_passthru(ctx, inst)
         }),
         RuntimeFnId::PhpUname => Some({
             crate::codegen::lower_inst::builtins::system::lower_php_uname(ctx, inst)

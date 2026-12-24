@@ -731,6 +731,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         &mut prelude_inventory,
     );
     let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
+    let ast = crate::exec_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::recvfrom_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::bcmath_prelude::inject_if_used(
         ast,
         with_crates.contains("bcmath") || autoloaded("bcmath"),
