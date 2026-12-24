@@ -1664,3 +1664,20 @@ restore_error_handler();
          callback exception\ndestructor notice (line 8)\nAssertionError (line 16)\n"
     );
 }
+
+/// A callback stored by invoking a declared `callable` parameter named `assert_options` is called
+/// by the next failed assertion, as PHP 8.5.12 does: the parameter can name any builtin, so the
+/// program gets its resolvers although nothing else in it can store a callback.
+#[test]
+fn test_core_assert_callback_stored_through_a_callable_parameter_is_called() {
+    let out = compile_and_run(
+        r##"<?php
+function cb($file, $line, $code, $description = null) { echo "cb ", $description, "\n"; }
+function install(callable $f): void { @$f(ASSERT_CALLBACK, "cb"); }
+class K { public static function run(): void { assert(false, "in K"); } }
+install("assert_options");
+try { K::run(); } catch (AssertionError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(out, "cb in K\nAssertionError: in K\n");
+}
