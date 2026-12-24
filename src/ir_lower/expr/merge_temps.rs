@@ -419,6 +419,10 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         // answers `int`, which stamps a literal `array<int>` and then calls a method on
         // the nullable read of that slot.
         ExprKind::Clone(inner) => materialized_expr_type_for_merge(ctx, inner),
+        ExprKind::BitNot(_) | ExprKind::BinaryOp { op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, .. } => {
+            super::array_cast_source::bitwise_expr_type_for_ir(ctx, expr)
+                .unwrap_or_else(|| fallback_expr_type(expr))
+        }
         ExprKind::BinaryOp { left, op, right } if mixed_numeric_op(op).is_some() => {
             let left_ty = materialized_expr_type_for_merge(ctx, left).codegen_repr();
             let right_ty = materialized_expr_type_for_merge(ctx, right).codegen_repr();

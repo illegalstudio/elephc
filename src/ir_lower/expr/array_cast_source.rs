@@ -31,7 +31,7 @@ use super::merge_temps::{
 };
 use super::numeric_binary::{
     array_union_value_type, assoc_union_key_type, indexed_array_union_element_type,
-    numeric_binary_identity, numeric_binary_result_type,
+    bitwise_may_combine_bytes, numeric_binary_identity, numeric_binary_result_type,
 };
 use super::unary_logic::int_unary_result_type;
 use super::{
@@ -161,7 +161,10 @@ fn negate_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
 /// An int or bool is an `i64` complement. A float is not coerced to int here, so the result
 /// is the mixed runtime call rather than `int`.
 fn bitnot_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
-    int_unary_result_type(value_ir_type(&array_cast_source_type_for_ir(ctx, inner)))
+    match array_cast_source_type_for_ir(ctx, inner) {
+        PhpType::Str => PhpType::Str,
+        source => int_unary_result_type(value_ir_type(&source)),
+    }
 }
 
 /// Returns the type of a binary operator from the operand types lowering will see.
@@ -262,8 +265,19 @@ fn numeric_binary_php_type(
     right: &Expr,
     expr: &Expr,
 ) -> PhpType {
-    let lhs = value_ir_type(&array_cast_source_type_for_ir(ctx, left));
-    let rhs = value_ir_type(&array_cast_source_type_for_ir(ctx, right));
+    let left_ty = array_cast_source_type_for_ir(ctx, left);
+    let right_ty = array_cast_source_type_for_ir(ctx, right);
+    if crate::types::bitwise_operands::combines_bytes(op)
+        && left_ty == PhpType::Str
+        && right_ty == PhpType::Str
+    {
+        return PhpType::Str;
+    }
+    if bitwise_may_combine_bytes(ctx, op, left, &left_ty, right, &right_ty) {
+        return PhpType::Mixed;
+    }
+    let lhs = value_ir_type(&left_ty);
+    let rhs = value_ir_type(&right_ty);
     numeric_binary_result_type(
         op,
         lhs,
@@ -271,6 +285,21 @@ fn numeric_binary_php_type(
         &fallback_expr_type(expr),
         numeric_binary_identity(op, left, right),
     )
+}
+
+/// Returns the type `~`, `&`, `|` or `^` lowers to, or `None` for any other expression.
+///
+/// Merges and literals use it: the syntactic answer cannot see that an operand is a string.
+pub(super) fn bitwise_expr_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    expr: &Expr,
+) -> Option<PhpType> {
+    let is_bitwise = match &expr.kind {
+        ExprKind::BitNot(_) => true,
+        ExprKind::BinaryOp { op, .. } => crate::types::bitwise_operands::combines_bytes(op),
+        _ => false,
+    };
+    is_bitwise.then(|| array_cast_source_type_for_ir(ctx, expr))
 }
 
 /// Returns the type of `??` after the null arm is removed.

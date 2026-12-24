@@ -90,7 +90,9 @@ pub(super) fn lower_call(
 pub(super) fn lower_requested(module: &mut Module) {
     for (op, suffix) in operations() {
         let name = format!("{PREFIX}{suffix}");
-        if !module.data.function_names.contains(&name) { continue; }
+        if !module.data.function_names.contains(&name)
+            || module.functions.iter().any(|function| function.name == name)
+        { continue; }
         let result_type = match op {
             BinOp::Spaceship => PhpType::Int,
             BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => PhpType::Bool,

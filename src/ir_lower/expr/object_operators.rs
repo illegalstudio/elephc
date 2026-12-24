@@ -290,6 +290,13 @@ pub(super) fn lower_object_bitnot(
     lower_object_binary_values(ctx, negative, &BinOp::Sub, one, expr)
 }
 
+/// Complements a value whose type is only known at run time through the shared boxed helper.
+pub(super) fn lower_boxed_bitnot(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, expr: &Expr,
+) -> LoweredValue {
+    lower_dynamic_numeric_cast(ctx, value, PhpType::Mixed, Some(expr.span), &[], true)
+}
+
 /// Owns the input across native refusals and retires it after publishing an independent result.
 fn with_bitnot_operand(
     ctx: &mut LoweringContext<'_, '_>, input: LoweredValue, expr: &Expr,

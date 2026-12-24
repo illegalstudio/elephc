@@ -442,7 +442,10 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         // literal with an integer element and cast away (or release) the returned string or
         // array. Keep the boxed runtime result.
         ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
-        _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
+        _ => ir_array_storage_type(
+            super::array_cast_source::bitwise_expr_type_for_ir(ctx, value)
+                .unwrap_or_else(|| infer_expr_type_syntactic(value)),
+        ),
     }
 }
 

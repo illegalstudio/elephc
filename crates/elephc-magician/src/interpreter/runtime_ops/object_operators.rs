@@ -125,6 +125,32 @@ fn binary_method(
     Ok(None)
 }
 
+/// Applies `&`, `|` and `^` to two strings byte by byte, as PHP does.
+///
+/// `&` and `^` cover the shorter operand; `|` keeps the longer operand's remaining bytes.
+fn string_bitwise(
+    values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
+    left: RuntimeCellHandle, right: RuntimeCellHandle,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let combine: fn(u8, u8) -> u8 = match op {
+        EvalBinOp::BitAnd => |left, right| left & right,
+        EvalBinOp::BitOr => |left, right| left | right,
+        EvalBinOp::BitXor => |left, right| left ^ right,
+        _ => return Ok(None),
+    };
+    if values.type_tag(left)? != EVAL_TAG_STRING || values.type_tag(right)? != EVAL_TAG_STRING {
+        return Ok(None);
+    }
+    let left = values.string_bytes(left)?;
+    let right = values.string_bytes(right)?;
+    let mut bytes = left.iter().zip(&right).map(|(left, right)| combine(*left, *right)).collect::<Vec<_>>();
+    if op == EvalBinOp::BitOr {
+        let longer = if left.len() > right.len() { &left } else { &right };
+        bytes.extend_from_slice(&longer[bytes.len()..]);
+    }
+    values.string_bytes_value(&bytes).map(Some)
+}
+
 /// Runs native bitwise handlers before numeric casts and retires independent cast cells.
 pub(super) fn bitwise_result(
     values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
@@ -132,6 +158,7 @@ pub(super) fn bitwise_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if let Some(result) = shift(values, op, left, right)? { return Ok(result); }
     if let Some(result) = bitwise(values, op, left, right)? { return Ok(result); }
+    if let Some(result) = string_bitwise(values, op, left, right)? { return Ok(result); }
     let left_cast = numeric_cast(values, left, elephc_builtin_contract::ObjectCast::Int)?;
     let right_cast = match numeric_cast(values, right, elephc_builtin_contract::ObjectCast::Int) {
         Ok(value) => value,

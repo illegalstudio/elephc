@@ -248,6 +248,7 @@ impl Checker {
             pending_ref_capture_invalidations: HashSet::new(),
             mixed_storage_store_sites: HashMap::new(),
             buffer_read_observations: HashMap::new(),
+            integer_operand_observations: HashMap::new(),
             scalar_guard_arg_sites: HashSet::new(),
             summary_scalar_guard_arg_sites: HashSet::new(),
             entered_exception_region: false,

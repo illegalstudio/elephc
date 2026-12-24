@@ -59,7 +59,8 @@ runtime-value case.
 This coercion is scoped to the arithmetic operators above. Unary negation (`-"5"`) and the
 bitwise operators with one string and one number (`"6" << 1`, `"6" & 3`) still require a numeric
 or integer operand and reject `string` at compile time. `&`, `|` and `^` on two strings, and `~`
-on one, apply byte by byte as in PHP ([Bitwise](#bitwise)).
+on one, apply byte by byte as in PHP ([Bitwise](#bitwise)), also when an untyped or union operand
+only turns out to be a string at run time.
 
 ### Relational comparison between two strings
 

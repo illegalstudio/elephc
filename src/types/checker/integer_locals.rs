@@ -60,6 +60,22 @@ impl Checker {
         })
     }
 
+    /// Records which operands of `&`, `|` or `^` are proven integer arithmetic, for EIR lowering,
+    /// and returns whether either one is: the result is then an `int` whatever the other holds.
+    pub(super) fn observe_integer_operands(&mut self, left: &Expr, right: &Expr) -> bool {
+        let mut any = false;
+        for operand in [left, right] {
+            let integer = self.appended_value_is_integer_arithmetic(operand);
+            any |= integer;
+            if operand.span.identifies_a_node() {
+                self.integer_operand_observations.entry(operand.span)
+                    .and_modify(|previous| *previous &= integer)
+                    .or_insert(integer);
+            }
+        }
+        any
+    }
+
     /// Records add/sub/mul arithmetic stored into a declared `int` local as a runtime check.
     ///
     /// EIR lowering narrows such a value (`Op::TypedLocalCheckedToInt`) like an `int`

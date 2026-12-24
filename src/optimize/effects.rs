@@ -401,6 +401,10 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 Effect::PURE
             }
         }
+        // `~` refuses null, booleans, arrays and most objects with a `TypeError`.
+        ExprKind::BitNot(inner) if !literal_scalar_operand(inner) => {
+            expr_effect(inner).with_may_throw()
+        }
         ExprKind::Negate(inner) | ExprKind::BitNot(inner) => {
             let effect = expr_effect(inner);
             if internal_object_operators_available() && !literal_scalar_operand(inner) {

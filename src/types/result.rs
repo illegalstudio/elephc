@@ -265,6 +265,9 @@ pub struct CheckResult {
     /// Reads proven to use native buffers on every checker visit to the source span.
     /// Buffer bounds checks cannot invoke PHP warning handlers.
     pub buffer_read_sites: HashSet<Span>,
+    /// Operands of `&`, `|` and `^` proven on every checker visit to be integer arithmetic. EIR
+    /// lowering keeps the integer path for them although a promoted float makes them boxed.
+    pub integer_operand_sites: HashSet<Span>,
     /// See `Checker::scalar_guard_arg_sites`: arguments whose parameter binding, and returned
     /// expressions whose declared scalar return, can throw `TypeError` at run time, kept
     /// observable by the post-typecheck optimizer.

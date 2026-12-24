@@ -985,6 +985,9 @@ pub(crate) struct Checker {
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
     pub buffer_read_observations: HashMap<Span, bool>,
+    /// True only when every visit to a `&`, `|` or `^` operand proved it integer arithmetic
+    /// (`Checker::appended_value_is_integer_arithmetic`), so it can never hold a string.
+    pub integer_operand_observations: HashMap<Span, bool>,
     /// Argument spans binding a `mixed`/union value to a declared scalar
     /// parameter, and returned-expression spans reaching a declared `string`/`float`/`bool`
     /// return, where EIR lowering emits the runtime `TypeError` check.
@@ -1976,6 +1979,8 @@ fn check_types_on_compiler_stack(
         boxed_reference_promotion_sites: checker.boxed_reference_promotion_sites,
         buffer_read_sites: checker.buffer_read_observations.into_iter()
             .filter_map(|(span, buffer)| buffer.then_some(span)).collect(),
+        integer_operand_sites: checker.integer_operand_observations.into_iter()
+            .filter_map(|(span, integer)| integer.then_some(span)).collect(),
         scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
         branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
             .map(|(span, _)| span).collect(),

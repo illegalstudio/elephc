@@ -82,6 +82,21 @@ fn execute_program_evaluates_exponentiation() {
     assert_eq!(values.get(x), FakeValue::Float(8.0));
     assert_eq!(values.get(result), FakeValue::Float(512.0));
 }
+/// Verifies `&`, `|` and `^` on two strings combine bytes, while a mixed pair stays an integer.
+#[test]
+fn execute_program_combines_two_strings_bytewise() {
+    let program = parse_fragment(
+        br#"echo "ab" & "a "; echo ":"; echo "a" | "  c"; echo ":"; echo "ab" ^ "   "; echo ":";
+echo strlen("" & "x"); echo ":"; echo 6 & "3"; $z = "ab"; $z ^= "  "; echo ":"; echo $z;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let _ = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "a :a c:AB:0:2:AB");
+}
 /// Verifies bitwise and shift operators evaluate through fake runtime hooks.
 #[test]
 fn execute_program_evaluates_bitwise_and_shift_ops() {

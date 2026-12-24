@@ -114,6 +114,10 @@ pub(super) fn lower_int_unary(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, o
         if let Some(result) = object_operators::lower_object_bitnot(ctx, value, expr) {
             return result;
         }
+        if !matches!(value.ir_type, IrType::I64 | IrType::TaggedScalar) {
+            // Only the run-time value decides between an integer, bytes and a `TypeError`.
+            return object_operators::lower_boxed_bitnot(ctx, value, expr);
+        }
     }
     let result_ty = int_unary_result_type(value.ir_type);
     if value.ir_type == IrType::I64 {

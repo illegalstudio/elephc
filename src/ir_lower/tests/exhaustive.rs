@@ -167,6 +167,7 @@ fn dummy_check_result() -> CheckResult {
         local_value_read_types: HashMap::new(),
         boxed_reference_promotion_sites: HashMap::new(),
         buffer_read_sites: Default::default(),
+        integer_operand_sites: Default::default(),
         scalar_guard_arg_sites: Default::default(),
         branch_boxed_store_sites: Default::default(),
         nullable_property_read_sites: Default::default(),

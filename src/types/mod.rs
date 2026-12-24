@@ -25,6 +25,7 @@ pub mod dynamic_params;
 mod array_storage;
 /// `(array)` cast classification shared by checking and lowering.
 mod array_cast;
+pub(crate) mod bitwise_operands;
 /// Call argument planning: named, positional, and spread semantics.
 pub(crate) mod call_args;
 /// Shared detection of lazy lexical errors in normalized default expression trees.

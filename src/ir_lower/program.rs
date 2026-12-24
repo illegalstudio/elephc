@@ -241,8 +241,13 @@ fn lower_on_compiler_stack(
             function.flags.is_synthetic = true;
         }
     }
-    super::boxed_operators::lower_requested(&mut module);
-    super::string_bitwise::lower_requested(&mut module);
+    // Each set's bodies can request helpers of the other one, so repeat until none is missing.
+    loop {
+        let materialized = module.functions.len();
+        super::boxed_operators::lower_requested(&mut module);
+        super::string_bitwise::lower_requested(&mut module);
+        if module.functions.len() == materialized { break; }
+    }
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);

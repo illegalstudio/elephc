@@ -184,10 +184,27 @@ impl Checker {
             }
             BinOp::Concat => Ok(PhpType::Str),
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
+            // A local that only ever holds integer arithmetic can be boxed for an overflowed float.
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                if self.observe_integer_operands(left, right)
+                    && is_integer_operand_type(self, &lt)
+                    && is_integer_operand_type(self, &rt) =>
+            {
+                Ok(PhpType::Int)
+            }
             // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
             // synthetic helper for them (`crate::ir_lower::string_bitwise`).
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
                 Ok(PhpType::Str)
+            }
+            // One side only known at run time may turn out to be a string as well, and then the
+            // result is one too.
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                if crate::types::bitwise_operands::may_combine_bytes(op, left, &lt, right, &rt)
+                    && is_dynamic_bitwise_operand(self, &lt)
+                    && is_dynamic_bitwise_operand(self, &rt) =>
+            {
+                Ok(PhpType::Mixed)
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
                 let lt_ok = is_integer_operand_type(self, &lt);
@@ -1827,6 +1844,18 @@ fn is_datetime_family_object(ty: &PhpType) -> bool {
         PhpType::Object(name)
             if matches!(name.trim_start_matches('\\'), "DateTime" | "DateTimeImmutable")
     )
+}
+
+/// Returns whether an operand of `&`, `|` or `^` can be resolved at run time against another
+/// operand that may be a string: a string, an integer-like value, or a union of those.
+fn is_dynamic_bitwise_operand(checker: &Checker, ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Str => true,
+        PhpType::Union(members) => members
+            .iter()
+            .all(|member| *member == PhpType::Float || is_dynamic_bitwise_operand(checker, member)),
+        _ => is_integer_operand_type(checker, ty),
+    }
 }
 
 /// Returns `true` if `ty` is a valid operand type for bitwise binary operators.

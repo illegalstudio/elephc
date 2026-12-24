@@ -113,6 +113,7 @@ pub(super) fn lower_interface_adapter(
         &Default::default(), // builtin call types
         &Default::default(), // source generator closure spans
         &Default::default(), // synthesized bodies record no scalar guard argument sites
+        &Default::default(), // synthesized bodies record no integer operand sites
         &Default::default(), // array_push property plans
         &Default::default(), // checked member receiver types
         &Default::default(), // checked declared-array append elements

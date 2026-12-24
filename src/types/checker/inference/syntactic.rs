@@ -581,7 +581,24 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             | BinOp::Or
             | BinOp::Xor => PhpType::Bool,
             BinOp::Concat => PhpType::Str,
+            // Two strings combine into a string. Operands this pass cannot name may be strings.
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                if !crate::types::bitwise_operands::never_yields_string(expr) =>
+            {
+                if infer_expr_type_syntactic(left) == PhpType::Str
+                    && infer_expr_type_syntactic(right) == PhpType::Str
+                {
+                    PhpType::Str
+                } else {
+                    PhpType::Mixed
+                }
+            }
             _ => PhpType::Int,
+        },
+        ExprKind::BitNot(inner) => match infer_expr_type_syntactic(inner) {
+            PhpType::Str => PhpType::Str,
+            _ if crate::types::bitwise_operands::never_yields_string(inner) => PhpType::Int,
+            _ => PhpType::Mixed,
         },
         ExprKind::InstanceOf { .. } => PhpType::Bool,
         // `!` always yields a bool, as the checker and `lower_not` type it; the `int` default

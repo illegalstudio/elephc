@@ -75,6 +75,19 @@ pub(super) fn numeric_binary_result_type(
     fallback.clone()
 }
 
+/// Returns whether `&`, `|` or `^` can meet two strings, given the type each operand lowers to.
+///
+/// A loop counter that may overflow into a float is boxed like any other mixed value, so an operand
+/// the checker proved to be integer arithmetic is excluded by its site.
+pub(super) fn bitwise_may_combine_bytes(
+    ctx: &LoweringContext<'_, '_>, op: &BinOp,
+    left: &Expr, left_ty: &PhpType, right: &Expr, right_ty: &PhpType,
+) -> bool {
+    crate::types::bitwise_operands::may_combine_bytes(op, left, left_ty, right, right_ty)
+        && !ctx.integer_operand_sites.contains(&left.span)
+        && !ctx.integer_operand_sites.contains(&right.span)
+}
+
 /// Returns whether an integer `+`, `-`, or `*` cannot overflow.
 ///
 /// `x + 0`, `0 + x`, `x - 0`, `x * 0`, `0 * x`, `x * 1`, and `1 * x` stay plain `int`.
@@ -194,6 +207,15 @@ fn lower_numeric_binary_values(
             if rhs.value != lhs.value {
                 release_binary_operand_temporary(ctx, rhs, expr.span);
             }
+            return result;
+        }
+    }
+    if bitwise_may_combine_bytes(
+        ctx, op,
+        left, &ctx.builder.value_php_type(lhs.value),
+        right, &ctx.builder.value_php_type(rhs.value),
+    ) {
+        if let Some(result) = crate::ir_lower::string_bitwise::lower_dynamic(ctx, lhs, op, rhs, expr) {
             return result;
         }
     }

@@ -11,14 +11,17 @@
 //! - `~` flips every byte. Each helper is ordinary EIR built from synthetic AST (`ord`, `chr`, `implode`), so
 //!   every supported target lowers it alike and no runtime symbol is added.
 //! - A helper is materialized only when a native body calls it.
+//! - Operands whose type is only known at run time go through a boxed helper that tests for two
+//!   strings and otherwise converts both to integers, as the inline path does.
 
-use crate::ir::{Immediate, IrType, Module, Op};
+use crate::ir::{Immediate, IrHeapKind, IrType, Module, Op};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
-use crate::parser::ast::{BinOp, Expr, Stmt};
+use crate::parser::ast::{BinOp, CastType, Expr, Stmt, TypeExpr};
 use crate::synthetic_class::*;
 use crate::types::{FunctionSig, PhpType};
 
 const PREFIX: &str = "__eir_string_bitwise@";
+const DYNAMIC_PREFIX: &str = "__eir_string_bitwise@dynamic_";
 
 /// Maps each string operator to its helper's suffix.
 fn suffix(op: &BinOp) -> Option<&'static str> {
@@ -38,6 +41,43 @@ pub(in crate::ir_lower) fn lower_binary(
         return None;
     }
     Some(call(ctx, suffix(op)?, vec![lhs, rhs], expr))
+}
+
+/// Calls the boxed helper when either operand's type is only known at run time.
+///
+/// Builtin wrappers built during codegen (`_eir_`) keep the integer path: the module's helpers are
+/// sealed by then.
+pub(in crate::ir_lower) fn lower_dynamic(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue, expr: &Expr,
+) -> Option<LoweredValue> {
+    let mixed = IrType::Heap(IrHeapKind::Mixed);
+    let supported = |value: LoweredValue| value.ir_type == mixed || value.ir_type == IrType::Str;
+    if ctx.builder.function().name.starts_with("_eir_") || !supported(lhs) || !supported(rhs) {
+        return None;
+    }
+    let callee = ctx.intern_function_name(&format!("{DYNAMIC_PREFIX}{}", suffix(op)?));
+    let mut boxes = Vec::new();
+    let operands = [lhs, rhs].into_iter().map(|value| {
+        if value.ir_type == mixed { return value.value; }
+        let boxed = ctx.emit_value(Op::MixedBox, vec![value.value], None, PhpType::Mixed,
+            Op::MixedBox.default_effects(), Some(expr.span));
+        boxes.push(boxed);
+        boxed.value
+    }).collect::<Vec<_>>();
+    let mut live = operands.clone();
+    live.extend([lhs.value, rhs.value]);
+    let pins = super::expr::pin_in_flight_owners(ctx, &live, expr.span);
+    let result = ctx.emit_owned_value(Op::Call, operands, Some(Immediate::Data(callee)),
+        PhpType::Mixed, Op::Call.default_effects(), Some(expr.span));
+    super::expr::unpin_in_flight_owners(ctx, pins, expr.span);
+    for boxed in boxes {
+        super::expr::release_binary_operand_temporary(ctx, boxed, expr.span);
+    }
+    super::expr::release_binary_operand_temporary(ctx, lhs, expr.span);
+    if rhs.value != lhs.value {
+        super::expr::release_binary_operand_temporary(ctx, rhs, expr.span);
+    }
+    Some(result)
 }
 
 /// Calls the byte-wise `~` helper when the operand lowered as a string.
@@ -99,7 +139,7 @@ fn statements(suffix: &str) -> Vec<Stmt> {
         }
         "or" => {
             let mut body = vec![
-                s_assign("n", e_call("max", lengths)),
+                s_assign("n", e_cast(CastType::Int, e_call("max", lengths))),
                 s_assign("left", e_call("str_pad", vec![e_var("left"), e_var("n"), e_str("\0")])),
                 s_assign("right", e_call("str_pad", vec![e_var("right"), e_var("n"), e_str("\0")])),
             ];
@@ -108,34 +148,68 @@ fn statements(suffix: &str) -> Vec<Stmt> {
         }
         _ => {
             let op = if suffix == "and" { BinOp::BitAnd } else { BinOp::BitXor };
-            let mut body = vec![s_assign("n", e_call("min", lengths))];
+            let mut body = vec![s_assign("n", e_cast(CastType::Int, e_call("min", lengths)))];
             body.extend(collected(e_binop(byte("left"), op, byte("right"))));
             body
         }
     }
 }
 
+/// The boxed helper's statements: bytes for two strings, integers for anything else.
+fn dynamic_statements(op: BinOp) -> Vec<Stmt> {
+    let is_string = |name: &str| e_call("is_string", vec![e_var(name)]);
+    let combined = |target: CastType| e_binop(
+        e_cast(target.clone(), e_var("left")), op.clone(), e_cast(target, e_var("right")));
+    vec![
+        s_if(e_binop(is_string("left"), BinOp::And, is_string("right")),
+            vec![s_return(combined(CastType::String))], Vec::new(), None),
+        s_return(combined(CastType::Int)),
+    ]
+}
+
+/// Returns whether a body called the helper and no earlier round materialized it.
+fn is_missing(module: &Module, name: &str) -> bool {
+    module.data.function_names.iter().any(|requested| requested == name)
+        && !module.functions.iter().any(|function| function.name == name)
+}
+
 /// Materializes only the helpers native bodies called.
+///
+/// The boxed helpers come first, because their bodies call the byte-wise ones.
 pub(super) fn lower_requested(module: &mut Module) {
+    for op in [BinOp::BitAnd, BinOp::BitOr, BinOp::BitXor] {
+        let name = format!("{DYNAMIC_PREFIX}{}", suffix(&op).expect("a byte-wise operator"));
+        if is_missing(module, &name) {
+            add_helper(module, &name, 2, PhpType::Mixed, t_mixed(), dynamic_statements(op));
+        }
+    }
     for suffix in ["and", "or", "xor", "not"] {
         let name = format!("{PREFIX}{suffix}");
-        if !module.data.function_names.contains(&name) { continue; }
-        let arity = if suffix == "not" { 1 } else { 2 };
-        let params = [("left".to_string(), PhpType::Str), ("right".to_string(), PhpType::Str)]
-            .into_iter().take(arity).collect::<Vec<_>>();
-        let signature = FunctionSig {
-            params,
-            param_type_exprs: vec![Some(crate::parser::ast::TypeExpr::Str); arity],
-            param_attributes: vec![Vec::new(); arity],
-            defaults: vec![None; arity], return_type: PhpType::Str, declared_return: true,
-            by_ref_return: false, ref_params: vec![false; arity], declared_params: vec![true; arity],
-            variadic: None, deprecation: None, is_generator: false,
-        };
-        let mut function = super::function::lower_builtin_callable_body(
-            module, &name, &signature, false, statements(suffix),
-        );
-        function.flags.is_internal = true;
-        function.flags.is_synthetic = true;
-        module.add_function(function);
+        if is_missing(module, &name) {
+            let arity = if suffix == "not" { 1 } else { 2 };
+            add_helper(module, &name, arity, PhpType::Str, TypeExpr::Str, statements(suffix));
+        }
     }
+}
+
+/// Adds one synthetic helper whose operands and result all have the type `ty`.
+fn add_helper(
+    module: &mut Module, name: &str, arity: usize, ty: PhpType, type_expr: TypeExpr, body: Vec<Stmt>,
+) {
+    let params = [("left".to_string(), ty.clone()), ("right".to_string(), ty.clone())]
+        .into_iter().take(arity).collect::<Vec<_>>();
+    let signature = FunctionSig {
+        params,
+        param_type_exprs: vec![Some(type_expr); arity],
+        param_attributes: vec![Vec::new(); arity],
+        defaults: vec![None; arity], return_type: ty, declared_return: true,
+        by_ref_return: false, ref_params: vec![false; arity], declared_params: vec![true; arity],
+        variadic: None, deprecation: None, is_generator: false,
+    };
+    let mut function = super::function::lower_builtin_callable_body(
+        module, name, &signature, false, body,
+    );
+    function.flags.is_internal = true;
+    function.flags.is_synthetic = true;
+    module.add_function(function);
 }
