@@ -285,7 +285,23 @@ fn emit_array_append_operation(
     } else {
         vec![array.value, value.value]
     };
+    // A user `offsetSet()` may throw while the caller still owns the appended value. Operands
+    // already rooted by the native XML guard arrive as borrowed views and are not pinned twice.
+    // A boxed receiver copies a string and retains a boxed value, but moves any other owner into
+    // the argument box that the runtime itself retires: pinning that owner would free it twice.
+    let caller_keeps_value = match op {
+        Op::RuntimeCall => true,
+        Op::MixedArrayAppend => matches!(
+            ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Str | PhpType::Mixed | PhpType::Union(_)
+        ),
+        _ => false,
+    };
+    let pins = if caller_keeps_value {
+        crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span)
+    } else { Vec::new() };
     ctx.emit_void(op, operands, None, op.default_effects(), Some(span));
+    crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
 }
 
 /// Extracts an admitted value into a declared builder's scalar or callable element storage.

@@ -92,6 +92,8 @@ mod filter_brigade_owners;
 mod pending_return_owners;
 #[path = "runtime_gc/object_cast.rs"]
 mod object_cast;
+#[path = "runtime_gc/array_access_owners.rs"]
+mod array_access_owners;
 #[path = "runtime_gc/array_cast.rs"]
 mod array_cast;
 #[path = "runtime_gc/nullable_string_return.rs"]
