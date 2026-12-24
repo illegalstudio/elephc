@@ -750,7 +750,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elephc"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "bitflags 2.13.0",
  "bzip2-rs",
@@ -816,14 +816,14 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-builtin-contract"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "elephc-chopper"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "elephc-builtin-contract",
  "serde_json",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-generics"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "serde",
 ]
@@ -980,7 +980,7 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-monitoring-contract"
-version = "0.27.12"
+version = "0.27.13"
 
 [[package]]
 name = "elephc-openssl"
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-pcntl"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "elephc-process-context",
  "libc",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-phar"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "bzip2",
  "bzip2-rs",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-probe"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "libc",
 ]
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-process-context"
-version = "0.27.12"
+version = "0.27.13"
 dependencies = [
  "libc",
 ]
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-reference"
-version = "0.27.12"
+version = "0.27.13"
 
 [[package]]
 name = "elephc-sodium"
