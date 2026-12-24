@@ -33,7 +33,7 @@ use crate::codegen_support::runtime::portable::Asm;
 
 pub(crate) use lookup::{GET_BROWSER, HEADERS};
 pub(crate) use startup::{STARTUP, STARTUP_CAPTURE, STARTUP_STATUS};
-pub(crate) use table::{ENTRY, SECTION};
+pub(crate) use table::{ALLOC, ENTRY, SECTION};
 
 /// The runtime state record: `S_*` words.
 const STATE: &str = "_browscap_state";

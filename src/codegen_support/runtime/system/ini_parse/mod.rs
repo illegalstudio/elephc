@@ -24,7 +24,8 @@
 //! - The mode is cast to a C `int` as php-src does; anything but `INI_SCANNER_NORMAL`,
 //!   `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` warns "Invalid scanner mode" and answers false.
 //!   A string input ends at its first NUL byte, as php-src's `strlen()` does.
-//! - Everything a parse owns hangs off one heap context (`layout`), released in one place.
+//! - Everything a parse owns hangs off one context (`layout`), released in one place: heap
+//!   memory, or `malloc` memory for a browscap parse (`memory::allocate`).
 //!   An array constant's "Array to string conversion" warning can run an error handler that
 //!   throws, so while the parser runs a cleanup record in the exception activation chain
 //!   points `__rt_parse_ini_unwind` at this frame, which then releases the context.
@@ -221,11 +222,13 @@ fn truncate_at_nul(a: &mut Asm<'_>) {
     a.label("nul_scanned");
 }
 
-/// Allocates `size` (in `ret`) bytes of heap and stores the block at the context word `word`.
+/// Allocates `size` (in `ret`) bytes of working memory and stores the block at the context
+/// word `word`.
 fn allocate_into(a: &mut Asm<'_>, word: usize) {
     let [t0, ..] = a.t;
     let ret = a.ret;
-    a.call("__rt_heap_alloc");
+    a.load(t0, BROWSCAP);
+    memory::allocate(a, t0);
     a.load(t0, CTX);
     a.store_word(ret, t0, word);
 }
@@ -236,12 +239,16 @@ fn allocate_context(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, t5] = a.t;
     let ret = a.ret;
     a.li(ret, C_SIZE as i64);
-    a.call("__rt_heap_alloc");
+    a.load(t0, BROWSCAP);
+    memory::allocate(a, t0);
     a.store(ret, CTX);
     a.li(t0, 0);
     for word in (0..C_SIZE).step_by(8) {
         a.store_word(t0, ret, word);
     }
+    a.note("-- the allocator the release must match, set before anything can release --");
+    a.load(t0, BROWSCAP);
+    a.store_word(t0, ret, C_BROWSCAP);
 
     a.note("-- the input, then zero bytes the scanner may look at past its end --");
     a.load(ret, LEN);

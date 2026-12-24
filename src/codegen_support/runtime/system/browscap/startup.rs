@@ -403,7 +403,7 @@ fn emit_startup(emitter: &mut Emitter) {
     a.jmp("zero");
     a.label("zeroed");
 
-    a.note("-- php-src's parse is persistent: memory_limit does not apply to it --");
+    a.note("-- php-src's parse is persistent: memory_limit does not bound its small heap answer --");
     a.symbol(t0, "_heap_limit");
     a.load_word(t1, t0, 0);
     a.store(t1, LIMIT);
