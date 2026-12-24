@@ -12,7 +12,6 @@
 //!   so `pclose()` can hand it back to libc `pclose`.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
 use elephc_memoir::buffers::native_fd_owner::{NativeHandleKind, NativeHandleOwner};
 
 /// popen: open a process pipe and return its descriptor.
@@ -76,7 +75,6 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
-    fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "x9", "x11", "x10");
     owner.emit_transfer_at(emitter);
     emitter.instruction("ldr x0, [sp, #56]");                                   // return the published pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
@@ -150,7 +148,6 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
-    fd_tables::emit_publish_fd_word(emitter, FdTable::PopenFiles, "r9", "r11", "r10");
     owner.emit_transfer_at(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the published pipe descriptor
     emitter.instruction("add rsp, 112");                                        // release the frame

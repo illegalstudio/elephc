@@ -162,7 +162,7 @@ links that Rust code through the existing Magician bridge. EIR lowering and
 | `src/codegen_support/abi/` | ABI helpers | Target-specific argument materialization, frame layout, registers, stack slots, symbols, and call helpers |
 | `crates/elephc-memoir/` | Memory emitters, host `Emitter` trait and eval buffer registry | Heap, GC, COW, deep release, strings, buffers, reference lifetimes and fixed memory data for codegen, plus Rust eval buffer storage for Magician |
 | `src/codegen_support/runtime/` | Runtime integration | Runtime ordering, semantic data, compiler-to-Memoir adapter and PHP validation |
-| `src/codegen/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
+| `src/codegen_support/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
 | `src/runtime_cache.rs` | `prepare_runtime_object()` | Builds/reuses the target runtime object before final linking |
 | `src/errors/` | `report()` | Error formatting with line:col |
 | `crates/elephc-chopper/src/syntax/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |

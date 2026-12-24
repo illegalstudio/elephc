@@ -12,7 +12,6 @@
 //!   `readdir()`, `rewinddir()`, and `closedir()` can hand it back to libc.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
 use elephc_memoir::buffers::native_fd_owner::{NativeHandleKind, NativeHandleOwner};
 
 /// opendir: open a directory stream and return its descriptor.
@@ -95,7 +94,6 @@ pub fn emit_opendir(emitter: &mut Emitter) {
 
     // -- record the DIR* in the fd->DIR* table for readdir/closedir --
     emitter.instruction("ldr x10, [sp, #16]");                                  // reload the DIR* handle
-    fd_tables::emit_publish_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9");
     owner.emit_transfer_at(emitter);
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the published directory descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
@@ -188,7 +186,6 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("js __rt_opendir_bad_fd_x86");                          // retire the unpublished DIR* on failure
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the descriptor through table growth
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the DIR* handle
-    fd_tables::emit_publish_fd_word(emitter, FdTable::DirHandles, "rax", "r9", "r10");
     owner.emit_transfer_at(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the published directory descriptor
     emitter.instruction("add rsp, 80");                                         // release the frame

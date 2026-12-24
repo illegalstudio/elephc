@@ -51,8 +51,6 @@ pub(crate) const HIGHLIGHT: &str = "__rt_highlight";
 pub(crate) const SCAN_FN: &str = "_elephc_highlight_scan_fn";
 /// The slot a call site publishes the tokenizer bridge's scan release into.
 pub(crate) const RELEASE_FN: &str = "_elephc_highlight_release_fn";
-/// The texts the program set: an owned pointer (or zero) and a length per directive.
-const TEXTS_STORE: &str = "_highlight_texts";
 /// The startup texts, in the program's data: a pointer and a length per directive.
 const STARTUP_TEXTS: &str = "_highlight_startup_texts";
 
@@ -184,7 +182,10 @@ fn text_len(symbol: &str) -> usize {
 
 /// Appends the data directives of this module.
 pub(crate) fn emit_highlight_data(out: &mut String, target: Target) {
-    out.push_str(&comm_directive(TEXTS_STORE, 16 * crate::codegen_support::HIGHLIGHT_DIRECTIVES.len(), target));
+    out.push_str(&comm_directive(
+        elephc_memoir::persistent_text::HIGHLIGHT_TEXTS,
+        elephc_memoir::persistent_text::highlight_bytes(crate::codegen_support::HIGHLIGHT_DIRECTIVES.len()), target,
+    ));
     out.push_str(&comm_directive(SCAN_FN, 8, target));
     out.push_str(&comm_directive(RELEASE_FN, 8, target));
     for (symbol, text) in TEXTS.iter().chain(NEGATIVE_TEXTS.iter()) {
