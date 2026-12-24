@@ -222,6 +222,13 @@ echo $argv[$rest];               // input.txt
   with the `Array to string conversion` warning, an object goes through `__toString()`, and
   an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
   php-src.
+- `$rest_index` is set to 1 before the long options are converted, so an error handler or
+  a `__toString()` run by a conversion sees 1. A conversion that throws does not stop the
+  call: the later conversions run no PHP code (an object becomes an empty name without its
+  `__toString()`, an array becomes `Array` without calling the error handler), the
+  arguments are parsed to the end, `$rest_index` gets its final value, and only then is the
+  first exception thrown. A `$long_options` that is not an array throws its `TypeError`
+  before `$rest_index` is touched.
 
 It reads the arguments the program was started with, as the PHP CLI does: assigning
 `$argv` or `$_SERVER['argv']` does not change what it parses. Under

@@ -1,6 +1,7 @@
 //! Purpose:
-//! Lowers `getopt()`: the call that parses the process arguments, and the read of the
-//! `$rest_index` it left behind.
+//! Lowers `getopt()`: the `$long_options` type check, the call that parses the process
+//! arguments, the read of the `$rest_index` it left behind, and the settle that throws what a
+//! long option conversion threw.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::runtime_functions::group_11`.
@@ -9,7 +10,12 @@
 //! - `__rt_getopt` (`crate::codegen_support::runtime`) takes the short specification's
 //!   pointer and length and the address of a borrowed tag/payload cell holding
 //!   `$long_options`, or null when the call passed none. It returns a fresh `Mixed` cell.
-//! - A boxed `$long_options` that holds no array raises PHP's TypeError before the parse.
+//! - A boxed `$long_options` that holds no array raises PHP's TypeError in its own operation,
+//!   which the EIR lowering emits before `$rest_index` takes 1, so the TypeError leaves the
+//!   variable untouched and a handler run by the parse sees 1, as in php-src.
+//! - A long option conversion that throws does not leave `__rt_getopt`: the throwable waits
+//!   until the settle, which runs after the `$rest_index` store, releases the result and
+//!   throws it.
 //! - A `--web` build serves requests, not a command line: PHP-FPM, whose `register_argc_argv`
 //!   is off, answers `false` and leaves `$rest_index` at 1, and so does this lowering, without
 //!   calling the runtime.
@@ -40,26 +46,8 @@ pub(crate) fn lower_getopt(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let short = expect_operand(inst, 0)?;
     let long = inst.operands.get(1).copied();
     let target = ctx.emitter.target;
-    let result = abi::int_result_reg(ctx.emitter);
     if let Some(long) = long {
-        match ctx.value_php_type(long)?.codegen_repr() {
-            PhpType::Mixed | PhpType::Union(_) => {
-                ctx.load_value_to_result(long)?;
-                super::arrays::emit_mixed_array_argument_guard(
-                    ctx,
-                    name,
-                    "#2 ($long_options)",
-                    result,
-                )?;
-            }
-            PhpType::Array(_) | PhpType::AssocArray { .. } => {}
-            other => {
-                return Err(CodegenIrError::invalid_module(format!(
-                    "{} expects an array or a boxed value for $long_options, got {:?}",
-                    name, other
-                )));
-            }
-        }
+        long_options_boxed(ctx, long)?;
     }
     if ctx.web {
         emit_web_answer(ctx);
@@ -83,6 +71,48 @@ pub(crate) fn lower_getopt(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     abi::emit_call_label(ctx.emitter, "__rt_getopt");
     if long.is_some() {
         abi::emit_release_temporary_stack(ctx.emitter, BORROWED_BYTES);
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Returns whether `$long_options` is boxed, so its type is only known at run time; a typed
+/// array is accepted as it is, and any other type is a malformed module.
+fn long_options_boxed(ctx: &FunctionContext<'_>, long: crate::ir::ValueId) -> Result<bool> {
+    match ctx.value_php_type(long)?.codegen_repr() {
+        PhpType::Mixed | PhpType::Union(_) => Ok(true),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => Ok(false),
+        other => Err(CodegenIrError::invalid_module(format!(
+            "getopt expects an array or a boxed value for $long_options, got {:?}",
+            other
+        ))),
+    }
+}
+
+/// Lowers the `$long_options` type check: a boxed value that holds no array raises PHP's
+/// TypeError, and a typed array needs no check.
+pub(crate) fn lower_getopt_long_options_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count(inst, "getopt", 1)?;
+    let long = expect_operand(inst, 0)?;
+    if long_options_boxed(ctx, long)? {
+        let result = abi::int_result_reg(ctx.emitter);
+        ctx.load_value_to_result(long)?;
+        super::arrays::emit_mixed_array_argument_guard(ctx, "getopt", "#2 ($long_options)", result)?;
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Lowers the settle after the `$rest_index` store: `__rt_getopt_settle` takes the call's
+/// result and throws what a long option conversion threw, if anything did. A `--web` build
+/// converts nothing, so it has nothing to settle.
+pub(crate) fn lower_getopt_settle(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "getopt", 1)?;
+    let options = expect_operand(inst, 0)?;
+    if !ctx.web {
+        ctx.load_value_to_result(options)?;
+        abi::emit_call_label(ctx.emitter, "__rt_getopt_settle");
     }
     store_if_result(ctx, inst)
 }

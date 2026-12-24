@@ -15,6 +15,9 @@
 //!   its data word through `store_operand_local`, which routes by storage kind.
 //! - A property or array element is rejected at check time: PHP accepts them, but the
 //!   lowering has no way to write back into one.
+//! - The order is php-src's `PHP_FUNCTION(getopt)`: the `$long_options` type check, then `1`
+//!   into `$rest_index`, then the parse, whose long option conversions can run PHP code that
+//!   reads it, then the final index, and only then what a conversion threw (the settle).
 
 use crate::builtins::semantics::{
     BuiltinArgumentLowering, BuiltinCallablePolicy, BuiltinEffects, BuiltinLowering,
@@ -25,7 +28,7 @@ use crate::builtins::semantics::{
 };
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::ir::{Effects, RuntimeCallTarget, RuntimeFnId, ValueId};
+use crate::ir::{Effects, Immediate, Op, RuntimeCallTarget, RuntimeFnId, ValueId};
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::PhpType;
@@ -99,45 +102,95 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(PhpType::Mixed)
 }
 
-/// Parses the options and, when `$rest_index` was passed, assigns where the parse stopped.
+/// Checks `$long_options`, assigns 1 to a passed `$rest_index`, parses the options, assigns
+/// where the parse stopped, and settles what a long option conversion threw.
 ///
 /// An omitted `$rest_index` arrives in one of two shapes: positional planning passes no third
 /// operand, and named-argument planning materializes the `null` default, which has no home
-/// to store into. Neither reads the index.
+/// to store into. Neither is assigned.
 fn lower(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
 ) -> Result<LoweredBuiltinValue, BuiltinLoweringError> {
+    let span = Some(call.span);
     let mut operands = vec![call.operand(0)?];
-    if call.operands.len() > 1 {
-        operands.push(call.operand(1)?);
+    let long = if call.operands.len() > 1 {
+        Some(call.operand(1)?)
+    } else {
+        None
+    };
+    let target = call
+        .operands
+        .get(2)
+        .copied()
+        .filter(|target| !is_omitted_output_default(ctx, *target));
+    if let Some(long) = long {
+        emit_void_runtime_call(ctx, RuntimeFnId::GetoptLongOptionsGuard, long, span);
+        operands.push(long);
+    }
+    if let Some(target) = target {
+        let one = ctx.emit_value(
+            Op::ConstI64,
+            Vec::new(),
+            Some(Immediate::I64(1)),
+            PhpType::Int,
+            Op::ConstI64.default_effects(),
+            span,
+        );
+        store_rest_index(ctx, target, one.value, span)?;
     }
     let options = ctx.emit_runtime_call(
         RuntimeCallTarget::Function(RuntimeFnId::Getopt),
         operands,
         PhpType::Mixed,
         RuntimeFnId::Getopt.effects(),
-        Some(call.span),
+        span,
     );
-    let Some(target) = call.operands.get(2).copied() else {
-        return Ok(options);
-    };
-    if is_omitted_output_default(ctx, target) {
-        return Ok(options);
+    if let Some(target) = target {
+        let rest_index = ctx.emit_runtime_call(
+            RuntimeCallTarget::Function(RuntimeFnId::GetoptRestIndex),
+            vec![options.value],
+            PhpType::Int,
+            RuntimeFnId::GetoptRestIndex.effects(),
+            span,
+        );
+        store_rest_index(ctx, target, rest_index.value, span)?;
     }
-    let rest_index = ctx.emit_runtime_call(
-        RuntimeCallTarget::Function(RuntimeFnId::GetoptRestIndex),
-        vec![options.value],
-        PhpType::Int,
-        RuntimeFnId::GetoptRestIndex.effects(),
-        Some(call.span),
-    );
-    if !ctx.store_operand_local(target, rest_index.value, PhpType::Int, Some(call.span)) {
-        return Err(BuiltinLoweringError::new(
-            "getopt() parameter $rest_index must be a variable the lowering can store into",
-        ));
+    if long.is_some() {
+        emit_void_runtime_call(ctx, RuntimeFnId::GetoptSettle, options.value, span);
     }
     Ok(options)
+}
+
+/// Emits a runtime operation that answers nothing on its one operand.
+fn emit_void_runtime_call(
+    ctx: &mut dyn BuiltinLoweringContext,
+    function: RuntimeFnId,
+    operand: ValueId,
+    span: Option<crate::span::Span>,
+) {
+    ctx.emit_runtime_call(
+        RuntimeCallTarget::Function(function),
+        vec![operand],
+        PhpType::Void,
+        function.effects(),
+        span,
+    );
+}
+
+/// Assigns `value` to the variable `$rest_index` was passed as.
+fn store_rest_index(
+    ctx: &mut dyn BuiltinLoweringContext,
+    target: ValueId,
+    value: ValueId,
+    span: Option<crate::span::Span>,
+) -> Result<(), BuiltinLoweringError> {
+    if ctx.store_operand_local(target, value, PhpType::Int, span) {
+        return Ok(());
+    }
+    Err(BuiltinLoweringError::new(
+        "getopt() parameter $rest_index must be a variable the lowering can store into",
+    ))
 }
 
 /// Returns whether an output operand is the planned default of an omitted argument: the
