@@ -1240,8 +1240,8 @@ outer after
 
 /// A literal `call_user_func()` or `call_user_func_array()` of `ini_set()`, `ini_alter()` or
 /// `assert_options()` stores `assert.callback` as a direct call does, so the callback it names
-/// stays in the program even when nothing else calls it, and a failed assertion calls it as
-/// PHP 8.5.12 does (the `assert_options()` one once a later ini change binds it, #2875).
+/// stays in the program even when nothing else calls it, and the next failed assertion calls it
+/// as PHP 8.5.12 does (#2875).
 #[test]
 fn test_core_assert_callback_installed_through_call_user_func_is_kept() {
     let out = compile_and_run(
@@ -1256,7 +1256,6 @@ var_dump(assert(false, "ini_set"));
 call_user_func_array('INI_ALTER', ['option' => 'assert.callback', 'value' => 'b_cb']);
 var_dump(assert(false, "ini_alter"));
 call_user_func('assert_options', ASSERT_CALLBACK, 'c_cb');
-ini_set("assert.warning", "1");
 var_dump(assert(false, "assert_options"));
 "##,
     );
@@ -1280,7 +1279,6 @@ ini_set("assert.exception", "0");
 ('ini_set')('assert.callback', 'a_cb');
 var_dump(assert(false, "ini_set"));
 ('ASSERT_OPTIONS')(ASSERT_CALLBACK, 'c_cb');
-ini_set("assert.warning", "1");
 var_dump(assert(false, "assert_options"));
 "##,
     );
@@ -1343,8 +1341,8 @@ var_dump(assert(false, "string callee"));
 
 /// `forward_static_call()` and `forward_static_call_array()` of `ini_set()`, `ini_alter()` or
 /// `assert_options()` store `assert.callback` as `call_user_func*()` does, so callbacks named
-/// only there stay in the program and a failed assertion calls them as PHP 8.5.12 does (the
-/// `assert_options()` ones once a later ini change binds them, #2875).
+/// only there stay in the program and the next failed assertion calls them as PHP 8.5.12 does
+/// (#2875).
 #[test]
 fn test_core_assert_callback_installed_through_forward_static_call_is_kept() {
     let out = compile_and_run(
@@ -1360,12 +1358,10 @@ class K {
         forward_static_call('ini_set', 'assert.callback', 'f_cb');
         var_dump(assert(false, "forward ini_set"));
         forward_static_call('assert_options', ASSERT_CALLBACK, 'g_cb');
-        ini_set("assert.warning", "1");
         var_dump(assert(false, "forward assert_options"));
         forward_static_call_array('ini_alter', ['assert.callback', 'h_cb']);
         var_dump(assert(false, "forward_array ini_alter"));
         forward_static_call_array('assert_options', ['option' => ASSERT_CALLBACK, 'value' => 'k_cb']);
-        ini_set("assert.warning", "1");
         var_dump(assert(false, "forward_array named"));
     }
 }
@@ -1414,4 +1410,143 @@ var_dump(assert(false, "dynamic"));
 "##,
     );
     assert_eq!(out, "only_cb 8 dynamic\nbool(false)\n");
+}
+
+/// A failed direct `assert()` resolves the callback in the scope of the code that called it, as
+/// PHP 8.5.12 does: a private method installed from the global scope is called from inside its
+/// class, from a static method, a closure, an arrow function, a closure bound to the class, and
+/// a method a trait gives the class (#2875). The resolvers stay invisible to PHP names, and
+/// every binding is released under the heap debugger.
+#[test]
+fn test_core_assert_callback_resolves_in_the_scope_of_the_failing_assert() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class A {
+    private function priv($file, $line, $code, $description = null) { echo "A::priv ", $description, "\n"; }
+    private static function sp($file, $line, $code, $description = null) { echo "A::sp ", $description, "\n"; }
+    public function inst() { var_dump(assert(false, "instance method")); }
+    public static function stat() { var_dump(assert(false, "static method")); }
+    public function viaClosure() { $f = function () { var_dump(assert(false, "closure")); }; $f(); }
+    public function viaArrow() { $f = fn() => assert(false, "arrow function"); var_dump($f()); }
+}
+trait T { public function fromTrait() { var_dump(assert(false, "trait method")); } }
+class U { use T; private function up($file, $line, $code, $description = null) { echo "U::up ", $description, "\n"; } }
+$a = new A;
+assert_options(ASSERT_CALLBACK, [$a, 'priv']);
+$a->inst();
+A::stat();
+$a->viaClosure();
+$a->viaArrow();
+$bound = Closure::bind(function () { var_dump(assert(false, "bound closure of " . get_class($this))); }, $a, A::class);
+$bound();
+call_user_func('assert_options', ASSERT_CALLBACK, ['A', 'sp']);
+A::stat();
+$u = new U;
+assert_options(ASSERT_CALLBACK, [$u, 'up']);
+$u->fromTrait();
+var_dump(is_callable('@assert_callback'), function_exists('@assert_callback'));
+assert_options(ASSERT_CALLBACK, null);
+restore_error_handler();
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "A::priv instance method\nbool(false)\nA::priv static method\nbool(false)\n\
+         A::priv closure\nbool(false)\nA::priv arrow function\nbool(false)\n\
+         A::priv bound closure of A\nbool(false)\nA::sp static method\nbool(false)\n\
+         U::up trait method\nbool(false)\nbool(false)\nbool(false)\n"
+    );
+}
+
+/// A callback stored through `call_user_func()` or `eval()` is called by the next failed
+/// assertion, direct or not, as PHP 8.5.12 does (#2875): a direct `assert()` resolves it in its
+/// caller's scope, and an `assert()` called through `call_user_func()` or inside `eval()` keeps
+/// the binding a direct install made, else resolves it in the global scope.
+#[test]
+fn test_core_assert_callback_stored_dynamically_is_called_by_the_next_failure() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+function cb($file, $line, $code, $description = null) { echo "cb ", $description, "\n"; }
+class K {
+    private function priv($file, $line, $code, $description = null) { echo "K::priv ", $description, "\n"; }
+    public function install() { call_user_func('assert_options', ASSERT_CALLBACK, [$this, 'priv']); }
+    public function fail() { var_dump(assert(false, "in K")); }
+}
+ini_set("assert.exception", "0");
+call_user_func('assert_options', ASSERT_CALLBACK, 'cb');
+var_dump(assert(false, "direct"));
+var_dump(call_user_func('assert', false, "through call_user_func"));
+assert_options(ASSERT_CALLBACK, 'cb');
+var_dump(call_user_func('assert', false, "bound by a direct install"));
+$k = new K;
+$k->install();
+$k->fail();
+eval($argc > 0 ? 'assert_options(ASSERT_CALLBACK, function ($file, $line, $code, $description = null) { echo "eval cb ", $description, "\n"; });' : '');
+var_dump(assert(false, "after eval"));
+eval($argc > 0 ? 'var_dump(assert(false, "inside eval"));' : '');
+assert_options(ASSERT_CALLBACK, null);
+restore_error_handler();
+"##,
+    );
+    assert_eq!(
+        out,
+        "cb direct\nbool(false)\ncb through call_user_func\nbool(false)\n\
+         cb bound by a direct install\nbool(false)\nK::priv in K\nbool(false)\n\
+         eval cb after eval\nbool(false)\neval cb inside eval\nbool(false)\n"
+    );
+}
+
+/// A failed assertion's binding is released once the callback returned: a callback object that
+/// replaces itself while it runs is destroyed then, and an exception its destructor throws takes
+/// the callback's exception as its previous. php-src destroys it inside the `assert_options()`
+/// call that replaces it (where PHP 8.5.12 can read the freed object), so elephc's order is the
+/// documented difference; every binding is released under the heap debugger.
+#[test]
+fn test_core_assert_failure_binding_releases_a_callback_replaced_while_it_runs() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class Cb {
+    public function __construct(private string $name) {}
+    public function __invoke($file, $line, $code, $description = null) {
+        echo $this->name, " ", $description, "\n";
+        assert_options(ASSERT_CALLBACK, 'other');
+        echo $this->name, " replaced\n";
+    }
+    public function __destruct() { echo "destruct ", $this->name, "\n"; }
+}
+class Thrower {
+    public function __invoke($file, $line, $code, $description = null) {
+        assert_options(ASSERT_CALLBACK, null);
+        throw new RuntimeException("from the callback");
+    }
+    public function __destruct() { throw new LogicException("from the destructor"); }
+}
+function other($file, $line, $code, $description = null) { echo "other ", $description, "\n"; }
+class K { public static function run() { assert(false, "in K"); } }
+call_user_func('assert_options', ASSERT_CALLBACK, new Cb("one"));
+assert(false, "first");
+assert(false, "second");
+call_user_func('assert_options', ASSERT_CALLBACK, new Cb("two"));
+K::run();
+call_user_func('assert_options', ASSERT_CALLBACK, new Thrower);
+try { assert(false, "third"); } catch (Throwable $e) {
+    echo get_class($e), ": ", $e->getMessage(), " <- ", $e->getPrevious()->getMessage(), "\n";
+}
+restore_error_handler();
+"##,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "one first\none replaced\ndestruct one\nother second\ntwo in K\ntwo replaced\n\
+         destruct two\nLogicException: from the destructor <- from the callback\n"
+    );
 }

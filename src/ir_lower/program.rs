@@ -251,6 +251,11 @@ fn lower_on_compiler_stack(
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);
+    // The resolvers bind the callback in the scope of each `assert()` caller, closures rebound
+    // to a class included, and lower `is_callable()` and the callable builders they need.
+    include_lowered_runtime_features(&mut module);
+    super::assert_resolvers::lower(&mut module, check_result, &constants, &fiber_return_sigs);
+    include_lowered_runtime_features(&mut module);
     super::effect_refinement::refine_module(&mut module);
     reserve_eval_subclass_property_storage(&mut module);
     // A refused shape is reported before validation: the placeholder EIR those sites emit

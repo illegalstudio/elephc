@@ -12,6 +12,10 @@
 //!   cell this lowering boxed (an object or a scalar), which the runtime releases. The runtime
 //!   tells a Throwable from a value it converts to a string, and from one php's
 //!   `Throwable|string|null` parameter refuses; the kind carries the caller's `strict_types`.
+//! - `assert()` also passes its scope's callback resolver (`crate::ir_lower::assert_resolvers`),
+//!   which the runtime calls when the assertion fails: php-src resolves the callback in the scope
+//!   of `assert()`'s caller. A callable wrapper's call passes the global resolver, for a callback
+//!   no compiled code bound.
 //! - `assert_options()` passes whether `$value` was given: php tells an omitted value from an
 //!   explicit null, and only the direct call carries the difference.
 //! - The runtime helpers live in `crate::codegen_support::runtime::system::assertions`.
@@ -31,7 +35,8 @@ const DESCRIPTION_STRING: i64 = 1;
 const DESCRIPTION_BORROWED_CELL: i64 = 3;
 const DESCRIPTION_OWNED_CELL: i64 = 4;
 
-/// Lowers `assert($assertion, $description = null)` into `__rt_assert(truth, kind, a, b)`.
+/// Lowers `assert($assertion, $description = null)` into
+/// `__rt_assert(truth, kind, a, b, resolver, mode)`.
 pub(crate) fn lower_assert(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if inst.operands.is_empty() || inst.operands.len() > 2 {
         return Err(CodegenIrError::invalid_module(format!(
@@ -60,9 +65,33 @@ pub(crate) fn lower_assert(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 3), second);
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 2), first);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 1), kind | strict);
+    load_resolver(ctx, inst);
     abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
     abi::emit_call_label(ctx.emitter, "__rt_assert");
     store_if_result(ctx, inst)
+}
+
+/// Loads the call site's callback resolver and its mode into the fifth and sixth arguments: a
+/// direct call's resolver, compiled for its scope, in mode 0; a callable wrapper's call, the
+/// global resolver, which only resolves a callback no compiled code bound; 0 when the program
+/// has no such resolver.
+fn load_resolver(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let target = ctx.emitter.target;
+    let (resolver, mode) = (abi::int_arg_reg_name(target, 4), abi::int_arg_reg_name(target, 5));
+    let direct = matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(_), .. }))
+    );
+    let class_id = if direct { ctx.lexical_class_id() } else { -1 };
+    let name = crate::ir_lower::assert_resolvers::resolver_name(u64::try_from(class_id).ok());
+    if ctx.module.functions.iter().any(|function| function.name == name) {
+        abi::emit_symbol_address(ctx.emitter, resolver, &crate::names::function_symbol(&name));
+        let unbound_only = if direct { 0 } else { crate::codegen_support::runtime::ASSERT_RESOLVE_UNBOUND_ONLY };
+        abi::emit_load_int_immediate(ctx.emitter, mode, unbound_only);
+    } else {
+        abi::emit_load_int_immediate(ctx.emitter, resolver, 0);
+        abi::emit_load_int_immediate(ctx.emitter, mode, 0);
+    }
 }
 
 /// Returns whether the call binds its parameters strictly: a direct call carries its file's
