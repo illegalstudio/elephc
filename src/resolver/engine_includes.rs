@@ -48,6 +48,46 @@ pub(super) enum IncludeValueCapture {
 /// - Returns `None` if the file does not exist and `required` is false, or if a once file was already included
 /// - For `once`: wraps body in `IncludeOnceGuard` with the file's label
 /// - For non-once: emits `IncludeOnceMark` before the body for later once/require_once checks
+/// Returns true when `expr` is a superglobal array access like `$argv[0]` or `$_SERVER['x']`.
+/// These are genuinely runtime-dynamic: the value is only known when the program runs.
+/// Used to detect include paths that cannot be resolved at compile time but appear in
+/// vendor code paths that never execute in an AOT binary (e.g. amphp/parallel's child
+/// process bootstrap `require $argv[0]`).
+fn is_superglobal_array_access(expr: &Expr) -> bool {
+    let ExprKind::ArrayAccess { array, .. } = &expr.kind else {
+        return false;
+    };
+    let ExprKind::Variable(name) = &array.kind else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "argv" | "argc" | "_SERVER" | "_ENV" | "_GET" | "_POST" | "_REQUEST" | "_COOKIE" | "_FILES"
+    )
+}
+
+/// Builds a `throw new \Error(message)` statement for a runtime-dynamic include that
+/// cannot be resolved at compile time. The error only fires if the code path is actually
+/// executed at runtime — in an AOT binary, vendor child-process bootstrap code never runs.
+fn runtime_dynamic_include_throw(span: Span, detail: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include is not supported in AOT compilation: {}. \
+         This code path requires a PHP runtime process model (e.g. child processes) \
+         that an AOT binary does not have.",
+        detail
+    );
+    // Build: throw new \Error("message");
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
 pub(super) fn resolve_include_stmt(
     stmt: &Stmt,
     path: &Expr,
@@ -65,6 +105,18 @@ pub(super) fn resolve_include_stmt(
             "maximum include depth exceeded",
         ));
     }
+
+    // Superglobal array access (e.g. `require $argv[0]`) is genuinely runtime-dynamic.
+    // In vendor code this appears in child-process bootstrap paths (amphp/parallel) that
+    // never execute in an AOT binary. Replace the include with a runtime error throw so
+    // compilation succeeds; the error only fires if the path is actually executed.
+    if is_superglobal_array_access(path) {
+        return Ok(Some(vec![runtime_dynamic_include_throw(
+            stmt.span,
+            "superglobal array access (e.g. $argv[0])",
+        )]));
+    }
+
     let path_str =
         fold_include_path(path, state).map_err(|msg| CompileError::new(stmt.span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
