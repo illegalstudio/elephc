@@ -2175,3 +2175,117 @@ echo "\n";
         "1 false,false\n-1 true,true\n0 false,true\n-1 true,true\n-1 true,true\n0 false,true\n0 false,true\n-112\n-1|1|1|-1|0|0|2|\n"
     );
 }
+
+/// Issue #2168: an int orders against a string that spells an int as an exact integer.
+///
+/// `__rt_php_compare` used to widen both sides to `double`, so `"9007199254740992"` and
+/// `9007199254740993` compared equal. Each row prints `<=>`, `<`, `<=`, `>` and `>=` for two
+/// `mixed` operands in both orders, then whether a static string or a static int beside a
+/// `mixed` value gives the same answers. The rows also pin what must stay a `double`
+/// comparison (float-form and overflowing strings, float operands) and what compares as bytes,
+/// including a string with an embedded NUL.
+///
+/// Every expectation measured against the host PHP 8.5.13.
+#[test]
+fn test_ordering_an_int_against_an_integer_string_is_exact() {
+    let out = compile_and_run(
+        r#"<?php
+function b(bool $x): string { return $x ? "1" : "0"; }
+function mm(mixed $l, mixed $r): string { return ($l <=> $r) . b($l < $r) . b($l <= $r) . b($l > $r) . b($l >= $r); }
+function sm(string $l, mixed $r): string { return ($l <=> $r) . b($l < $r) . b($l <= $r) . b($l > $r) . b($l >= $r); }
+function ms(mixed $l, string $r): string { return ($l <=> $r) . b($l < $r) . b($l <= $r) . b($l > $r) . b($l >= $r); }
+function im(int $l, mixed $r): string { return ($l <=> $r) . b($l < $r) . b($l <= $r) . b($l > $r) . b($l >= $r); }
+function mi(mixed $l, int $r): string { return ($l <=> $r) . b($l < $r) . b($l <= $r) . b($l > $r) . b($l >= $r); }
+$rows = [
+    ["9007199254740992", 9007199254740993],
+    ["9007199254740993", 9007199254740993],
+    [" +0009007199254740993\n", 9007199254740992],
+    ["-9007199254740993", -9007199254740992],
+    ["9223372036854775806", PHP_INT_MAX],
+    ["-9223372036854775807", PHP_INT_MIN],
+    ["-9223372036854775808", PHP_INT_MIN],
+    ["-0", 0],
+    ["1e3", 1000],
+    ["5.0", 5],
+    ["9007199254740993.0", 9007199254740993],
+    ["9223372036854775808", PHP_INT_MAX],
+    ["-9223372036854775809", PHP_INT_MIN],
+    ["99999999999999999999", PHP_INT_MAX],
+    ["abc", 5],
+    ["5abc", 5],
+    ["", 0],
+    ["5\0", 1000],
+];
+foreach ($rows as [$s, $n]) {
+    $r = mm($s, $n);
+    $l = mm($n, $s);
+    echo $r, " ", $l, " ", b(sm($s, $n) === $r && mi($s, $n) === $r && ms($n, $s) === $l && im($n, $s) === $l), "\n";
+}
+foreach ([9007199254740992.0, 5.0, INF, -INF, NAN] as $f) {
+    echo mm("9007199254740993", $f), " ", mm($f, "9007199254740993"), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "-11100 10011 1\n\
+         00101 00101 1\n\
+         10011 -11100 1\n\
+         -11100 10011 1\n\
+         -11100 10011 1\n\
+         10011 -11100 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         00101 00101 1\n\
+         10011 -11100 1\n\
+         10011 -11100 1\n\
+         10011 -11100 1\n\
+         -11100 10011 1\n\
+         10011 -11100 1\n\
+         00101 00101\n\
+         10011 -11100\n\
+         -11100 10011\n\
+         10011 -11100\n\
+         10000 10000\n"
+    );
+}
+
+/// Issue #2168 for the callers that share the ordering helper: `sort()`, `rsort()`, `asort()`,
+/// `min()` and `max()` tell an int from an integer string beyond 2^53.
+///
+/// Every expectation measured against the host PHP 8.5.13.
+#[test]
+fn test_sort_min_max_order_an_int_against_an_integer_string_exactly() {
+    let out = compile_and_run(
+        r#"<?php
+function larger(mixed $a, mixed $b): mixed { return max($a, $b); }
+function smaller(mixed $a, mixed $b): mixed { return min($a, $b); }
+$a = ["9007199254740993", 9007199254740992, 9007199254740994, "9007199254740991"];
+sort($a);
+echo json_encode($a), "\n";
+rsort($a);
+echo json_encode($a), "\n";
+$h = ["x" => 9007199254740993, "y" => "9007199254740992"];
+asort($h);
+echo json_encode($h), "\n";
+var_dump(larger("9007199254740992", 9007199254740993), smaller(9007199254740993, "9007199254740992"));
+var_dump(min([9007199254740993, "9007199254740992"]), max(["9007199254740992", 9007199254740993]));
+var_dump(min(["9223372036854775807", "9223372036854775806"]));
+"#,
+    );
+    assert_eq!(
+        out,
+        "[\"9007199254740991\",9007199254740992,\"9007199254740993\",9007199254740994]\n\
+         [9007199254740994,\"9007199254740993\",9007199254740992,\"9007199254740991\"]\n\
+         {\"y\":\"9007199254740992\",\"x\":9007199254740993}\n\
+         int(9007199254740993)\n\
+         string(16) \"9007199254740992\"\n\
+         string(16) \"9007199254740992\"\n\
+         int(9007199254740993)\n\
+         string(19) \"9223372036854775806\"\n"
+    );
+}
