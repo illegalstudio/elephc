@@ -30,12 +30,13 @@ targets carry the bridges `ci-build-ios.yml` cross-builds, declared once as
 exactly that list, and another requires the release to build its iOS archives through it. A library build for iOS that needs another
 bridge fails with a missing-bridge error saying the bridge is not built for the target.
 
-The manifest (format 1, `src/bundles/manifest.rs`):
+The manifest (format 1, `src/bundles/manifest.rs`), where `<version>` stands for the
+compiler release the bundle belongs to:
 
 ```json
 {
   "format": 1,
-  "elephc_version": "0.28.0",
+  "elephc_version": "<version>",
   "compiler_build_id": "1f3c...",
   "target": "linux-x86_64",
   "bridges": [
@@ -89,10 +90,10 @@ The release index:
 ```json
 {
   "format": 1,
-  "elephc_version": "0.28.0",
+  "elephc_version": "<version>",
   "compiler_build_id": "1f3c...",
   "bundles": {
-    "linux-x86_64": { "file": "elephc-bridges-v0.28.0-linux-x86_64.tar.gz",
+    "linux-x86_64": { "file": "elephc-bridges-v<version>-linux-x86_64.tar.gz",
                       "size": 98765432, "sha256": "..." }
   }
 }

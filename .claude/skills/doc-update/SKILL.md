@@ -154,6 +154,7 @@ Any page not named above (for example `eval-runtime.md`, `embedding.md`, `bridge
 - When adding new sections, place them logically (e.g., hash tables near arrays, I/O after arrays).
 - Cross-links between docs (e.g., `[The Runtime](the-runtime.md)`) should be added when referencing another page.
 - Use tables for lists of items (routines, types, tokens). Use prose for explanations.
+- Do not write the current or the next elephc release number in an example that shows how to depend on, download or name a release (a `Cargo.toml` line, a tag, a bundle or tarball file name, a manifest). Use the `<version>` placeholder and say what it stands for, so the page does not need an edit at every release. A page that documents the behavior of one specific version keeps its number.
 - After updating, verify no broken cross-references by checking that relative Markdown links point to existing files. Ignore fenced code blocks and inline code spans when scanning links/headings.
 
 ## Output

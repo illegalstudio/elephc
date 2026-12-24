@@ -15,12 +15,15 @@ in the result, and a failure comes back as an error value.
 
 ## Adding the dependency
 
-Depend on a released version, or on the repository:
+Depend on a released version, or on the repository. `<version>` stands for the release you
+build against, such as the latest one listed on
+[crates.io](https://crates.io/crates/elephc) or on the
+[releases page](https://github.com/illegalstudio/elephc/releases):
 
 ```toml
 [dependencies]
-elephc = "0.28"
-# or: elephc = { git = "https://github.com/illegalstudio/elephc", tag = "v0.28.0" }
+elephc = "<version>"
+# or: elephc = { git = "https://github.com/illegalstudio/elephc", tag = "v<version>" }
 ```
 
 The compiler is published with the nine crates it builds with, all at its own version and
