@@ -549,3 +549,99 @@ fn test_parse_chained_array_element_reference_assignment() {
         inner_value.kind
     );
 }
+
+/// Nested array-element reference assignment desugars into a Synthetic group: one hidden
+/// `RefAssign` alias per intermediate dimension, then the leaf rebind through the existing
+/// plain-element reference writer (`ArrayAssign` carrying a `Reference` value).
+#[test]
+fn test_parse_nested_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $a['x']['y'] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 2, "expected alias bind + leaf rebind");
+    let StmtKind::RefAssign { target, source } = &group[0].kind else {
+        panic!("expected RefAssign alias bind, got {:?}", group[0].kind);
+    };
+    assert!(elephc::names::is_generated_local_name(target));
+    assert!(
+        matches!(&source.kind, ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "a")
+                && matches!(&index.kind, ExprKind::StringLiteral(key) if key == "x")),
+        "expected alias source $a['x'], got {:?}",
+        source.kind
+    );
+    let StmtKind::ArrayAssign { array, index, value } = &group[1].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[1].kind);
+    };
+    assert_eq!(array, target, "leaf write must go through the alias temp");
+    assert!(matches!(&index.kind, ExprKind::StringLiteral(key) if key == "y"));
+    assert!(
+        matches!(&value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "v")),
+        "expected Reference($v) leaf value, got {:?}",
+        value.kind
+    );
+}
+
+/// A three-dimension chain walks through two alias temps before the leaf rebind.
+#[test]
+fn test_parse_deep_nested_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $a['x']['y']['z'] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 3, "expected two alias binds + leaf rebind");
+    let StmtKind::RefAssign { target: first, source: first_source } = &group[0].kind else {
+        panic!("expected first RefAssign, got {:?}", group[0].kind);
+    };
+    assert!(
+        matches!(&first_source.kind, ExprKind::ArrayAccess { array, .. }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "a"))
+    );
+    let StmtKind::RefAssign { target: second, source: second_source } = &group[1].kind else {
+        panic!("expected second RefAssign, got {:?}", group[1].kind);
+    };
+    assert!(
+        matches!(&second_source.kind, ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == first)
+                && matches!(&index.kind, ExprKind::StringLiteral(key) if key == "y")),
+        "second alias must bind through the first, got {:?}",
+        second_source.kind
+    );
+    let StmtKind::ArrayAssign { array, index, value } = &group[2].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[2].kind);
+    };
+    assert_eq!(array, second);
+    assert!(matches!(&index.kind, ExprKind::StringLiteral(key) if key == "z"));
+    assert!(matches!(&value.kind, ExprKind::Reference(_)));
+}
+
+/// Dynamic concatenated keys (the Symfony VarDumper Caster shape) keep their expressions
+/// intact in the desugared group, evaluated left to right ahead of the source.
+#[test]
+fn test_parse_nested_reference_assignment_with_dynamic_keys() {
+    let stmts = parse_source("<?php $a[$prefix.'use']['$'.$k] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 2);
+    let StmtKind::RefAssign { source, .. } = &group[0].kind else {
+        panic!("expected RefAssign alias bind, got {:?}", group[0].kind);
+    };
+    assert!(
+        matches!(&source.kind, ExprKind::ArrayAccess { index, .. }
+            if matches!(&index.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. })),
+        "outer key must keep its concatenation, got {:?}",
+        source.kind
+    );
+    let StmtKind::ArrayAssign { index, value, .. } = &group[1].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[1].kind);
+    };
+    assert!(
+        matches!(&index.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. }),
+        "leaf key must keep its concatenation, got {:?}",
+        index.kind
+    );
+    assert!(matches!(&value.kind, ExprKind::Reference(_)));
+}

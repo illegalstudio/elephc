@@ -960,7 +960,9 @@ fn can_replay_instanceof_target(target: &InstanceOfTarget) -> bool {
     }
 }
 
-/// Lowers `$place = &$source` for the one supported target: a plain local array element.
+/// Lowers `$place = &$source` for the supported targets: a plain local array element, and a
+/// nested array element chain rooted in a plain local (desugared through hidden alias temps
+/// by [`lower_nested_reference_assignment`]).
 ///
 /// PHP makes the written slot itself the source variable's reference. The array writer
 /// rebinds the hash entry to the source local's managed cell, so an existing reference on
@@ -1051,6 +1053,12 @@ fn lower_postfix_reference_assignment(
             ));
         }
     }
+    // `$a[$k1][$k2] = &$local` (and deeper chains rooted in a plain local) walks the
+    // dimensions through hidden reference-bound alias temps and rebinds the leaf entry
+    // through the existing plain-element reference writer.
+    if let Some(stmt) = lower_nested_reference_assignment(&target, &source, span)? {
+        return Ok(stmt);
+    }
     if let Some(message) = unsupported_reference_assignment_target(&target) {
         return Err(CompileError::new(span, message));
     }
@@ -1098,6 +1106,90 @@ fn lower_postfix_reference_assignment(
         value: reference,
     };
     Ok(Stmt::new(store, span))
+}
+
+/// Lowers `$root[$k1]...[$kn] = &$source` for a chain of two or more dimensions rooted in a
+/// plain local variable, or returns `Ok(None)` for every other target shape so the caller
+/// keeps its existing diagnostics.
+///
+/// PHP replaces the leaf entry's binding with the source variable's reference cell, detaching
+/// whatever reference the entry held without writing through it. No storage-replacement
+/// primitive addresses a nested entry directly, so the chain is walked through hidden alias
+/// temps instead: each `RefAssign` binds a temp to one dimension's managed cell — the same
+/// machinery `$tmp =& $arr[$k]` already uses — which makes the next dimension addressable
+/// through a plain variable, and the final `ArrayAssign` carrying a `Reference` value rebinds
+/// the leaf entry through the established plain-element writer. Every emitted shape is one
+/// the resolver, checker and lowerer already support, so no AST node changes. Key expressions
+/// keep their PHP left-to-right order ahead of the source, each evaluated exactly once.
+fn lower_nested_reference_assignment(
+    target: &Expr,
+    source: &Expr,
+    span: Span,
+) -> Result<Option<Stmt>, CompileError> {
+    // Collect the dimensions leaf-first while walking down to the chain root.
+    let mut dimensions: Vec<&Expr> = Vec::new();
+    let mut root = target;
+    while let ExprKind::ArrayAccess { array, index } = &root.kind {
+        dimensions.push(index.as_ref());
+        root = array.as_ref();
+    }
+    // Only chains of two or more dimensions rooted in a plain local are desugared; a
+    // single dimension keeps the established direct writer and every other root keeps
+    // its existing diagnostic.
+    if dimensions.len() < 2 {
+        return Ok(None);
+    }
+    let ExprKind::Variable(root_name) = &root.kind else {
+        return Ok(None);
+    };
+    if root_name == "GLOBALS" {
+        return Err(CompileError::new(
+            target.span,
+            "Reference assignment to a $GLOBALS element is not supported; use `$value =& $GLOBALS['name']` to alias the global",
+        ));
+    }
+    if !matches!(source.kind, ExprKind::Variable(_)) {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment source must be a variable",
+        ));
+    }
+    dimensions.reverse();
+    let mut stmts = Vec::with_capacity(dimensions.len());
+    let mut receiver = Expr::new(ExprKind::Variable(root_name.clone()), target.span);
+    // Bind one hidden alias per intermediate dimension, outermost first.
+    for (position, index) in dimensions[..dimensions.len() - 1].iter().enumerate() {
+        let alias = crate::syntax::names::generated_nested_reference_alias(span, position);
+        let access = Expr::new(
+            ExprKind::ArrayAccess {
+                array: Box::new(receiver),
+                index: Box::new((*index).clone()),
+            },
+            target.span,
+        );
+        stmts.push(Stmt::new(
+            StmtKind::RefAssign {
+                target: alias.clone(),
+                source: access,
+            },
+            span,
+        ));
+        receiver = Expr::new(ExprKind::Variable(alias), target.span);
+    }
+    // Rebind the leaf entry to the source's cell through the plain-element reference writer.
+    let ExprKind::Variable(array) = receiver.kind else {
+        unreachable!("the innermost receiver is always an alias local");
+    };
+    let reference = Expr::new(ExprKind::Reference(Box::new(source.clone())), span);
+    stmts.push(Stmt::new(
+        StmtKind::ArrayAssign {
+            array,
+            index: dimensions[dimensions.len() - 1].clone(),
+            value: reference,
+        },
+        span,
+    ));
+    Ok(Some(Stmt::new(StmtKind::Synthetic(stmts), span)))
 }
 
 /// Returns whether a property-reference target's receiver names storage that outlives the
@@ -1151,11 +1243,13 @@ fn is_globals_literal_access(expr: &Expr) -> bool {
 ///
 /// A plain local array element is written by replacing the entry's storage with the source
 /// variable's managed cell, so an existing reference on the entry is detached without being
-/// written through and an existing cell on the source is reused. A property, static property,
-/// property array element, or nested array element has no storage-replacement primitive yet:
-/// the two-step desugaring would write through an old reference and would rebind the source
-/// local instead of making the target join its reference set. Reject those shapes instead of
-/// silently producing different PHP semantics.
+/// written through and an existing cell on the source is reused. A chain of two or more
+/// dimensions rooted in a plain local is desugared through hidden alias temps before this
+/// diagnostic runs ([`lower_nested_reference_assignment`]). The shapes still rejected here —
+/// a property, static property, property array element, or a chain rooted in one of those —
+/// have no storage-replacement primitive yet: the two-step desugaring would write through an
+/// old reference and would rebind the source local instead of making the target join its
+/// reference set. Reject those shapes instead of silently producing different PHP semantics.
 fn unsupported_reference_assignment_target(target: &Expr) -> Option<&'static str> {
     match &target.kind {
         ExprKind::DynamicPropertyAccess { .. } => Some(
@@ -1167,7 +1261,23 @@ fn unsupported_reference_assignment_target(target: &Expr) -> Option<&'static str
             }
             ExprKind::Variable(_) => None,
             ExprKind::ArrayAccess { .. } => {
-                Some("Reference assignment to a nested array element is not supported")
+                // A multi-dimension chain rooted in a plain local never reaches this
+                // diagnostic (it is desugared first); name the root the chain actually has.
+                let mut root = array.as_ref();
+                while let ExprKind::ArrayAccess { array: inner, .. } = &root.kind {
+                    root = inner.as_ref();
+                }
+                match &root.kind {
+                    ExprKind::Variable(name) if name == "GLOBALS" => {
+                        Some("Reference assignment to a $GLOBALS element is not supported")
+                    }
+                    ExprKind::PropertyAccess { .. }
+                    | ExprKind::DynamicPropertyAccess { .. }
+                    | ExprKind::StaticPropertyAccess { .. } => {
+                        Some("Reference assignment to a property array element is not supported")
+                    }
+                    _ => Some("Reference assignment to an array element requires a variable array"),
+                }
             }
             ExprKind::PropertyAccess { .. }
             | ExprKind::DynamicPropertyAccess { .. }

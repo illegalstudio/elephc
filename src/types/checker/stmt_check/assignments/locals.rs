@@ -544,7 +544,15 @@ pub(super) fn check_ref_assign(
                 PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed => {
                     valid_php_key
                 }
-                PhpType::Array(_) => normalized_index_ty == PhpType::Int,
+                // A parser-generated nested-reference alias walks a write chain whose
+                // dimensions PHP allows to be any legal key: the lowering promotes an
+                // indexed receiver to hash storage before the cell load, so a string key
+                // is representable even though a hand-written `$alias =& $packed[$k]`
+                // keeps the integer-only rule.
+                PhpType::Array(_) => {
+                    normalized_index_ty == PhpType::Int
+                        || (valid_php_key && crate::names::is_nested_reference_alias(target))
+                }
                 PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_) => {
                     valid_php_key
                 }
