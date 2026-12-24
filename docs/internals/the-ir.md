@@ -2429,6 +2429,10 @@ resolution even in another class or a free function. Passes copying a body must 
 these entries to the corresponding new instruction IDs; the inliner and tail-call
 splicer both do so. Passes moving instructions keep their IDs, and property-read
 reuse requires equal scope entries before equating separate `prop_get` values.
+A free function's own instructions record no entry, so they take the host's scope.
+A failed direct `assert()` resolves `assert.callback` in the scope its instruction
+runs in. So when the program has assertion callback resolvers, the inliner keeps
+the call to a free function with a direct `assert()` from a host in another scope.
 
 ### Fresh Mixed Assignment Transfer
 
