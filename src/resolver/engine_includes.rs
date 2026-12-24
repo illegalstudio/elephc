@@ -122,6 +122,50 @@ fn runtime_dynamic_param_include_throw(span: Span, param_name: &str) -> Stmt {
     Stmt::new(StmtKind::Throw(new_expr), span)
 }
 
+/// Returns true when `expr` is a "complex" runtime-dynamic include path — a method call,
+/// property access, array access, static call, ternary, or function call. These are
+/// provably runtime-dynamic: no compile-time technique can resolve them. Bare variables
+/// are excluded (they could be user typos and stay compile errors); function-parameter
+/// variables are handled separately by `is_function_param_variable`.
+pub(super) fn is_complex_runtime_dynamic_include(expr: &Expr) -> bool {
+    match &expr.kind {
+        // Bare variables are excluded — they stay compile errors unless they are
+        // function parameters (handled by is_function_param_variable).
+        ExprKind::Variable(_) => false,
+        // String literals, concatenations of foldable strings, and const refs are
+        // handled by fold_include_path — not runtime-dynamic.
+        ExprKind::StringLiteral(_) | ExprKind::ConstRef(_) => false,
+        ExprKind::BinaryOp { op: crate::parser::ast::BinOp::Concat, left, right } => {
+            is_complex_runtime_dynamic_include(left) || is_complex_runtime_dynamic_include(right)
+        }
+        // Everything else that runtime_dynamic_include_path_detail classifies as
+        // runtime-dynamic: method calls, property accesses, array accesses, ternaries,
+        // function calls, static calls, etc.
+        _ => super::include_path::is_runtime_dynamic_include_path(expr),
+    }
+}
+
+/// Builds a `throw new \Error(message)` statement for a complex runtime-dynamic include
+/// (method call, property access, array access, etc. in the path). These are provably
+/// runtime-dynamic — an AOT binary cannot resolve them at compile time.
+fn runtime_dynamic_complex_include_throw(span: Span, detail: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include is not supported in AOT compilation: {}. \
+         AOT binaries cannot load and execute PHP files at runtime. \
+         This code path executes but the include cannot be resolved at compile time.",
+        detail
+    );
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
 pub(super) fn resolve_include_stmt(
     stmt: &Stmt,
     path: &Expr,
@@ -162,6 +206,19 @@ pub(super) fn resolve_include_stmt(
         return Ok(Some(vec![runtime_dynamic_param_include_throw(
             stmt.span,
             name,
+        )]));
+    }
+
+    // Complex runtime-dynamic include paths (method calls, property accesses, array
+    // accesses, ternaries, function calls). These are provably runtime-dynamic — no
+    // compile-time technique can resolve them. Replace with a runtime error throw.
+    // Bare variables are excluded (they stay compile errors as potential user typos).
+    if is_complex_runtime_dynamic_include(path) {
+        let detail = super::include_path::runtime_dynamic_include_path_detail(path)
+            .unwrap_or_else(|| "complex expression".to_string());
+        return Ok(Some(vec![runtime_dynamic_complex_include_throw(
+            stmt.span,
+            &detail,
         )]));
     }
 

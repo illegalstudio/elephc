@@ -183,9 +183,10 @@ fn run_collecting_included_on_compiler_stack(
 
 /// Lower any top-level literal `class_alias()` calls left after another
 /// expansion pass, such as resolver includes or autoloaded files.
-/// Rejects explicitly disabled autoload on eligible source forms before constant folding.
+/// Collects top-level `class_alias` calls with compile-time-constant class names.
+/// In AOT mode the `autoload` parameter is meaningless — every class is already
+/// compiled into the binary — so `autoload=false` is accepted and ignored.
 pub fn collect_aliases(program: Program) -> Result<Program, CompileError> {
-    alias::validate_alias_autoload(&program)?;
     Ok(alias::collect_aliases(program))
 }
 

@@ -87,7 +87,7 @@ pub(super) fn is_runtime_dynamic_include_path(expr: &Expr) -> bool {
 /// Returns `Some(description)` for expressions that resolve at runtime (variables,
 /// calls, ternaries, property access), `None` for expressions that could theoretically
 /// be foldable but are expressed in a dynamic way.
-fn runtime_dynamic_include_path_detail(expr: &Expr) -> Option<String> {
+pub(super) fn runtime_dynamic_include_path_detail(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Variable(name) => {
             Some(format!("variable `${}` is resolved at runtime", name))

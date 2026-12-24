@@ -76,6 +76,13 @@ pub(super) fn discover_include(
         return Ok(());
     }
 
+    // Complex runtime-dynamic include paths (method calls, property accesses, etc.)
+    // are also skipped during discovery — the resolution phase replaces them with
+    // runtime error throws.
+    if super::super::engine_includes::is_complex_runtime_dynamic_include(path) {
+        return Ok(());
+    }
+
     let path_str = fold_include_path(path, state).map_err(|msg| CompileError::new(span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());

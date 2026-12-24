@@ -284,45 +284,6 @@ fn positional_class_alias_args(stmt: &Stmt) -> Option<&[Expr]> {
     Some(args)
 }
 
-/// Diagnoses disabled autoload only on source forms the collector itself accepts.
-///
-/// Run before constant folding: a ternary or cast that later becomes a literal
-/// must retain its unsupported source-shape diagnostic regardless of this flag.
-pub(super) fn validate_alias_autoload(program: &[Stmt]) -> Result<(), CompileError> {
-    let scope = AliasScope::default();
-    for stmt in program {
-        match &stmt.kind {
-            StmtKind::NamespaceBlock { body, .. } | StmtKind::IncludeOnceGuard { body, .. }
-                | StmtKind::Synthetic(body) => validate_alias_autoload(body)?,
-            StmtKind::ExprStmt(_) => {
-                if positional_class_alias_args(stmt).is_some_and(|args| {
-                    constant_class_name(&args[0], &scope).is_some()
-                        && constant_class_name(&args[1], &scope).is_some()
-                        && args.get(2).is_some_and(|arg| literal_autoload_is_false(&arg.kind))
-                }) {
-                    return Err(CompileError::new(stmt.span, UNSUPPORTED_AUTOLOAD_FALSE));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// Recognizes scalar literals PHP coerces to false for the autoload parameter.
-fn literal_autoload_is_false(kind: &ExprKind) -> bool {
-    match kind {
-        ExprKind::BoolLiteral(false) | ExprKind::IntLiteral(0) | ExprKind::Null => true,
-        ExprKind::FloatLiteral(value) => *value == 0.0,
-        ExprKind::StringLiteral(value) => value.is_empty() || value == "0",
-        _ => false,
-    }
-}
-
-/// Explains the collector's unsupported explicitly disabled autoload mode.
-const UNSUPPORTED_AUTOLOAD_FALSE: &str = "class_alias() does not support autoload=false in AOT mode; \
-    omit autoload or pass true";
-
 /// Folds a compile-time-constant class-name argument to its string value.
 ///
 /// Accepts a string literal (already fully qualified, like every PHP class-name string), a
@@ -385,40 +346,5 @@ fn resolve_class_reference(name: &Name, scope: &AliasScope) -> String {
             format!("{}\\{}", namespace, name.as_canonical())
         }
         _ => name.as_canonical(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Parses one direct alias call without changing its source positions.
-    fn alias_statement() -> Stmt {
-        let tokens = crate::lexer::tokenize("<?php class_alias('Original', 'Alias', false);").unwrap();
-        crate::parser::parse(&tokens).unwrap().remove(0)
-    }
-
-    /// Included and synthetic wrappers preserve source eligibility before any constant folding.
-    #[test]
-    fn alias_autoload_diagnostics_preserve_top_level_wrappers() {
-        let call = alias_statement();
-        let span = call.span;
-        let program = vec![
-            call.clone(),
-            Stmt::new(StmtKind::Synthetic(vec![call.clone()]), span),
-            Stmt::new(StmtKind::IncludeOnceGuard { label: "review_include".into(), body: vec![call] }, span),
-        ];
-        for stmt in &program {
-            let direct = match &stmt.kind {
-                StmtKind::Synthetic(body) | StmtKind::IncludeOnceGuard { body, .. } => &body[0],
-                _ => stmt,
-            };
-            assert_eq!(direct.span, span);
-            assert_eq!(
-                validate_alias_autoload(std::slice::from_ref(stmt)).unwrap_err().message,
-                UNSUPPORTED_AUTOLOAD_FALSE,
-            );
-        }
-        assert!(validate_alias_autoload(&program.clone()).is_err());
     }
 }
