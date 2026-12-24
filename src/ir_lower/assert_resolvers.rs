@@ -7,6 +7,8 @@
 //! - `crate::codegen::lower_inst::builtins::assert` names a call site's resolver with
 //!   `resolver_name()`, and `crate::ir_lower::function` lowers a resolver's body when
 //!   `is_resolver_name()` recognizes it.
+//! - `crate::ir_passes::inline` keeps a free function's direct `assert()` out of a host of
+//!   another scope (`is_direct_assert()`), since the call site's scope picks the resolver.
 //!
 //! Key details:
 //! - php-src resolves the callback each time `assert()` calls it, in the scope of the code that
@@ -24,7 +26,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ir::{CoreBuiltinOp, Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{CoreBuiltinOp, Function, Immediate, Instruction, Module, Op, RuntimeCallTarget, RuntimeFnId};
 use crate::parser::ast::ExprKind;
 use crate::types::{CheckResult, FunctionSig, PhpType};
 
@@ -54,17 +56,21 @@ pub(crate) fn is_resolver_name(name: &str) -> bool {
 /// Returns whether `function` calls `assert()` directly: a callable wrapper's call carries no
 /// `strict_types` of its own.
 pub(crate) fn calls_assert_directly(function: &Function) -> bool {
-    function.instructions.iter().any(|inst| {
-        inst.op == Op::RuntimeCall
-            && matches!(
-                inst.immediate,
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction {
-                    target: RuntimeFnId::Assert,
-                    strict_types: Some(_),
-                    ..
-                }))
-            )
-    })
+    function.instructions.iter().any(is_direct_assert)
+}
+
+/// Returns whether an instruction is a direct `assert()` call, which resolves the callback in
+/// the scope it runs in, rather than the one a callable wrapper makes.
+pub(crate) fn is_direct_assert(inst: &Instruction) -> bool {
+    inst.op == Op::RuntimeCall
+        && matches!(
+            inst.immediate,
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction {
+                target: RuntimeFnId::Assert,
+                strict_types: Some(_),
+                ..
+            }))
+        )
 }
 
 /// Returns whether the program can have an `assert.callback` callback when an assertion fails.
