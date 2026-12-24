@@ -589,17 +589,20 @@ The differences from php-src:
   so its destructor runs only at shutdown. An exception that destructor throws leaves
   `ini_set()` with the handler's exception, if any, as its previous;
 - a description given to `assert()` in `eval()` is evaluated even while `zend.assertions` is 0,
-  and one given to an `assert()` named only at run time binds coercively under `strict_types`
+  and one given to an `assert()` named only at run time or reached through
+  `call_user_func_array()` with a run-time array (#3156) binds coercively under `strict_types`
   (php binds it by the calling file); an object of a class declared in `eval()` is converted
-  instead of refused when it has no `__toString()`. `call_user_func('assert', ...)`,
-  `call_user_func_array('assert', ...)` and `$f = 'assert'; $f(...)` are compiled as direct
-  calls and bind like php;
+  instead of refused when it has no `__toString()`. `call_user_func('assert', ...)` with
+  positional arguments, `call_user_func_array('assert', [...])` with a literal array and
+  `$f = 'assert'; $f(...)` are compiled as direct calls and bind like php;
 - a direct `assert()` resolves the callback when it fails, in the scope of the code that called
   it, as php-src does: a private method installed as an array callable is called from inside its
   class and refused outside (a `'Class::method'` or `'self::method'` string naming one is refused
   inside the class too, #2504). The forms the compiler binds to `assert()` itself
-  (`call_user_func('assert', ...)`, `call_user_func_array('assert', ...)`, a variable holding
-  `'assert'`) are direct too. An `assert()` named only at run time or called from `eval()` uses
+  (`call_user_func('assert', ...)` with positional arguments, `call_user_func_array('assert',
+  [...])` with a literal array, a variable holding `'assert'`) are direct too. An `assert()`
+  named only at run time, called from `eval()`, or reached through `call_user_func()` with named
+  arguments or a spread or through `call_user_func_array()` with a run-time array (#3156) uses
   the callback as the code that installed it resolved it instead, where php resolves it in the
   caller's scope as well: a direct `assert_options()` call in its own scope, `ini_set()`,
   `ini_alter()` and `ini_restore()` in the global scope (#2824), the startup callback when
