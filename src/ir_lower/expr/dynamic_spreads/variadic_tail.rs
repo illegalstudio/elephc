@@ -137,6 +137,29 @@ pub(in crate::ir_lower::expr) fn require_list_for_typed_tail(
     {
         return;
     }
+    // `array_slice()` renumbers integer keys, which PHP unpacks by position whatever their gaps,
+    // and keeps only the string ones.
+    let call = |name: &str, args: Vec<Expr>| Expr::new(ExprKind::FunctionCall {
+        name: Name::from_parts(crate::names::NameKind::FullyQualified, vec![name.to_string()]),
+        args,
+    }, span);
+    let zero = Expr::new(ExprKind::IntLiteral(0), span);
+    let positional = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(call("array_is_list", vec![source.clone()])),
+        op: BinOp::Or,
+        right: Box::new(call("array_is_list", vec![call("array_slice", vec![source.clone(), zero])])),
+    }, span);
+    let positional = lower_expr(ctx, &positional);
+    require_expression(ctx, positional, "Error", Expr::string_lit(NAMES_REFUSED), span);
+}
+
+/// Throws when `source`, typed `array<mixed>`, holds a hash. Only a collector that received
+/// names stores one behind that type.
+pub(in crate::ir_lower::expr) fn require_no_unpacked_names(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+    span: Span,
+) {
     let is_list = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
         name: Name::from_parts(crate::names::NameKind::FullyQualified, vec!["array_is_list".to_string()]),
         args: vec![source.clone()],

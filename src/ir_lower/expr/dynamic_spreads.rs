@@ -25,7 +25,7 @@ use super::*;
 
 mod variadic_tail;
 use variadic_tail::*;
-pub(super) use variadic_tail::require_list_for_typed_tail;
+pub(super) use variadic_tail::{require_list_for_typed_tail, require_no_unpacked_names};
 
 /// Tracks runtime parameter occupancy separately from the next positional argument index.
 struct SpreadBindings {
