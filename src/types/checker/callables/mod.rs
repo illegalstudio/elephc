@@ -12,3 +12,4 @@ mod closures;
 mod extern_calls;
 mod first_class;
 pub(crate) mod keyed_closure_tail;
+pub(crate) mod keyed_unpack_tail;

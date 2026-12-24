@@ -144,6 +144,16 @@ pub struct ArrayPushPropertyPlan {
     pub live_addressable: bool,
 }
 
+/// The bodies that read a by-value variadic collector, stored as `array<mixed>`, as an exact
+/// `array`, because a call may fill it with string keys.
+#[derive(Debug, Clone, Default)]
+pub struct KeyedCollectors {
+    /// Closures, by the span of their literal.
+    pub closures: HashSet<Span>,
+    /// Functions by name, and methods as `Class::folded_name`.
+    pub callees: HashSet<String>,
+}
+
 #[derive(Debug)]
 /// Aggregate result of type checking, carrying type environments, declarations,
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
@@ -250,9 +260,9 @@ pub struct CheckResult {
     /// keyed by the closure expression's span. Lowering replays these hints so the compiled
     /// closure parameter matches the element/accumulator type the checker already proved.
     pub closure_param_hints: HashMap<Span, Vec<PhpType>>,
-    /// Closures whose body was checked with its variadic collector as an exact `array`, keyed by
-    /// the closure expression's span. Lowering gives those bodies a boxed collector local.
-    pub keyed_variadic_closures: HashSet<Span>,
+    /// The bodies checked with their variadic collector as an exact `array`. Lowering gives
+    /// them a boxed collector local.
+    pub keyed_variadic_closures: KeyedCollectors,
     /// Native array_push property decisions, scoped to the body and original place span.
     pub array_push_property_plans: HashMap<(String, Span), ArrayPushPropertyPlan>,
     /// Checked member receiver types by body scope and source node; conflicting visits are None.

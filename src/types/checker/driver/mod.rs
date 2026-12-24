@@ -99,25 +99,34 @@ use declaration_metadata::{
 ///
 /// A program with variadic closures that some call may hand string keys is checked again with
 /// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
+/// A program refused because a variadic was promoted for unpacked names is checked again without
+/// the promotion; see `callables::keyed_unpack_tail`.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<(Checker, TypeEnv), CompileError> {
-    super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
-        check_types_to_guard_fixpoint(program, target, options, generics, keyed_closures)
+    super::callables::keyed_unpack_tail::check_with_unpacked_names(|refused, log| {
+        super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
+            check_types_to_guard_fixpoint(
+                program, target, options, generics, keyed_closures, refused, log,
+            )
+        })
     })
 }
 
-/// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
-/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+/// Runs checker passes for one choice of `keyed_closures` and refused promotions, adding the
+/// callees it promoted and the bodies that refused it to `log`, until the runtime
+/// scalar-parameter checks its callee summaries were built with stop growing (see [`check_types_impl`]).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
     keyed_closures: &HashSet<crate::span::Span>,
+    refused: &HashSet<String>,
+    log: &std::cell::RefCell<super::callables::keyed_unpack_tail::PromotionLog>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
     loop {
@@ -126,7 +135,10 @@ fn check_types_to_guard_fixpoint(
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.unpacked_names_refused = refused.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
+        log.borrow_mut().promoted.append(&mut checker.unpacked_names_promoted);
+        log.borrow_mut().misfits.append(&mut checker.exact_collector_misfits);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {

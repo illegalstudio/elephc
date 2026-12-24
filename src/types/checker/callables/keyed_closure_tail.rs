@@ -145,7 +145,7 @@ impl Checker {
 
     /// Returns whether `source` certainly holds a list. `array<mixed>` proves nothing, because a
     /// collector or a descriptor container may hold a hash behind that type.
-    fn is_proven_list(&mut self, source: &Expr, env: &TypeEnv) -> bool {
+    pub(super) fn is_proven_list(&mut self, source: &Expr, env: &TypeEnv) -> bool {
         if let ExprKind::ArrayLiteral(items) = &source.kind {
             return !items.iter().any(|item| matches!(item.kind, ExprKind::Spread(_)));
         }

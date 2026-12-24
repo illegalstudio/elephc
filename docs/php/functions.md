@@ -1166,6 +1166,18 @@ echo pad(["a", 3, "-"]);          // a--
 echo pad([]);                     // str_pad() expects at least 2 arguments, 0 given
 ```
 
+A string key that names no parameter reaches a declared variadic under that key, also when the
+key is only known at run time:
+
+```php
+<?php
+function show(int ...$values) {
+    foreach ($values as $name => $value) { echo "$name=$value "; }
+}
+function forward_all(array $values) { show(...$values); }
+forward_all(["width" => 3, "height" => "4"]);   // width=3 height=4
+```
+
 A `Traversable` (a generator, an `Iterator`, an `IteratorAggregate`) unpacks like an array. Any
 other object throws PHP's `TypeError`:
 
@@ -1178,15 +1190,15 @@ echo add(...numbers());           // 3
 
 Some limits remain:
 
-- A variadic declared with another type (`?int`, `array`, a class, a union), or declared
-  scalar on a method that an override can replace, does not check values unpacked from an array
-  known only at run time, and refuses a `Traversable` at compile time.
+- A variadic declared with another type (`?int`, `array`, a class, a union) does not check
+  values unpacked from an array known only at run time, and refuses a `Traversable` at compile
+  time.
 - A `Traversable` cannot be unpacked into a callee with by-reference parameters, nor into a
   builtin whose parameters need separate or typed operands (`str_replace()`); both are
   reported at compile time.
-- A string key known only at run time reaches a declared scalar variadic's collector, but
-  `foreach` in the callee reads that collector as a list and yields wrong values. Declare the
-  variadic untyped or `mixed` to read such keys.
+- A variadic whose body does not compile once it may hold string keys (`array_unique($values)`,
+  `array_pad($values, …)` and `yield from $values` do not accept such an array yet) throws a
+  catchable `Error` when an unpack passes it a string key.
 
 ## echo
 

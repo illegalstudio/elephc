@@ -66,9 +66,11 @@ impl Checker {
     /// Returns the collector's slot and its wider container when this call does not fit the
     /// stored one, or `None` when the stored container already describes the call.
     ///
-    /// A declared element type is a contract and never moves for a disagreeing value; only a
-    /// tail that carries string keys moves its container to `iterable`. The `array<int>`
-    /// placeholder of a function no call has filled yet is replaced once instead of joined.
+    /// A declared element type is a contract and never moves for a disagreeing value. A tail that
+    /// carries string keys moves its container to `iterable`, and one unpacked from a source whose
+    /// keys are only known at run time moves it to `array<mixed>`, which can hold a hash. The
+    /// `array<int>` placeholder of a function no call has filled yet is replaced once instead of
+    /// joined.
     pub(super) fn widened_variadic_container(
         &mut self,
         name: &str,
@@ -87,9 +89,16 @@ impl Checker {
             return Ok(None);
         };
         let declared = sig.declared_params.get(index).copied().unwrap_or(false);
-        if declared && incoming != PhpType::Iterable {
+        let was_exact = self.exact_collectors_wanted.contains(name);
+        let incoming = if !declared || incoming == PhpType::Iterable {
+            incoming
+        } else if self.unpacks_unknown_keys(&plan.source_args, env)
+            && self.admits_unpacked_names(name)
+        {
+            crate::types::signatures::descriptor_variadic_container()
+        } else {
             return Ok(None);
-        }
+        };
         let first_tail = self.param_specialization_seen.insert((name.to_string(), index));
         let placeholder = PhpType::Array(Box::new(PhpType::Int));
         let widened = if first_tail && !declared && *stored == placeholder {
@@ -97,7 +106,9 @@ impl Checker {
         } else {
             join_variadic_containers(stored, incoming)
         };
-        Ok((widened != *stored).then_some((index, widened)))
+        // A collector a first-class callable already promoted still needs its body walked again.
+        let becomes_exact = !was_exact && self.exact_collectors_wanted.contains(name);
+        Ok((widened != *stored || becomes_exact).then_some((index, widened)))
     }
 
     /// Records the tail of a call that reaches `name` while its body is being walked.

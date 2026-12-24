@@ -25,6 +25,7 @@ use super::*;
 
 mod variadic_tail;
 use variadic_tail::*;
+pub(super) use variadic_tail::require_list_for_typed_tail;
 
 /// Tracks runtime parameter occupancy separately from the next positional argument index.
 struct SpreadBindings {
@@ -202,7 +203,7 @@ pub(super) fn binds_user_call_at_run_time(
     args: &[Expr],
 ) -> bool {
     unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, true).is_ok()
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -221,7 +222,7 @@ fn bind_boxed_spread_args(
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, user_callee).ok()?;
     let tail_element = user_variadic_element(ctx, sig, user_callee);
     // A builtin nested in a user call's arguments must not report that call's name.
     let builtin = php_symbol_key(builtin.trim_start_matches('\\'));
