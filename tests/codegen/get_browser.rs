@@ -64,8 +64,8 @@ Browser=Second
 Browser=Fallback
 "#;
 
-/// The outcome of one run: stdout and stderr with the fixture directory named `D`, and the
-/// exit status.
+/// The outcome of one run: stdout and stderr with the fixture directory named `D` (macOS
+/// reports the `/private` real path of a `/var` temporary directory), and the exit status.
 struct Run {
     stdout: String,
     stderr: String,
@@ -78,9 +78,11 @@ fn run(source: &str, ini: &[(&str, &str)], files: &[(&str, &[u8])], env: &[(&str
     let ini: Vec<(String, String)> = ini.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let env: Vec<(&str, &std::ffi::OsStr)> = env.iter().map(|(k, v)| (*k, std::ffi::OsStr::new(*v))).collect();
     let (output, dir) = compile_and_run_raw_with_ini_files_and_env(source, &ini, files, &env);
+    let real = format!("/private{dir}");
+    let mask = |text: &str| text.replace(&real, "D").replace(&dir, "D");
     Run {
-        stdout: output.stdout.replace(&dir, "D"),
-        stderr: output.stderr.replace(&dir, "D"),
+        stdout: mask(&output.stdout),
+        stderr: mask(&output.stderr),
         code: output.status.code(),
     }
 }
