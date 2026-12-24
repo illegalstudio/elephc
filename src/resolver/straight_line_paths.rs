@@ -221,29 +221,44 @@ fn pin_guard_condition_includes(
 ) {
     let mut bindings: Vec<(String, Expr)> = Vec::new();
     collect_condition_assignments(condition, &mut bindings);
-    bindings.retain(|(_, value)| names_an_existing_file(value, base_dir));
+    // Unlike straight-line pinning, we do NOT filter by file existence here.
+    // The guarding condition (e.g. `file_exists($x = ...)`) already ensures the
+    // branch only executes when the file exists. If the file is missing, the
+    // branch is dead code and the include never runs — pinning it to a no-op
+    // (handled in pin_branch_with_bindings) replicates PHP's runtime behavior.
     if bindings.is_empty() {
         return;
     }
-    pin_branch_with_bindings(then_body, &bindings);
+    pin_branch_with_bindings(then_body, &bindings, base_dir);
     for (_, body) in elseif_clauses.iter_mut() {
-        pin_branch_with_bindings(body, &bindings);
+        pin_branch_with_bindings(body, &bindings, base_dir);
     }
     if let Some(body) = else_body {
-        pin_branch_with_bindings(body, &bindings);
+        pin_branch_with_bindings(body, &bindings, base_dir);
     }
 }
 
 /// Pins the includes of ONE branch body to the static paths `bindings` holds, failing closed
 /// exactly like `pin_list`: a binding survives only across statements proven inert (plain
 /// assignments whose right-hand side runs no code), and every other statement drops all bindings.
-fn pin_branch_with_bindings(body: &mut [Stmt], bindings: &[(String, Expr)]) {
+///
+/// When the pinned path names no existing file, the include is replaced with a no-op: the
+/// guarding condition (e.g. `file_exists`) ensures the branch never executes when the file is
+/// missing, so the include is dead code and PHP would never run it.
+fn pin_branch_with_bindings(body: &mut [Stmt], bindings: &[(String, Expr)], base_dir: &Path) {
     let mut bound: Vec<(String, Expr)> = bindings.to_vec();
     for stmt in body.iter_mut() {
         if let StmtKind::Include { path, .. } = &mut stmt.kind {
             if let ExprKind::Variable(name) = &path.kind {
                 if let Some((_, value)) = bound.iter().find(|(n, _)| n == name) {
-                    *path = value.clone();
+                    if names_an_existing_file(value, base_dir) {
+                        *path = value.clone();
+                    } else {
+                        // The guarding condition ensures this branch never executes when the
+                        // file is missing. Replace the include with a no-op so the resolver
+                        // does not try to read a non-existent file at compile time.
+                        stmt.kind = StmtKind::Synthetic(Vec::new());
+                    }
                 }
             }
             bound.clear();
