@@ -338,3 +338,41 @@ echo "late;";
         assert_eq!(raw_response_body(&next), "plain[dtor]", "{path}: next: {next:?}");
     }
 }
+
+/// A callback that calls `exit()` while a failed assertion calls it ends the request without
+/// leaving its failure binding to the next one: the reset that ends the request drops it, so
+/// later requests resolve and call their own callbacks instead of releasing a descriptor from
+/// the previous request's heap arena (#3154). The bodies were captured from `php -S` (php
+/// 8.5.10), except that php also destroys the exiting callback after `E` (#3155).
+#[test]
+fn web_exit_in_an_assertion_callback_leaves_no_failure_binding() {
+    let source = r#"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+class Cb {
+    public function __construct(private string $name) {}
+    public function __invoke($file, $line, $code, $description = null) {
+        echo "[", $this->name, " ", $description, "]";
+        if ($this->name === "exit") { exit("E"); }
+    }
+    public function __destruct() { echo "[dtor ", $this->name, "]"; }
+}
+class K { public static function run(string $description) { assert(false, $description); } }
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+$path = (string) parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
+call_user_func('assert_options', ASSERT_CALLBACK, new Cb(trim($path, "/")));
+K::run($path);
+echo "[end]";
+"#;
+    let dir = make_test_dir("web_exit_assert_callback");
+    let bin = compile_web(&dir, source, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    for round in 0..5 {
+        let exited = http_request(&addr, "GET", "/exit", &[], "");
+        assert!(exited.starts_with("HTTP/1.1 200"), "round {round}: {exited:?}");
+        assert!(raw_response_body(&exited).starts_with("[exit /exit]E"), "round {round}: {exited:?}");
+        let plain = http_request(&addr, "GET", "/plain", &[], "");
+        assert_eq!(raw_response_body(&plain), "[plain /plain][end][dtor plain]", "round {round}: {plain:?}");
+    }
+}
