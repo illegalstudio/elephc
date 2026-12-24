@@ -59,7 +59,7 @@ pub(super) fn emit_rooted_expr_call(
     // evaluated or checked, so a refused argument's `TypeError` releases them.
     let checked = guard_description.is_some();
     if checked {
-        begin_call_argument_evaluation(ctx);
+        begin_call_argument_evaluation_for_args(ctx, args);
     }
     let mut arg_values =
         super::closure_calls::lower_bound_method_args(ctx, signature, args, guard_description, span);

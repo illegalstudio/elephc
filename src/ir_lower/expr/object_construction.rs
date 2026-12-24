@@ -103,7 +103,7 @@ pub(super) fn lower_new_object(
         expr.span,
     );
     let reference_property_guard_mark = ctx.reference_property_guards.len();
-    begin_call_argument_evaluation(ctx);
+    begin_call_argument_evaluation_for_args(ctx, args);
     ctx.call_argument_evaluation_scopes
         .last_mut()
         .expect("call argument scope")
@@ -623,7 +623,7 @@ pub(super) fn lower_new_dynamic_generic(
         }
         Some((arg_container, owns_arguments))
     } else {
-        begin_call_argument_evaluation(ctx);
+        begin_call_argument_evaluation_for_args(ctx, args);
         positional = lower_args(ctx, args);
         intermediates = finish_call_argument_evaluation(ctx, &mut positional);
         roots = root_user_call_operands(ctx, &mut positional, None, &ReturnArgAlias::None,
