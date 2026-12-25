@@ -45,6 +45,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     prepare_dynamic_eval_scope_access_mask(ctx, &sync_locals, &sync_globals)?;
     let catalog = prepare_eval_scope_flush(ctx)?;
     let global_aliases = eval_global_aliases(ctx);
+    share_eval_global_references(ctx, &sync_globals, Some(EVAL_SCOPE_ACCESS_MASK_OFFSET));
     flush_dynamic_eval_scope_locals(ctx, &sync_locals)?;
     flush_dynamic_eval_global_scope(ctx, &sync_globals)?;
     mark_eval_scope_global_aliases(ctx, &global_aliases);
@@ -156,7 +157,11 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     let mut flush_names = read_names.clone();
     flush_names.extend(write_names.iter().cloned());
     let sync_locals = eval_sync_locals(ctx);
-    let sync_globals = eval_sync_globals(ctx);
+    // The fragment has one scope: a function reaches a global there only through `global $name`.
+    let aliases = eval_global_aliases(ctx);
+    let sync_globals = eval_sync_globals(ctx).into_iter()
+        .filter(|global| ctx.is_main || aliases.iter().any(|alias| alias.name == global.name))
+        .collect::<Vec<_>>();
     let flush_locals = filter_eval_sync_locals_by_name(sync_locals.clone(), &flush_names);
     let flush_globals = filter_eval_sync_globals_by_name(sync_globals.clone(), &flush_names);
     let reload_locals = filter_eval_sync_locals_by_name(sync_locals, &write_names);

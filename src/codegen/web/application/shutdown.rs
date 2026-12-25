@@ -46,7 +46,8 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     for name in &module.data.global_names {
         if !superglobals::is_superglobal(name) && !module.extern_globals.contains_key(name) {
-            release(emitter, scope, &ir_global_symbol(name), &PhpType::Mixed, Slot::Global);
+            // The heap kind tells a plain box from the reference cell of a by-reference global.
+            release(emitter, scope, &ir_global_symbol(name), &PhpType::Iterable, Slot::Global);
         }
     }
     if crate::codegen::context::module_uses_pcntl_signal_handlers(module) {
@@ -102,7 +103,8 @@ enum Slot {
     Local,
     /// Static property slot: payload word plus an uninitialized-property sentinel word.
     Property,
-    /// Ordinary global: a single 8-byte boxed `Mixed` pointer (`.comm sym, 8, 8`).
+    /// Ordinary global: a single 8-byte pointer to a `Mixed` box or its reference cell
+    /// (`.comm sym, 8, 8`).
     Global,
 }
 

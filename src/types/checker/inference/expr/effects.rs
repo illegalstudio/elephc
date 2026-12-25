@@ -555,9 +555,17 @@ impl Checker {
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.
                             if arg.span.identifies_a_node() {
-                                if env.contains_key(var) && self.local_reference_is_detachable(var) {
-                                    self.local_ref_detach_sites.entry(arg.span).or_default()
-                                        .insert(var.clone());
+                                let leaves_global = env.contains_key(var)
+                                    && self.function_global_is_detachable(var);
+                                let detached = leaves_global || (env.contains_key(var)
+                                    && self.local_reference_is_detachable(var));
+                                self.decide_reference_detachment(arg.span, var, detached);
+                                if leaves_global {
+                                    // The name keeps an entry: PHP reads it as null from here on.
+                                    self.active_globals.remove(var);
+                                    env.insert(var.clone(), PhpType::Void);
+                                }
+                                if detached {
                                     self.active_ref_params.remove(var);
                                     self.active_external_ref_bindings.remove(var);
                                     self.by_ref_captured_locals.remove(var);
@@ -565,13 +573,6 @@ impl Checker {
                                     self.property_ref_aliased_locals.remove(var);
                                     self.non_builtin_ref_aliased_locals.remove(var);
                                     self.ref_assign_aliased_locals.remove(var);
-                                } else if let Some(names) = self.local_ref_detach_sites.get_mut(&arg.span) {
-                                    if names.remove(var.as_str()) {
-                                        self.retired_ref_detach_sites.insert((arg.span, var.clone()));
-                                    }
-                                    if names.is_empty() {
-                                        self.local_ref_detach_sites.remove(&arg.span);
-                                    }
                                 }
                             }
                             // A top-level name some other body declares `global` is NOT killable

@@ -62,6 +62,7 @@ mod numeric_cast;
 mod externs;
 mod floats;
 mod hashes;
+pub(in crate::codegen) mod global_references;
 mod offset_unset;
 mod closure_binding;
 mod iterators;
@@ -83,7 +84,7 @@ pub(in crate::codegen) use literal_parameter_guards::{
     INVOKER_REFUSE_ARGUMENT_HELPER,
 };
 mod scoped_constants;
-mod static_locals;
+pub(in crate::codegen) mod static_locals;
 mod static_properties;
 mod strings;
 mod array_access_runtime;
@@ -252,11 +253,12 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PushCallOperandOwner => ownership::lower_push_call_operand_owner(ctx, &inst),
         Op::PopCallOperandOwner => ownership::lower_pop_call_operand_owner(ctx, &inst),
         Op::LoadGlobal => lower_load_global(ctx, &inst),
-        Op::LoadGlobalRefCell => lower_load_global_ref_cell(ctx, &inst),
+        Op::AcquireGlobalRefCell => global_references::lower_acquire_global_ref_cell(ctx, &inst),
+        Op::BindGlobalRefCell => global_references::lower_bind_global_ref_cell(ctx, &inst),
         Op::StoreGlobal => lower_store_global(ctx, &inst),
         Op::GlobalWritten => lower_global_written(ctx, &inst),
         Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
-        Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
+        Op::UnsetGlobal => lower_unset_global(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),

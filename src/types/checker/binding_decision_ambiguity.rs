@@ -197,6 +197,10 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
     if let StmtKind::Assign { name, .. } = &stmt.kind {
         bump_assign(tally, stmt.span, name);
     }
+    // A rebinding that ends a `global` binding is filed with the `unset` detachments.
+    if let StmtKind::RefAssign { target, .. } = &stmt.kind {
+        bump_unset_arg(tally, stmt.span, target);
+    }
     match &stmt.kind {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             count_expr(expr, tally);
@@ -571,7 +575,7 @@ fn bump_assign(tally: &mut Tally, span: Span, name: &str) {
     *tally.assigns.entry((span, name.to_string())).or_insert(0) += 1;
 }
 
-/// Records one more `unset` argument naming `name` at `span`.
+/// Records one more `unset` argument, or rebinding by reference, naming `name` at `span`.
 fn bump_unset_arg(tally: &mut Tally, span: Span, name: &str) {
     if !tally.watched.contains(&span) {
         return;

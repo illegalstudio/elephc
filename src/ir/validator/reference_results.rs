@@ -5,6 +5,7 @@
 //! - Function validation after structural, dominance, operand and effect checks.
 //!
 //! Key details:
+//! - A global's acquired cell is owned in the same way a transferred call result is.
 //! - Codegen uses these typed consumers to distinguish raw-cell calls from value calls.
 //! - Optimizers must remap the call and adopter together, without an intervening copy or phi.
 
@@ -21,7 +22,8 @@ pub(super) fn validate_transfers(function: &Function) -> Result<(), ValidationEr
                 ValueDef::Instruction { inst, .. } => matches!(function.instructions[inst.as_raw() as usize].op,
                     Op::Call | Op::FunctionVariantCall | Op::MethodCall | Op::NullsafeMethodCall
                     | Op::StaticMethodCall | Op::EvalStaticMethodCall | Op::EvalFunctionCall
-                    | Op::ClosureCall | Op::ExprCall | Op::PipeCall),
+                    | Op::ClosureCall | Op::ExprCall | Op::PipeCall
+                    | Op::AcquireGlobalRefCell),
                 ValueDef::BlockParam { .. } => false,
             };
             if !valid {

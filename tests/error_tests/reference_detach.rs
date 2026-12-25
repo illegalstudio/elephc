@@ -6,7 +6,9 @@
 //!
 //! Key details:
 //! - Detachment ends an ordinary local alias and permits a fresh binding with a new type.
-//! - Conditional, global, static, declared and eval-visible bindings retain their existing handling.
+//! - A function's `global $x` binding ends the same way; the program global keeps its value.
+//! - Conditional, top-level global, redeclared global, static, declared and eval-visible bindings
+//!   retain their existing handling.
 
 use super::*;
 
@@ -54,7 +56,9 @@ fn test_reference_detach_rejects_conditional_and_shared_storage() {
         "<?php $text = 'x'; $saved = function() use (&$text) { return $text; }; $result = $argc > 1 ? unset($text) : null; echo $saved();",
         "<?php $text = 'x'; $saved = function() use (&$text) { return $text; }; eval('return null;'); unset($text); echo $saved();",
         "<?php function shared() { global $text; } $text = 'x'; $saved = function() use (&$text) { return $text; }; unset($text); echo $saved();",
-        "<?php $text = 'x'; function shared() { global $text; $saved = function() use (&$text) { return $text; }; unset($text); echo $saved(); } shared();",
+        "<?php $text = 'x'; function shared($n) { global $text; $saved = function() use (&$text) { return $text; }; if ($n) { unset($text); } echo $saved(); } shared(1);",
+        "<?php $text = 'x'; function shared() { global $text; $saved = function() use (&$text) { return $text; }; unset($text); echo $saved(); global $text; } shared();",
+        "<?php $text = 'x'; function shared() { global $text; $saved = function() use (&$text) { return $text; }; eval('return null;'); unset($text); echo $saved(); } shared();",
         "<?php function shared() { static $text = 'x'; $saved = function() use (&$text) { return $text; }; unset($text); echo $saved(); } shared();",
         "<?php string $text = 'x'; $saved = function() use (&$text) { return $text; }; unset($text); echo $saved();",
         "<?php $values = ['x']; foreach ($values as &$text) { $saved = function() use (&$text) { return $text; }; unset($text); echo $saved(); }",
@@ -79,4 +83,38 @@ fn test_reference_detach_accepts_incoming_reference_storage() {
             .values()
             .any(|names| names.contains("text"))
     );
+}
+
+/// An unconditional unset or rebinding ends a function's `global` binding of the name, which the
+/// closure and the program global keep sharing.
+#[test]
+fn test_reference_detach_accepts_a_function_global() {
+    for detach in ["unset($text);", "$own = 1; $text = &$own;"] {
+        let result = check_source_full(&format!(
+            "<?php $text = 'x'; function shared() {{ global $text; $saved = function() use (&$text) {{ return $text; }}; {detach} echo $saved(); }} shared();",
+        ))
+        .unwrap_or_else(|error| panic!("{}\n{detach}", error.message));
+        assert_eq!(
+            result.local_ref_detach_sites.values().collect::<Vec<_>>(),
+            [&HashSet::from(["text".to_string()])],
+            "{detach}",
+        );
+    }
+}
+
+/// Rebinding an alias detaches it only where every path runs the statement, and never for a
+/// parameter, whose payload type comes from its declaration.
+#[test]
+fn test_reference_detach_of_a_rebound_alias() {
+    for (source, recorded) in [
+        ("<?php $a = 1; $b = 2.5; $r = &$a; $r = &$b; echo $r;", 1),
+        ("<?php $a = 1; $b = 2.5; $r = &$a; if ($argc > 1) { $r = &$b; } echo $a;", 0),
+        ("<?php $a = 1; $b = 2.5; for ($i = 0; $i < 2; $i++) { $r = &$a; $r = &$b; } echo $a;", 0),
+        ("<?php $a = 1; $r = &$a; $r = &$r; echo $r;", 0),
+        ("<?php function f(&$r) { $b = 2.5; $r = &$b; echo $r; } $a = 1; f($a);", 0),
+    ] {
+        let result = check_source_full(source)
+            .unwrap_or_else(|error| panic!("{}\n{source}", error.message));
+        assert_eq!(result.local_ref_detach_sites.len(), recorded, "{source}");
+    }
 }

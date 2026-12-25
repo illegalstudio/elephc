@@ -22,6 +22,34 @@ pub(super) fn eval_sync_locals(ctx: &FunctionContext<'_>) -> Vec<EvalSyncLocal> 
         .collect()
 }
 
+/// Moves the box of every selected by-reference global into its persistent PHP reference.
+///
+/// The global scope and a local bound to the same cell then flush one shared reference, so
+/// neither can write a stale copy back. Must run before either scope is flushed.
+pub(super) fn share_eval_global_references(
+    ctx: &mut FunctionContext<'_>, globals: &[EvalSyncGlobal], access_mask_offset: Option<usize>,
+) {
+    for global in globals {
+        if !global_is_referenced(ctx, global) {
+            continue;
+        }
+        let skip = ctx.next_label("eval_global_share_unaccessed");
+        if let Some(offset) = access_mask_offset {
+            emit_branch_if_eval_name_unaccessed(ctx.emitter, &global.name, offset, &skip);
+        }
+        let symbol = ir_global_symbol(&global.name);
+        ctx.data.add_comm(symbol.clone(), 8);
+        crate::codegen::lower_inst::global_references::load_global_reference_wrapper(ctx, &symbol);
+        ctx.emitter.label(&skip);
+    }
+}
+
+/// Returns whether the global's symbol owns a reference cell instead of the box itself.
+pub(super) fn global_is_referenced(ctx: &FunctionContext<'_>, global: &EvalSyncGlobal) -> bool {
+    global.ty.codegen_repr() == PhpType::Mixed
+        && ctx.shared.global_has_reference(ctx.module, &global.name)
+}
+
 /// Maps PHP parameter names to their active COW shadows, never exposing incoming ABI duplicates.
 fn eval_sync_function_locals(function: &Function) -> Vec<EvalSyncLocal> {
     let shadows = function.locals.iter()
@@ -79,9 +107,11 @@ pub(super) fn eval_global_aliases(ctx: &FunctionContext<'_>) -> Vec<EvalGlobalAl
     ctx.function
         .locals
         .iter()
-        .filter(|local| local.kind == LocalKind::GlobalAlias)
         .filter_map(|local| {
             let name = local.name.clone()?;
+            if local.kind != LocalKind::GlobalAlias {
+                return None;
+            }
             Some(EvalGlobalAlias {
                 global_name: name.clone(),
                 name,
@@ -158,7 +188,11 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             // Only real global storage instructions make a name a program
             // global; eval scope ops reference names through the same data
             // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
+            if !matches!(
+                inst.op,
+                Op::LoadGlobal | Op::AcquireGlobalRefCell
+                    | Op::BindGlobalRefCell | Op::StoreGlobal | Op::InvokerRefArg
+            ) {
                 continue;
             }
             if !is_typed_superglobal {
@@ -201,7 +235,8 @@ pub(super) fn global_instruction_name<'a>(
 /// Returns the value type carried by a global load or store instruction.
 pub(super) fn global_instruction_value_type(function: &Function, inst: &Instruction) -> Option<PhpType> {
     match inst.op {
-        Op::LoadGlobalRefCell => Some(PhpType::Mixed),
+        Op::AcquireGlobalRefCell | Op::BindGlobalRefCell
+        | Op::InvokerRefArg => Some(PhpType::Mixed),
         Op::LoadGlobal => {
             let result = inst.result?;
             function.value(result).map(|value| value.php_type.clone())
@@ -331,7 +366,9 @@ fn flush_eval_global_scope_with_mask(
         emit_owned_eval_scope_value(ctx.emitter, &global.ty);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED);
+        // A shared reference needs no write-back, so its reload only handles what eval changed.
+        let snapshot = if global_is_referenced(ctx, global) { EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT } else { 0 };
+        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED | snapshot);
         if let Some(skip) = skip {
             ctx.emitter.label(&skip);
         }
@@ -404,6 +441,10 @@ pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &Eval
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    if global_is_referenced(ctx, global) {
+        crate::codegen::lower_inst::global_references::load_global_reference_wrapper(ctx, &symbol);
+        return;
+    }
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
 }
 

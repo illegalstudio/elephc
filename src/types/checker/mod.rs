@@ -919,6 +919,8 @@ pub(crate) struct Checker {
     /// yet") and therefore cannot answer this question: an `unset` above the body's only `eval`
     /// sees no barrier at all. Per-body, like every other field in [`SavedLocalBindingScope`].
     pub body_contains_eval: bool,
+    /// Names that several `global` declarations of the current body bind, filled by the same scan.
+    pub repeated_global_names: HashSet<String>,
     /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
     ///
     /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
@@ -1073,6 +1075,7 @@ pub(crate) struct SavedLocalBindingScope {
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
+    repeated_globals: HashSet<String>,
     reference_entry_locals: HashSet<String>,
     numeric_regions: HashMap<Span, HashSet<String>>,
     numeric_region_retypes: HashSet<(Span, String)>,
@@ -1198,6 +1201,47 @@ impl Checker {
             && !self.top_level_binding_is_program_global(name)
     }
 
+    /// Returns whether `$name = &$other` may give an existing alias fresh storage here.
+    ///
+    /// A name whose first storage came from a caller or a capture keeps it: lowering reads the
+    /// payload type of such a name from its declaration.
+    pub(crate) fn local_alias_is_rebindable(&self, name: &str) -> bool {
+        self.local_reference_is_detachable(name)
+            && !self.local_parameter_names.contains(name)
+            && !self.active_external_ref_bindings.contains(name)
+    }
+
+    /// Returns whether `unset($name)` or `$name = &$other` ends a function's `global` binding here.
+    ///
+    /// The name is then an ordinary local for the rest of the body. That needs a statement every
+    /// path runs, no `eval` that addresses the name, and no later `global` declaration of it.
+    pub(crate) fn function_global_is_detachable(&self, name: &str) -> bool {
+        !self.body_contains_eval
+            && self.local_conditional_depth == 0
+            && !self.null_probe_scope_is_top_level
+            && self.active_globals.contains(name)
+            && !self.repeated_global_names.contains(name)
+            && !self.local_parameter_names.contains(name)
+            && !self.active_external_ref_bindings.contains(name)
+            && !self.static_local_names.contains(name)
+            && !self.typed_local_names.contains_key(name)
+            && !self.name_is_seeded_program_storage(name)
+    }
+
+    /// Records whether the binding of `name` ends at `span`, replacing an earlier walk's decision.
+    pub(crate) fn decide_reference_detachment(&mut self, span: Span, name: &str, detached: bool) {
+        if detached {
+            self.local_ref_detach_sites.entry(span).or_default().insert(name.to_string());
+        } else if let Some(names) = self.local_ref_detach_sites.get_mut(&span) {
+            if names.remove(name) {
+                self.retired_ref_detach_sites.insert((span, name.to_string()));
+            }
+            if names.is_empty() {
+                self.local_ref_detach_sites.remove(&span);
+            }
+        }
+    }
+
     /// True when `name` is bound in a body's INCOMING environment by seeding rather than by
     /// anything the body does, and the storage behind it is not this frame's.
     ///
@@ -1307,6 +1351,7 @@ impl Checker {
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
+            repeated_globals: std::mem::take(&mut self.repeated_global_names),
             reference_entry_locals: std::mem::take(&mut self.reference_entry_locals),
             numeric_regions: std::mem::take(&mut self.numeric_region_sites),
             numeric_region_retypes: std::mem::take(&mut self.numeric_region_retypes),
@@ -1355,6 +1400,7 @@ impl Checker {
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
+        self.repeated_global_names = saved.repeated_globals;
         self.reference_entry_locals = saved.reference_entry_locals;
         self.numeric_region_sites = saved.numeric_regions;
         self.numeric_region_retypes = saved.numeric_region_retypes;

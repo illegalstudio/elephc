@@ -21,14 +21,16 @@ pub(in crate::codegen) struct ModuleRuntimeFacts {
 }
 
 impl SharedCodegenState {
-    /// Discovers borrowed global addresses once, including every emitted function table.
+    /// Returns whether the global's symbol owns a reference cell instead of the box itself.
+    ///
+    /// The names are discovered once, over every emitted function table.
     pub(in crate::codegen) fn global_has_reference(&self, module: &Module, name: &str) -> bool {
         self.global_reference_names.get_or_init(|| {
             module.functions.iter().chain(&module.class_methods).chain(&module.closures)
                 .chain(&module.fiber_wrappers).chain(&module.callback_wrappers)
                 .chain(&module.extern_callback_trampolines).chain(&module.runtime_callable_invokers)
                 .flat_map(|function| &function.instructions)
-                .filter(|inst| inst.op == Op::LoadGlobalRefCell)
+                .filter(|inst| matches!(inst.op, Op::AcquireGlobalRefCell | Op::BindGlobalRefCell | Op::InvokerRefArg))
                 .filter_map(|inst| match inst.immediate {
                     Some(Immediate::GlobalName(id)) => module.data.global_names.get(id.as_raw() as usize).cloned(),
                     _ => None,

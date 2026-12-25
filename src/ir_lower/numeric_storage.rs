@@ -126,6 +126,39 @@ pub(crate) fn lower_body(
         super::integer_local_contracts::conditional_declarations(body);
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
+    // A later use can require a boxed payload in the persistent cell of a `static` after
+    // earlier stores already chose its narrow one. Lower again with every such cell boxed from
+    // its declaration; the set only grows, and is bounded by the statics of the body.
+    // Learning that a typed parameter addresses a cell changes which stores box it, so the
+    // boxed set starts over then; that can happen once per static at most.
+    let (mut boxed_cells, mut typed_cells) = (0, 0);
+    loop {
+        box_retyped_static_cells(ctx);
+        if ctx.typed_static_cells.len() > typed_cells {
+            typed_cells = ctx.typed_static_cells.len();
+            boxed_cells = 0;
+            if ctx.boxed_static_cells.is_empty() {
+                break;
+            }
+            ctx.boxed_static_cells.clear();
+        } else if ctx.boxed_static_cells.len() > boxed_cells {
+            boxed_cells = ctx.boxed_static_cells.len();
+        } else {
+            break;
+        }
+        ctx.restore(checkpoint.clone());
+        lower_stmts(ctx, body);
+    }
+    let mut conflicts: Vec<_> = ctx.typed_static_cells.iter()
+        .filter(|(name, _)| ctx.boxed_static_cells.contains(*name)).collect();
+    conflicts.sort();
+    for (name, span) in conflicts {
+        super::diagnostics::refuse(*span, &format!(
+            "Static ${name} cannot be bound to a typed by-reference parameter here: another use \
+             in this body stores or references it as `mixed`. Declare the parameter `mixed`, or \
+             pass a separate variable and assign it back",
+        ));
+    }
     let scalar_force = loop_carried(ctx);
     let sites = ctx.numeric_closure_sites.clone();
     let tracked = ctx.numeric_tracked_locals.clone();
@@ -210,6 +243,69 @@ pub(crate) fn is_checked_int_seed(ctx: &LoweringContext<'_, '_>, mut value: Valu
         }
     }
     false
+}
+
+/// Records the static cells some store gave a payload their narrow type cannot describe.
+///
+/// Element writes and mutating builtins publish a converted container straight into the cell,
+/// so the emitted stores are the one place that shows every payload it receives. They are
+/// compared with the type the declaration bound, which is how the next call reads the cell;
+/// the local's own slot may already have followed the conversion. A store through an alias of
+/// the static (`$r = &$x; $r = 1.5;`) counts for every cell that alias may reference. Integer
+/// arithmetic narrowed for a typed parameter is the exception (`LoweringContext::store_local`).
+fn box_retyped_static_cells(ctx: &mut LoweringContext<'_, '_>) {
+    let function = ctx.builder.function();
+    let mut cells: HashMap<LocalSlotId, HashMap<String, PhpType>> = HashMap::new();
+    for (slot, cell) in function.instructions.iter()
+        .filter(|inst| inst.op == Op::PromoteLocalRefCell && !inst.operands.is_empty())
+        .filter_map(|inst| match inst.immediate {
+            Some(Immediate::LocalSlotPair { first, .. }) => {
+                Some((first, inst.result_php_type.codegen_repr()))
+            }
+            _ => None,
+        })
+    {
+        if let Some(name) = function.locals[slot.as_raw() as usize].name.clone() {
+            cells.entry(slot).or_default().insert(name, cell);
+        }
+    }
+    if cells.is_empty() {
+        return;
+    }
+    let aliases: Vec<_> = function.instructions.iter()
+        .filter(|inst| inst.op == Op::AliasLocalRefCell)
+        .filter_map(|inst| match inst.immediate {
+            Some(Immediate::LocalSlotPair { first, second }) => Some((first, second)),
+            _ => None,
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (target, source) in &aliases {
+            for (name, cell) in cells.get(source).cloned().unwrap_or_default() {
+                changed |= cells.entry(*target).or_default().insert(name, cell).is_none();
+            }
+        }
+    }
+    let mut retyped = Vec::new();
+    for inst in function.instructions.iter().filter(|inst| inst.op == Op::StoreRefCell) {
+        let (Some(Immediate::LocalSlot(slot)), Some(&value)) = (&inst.immediate, inst.operands.first())
+        else {
+            continue;
+        };
+        let Some(statics) = cells.get(slot) else { continue; };
+        let written = function.locals[slot.as_raw() as usize].name.as_ref();
+        let stored = function.value(value).map(|value| value.php_type.codegen_repr());
+        for (name, cell) in statics {
+            let narrows_int = *cell == PhpType::Int && ctx.typed_static_cells.contains_key(name)
+                && (written == Some(name) || stored == Some(PhpType::Mixed));
+            if *cell != PhpType::Mixed && stored.as_ref() != Some(cell) && !narrows_int {
+                retyped.push(name.clone());
+            }
+        }
+    }
+    ctx.boxed_static_cells.extend(retyped);
 }
 
 /// Replays one body with a binding-scoped storage contract and the original call-site proofs.

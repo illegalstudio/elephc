@@ -82,12 +82,16 @@ follows PHP's accessor order. `isset()` and `empty()` consult `__isset`, while
 reusing the boxed receiver's accessor arm and retiring its owned cell after the
 concrete result cast.
 
-Function-local references to named globals borrow the process symbol address through
-`LoadGlobalRefCell`, rather than promoting an uninitialized GlobalAlias frame slot.
-The boxed symbol owns its payload. A per-emission inventory over all function tables
-selects the existing persistent Mixed publisher for ordinary writes to referenced
-globals, keeping captured wrapper identity and publishing before payload retirement.
-This corrects local alias values, global rebinding, snapshots and destructor ordering.
+References to named globals take a lease on the global's managed reference cell through
+`AcquireGlobalRefCell`. A per-emission inventory over all function tables
+(`global_has_reference`) decides the storage of each symbol: a global that no body binds by
+reference keeps its box in the symbol, and any other symbol owns a `Mixed` reference cell that
+every load, store, container write-back, eval synchronization and web reset goes through
+(`src/codegen/lower_inst/global_references.rs`). A store publishes the new box before it retires
+the old one, so a destructor observes the new value. Before a dynamic `eval`, each referenced
+global the fragment may access moves its box into a persistent PHP reference. The global scope
+and any local still bound to the cell then share that reference, while a name rebound to other
+storage is synchronized as an ordinary local.
 The `$GLOBALS` view is a literal-name projection backed by per-global written markers:
 `unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
 element writes through a literal key still do not write back.

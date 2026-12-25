@@ -141,8 +141,13 @@ mod ternary_cast;
 mod missing_string;
 pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
+mod local_writes;
 
-pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
+pub(crate) use self::closures::expr_contains_eval_call;
+pub(crate) use self::local_writes::{
+    expr_writes_local, globals_used_by_reference, statics_used_by_reference,
+    variables_in_source_order,
+};
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;

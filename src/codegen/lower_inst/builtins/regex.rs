@@ -601,8 +601,8 @@ pub(super) fn load_pattern_and_subject(
 /// Returns the local slot represented by a `preg_match_all()` `$matches` operand.
 ///
 /// Named-argument lowering may materialize the default empty array when `$matches`
-/// was omitted. Only that empty allocation is count-only; unsupported global,
-/// static or other non-local storage must never silently discard capture output.
+/// was omitted. Only that empty allocation is count-only; other storage, such as a global's
+/// raw symbol, must never silently discard capture output.
 pub(super) fn optional_matches_local_slot(
     ctx: &FunctionContext<'_>,
     value: ValueId,

@@ -207,6 +207,9 @@ fn reload_eval_global_scope_with_mask(
         emit_eval_global_scope_get(ctx, global);
         let missing = ctx.next_label("eval_global_reload_missing");
         let done = ctx.next_label("eval_global_reload_done");
+        if access_mask_offset.is_some() && global_is_referenced(ctx, global) {
+            emit_branch_if_scope_entry_clean(ctx, &done);
+        }
         emit_branch_if_scope_entry_missing(ctx, &missing);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);

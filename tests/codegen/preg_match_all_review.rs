@@ -340,16 +340,26 @@ echo preg_match_all(subject: 'ab', pattern: '//');
     assert_eq!(out, "3|3");
 }
 
-/// Variable syntax backed by global or static storage cannot discard capture output.
+/// Global and static destinations receive the captures that later readers observe.
 #[test]
-fn preg_match_all_review_rejects_global_and_static_destinations() {
-    for source in [
-        r#"<?php $matches = []; function collect(): void { global $matches; echo preg_match_all('/a/', 'a', $matches); } collect();"#,
-        r#"<?php function collect(): void { static $matches = []; echo preg_match_all('/a/', 'a', $matches); } collect();"#,
-    ] {
-        let error = compile_cli_file_with_flags_expect_failure(source, &[]);
-        assert!(error.contains("preg_match_all(): non-local $matches destinations are not supported"), "{error}");
-    }
+fn preg_match_all_review_writes_global_and_static_destinations() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function show(): void { global $matches; echo json_encode($matches), '|'; }
+function collect(): void { global $matches; echo preg_match_all('/a(b)?/', 'ab a', $matches), ':'; }
+$matches = ['old']; collect(); show(); collect(); show();
+preg_match_all('/z/', 'x', $matches); show();
+function keep(string $subject): void {
+    static $matches = [];
+    echo json_encode($matches), preg_match_all('/[a-z]/', $subject, $matches), '|';
+}
+keep('ab'); keep('q'); keep('');
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, concat!(
+        r#"2:[["ab","a"],["b",""]]|2:[["ab","a"],["b",""]]|[[]]|"#,
+        r#"[]2|[["a","b"]]1|[["q"]]0|"#,
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Native-backed dynamic eval uses the same terminal-empty and UTF-8 progression rules.

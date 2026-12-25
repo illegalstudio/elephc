@@ -299,6 +299,14 @@ impl Checker {
             // the parent's physical property or dimension storage.
             return Ok(());
         }
+        // Lowering explains a pointer parameter itself: its message names the declaration to use.
+        let pointer = Self::is_pointer_type(expected_ty)
+            || crate::types::is_nullable_pointer_type(expected_ty);
+        if let Some(name) = self.program_global_reference_argument(arg).filter(|_| !pointer) {
+            return Self::require_global_reference_storage(
+                &name, expected_ty, arg.span, layout_contract, context,
+            );
+        }
         // Guards refine the current value, while a reference still addresses the original
         // slot. Coalescing assignments likewise keep nullable parameter storage alive.
         let storage_ty = self.guarded_local_storage_type(arg, env).unwrap_or(actual_ty).clone();
@@ -710,6 +718,38 @@ impl Checker {
             && !self.local_parameter_names.contains(name)
             && !self.name_is_seeded_program_storage(name)
             && !self.top_level_binding_is_program_global(name)
+    }
+
+    /// Returns the name of a program global passed whole as a by-reference argument.
+    ///
+    /// A global shared between scopes always lives in one boxed `mixed` cell, whatever type the
+    /// current value has. Request superglobals keep their own hash storage.
+    fn program_global_reference_argument(&self, arg: &Expr) -> Option<String> {
+        let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind else {
+            return None;
+        };
+        ((self.active_globals.contains(name) || self.top_level_binding_is_program_global(name))
+            && !crate::superglobals::is_superglobal(name)
+            && !self.name_is_seeded_program_storage(name))
+            .then(|| name.clone())
+    }
+
+    /// Accepts a program global only for a parameter that can address its boxed cell.
+    ///
+    /// Boxed, plain `array` and object parameters reach the value through the box. A scalar,
+    /// `?int`, `callable` or written array type instead reads the caller's raw storage.
+    fn require_global_reference_storage(
+        name: &str, expected_ty: &PhpType, span: crate::span::Span, layout_contract: bool, context: &str,
+    ) -> Result<(), CompileError> {
+        let boxed = expected_ty.codegen_repr() == PhpType::Mixed
+            || matches!(expected_ty, PhpType::Object(_))
+            || (expected_ty.is_php_array() && !layout_contract);
+        if boxed {
+            return Ok(());
+        }
+        Err(CompileError::new(span, &format!(
+            "{context}: {}", crate::types::typed_global_reference_message(name, expected_ty),
+        )))
     }
 
     /// Returns whether a by-reference call may give one ordinary local canonical Mixed storage.

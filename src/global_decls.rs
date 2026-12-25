@@ -5,6 +5,7 @@
 //!
 //! Called from:
 //! - `crate::types::checker::driver::check_types_impl` (once per check, before the first walk)
+//! - `Checker::run_mixed_storage_scan` (once per body, for repeated declarations)
 //! - `crate::ir_lower::function::lower_main` and the per-body lowering entry points
 //!
 //! Key details:
@@ -47,6 +48,7 @@ use crate::span::Span;
 #[derive(Default)]
 struct GlobalScan {
     names: HashSet<String>,
+    repeated: HashSet<String>,
     writes: HashSet<String>,
     dynamic_key: Option<Span>,
 }
@@ -60,6 +62,16 @@ pub(crate) fn collect_global_var_names(statements: &[Stmt]) -> HashSet<String> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.names
+}
+
+/// Collects the names that more than one `global` declaration in `body` binds.
+///
+/// Such a name can return to the program global after `unset()` or a rebinding detached it.
+/// Declarations inside nested functions count too, which only makes the answer conservative.
+pub(crate) fn collect_repeated_global_names(body: &[Stmt]) -> HashSet<String> {
+    let mut scan = GlobalScan::default();
+    collect_in_body(body, &mut scan);
+    scan.repeated
 }
 
 /// Collects the literal names assigned through `$GLOBALS['name']` anywhere in `statements`.
@@ -96,7 +108,11 @@ fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
 fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
     match &stmt.kind {
         StmtKind::Global { vars } => {
-            scan.names.extend(vars.iter().cloned());
+            for name in vars {
+                if !scan.names.insert(name.clone()) {
+                    scan.repeated.insert(name.clone());
+                }
+            }
         }
         StmtKind::If {
             condition,

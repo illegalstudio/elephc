@@ -57,12 +57,16 @@ fn lower_reference_property_bind(
     // matches the property's representation. A mismatch needs a shared-cell widening this
     // lowering cannot express safely, so refuse instead of writing a raw scalar through a
     // property reader that expects a boxed Mixed value.
+    ctx.define_referenced_global(source, Some(span));
     if ctx.is_ref_bound_local(source) {
         let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
         let property_ty = object_property_type(ctx, receiver.value, property)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr();
+        if property_ty == PhpType::Mixed {
+            ctx.widen_static_cell_local(source);
+        }
         let source_ty = ctx.local_reference_payload_type(source).codegen_repr();
         if property_ty != source_ty {
             crate::ir_lower::diagnostics::refuse(

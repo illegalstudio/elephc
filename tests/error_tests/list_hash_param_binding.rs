@@ -59,7 +59,7 @@ fn test_error_shared_list_storage_cannot_bind_hash_reference() {
     );
     expect_error(
         &hashes("$g = [4, 5]; function run(): void { global $g; put($g); } run();"),
-        BY_REFERENCE,
+        "global $g is stored as `mixed` and cannot back a by-reference parameter",
     );
 }
 

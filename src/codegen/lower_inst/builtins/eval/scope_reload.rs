@@ -237,9 +237,15 @@ pub(super) fn store_mixed_scope_cell_to_global(
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    let referenced = global_is_referenced(ctx, global);
     let rejected = ctx.next_label("eval_global_reload_rejected");
     scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
     match &ty {
+        PhpType::Mixed if referenced => {
+            emit_shared_global_reload(ctx, &global.name, &symbol, pending_throw, &rejected);
+            abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+            replace_referenced_eval_global(ctx, &symbol, pending_throw);
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
             replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
@@ -283,6 +289,53 @@ pub(super) fn store_mixed_scope_cell_to_global(
     }
     ctx.emitter.label(&rejected);
     Ok(())
+}
+
+/// Reloads a referenced global whose scope entry is itself a PHP reference, then jumps to `done`.
+///
+/// Writes already reached the global through its own shared reference; another one means the
+/// fragment rebound the name. Falls through with the entry in the result for a plain value.
+fn emit_shared_global_reload(
+    ctx: &mut FunctionContext<'_>, name: &str, symbol: &str, pending_throw: Option<usize>, done: &str,
+) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let plain = ctx.next_label("eval_global_reload_plain");
+    let shared = ctx.next_label("eval_global_reload_shared");
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_is");
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &plain);
+    crate::codegen::lower_inst::global_references::load_global_reference_wrapper(ctx, symbol);
+    let entry = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, entry, 0);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- skip a reload when the eval scope still holds the global's own reference --
+            ctx.emitter.instruction(&format!("cmp {result}, {entry}"));         // detect the global's own reference in the eval scope
+            ctx.emitter.instruction(&format!("b.eq {shared}"));                 // its value already reached every alias
+        }
+        Arch::X86_64 => {
+            // -- skip a reload when the eval scope still holds the global's own reference --
+            ctx.emitter.instruction(&format!("cmp {result}, {entry}"));         // detect the global's own reference in the eval scope
+            ctx.emitter.instruction(&format!("je {shared}"));                   // its value already reached every alias
+        }
+    }
+    abi::emit_pop_reg(ctx.emitter, result);
+    crate::codegen::lower_inst::global_references::rebind_global_to_reference(ctx, name, pending_throw);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&shared);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&plain);
+    abi::emit_pop_reg(ctx.emitter, result);
+}
+
+/// Publishes an acquired box through a referenced global's cell, so its aliases observe it.
+fn replace_referenced_eval_global(
+    ctx: &mut FunctionContext<'_>, symbol: &str, pending_throw: Option<usize>,
+) {
+    ctx.emitter.comment("publish eval global replacement through its reference cell");
+    crate::codegen::lower_inst::global_references::exchange_referenced_global(ctx, symbol);
+    retire_eval_replacement_owner(ctx.emitter, &PhpType::Mixed, pending_throw);
 }
 
 /// Publishes an acquired global owner before retiring its old payload, including identical pointers.
@@ -376,7 +429,7 @@ pub(super) fn retire_eval_replacement_owner(
 }
 
 /// Retires a unary owner through the same exception boundary as ordinary scope replacements.
-pub(super) fn retire_eval_owner_with_entry(
+pub(in crate::codegen::lower_inst) fn retire_eval_owner_with_entry(
     emitter: &mut crate::codegen_support::emit::Emitter,
     entry: &str, pending_throw: Option<usize>,
 ) {
@@ -477,7 +530,13 @@ pub(super) fn store_missing_scope_entry_to_global(
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    let referenced = global_is_referenced(ctx, global);
     match &ty {
+        PhpType::Mixed if referenced => {
+            crate::codegen::lower_inst::global_references::unset_global_binding(
+                ctx, &global.name, pending_throw,
+            );
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             let symbol_name = ctx.emitter.target.extern_symbol("__elephc_eval_value_null");
             abi::emit_call_label(ctx.emitter, &symbol_name);

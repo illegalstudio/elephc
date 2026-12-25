@@ -86,6 +86,9 @@ fn transfer_payload(
         return;
     };
     let payload = match (inst.op, inst.immediate.as_ref()) {
+        // The one-operand form binds a static's existing cell, whatever the name held before.
+        (Op::PromoteLocalRefCell, _) if !inst.operands.is_empty() =>
+            Some(inst.result_php_type.codegen_repr()),
         (Op::PromoteLocalRefCell, _) => {
             if may_ref.contains(&(id, slot)) { return; }
             function.locals.get(slot.as_raw() as usize).map(|local| local.php_type.codegen_repr())
@@ -118,6 +121,9 @@ pub(super) fn stable_payload_types(
             continue;
         };
         let payload_ty = match (inst.op, inst.immediate.as_ref()) {
+            (Op::PromoteLocalRefCell, _) if !inst.operands.is_empty() => {
+                Some(inst.result_php_type.clone())
+            }
             // A promotion allocates from the owner slot only when the target can still be raw.
             // Once every incoming path already stores a cell, it is idempotent and must not
             // conflict with a narrower payload ABI established by an external binding.
