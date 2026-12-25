@@ -70,6 +70,32 @@ fn core_ini_runtime_access_display_modes_and_restore() {
     assert_eq!(state.display_errors(), 1);
 }
 
+/// A run-time `error_log` outside `open_basedir` is refused like php's OnUpdateErrorLog, while
+/// `syslog`, the root itself, paths under it (also through a missing `x/..`) and the empty
+/// value pass, while a sibling sharing the root's name prefix is refused.
+#[test]
+fn core_ini_error_log_respects_open_basedir() {
+    let root = std::env::temp_dir().join(format!("elephc_core_ini_basedir_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root_text = root.to_string_lossy().into_owned();
+    let (mut state, _) = CoreIni::with_overrides(&settings(&[(b"open_basedir", root_text.as_bytes())]));
+    let outside = root.parent().unwrap().join("outside.log");
+    assert!(state.set(b"error_log", IniString::new(outside.to_string_lossy().as_bytes())).is_none());
+    assert_eq!(&*state.get(b"error_log").unwrap(), b"");
+    // The root is a directory, not a byte prefix: a sibling sharing its name prefix is outside.
+    let sibling = format!("{root_text}b/x.log");
+    assert!(state.set(b"error_log", IniString::new(sibling.as_bytes())).is_none(), "{sibling}");
+    assert!(state.set(b"error_log", IniString::new(root_text.as_bytes())).is_some());
+    for accepted in [b"syslog".to_vec(), root.join("in.log").to_string_lossy().into_owned().into_bytes(),
+        root.join("missing/../in.log").to_string_lossy().into_owned().into_bytes(), Vec::new()] {
+        assert!(state.set(b"error_log", IniString::new(&accepted)).is_some(), "{}", String::from_utf8_lossy(&accepted));
+    }
+    // Startup values are not checked, as in php.
+    let (state, _) = CoreIni::with_overrides(&settings(&[(b"open_basedir", root_text.as_bytes()), (b"error_log", outside.to_string_lossy().as_bytes())]));
+    assert_eq!(&*state.get(b"error_log").unwrap(), outside.to_string_lossy().as_bytes());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// Keeps original global/raw identities while scalar getters normalize one-byte strings.
 #[test]
 fn core_ini_array_and_scalar_identity_contracts() {
@@ -138,10 +164,11 @@ fn core_ini_abi_and_query_provider_share_request_state() {
     let mut all = call(INI_GET_ALL, &[MbArgV1::boolean(true)]);
     let bytes = unsafe { std::slice::from_raw_parts(all.bytes, all.len as usize) };
     let (graph, owners) = decode_ini_array(bytes, all.value as u64).unwrap();
-    // Seven Core directives: php's six (including `filter.default`/`filter.default_flags`)
-    // plus `open_basedir`; two owned strings (name and value) per entry.
-    assert_eq!(graph.arrays()[0].len(), 7);
-    assert_eq!(owners.len(), 14);
+    // Ten Core directives: php's six (including `filter.default`/`filter.default_flags`),
+    // `open_basedir`, and the error-routing trio `html_errors`, `log_errors`, `error_log`;
+    // two owned strings (name and value) per entry.
+    assert_eq!(graph.arrays()[0].len(), 10);
+    assert_eq!(owners.len(), 20);
     unsafe { elephc_mbstring_release_v1(&mut all); }
     std::thread::spawn(|| assert_eq!(query(QUERY_CONFIG_ENTRY), (b";&".to_vec(), 2, 1, 0))).join().unwrap();
     assert_eq!(query(QUERY_CONFIG_FIELD).3, 1);

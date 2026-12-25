@@ -898,25 +898,25 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
 }
 
 /// Emits the AArch64 controlled-fatal exits for invalid widths/specifiers/argument counts,
-/// concat overflow. Each writes a PHP-shaped diagnostic
-/// to stderr and exits with PHP's fatal-error status (255).
+/// concat overflow. Each reports a PHP-shaped `E_ERROR`
+/// through the shared runtime-fatal path and exits with PHP's fatal-error status (255).
 fn emit_fatal_paths(emitter: &mut Emitter) {
-    emit_fatal(emitter, "__rt_sprintf_wfatal", "_sprintf_width_msg", SPRINTF_WIDTH_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_ofatal", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_afatal", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_sfatal", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
+    emit_fatal(emitter, "__rt_sprintf_wfatal", "_sprintf_width_msg", SPRINTF_WIDTH_MSG);
+    emit_fatal(emitter, "__rt_sprintf_ofatal", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG);
+    emit_fatal(emitter, "__rt_sprintf_afatal", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG);
+    emit_fatal(emitter, "__rt_sprintf_sfatal", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG);
 }
 
-/// Emits one AArch64 fatal exit block: write `len` bytes of `symbol` to stderr, then exit
-/// with status 255 (the status PHP uses for an uncaught fatal error).
-fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, len: usize) {
+/// Emits one fatal exit block: reports the message inside the legacy `Fatal error: ...\n`
+/// `text` stored at `symbol` through the shared runtime-fatal path (display_errors,
+/// html_errors, log_errors, error_get_last at the call site) and ends the program with
+/// php's fatal status 255 after the shutdown functions.
+fn emit_fatal(emitter: &mut Emitter, label: &str, symbol: &str, text: &str) {
     emitter.label(label);
-    emitter.instruction("mov x0, #2");                                          // write the diagnostic to stderr
-    abi::emit_symbol_address(emitter, "x1", symbol);
-    emitter.instruction(&format!("mov x2, #{}", len));                          // exact diagnostic byte length
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #255");                                        // PHP exits with 255 on a fatal error
-    emitter.syscall(1);
+    emitter.instruction("mov x9, sp");                                          // a fatal exit may be taken mid-conversion
+    emitter.instruction("and x9, x9, #-16");                                    // round down to the 16-byte call alignment
+    emitter.instruction("mov sp, x9");                                          // this path never returns, so sp is not restored
+    crate::codegen_support::runtime::exceptions::emit_runtime_fatal_exit(emitter, symbol, text);
 }
 
 #[cfg(test)]

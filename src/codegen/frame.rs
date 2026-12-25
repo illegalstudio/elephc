@@ -1390,6 +1390,31 @@ fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("install the compiled display_errors mode");
     abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
+    // The rest of php_error_cb's configuration: html_errors (On by default under the web
+    // SAPI), log_errors and the error_log destination, a NUL-terminated data-section path. A
+    // runtime ini_set() copy is owned by the runtime and freed before the compiled one is
+    // installed (a `--web` request start reaches here once per request).
+    ctx.emitter.comment("install the compiled html_errors, log_errors and error_log");
+    let html = crate::codegen_support::html_errors_enabled();
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(html));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_html_errors", 0);
+    let log = crate::codegen_support::log_errors_enabled();
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(log));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_log_errors", 0);
+    abi::emit_call_label(ctx.emitter, "__rt_error_log_release");
+    match crate::codegen_support::error_log_path() {
+        Some(path) => {
+            let mut bytes = path.into_bytes();
+            let len = bytes.len();
+            bytes.push(0);
+            let (label, _) = ctx.data.add_string(&bytes);
+            abi::emit_symbol_address(ctx.emitter, scratch, &label);
+            abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_error_log_ptr", 0);
+            abi::emit_load_int_immediate(ctx.emitter, scratch, len as i64);
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, scratch, 0),
+    }
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_error_log_len", 0);
 }
 
 /// Selects the CPU timer behind `max_execution_time` and arms the startup value.

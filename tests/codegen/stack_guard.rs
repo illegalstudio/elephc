@@ -1,6 +1,6 @@
 //! Purpose:
 //! Integration or regression tests for the call-stack overflow guard: unbounded recursion
-//! must end in a controlled fatal on stderr with a non-zero exit instead of a raw SIGSEGV,
+//! must end in a controlled fatal (routed like any php error) with a non-zero exit instead of a raw SIGSEGV,
 //! while legitimately deep recursion must keep working on both the OS stack and the
 //! coroutine stacks used by generators and fibers.
 //!
@@ -21,7 +21,7 @@ use crate::support::*;
 
 /// PHP 8.3+ reports runaway recursion as `Maximum call stack size ... reached. Infinite
 /// recursion?`; elephc reports the same condition with the same wording minus the byte
-/// count and source location, which the fatal path cannot produce.
+/// count, which the fatal path does not track.
 const OVERFLOW_MESSAGE: &str = "Maximum call stack size reached. Infinite recursion?";
 
 /// Verifies that direct unbounded recursion reports the controlled call-stack fatal on

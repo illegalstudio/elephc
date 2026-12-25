@@ -266,9 +266,10 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #24]");                                   // remember the interpreter's file length
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the requested warning line
     abi::emit_store_reg_to_symbol(emitter, "x10", "_php_diagnostic_line", 0);
-    emitter.instruction("mov x9, xzr");                                         // clear the file pointer: token_get_all names no file
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file_len", 0);
+    abi::emit_symbol_address(emitter, "x11", "_script_source_file");
+    abi::emit_store_reg_to_symbol(emitter, "x11", "_php_diagnostic_file", 0);
+    emitter.instruction("mov x11, xzr");                                        // publish an empty, non-null file name: token_get_all names no file
+    abi::emit_store_reg_to_symbol(emitter, "x11", "_php_diagnostic_file_len", 0);
     emitter.instruction("mov x2, x1");                                          // move warning length into the runtime diagnostic length register
     emitter.instruction("mov x1, x0");                                          // move warning pointer into the runtime diagnostic buffer register
     emitter.instruction("bl __rt_diag_warning");                                // emit or suppress one eval runtime warning
@@ -307,6 +308,8 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("mov x2, x1");                                          // adapt the already-filtered warning length to the writer ABI
     emitter.instruction("mov x1, x0");                                          // adapt the already-filtered warning pointer to the writer ABI
     emitter.instruction("b __rt_diag_write");                                   // do not redispatch trigger_error default output
+    label_c_global(emitter, "__elephc_eval_php_error");
+    emitter.instruction("b __rt_php_error_emit");                               // render eval's default-path error like php_error_cb, same six C arguments
     label_c_global(emitter, "__elephc_eval_record_last_error");
     emitter.instruction("b __rt_last_error_record");                            // record eval's default-path error with the same six C arguments
 

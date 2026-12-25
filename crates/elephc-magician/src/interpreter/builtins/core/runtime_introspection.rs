@@ -339,7 +339,7 @@ pub(in crate::interpreter) fn eval_display_php_error(
         Err(status) => return Err(status),
     };
     if reporting_mask & level != 0 {
-        values.warning_unhandled(&format_user_error(message, level, None, None, context))?;
+        display_default_error(message, level, None, None, context, values)?;
     }
     Ok(())
 }
@@ -385,29 +385,25 @@ pub(in crate::interpreter) fn eval_dispatch_php_error_at(
         Err(status) => return Err(status),
     };
     if !handled && reporting_mask & level != 0 {
-        values.warning_unhandled(&format_user_error(message, level, file, line, context))?;
+        display_default_error(message, level, file, line, context, values)?;
     }
     Ok(handled)
 }
 
-/// Formats PHP's default user diagnostic with its category and source location.
-fn format_user_error(
+/// Renders PHP's default diagnostic at its site (the eval call site unless one is given)
+/// through the host's shared error path.
+fn display_default_error(
     message: &str,
     level: i64,
     file: Option<&str>,
     line: Option<usize>,
     context: &ElephcEvalContext,
-) -> String {
-    let category = match level {
-        E_USER_ERROR => "Fatal error",
-        E_WARNING | E_USER_WARNING => "Warning",
-        E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
-        _ => "Notice",
-    };
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
     let (call_file, _, call_line, _) = context.call_site();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
-    format!("{category}: {message} in {file} on line {line}\n")
+    values.php_error_unhandled(level, message, file, line)
 }
 
 /// Invokes the active handler and returns whether it suppressed the default diagnostic.
