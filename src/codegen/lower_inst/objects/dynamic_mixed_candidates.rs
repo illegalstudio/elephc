@@ -508,10 +508,11 @@ pub(super) fn dynamic_new_constrained_refusals(
 
 /// Whether a builtin constructor's PHP-visible signature has no optional parameter.
 ///
-/// The prelude adapter for MessageFormatter declares both constructor parameters with a null
-/// default so the class can run its own `func_num_args()` guard, but PHP's constructor takes two
-/// required arguments and reports `expects exactly 2 arguments`. Keep that wording instead of
-/// reading the adapter default as an optional PHP parameter.
+/// The prelude adapters for MessageFormatter and DateTimeZone add defaults that PHP does not have:
+/// MessageFormatter declares both parameters with a null default for its `func_num_args()` guard,
+/// and DateTimeZone supplies a synthetic `'UTC'` default even though PHP requires `$timezone`.
+/// Keep PHP's exact-arity wording instead of reading those adapter defaults as optional PHP
+/// parameters.
 fn constructor_surplus_arity_is_exact(
     declaring: &str,
     required: usize,
@@ -519,7 +520,10 @@ fn constructor_surplus_arity_is_exact(
     variadic: bool,
 ) -> bool {
     (required == regular && !variadic)
-        || php_symbol_key(declaring.trim_start_matches('\\')) == "messageformatter"
+        || matches!(
+            php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+            "messageformatter" | "datetimezone"
+        )
 }
 
 /// Returns true when `class_name` is `ancestor` or descends from it.
