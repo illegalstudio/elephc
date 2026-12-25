@@ -97,6 +97,9 @@ use declaration_metadata::{
 /// any `try`, is checked once: a top-level guarded call is in no callee summary, and a `try`
 /// sees its own guarded calls through the sites recorded so far in the same pass.
 ///
+/// A program whose untyped overrides return in different shapes is checked again with those
+/// families returning `mixed` from the start; see `override_returns`.
+///
 /// A program with variadic closures that some call may hand string keys is checked again with
 /// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
 pub(super) fn check_types_impl(
@@ -120,17 +123,27 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    let mut widened_families = std::collections::BTreeSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.widened_override_families = widened_families.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
+        // A function read a method's return type before its override family was widened.
+        let widened_more = checker.widened_override_families.len() > widened_families.len();
+        if widened_more {
+            widened_families.clone_from(&checker.widened_override_families);
+        }
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            continue;
+        }
+        if widened_more {
             continue;
         }
         return result.map(|global_env| (checker, global_env));
@@ -630,6 +643,7 @@ fn check_types_pass(
     // object passed or returned as `Stringable` must already satisfy it, or the first pass
     // reports an error the final pass cannot withdraw.
     apply_implicit_stringable_interfaces(&mut checker.classes);
+    checker.install_widened_override_families();
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
     // bound is reported now, alone, instead of as whatever the instantiated body trips over.

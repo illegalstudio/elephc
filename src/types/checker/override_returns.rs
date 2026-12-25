@@ -1,33 +1,45 @@
 //! Purpose:
-//! Unifies the inferred return types of untyped instance methods across an override family.
-//! A caller typed as the ancestor reads the ancestor's return representation, so an untyped
-//! member whose inferred result travels in another shape than a relative's is boxed as `mixed`.
+//! Unifies the inferred return types of untyped methods across an override family.
+//! A caller typed as the ancestor, or a `static::` call in it, reads the ancestor's return
+//! representation, so an untyped member whose inferred result travels in another shape than a
+//! relative's is boxed as `mixed`.
 //!
 //! Called from:
 //! - `crate::types::checker::method_pass` while it writes inferred method return types.
+//! - `crate::types::checker::driver`, which repeats the check with the widened families installed.
 //!
 //! Key details:
 //! - Only undeclared members are widened. A declared override of an untyped parent keeps its
 //!   type and is reached through the retired-slot adapter (`schema::classes::narrowed_slots`),
 //!   which returns through the parent's final, possibly widened, type.
-//! - The method pass repeats until class metadata is stable, so every member of a disagreeing
-//!   family converges on `mixed` regardless of the order bodies are inferred in.
+//! - Functions are resolved before method bodies, so one that calls such a method already read
+//!   the narrower type. The family is recorded and the whole check runs again with it widened
+//!   from the start; the record only grows, so this terminates.
 //! - Objects share one pointer representation, so object returns of different classes agree.
 
 use crate::parser::ast::Visibility;
-use crate::types::PhpType;
+use crate::types::{ClassInfo, FunctionSig, PhpType};
 
 use super::Checker;
 
+/// An override family: its topmost class, the method key, and whether the method is static.
+pub(crate) type OverrideFamily = (String, String, bool);
+
+/// Returns the signature of `method_key` on `info`, among its static or its instance methods.
+fn family_sig<'a>(info: &'a ClassInfo, method_key: &str, is_static: bool) -> Option<&'a FunctionSig> {
+    if is_static { info.static_methods.get(method_key) } else { info.methods.get(method_key) }
+}
+
 impl Checker {
     /// Returns `effective` widened to `mixed` when this untyped method's inferred return travels
-    /// in another shape than an override relative's.
+    /// in another shape than an override relative's, or its family was already widened.
     ///
     /// `class_name` implements `method_key`; `declared` says whether it carries a return hint.
     pub(super) fn unify_untyped_override_return(
         &self,
         class_name: &str,
         method_key: &str,
+        is_static: bool,
         declared: bool,
         effective: PhpType,
     ) -> PhpType {
@@ -37,11 +49,15 @@ impl Checker {
         if declared || matches!(method_key, "__construct" | "__destruct" | "__clone") {
             return effective;
         }
-        let family = self.override_family_impls(class_name, method_key);
+        let root = self.override_family_root(class_name, method_key, is_static);
+        if self.widened_override_families.contains(&(root.clone(), method_key.to_string(), is_static)) {
+            return PhpType::Mixed;
+        }
+        let family = self.override_family_impls(&root, method_key, is_static);
         let disagrees = family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
             self.classes
                 .get(owner)
-                .and_then(|info| info.methods.get(method_key))
+                .and_then(|info| family_sig(info, method_key, is_static))
                 .is_some_and(|sig| {
                     !sig.by_ref_return && return_shapes_disagree(&sig.return_type, &effective)
                 })
@@ -53,22 +69,39 @@ impl Checker {
         }
     }
 
-    /// Widens every untyped member of `class_name`'s `method_key` family to `mixed`.
+    /// Widens every untyped member of `class_name`'s `method_key` family to `mixed` and records
+    /// the family, so the driver repeats the check for the callers resolved before it.
+    pub(super) fn widen_untyped_override_family(
+        &mut self,
+        class_name: &str,
+        method_key: &str,
+        is_static: bool,
+    ) {
+        let family = (
+            self.override_family_root(class_name, method_key, is_static),
+            method_key.to_string(),
+            is_static,
+        );
+        self.box_override_family_returns(&family);
+        self.widened_override_families.insert(family);
+    }
+
+    /// Installs the families an earlier pass widened, before any body is checked.
+    pub(super) fn install_widened_override_families(&mut self) {
+        for family in self.widened_override_families.clone() {
+            self.box_override_family_returns(&family);
+        }
+    }
+
+    /// Types every untyped member of `family` as returning `mixed`.
     ///
     /// Members the pass never infers, such as an abstract untyped declaration, still carry the
     /// syntactic guess their callers would read, so the whole family moves together.
-    pub(super) fn widen_untyped_override_family(&mut self, class_name: &str, method_key: &str) {
-        let root = self.override_family_root(class_name, method_key);
-        let members: Vec<String> = self
-            .classes
-            .iter()
-            .filter(|(name, info)| {
-                info.methods.contains_key(method_key) && self.class_descends_from(name, &root)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in members {
-            if let Some(sig) = self.classes.get_mut(&name).and_then(|info| info.methods.get_mut(method_key)) {
+    fn box_override_family_returns(&mut self, (root, method_key, is_static): &OverrideFamily) {
+        for name in self.override_family_members(root, method_key, *is_static) {
+            let Some(info) = self.classes.get_mut(&name) else { continue };
+            let methods = if *is_static { &mut info.static_methods } else { &mut info.methods };
+            if let Some(sig) = methods.get_mut(method_key) {
                 if !sig.declared_return && !sig.by_ref_return {
                     sig.return_type = PhpType::Mixed;
                 }
@@ -77,12 +110,17 @@ impl Checker {
     }
 
     /// Returns the topmost ancestor of `class_name` that exposes `method_key` to subclasses.
-    fn override_family_root(&self, class_name: &str, method_key: &str) -> String {
+    fn override_family_root(&self, class_name: &str, method_key: &str, is_static: bool) -> String {
         let mut root = class_name.to_string();
         while let Some(parent) = self.classes.get(&root).and_then(|info| info.parent.clone()) {
             let Some(parent_info) = self.classes.get(&parent) else { break };
-            if !parent_info.methods.contains_key(method_key)
-                || matches!(parent_info.method_visibilities.get(method_key), Some(Visibility::Private))
+            let visibilities = if is_static {
+                &parent_info.static_method_visibilities
+            } else {
+                &parent_info.method_visibilities
+            };
+            if family_sig(parent_info, method_key, is_static).is_none()
+                || matches!(visibilities.get(method_key), Some(Visibility::Private))
             {
                 break;
             }
@@ -91,22 +129,25 @@ impl Checker {
         root
     }
 
-    /// Lists the classes whose bodies implement `method_key` in `class_name`'s override family.
-    ///
-    /// The family is rooted at the topmost ancestor that exposes the method to subclasses (a
-    /// private ancestor method is not overridden) and spans every class descending from it.
-    fn override_family_impls(&self, class_name: &str, method_key: &str) -> Vec<String> {
-        let root = self.override_family_root(class_name, method_key);
+    /// Lists the classes at or below `root` that have `method_key`, declared or inherited.
+    fn override_family_members(&self, root: &str, method_key: &str, is_static: bool) -> Vec<String> {
+        self.classes
+            .iter()
+            .filter(|(name, info)| {
+                family_sig(info, method_key, is_static).is_some() && self.class_descends_from(name, root)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Lists the classes whose bodies implement `method_key` in the override family of `root`,
+    /// the topmost ancestor that exposes the method (a private one is not overridden).
+    fn override_family_impls(&self, root: &str, method_key: &str, is_static: bool) -> Vec<String> {
         let mut impls = Vec::new();
-        for (name, info) in &self.classes {
-            if !info.methods.contains_key(method_key) || !self.class_descends_from(name, &root) {
-                continue;
-            }
-            let owner = info
-                .method_impl_classes
-                .get(method_key)
-                .cloned()
-                .unwrap_or_else(|| name.clone());
+        for name in self.override_family_members(root, method_key, is_static) {
+            let info = &self.classes[&name];
+            let owners = if is_static { &info.static_method_impl_classes } else { &info.method_impl_classes };
+            let owner = owners.get(method_key).cloned().unwrap_or(name);
             if !impls.contains(&owner) {
                 impls.push(owner);
             }

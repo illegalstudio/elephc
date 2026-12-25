@@ -152,7 +152,7 @@ fn apply_static_method(
             ));
         }
     }
-    if let Some(parent_sig) = state.static_sigs.get(&method_key) {
+    if let Some(parent_sig) = state.static_sigs.get(&method_key).cloned() {
         let parent_is_source = state
             .static_method_declaring_classes
             .get(&method_key)
@@ -161,13 +161,14 @@ fn apply_static_method(
             checker,
             class,
             method,
-            parent_sig,
+            &parent_sig,
             state
                 .late_static_static_method_returns
                 .get(&method_key),
             true,
             parent_is_source,
         )?;
+        state.retire_static_return_slot(&method_key, &parent_sig, &sig);
     } else if has_override_attribute(method)
         && !interface_declares_method(checker, state, class, &method_key, true)
         && !satisfies_trait_requirement(checker, class, &method_key)

@@ -285,3 +285,126 @@ var_dump((new C())->f());
     );
     assert_eq!(out, "int(3)\nint(13)\nint(10)\n");
 }
+
+/// Verifies functions and closures calling an untyped method whose overrides return other shapes.
+///
+/// Functions are resolved before method bodies, so they used to keep the parent's own type and
+/// read the override's string or `null` as an integer.
+#[test]
+fn test_function_reads_the_unified_return_of_an_untyped_override_family() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public function n(int $r) { return $r; } }
+class B extends A { public function n(int $r) { return "b$r"; } }
+class V { public function n() { } }
+class W extends V { public function n() { return null; } }
+class X extends W { public function n() { return true; } }
+class L { public function n() { return [1]; } }
+class M extends L { public function n() { return ["a" => 1]; } }
+class K extends A { public function n(int $r) { return parent::n($r) . "k"; } }
+function via(A $o) { return $o->n(1); }
+function local(A $o) { $x = $o->n(2); return $x; }
+function twice(A $o) { return via($o); }
+function typed(A $o): string { return $o->n(4); }
+function show(A $o) { echo $o->n(3), gettype($o->n(3)), "|"; }
+function v(V $o) { return $o->n(); }
+function l(L $o) { return $o->n(); }
+$c = fn(A $o) => $o->n(5);
+foreach ([new A, new B, new K] as $o) {
+    show($o);
+    var_dump(via($o), local($o), twice($o), typed($o), $c($o));
+}
+var_dump(v(new V), v(new W), v(new X));
+echo json_encode([l(new L), l(new M)]), "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"3integer|int(1)
+int(2)
+int(1)
+string(1) "4"
+int(5)
+b3string|string(2) "b1"
+string(2) "b2"
+string(2) "b1"
+string(2) "b4"
+string(2) "b5"
+3kstring|string(2) "1k"
+string(2) "2k"
+string(2) "1k"
+string(2) "4k"
+string(2) "5k"
+NULL
+NULL
+bool(true)
+[[1],{"a":1}]
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies `static::` calls reaching overrides that return in another representation, inferred
+/// or declared, through a grandchild, a variadic, `func_num_args()` and an abstract parent.
+#[test]
+fn test_static_override_returns_through_late_static_binding() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P {
+    public static function n($a, ...$r) { return $a; }
+    public static function k($a) { return [$a]; }
+    public static function w() { return static::class; }
+    public static function d(): int|string|null { return 1; }
+    public static function c() { return func_num_args(); }
+    public static function e() { return 1; }
+    public static function run($a) {
+        return json_encode([static::n($a, 1, 2), static::k($a), static::w(), static::d(), static::c(1, 2, 3), static::e()]);
+    }
+    public function inst() { return json_encode([static::k("i"), static::d()]); }
+}
+class Q extends P {
+    public static function n($a, ...$r) { return "q" . $a . count($r); }
+    public static function k($a) { return "k$a"; }
+    public static function w() { return [static::class]; }
+    public static function d(): ?string { return static::class; }
+    public static function c() { return "c" . func_num_args(); }
+    public static function e(): string { return "e"; }
+}
+class R extends Q {
+    public static function d(): string { return "R" . static::class; }
+    public static function k($a) { return parent::k($a) . "!"; }
+}
+class S extends R {}
+abstract class F {
+    abstract public static function make();
+    public static function build() { return static::make(); }
+}
+class F1 extends F { public static function make() { return 1.5; } }
+class F2 extends F { public static function make() { return "two"; } }
+function s() { return Q::k("f") . P::n(1); }
+foreach (['P', 'Q', 'R', 'S'] as $c) {
+    echo $c::run("x"), "\n";
+}
+echo (new P)->inst(), (new S)->inst(), s(), "\n";
+var_dump(F1::build(), F2::build(), Q::d(), S::k(3), P::e(), R::e());
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"["x",["x"],"P",1,3,1]
+["qx2","kx",["Q"],"Q","c3","e"]
+["qx2","kx!",["R"],"RR","c3","e"]
+["qx2","kx!",["S"],"RS","c3","e"]
+[["i"],1]["ki!","RS"]kf1
+float(1.5)
+string(3) "two"
+string(1) "Q"
+string(3) "k3!"
+int(1)
+string(1) "e"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

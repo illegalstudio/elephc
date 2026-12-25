@@ -149,6 +149,8 @@ pub(crate) struct Checker {
     /// Closures whose body reads its by-value variadic collector as an exact `array`. Installed
     /// before the walk by `callables::keyed_closure_tail`.
     pub(crate) keyed_variadic_closures: HashSet<Span>,
+    /// Override families whose untyped members return `mixed` because their bodies disagree.
+    pub(crate) widened_override_families: std::collections::BTreeSet<override_returns::OverrideFamily>,
     /// Every closure literal with a by-value variadic collector this walk has met.
     pub(crate) variadic_closures: HashSet<Span>,
     /// Whether some call through a callable value may pass string keys.
