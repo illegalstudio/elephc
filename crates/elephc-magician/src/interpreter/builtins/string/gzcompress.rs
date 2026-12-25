@@ -138,7 +138,7 @@ fn eval_gz_write_all<W: Write>(
 }
 
 /// Reads all bytes from a decompression stream.
-fn eval_gz_read<R: Read>(mut decoder: R) -> std::io::Result<Vec<u8>> {
+pub(super) fn eval_gz_read<R: Read>(mut decoder: R) -> std::io::Result<Vec<u8>> {
     let mut decoded = Vec::new();
     decoder.read_to_end(&mut decoded)?;
     Ok(decoded)

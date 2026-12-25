@@ -107,6 +107,9 @@ pub(super) fn lower(
         RuntimeFnId::Gzcompress => Some({
             crate::codegen::lower_inst::builtins::strings::lower_gzcompress(ctx, inst)
         }),
+        RuntimeFnId::Gzdecode => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_gzdecode(ctx, inst)
+        }),
         RuntimeFnId::Gzdeflate => Some({
             crate::codegen::lower_inst::builtins::strings::lower_gzdeflate(ctx, inst)
         }),

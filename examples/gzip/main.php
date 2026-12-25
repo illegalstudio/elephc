@@ -20,3 +20,7 @@ echo "raw deflated size: " . strlen($deflated) . "\n";
 
 $inflated = gzinflate($deflated);
 echo "inflated matches original: " . ($inflated === $original ? "yes" : "no") . "\n";
+
+// gzdecode() accepts the gzip file format, including its header and CRC trailer.
+$gzip = hex2bin("1f8b0800000000000003cb48cdc9c96728cf2fca490100b314e60a0b000000");
+echo "gzip decoded: " . gzdecode($gzip) . "\n";

@@ -65,7 +65,7 @@ use simple::*;
 use split::*;
 
 pub(crate) use compression::{
-    lower_gzcompress, lower_gzdeflate, lower_gzinflate, lower_gzuncompress,
+    lower_gzcompress, lower_gzdecode, lower_gzdeflate, lower_gzinflate, lower_gzuncompress,
 };
 pub(crate) use hash::{
     lower_crc32, lower_hash, lower_hash_algos, lower_hash_copy, lower_hash_equals,
