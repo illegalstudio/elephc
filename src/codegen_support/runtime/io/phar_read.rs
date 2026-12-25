@@ -113,15 +113,19 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, #7");                                          // filename at least "phar://" long?
     emitter.instruction("b.lt __rt_fopen_maybe_phar_plain");                    // branch when comparison is below target
     emitter.instruction("ldrb w9, [x1, #0]");                                   // 'p'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fopen_maybe_phar_plain");                    // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #1]");                                   // 'h'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x68");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fopen_maybe_phar_plain");                    // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #2]");                                   // 'a'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x61");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fopen_maybe_phar_plain");                    // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #3]");                                   // 'r'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x72");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fopen_maybe_phar_plain");                    // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #4]");                                   // ':'
@@ -164,15 +168,19 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, #7");                                          // at least "phar://" long?
     emitter.instruction("b.lt __rt_fgc_phar_plain");                            // branch when comparison is below target
     emitter.instruction("ldrb w9, [x1, #0]");                                   // 'p'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fgc_phar_plain");                            // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #1]");                                   // 'h'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x68");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fgc_phar_plain");                            // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #2]");                                   // 'a'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x61");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fgc_phar_plain");                            // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #3]");                                   // 'r'
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x72");                                       // compare runtime values for the next branch
     emitter.instruction("b.ne __rt_fgc_phar_plain");                            // branch when the checked value is nonzero or different
     emitter.instruction("ldrb w9, [x1, #4]");                                   // ':'
@@ -358,13 +366,21 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fopen_maybe_phar_scheme_x86");
     emitter.instruction("cmp rdx, 7");                                          // filename at least "phar://" long?
     emitter.instruction("jl __rt_fopen_maybe_phar_plain_x86");                  // branch when comparison is below target
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fopen_maybe_phar_plain_x86");                 // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x68");                        // 'h'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h'
     emitter.instruction("jne __rt_fopen_maybe_phar_plain_x86");                 // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x61");                        // 'a'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x61");                                      // 'a'
     emitter.instruction("jne __rt_fopen_maybe_phar_plain_x86");                 // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x72");                        // 'r'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x72");                                      // 'r'
     emitter.instruction("jne __rt_fopen_maybe_phar_plain_x86");                 // branch when the checked value is nonzero or different
     emitter.instruction("cmp BYTE PTR [rax + 4], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fopen_maybe_phar_plain_x86");                 // branch when the checked value is nonzero or different
@@ -402,13 +418,21 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_file_get_contents_maybe_phar");
     emitter.instruction("cmp rdx, 7");                                          // at least "phar://" long?
     emitter.instruction("jl __rt_fgc_phar_plain_x86");                          // branch when comparison is below target
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fgc_phar_plain_x86");                         // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x68");                        // 'h'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h'
     emitter.instruction("jne __rt_fgc_phar_plain_x86");                         // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x61");                        // 'a'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x61");                                      // 'a'
     emitter.instruction("jne __rt_fgc_phar_plain_x86");                         // branch when the checked value is nonzero or different
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x72");                        // 'r'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x72");                                      // 'r'
     emitter.instruction("jne __rt_fgc_phar_plain_x86");                         // branch when the checked value is nonzero or different
     emitter.instruction("cmp BYTE PTR [rax + 4], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fgc_phar_plain_x86");                         // branch when the checked value is nonzero or different

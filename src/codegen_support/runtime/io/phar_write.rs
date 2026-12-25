@@ -11,7 +11,8 @@
 //!   phar-write synthetic range `0x50000000..0x50000020`.
 //! - `__rt_phar_write_finalize` from the `fclose` emitter for that same range.
 //! - `__rt_file_put_contents_maybe_phar` from non-literal `file_put_contents()`
-//!   lowering when a runtime string may be a `phar://` URL.
+//!   lowering when a runtime string may be a `phar://` URL (the scheme matches without
+//!   regard to ASCII case, as PHP finds wrappers).
 //! - `__rt_phar_write_open_url` from `__rt_fopen_maybe_phar` when a non-literal
 //!   `phar://` URL is opened in a write-capable mode.
 //!
@@ -269,15 +270,19 @@ fn emit_file_put_contents_maybe_phar_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x2, #7");                                          // filename at least "phar://" long?
     emitter.instruction("b.lt __rt_fpc_maybe_phar_plain");                      // too short: use ordinary filesystem writes
     emitter.instruction("ldrb w9, [x1, #0]");                                   // filename byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // 'p'
     emitter.instruction("b.ne __rt_fpc_maybe_phar_plain");                      // not phar://: use ordinary filesystem writes
     emitter.instruction("ldrb w9, [x1, #1]");                                   // filename byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x68");                                       // 'h'
     emitter.instruction("b.ne __rt_fpc_maybe_phar_plain");                      // not phar://: use ordinary filesystem writes
     emitter.instruction("ldrb w9, [x1, #2]");                                   // filename byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x61");                                       // 'a'
     emitter.instruction("b.ne __rt_fpc_maybe_phar_plain");                      // not phar://: use ordinary filesystem writes
     emitter.instruction("ldrb w9, [x1, #3]");                                   // filename byte 3
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x72");                                       // 'r'
     emitter.instruction("b.ne __rt_fpc_maybe_phar_plain");                      // not phar://: use ordinary filesystem writes
     emitter.instruction("ldrb w9, [x1, #4]");                                   // filename byte 4
@@ -529,13 +534,21 @@ fn emit_file_put_contents_maybe_phar_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_file_put_contents_maybe_phar_flagged");
     emitter.instruction("cmp rdx, 7");                                          // filename at least "phar://" long?
     emitter.instruction("jl __rt_fpc_maybe_phar_plain_x86");                    // too short: use ordinary filesystem writes
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fpc_maybe_phar_plain_x86");                   // not phar://: use ordinary filesystem writes
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x68");                        // 'h'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h'
     emitter.instruction("jne __rt_fpc_maybe_phar_plain_x86");                   // not phar://: use ordinary filesystem writes
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x61");                        // 'a'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x61");                                      // 'a'
     emitter.instruction("jne __rt_fpc_maybe_phar_plain_x86");                   // not phar://: use ordinary filesystem writes
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x72");                        // 'r'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x72");                                      // 'r'
     emitter.instruction("jne __rt_fpc_maybe_phar_plain_x86");                   // not phar://: use ordinary filesystem writes
     emitter.instruction("cmp BYTE PTR [rax + 4], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fpc_maybe_phar_plain_x86");                   // not phar://: use ordinary filesystem writes

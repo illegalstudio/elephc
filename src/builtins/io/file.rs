@@ -9,6 +9,9 @@
 //! - PHP's signature is `file(string $filename, int $flags = 0, $context = null)`; elephc declares
 //!   `filename` and `flags`. The stream-context parameter is not modelled, so it is left out
 //!   rather than accepted and ignored.
+//! - A stream URL (`compress.zlib://`, `php://memory`, `phar://`, ...) reads through the shared
+//!   run-time dispatch `__rt_path_read_contents`, so the shared path-reader requirements link the
+//!   decoders and bridges it can reach (all of them for a path known only at run time).
 //! - `flags` is an ordinary run-time integer bitmask (`FILE_USE_INCLUDE_PATH`,
 //!   `FILE_IGNORE_NEW_LINES`, `FILE_SKIP_EMPTY_LINES`), NOT a shape-changing literal: the result
 //!   is `Array<Str>` for every flag combination, so it does not need to be known at compile time.
@@ -27,6 +30,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::File,
     ),
+    requirements: crate::builtins::semantics::file_reader_requirements,
 }
 
 /// Returns `array<string>|false`: the file's lines as strings, or `false` when the read fails.

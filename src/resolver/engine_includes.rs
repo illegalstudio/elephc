@@ -19,7 +19,10 @@ use crate::span::Span;
 use super::declarations::strip_discoverable_declarations;
 use super::discovery::FunctionVariantRegistry;
 use super::engine::resolve_stmts;
-use super::files::{parse_file, resolve_path};
+use super::files::parse_file;
+use super::include_urls::{
+    include_target, read_include_source, refused_include_stmts, IncludeCodec, IncludeTarget,
+};
 use super::include_once::include_once_label;
 use super::include_path::fold_include_path;
 use super::state::ResolveState;
@@ -46,6 +49,10 @@ pub(super) enum IncludeValueCapture {
 /// - `include_chain`: current include path for cycle detection; must not contain `canonical`
 /// - State (`namespace`, `const_imports`) is saved before recursion and restored after
 /// - Returns `None` if the file does not exist and `required` is false, or if a once file was already included
+/// - A stream URL goes through `include_target`: `file://` and the compress wrappers over a local
+///   file inline that file, a URL PHP refuses under `allow_url_include=0` becomes PHP's run-time
+///   warnings and a `false` value (a compile error for `require`), and other wrappers are a
+///   compile error
 /// - For `once`: wraps body in `IncludeOnceGuard` with the file's label
 /// - For non-once: emits `IncludeOnceMark` before the body for later once/require_once checks
 pub(super) fn resolve_include_stmt(
@@ -67,7 +74,26 @@ pub(super) fn resolve_include_stmt(
     }
     let path_str =
         fold_include_path(path, state).map_err(|msg| CompileError::new(stmt.span, &msg))?;
-    let resolved = resolve_path(&path_str, base_dir);
+    let (resolved, codec) = match include_target(&path_str, base_dir) {
+        IncludeTarget::File(resolved, codec) => (resolved, codec),
+        IncludeTarget::Unsupported(message) => return Err(CompileError::new(stmt.span, &message)),
+        IncludeTarget::Refused(warnings) if required => {
+            // PHP's fatal "Failed opening required", raised when the build can already tell.
+            let function = if once { "require_once" } else { "require" };
+            return Err(CompileError::new(
+                stmt.span,
+                &format!(
+                    "{function}(): {}; Failed opening required '{path_str}'",
+                    warnings.join("; ")
+                ),
+            ));
+        }
+        IncludeTarget::Refused(warnings) => {
+            // PHP refuses the URL when the include runs: its warnings, then `false`.
+            let function = if once { "include_once" } else { "include" };
+            return Ok(Some(refused_include_stmts(stmt.span, function, &path_str, &warnings)));
+        }
+    };
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
 
     if !resolved.exists() {
@@ -78,6 +104,20 @@ pub(super) fn resolve_include_stmt(
             ));
         }
         return Ok(None);
+    }
+
+    if codec != IncludeCodec::Plain && matches!(read_include_source(&resolved, codec), Ok(None)) {
+        // The decoder failed before its first byte: PHP's open fails, so `include` warns
+        // "Failed opening" and yields `false`, and `require` is fatal.
+        if required {
+            let function = if once { "require_once" } else { "require" };
+            return Err(CompileError::new(
+                stmt.span,
+                &format!("{function}(): Failed opening required '{path_str}'"),
+            ));
+        }
+        let function = if once { "include_once" } else { "include" };
+        return Ok(Some(refused_include_stmts(stmt.span, function, &path_str, &[])));
     }
 
     if include_chain.contains(&canonical) {
@@ -91,7 +131,7 @@ pub(super) fn resolve_include_stmt(
     }
 
     let included_stmts =
-        parse_file(&resolved, stmt.span, &state.conditional_defines)?;
+        parse_file(&resolved, codec, stmt.span, &state.conditional_defines)?;
 
     let included_dir = resolved.parent().unwrap_or(base_dir);
     include_chain.push(canonical.clone());

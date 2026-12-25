@@ -6,6 +6,9 @@
 //!
 //! Key details:
 //! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
+//! - A stream URL (`compress.zlib://`, `php://memory`, `phar://`, ...) reads through the shared
+//!   run-time dispatch `__rt_path_read_contents`, so the shared path-reader requirements link the
+//!   decoders and bridges it can reach (all of them for a path known only at run time).
 //! - `check` returns `Union(Str, Bool)` reflecting PHP behaviour where `hash_file`
 //!   returns the digest string or `false` when the file cannot be read.
 //! - The `check` hook links `elephc_crypto`: `hash_file` reads the file then hashes
@@ -24,6 +27,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::HashFile,
     ),
+    requirements: crate::builtins::semantics::hash_file_requirements,
 }
 
 /// Returns `Union(Str, Bool)` and links `elephc_crypto` for the digest routine.

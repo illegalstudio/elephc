@@ -39,15 +39,19 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x2, #7");                                          // URL long enough for "http://"?
     emitter.instruction("b.lt __rt_fgc_url_check_https");                       // too short for http: try the next URL scheme
     emitter.instruction("ldrb w9, [x1, #0]");                                   // URL byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x68");                                       // 'h'
     emitter.instruction("b.ne __rt_fgc_url_check_https");                       // not http://
     emitter.instruction("ldrb w9, [x1, #1]");                                   // URL byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_check_https");                       // not http://
     emitter.instruction("ldrb w9, [x1, #2]");                                   // URL byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_check_https");                       // not http://
     emitter.instruction("ldrb w9, [x1, #3]");                                   // URL byte 3
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // 'p'
     emitter.instruction("b.ne __rt_fgc_url_check_https");                       // not http://
     emitter.instruction("ldrb w9, [x1, #4]");                                   // URL byte 4
@@ -190,18 +194,23 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x2, #8");                                          // URL long enough for "https://"?
     emitter.instruction("b.lt __rt_fgc_url_check_ftps");                        // too short for https: try FTPS
     emitter.instruction("ldrb w9, [x1, #0]");                                   // URL byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x68");                                       // 'h'
     emitter.instruction("b.ne __rt_fgc_url_check_ftps");                        // not https://
     emitter.instruction("ldrb w9, [x1, #1]");                                   // URL byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_check_ftps");                        // not https://
     emitter.instruction("ldrb w9, [x1, #2]");                                   // URL byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_check_ftps");                        // not https://
     emitter.instruction("ldrb w9, [x1, #3]");                                   // URL byte 3
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // 'p'
     emitter.instruction("b.ne __rt_fgc_url_check_ftps");                        // not https://
     emitter.instruction("ldrb w9, [x1, #4]");                                   // URL byte 4
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x73");                                       // 's'
     emitter.instruction("b.ne __rt_fgc_url_check_ftps");                        // not https://
     emitter.instruction("ldrb w9, [x1, #5]");                                   // URL byte 5
@@ -342,15 +351,19 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x2, #7");                                          // URL long enough for "ftps://"?
     emitter.instruction("b.lt __rt_fgc_url_check_ftp");                         // too short for ftps: try FTP
     emitter.instruction("ldrb w9, [x1, #0]");                                   // URL byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x66");                                       // 'f'
     emitter.instruction("b.ne __rt_fgc_url_check_ftp");                         // not ftps://
     emitter.instruction("ldrb w9, [x1, #1]");                                   // URL byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_check_ftp");                         // not ftps://
     emitter.instruction("ldrb w9, [x1, #2]");                                   // URL byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // 'p'
     emitter.instruction("b.ne __rt_fgc_url_check_ftp");                         // not ftps://
     emitter.instruction("ldrb w9, [x1, #3]");                                   // URL byte 3
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x73");                                       // 's'
     emitter.instruction("b.ne __rt_fgc_url_check_ftp");                         // not ftps://
     emitter.instruction("ldrb w9, [x1, #4]");                                   // URL byte 4
@@ -372,12 +385,15 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.instruction("cmp x2, #6");                                          // URL long enough for "ftp://"?
     emitter.instruction("b.lt __rt_fgc_url_plain");                             // too short: fall back to phar/filesystem
     emitter.instruction("ldrb w9, [x1, #0]");                                   // URL byte 0
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x66");                                       // 'f'
     emitter.instruction("b.ne __rt_fgc_url_plain");                             // not ftp://
     emitter.instruction("ldrb w9, [x1, #1]");                                   // URL byte 1
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x74");                                       // 't'
     emitter.instruction("b.ne __rt_fgc_url_plain");                             // not ftp://
     emitter.instruction("ldrb w9, [x1, #2]");                                   // URL byte 2
+    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII scheme letter to lowercase
     emitter.instruction("cmp w9, #0x70");                                       // 'p'
     emitter.instruction("b.ne __rt_fgc_url_plain");                             // not ftp://
     emitter.instruction("ldrb w9, [x1, #3]");                                   // URL byte 3
@@ -577,13 +593,21 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
 
     emitter.instruction("cmp rdx, 7");                                          // URL long enough for "http://"?
     emitter.instruction("jl __rt_fgc_url_check_https_x86");                     // too short for http: try the next URL scheme
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x68");                        // 'h'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h'
     emitter.instruction("jne __rt_fgc_url_check_https_x86");                    // not http://
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_check_https_x86");                    // not http://
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_check_https_x86");                    // not http://
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fgc_url_check_https_x86");                    // not http://
     emitter.instruction("cmp BYTE PTR [rax + 4], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fgc_url_check_https_x86");                    // not http://
@@ -719,15 +743,25 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.label("__rt_fgc_url_check_https_x86");
     emitter.instruction("cmp rdx, 8");                                          // URL long enough for "https://"?
     emitter.instruction("jl __rt_fgc_url_check_ftps_x86");                      // too short for https: try FTPS
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x68");                        // 'h'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x68");                                      // 'h'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
-    emitter.instruction("cmp BYTE PTR [rax + 4], 0x73");                        // 's'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 4]");                      // load URL byte 4
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x73");                                      // 's'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
     emitter.instruction("cmp BYTE PTR [rax + 5], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fgc_url_check_ftps_x86");                     // not https://
@@ -863,13 +897,21 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.label("__rt_fgc_url_check_ftps_x86");
     emitter.instruction("cmp rdx, 7");                                          // URL long enough for "ftps://"?
     emitter.instruction("jl __rt_fgc_url_check_ftp_x86");                       // too short for ftps: try FTP
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x66");                        // 'f'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x66");                                      // 'f'
     emitter.instruction("jne __rt_fgc_url_check_ftp_x86");                      // not ftps://
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_check_ftp_x86");                      // not ftps://
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fgc_url_check_ftp_x86");                      // not ftps://
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x73");                        // 's'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                      // load URL byte 3
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x73");                                      // 's'
     emitter.instruction("jne __rt_fgc_url_check_ftp_x86");                      // not ftps://
     emitter.instruction("cmp BYTE PTR [rax + 4], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fgc_url_check_ftp_x86");                      // not ftps://
@@ -884,11 +926,17 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.label("__rt_fgc_url_check_ftp_x86");
     emitter.instruction("cmp rdx, 6");                                          // URL long enough for "ftp://"?
     emitter.instruction("jl __rt_fgc_url_plain_x86");                           // too short: fall back to phar/filesystem
-    emitter.instruction("cmp BYTE PTR [rax + 0], 0x66");                        // 'f'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load URL byte 0
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x66");                                      // 'f'
     emitter.instruction("jne __rt_fgc_url_plain_x86");                          // not ftp://
-    emitter.instruction("cmp BYTE PTR [rax + 1], 0x74");                        // 't'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load URL byte 1
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x74");                                      // 't'
     emitter.instruction("jne __rt_fgc_url_plain_x86");                          // not ftp://
-    emitter.instruction("cmp BYTE PTR [rax + 2], 0x70");                        // 'p'
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load URL byte 2
+    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII scheme letter to lowercase
+    emitter.instruction("cmp r10d, 0x70");                                      // 'p'
     emitter.instruction("jne __rt_fgc_url_plain_x86");                          // not ftp://
     emitter.instruction("cmp BYTE PTR [rax + 3], 0x3a");                        // ':'
     emitter.instruction("jne __rt_fgc_url_plain_x86");                          // not ftp://

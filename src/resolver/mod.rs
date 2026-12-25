@@ -26,6 +26,7 @@ mod function_variants;
 mod include_once;
 pub(crate) use include_once::include_once_label;
 mod include_path;
+mod include_urls;
 mod state;
 mod stmt_exprs;
 

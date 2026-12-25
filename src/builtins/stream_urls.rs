@@ -4,8 +4,8 @@
 //! publishing agree without the builtin layer depending on the backend.
 //!
 //! Called from:
-//! - `crate::builtins::requirements` (`file_get_contents()`, `fopen()` and `parse_ini_file()`
-//!   link requirements).
+//! - `crate::builtins::requirements` (the link requirements of `file_get_contents()`, `fopen()`,
+//!   `parse_ini_file()` and the other path readers: `file()`, `readfile()`, `hash_file()`).
 //! - `crate::codegen::lower_inst::builtins::io::phar_read::publish_literal_stream_decoders` and
 //!   the `parse_ini_file()` lowering.
 //!
@@ -13,6 +13,8 @@
 //! - Nested wrappers and url-escaped names count: the URL is lowercased and url-decoded as
 //!   php_url_decode() would, then searched for the schemes and filter names it can reach.
 //! - The answer may over-approximate, which only links a library the program does not use.
+//! - A built-in scheme spelled in another letter case (`PHAR://`) is read by the run-time
+//!   dispatch, so it needs the bridge that dispatch reads through (`runtime_spelled_scheme`).
 
 /// What a literal stream URL needs linked and published to read at run time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,7 +40,11 @@ pub(crate) fn literal_stream_url_needs(url: &str) -> LiteralStreamUrlNeeds {
         .iter()
         .any(|prefix| lower.starts_with(prefix));
     if !wrapped {
-        return LiteralStreamUrlNeeds::default();
+        return LiteralStreamUrlNeeds {
+            tls: runtime_spelled_scheme(url, "https://") || runtime_spelled_scheme(url, "ftps://"),
+            phar: runtime_spelled_scheme(url, "phar://"),
+            ..LiteralStreamUrlNeeds::default()
+        };
     }
     let decoded = url_decode_lossy(&lower);
     LiteralStreamUrlNeeds {
@@ -79,6 +85,35 @@ fn include_may_reach_phar(url: &str) -> bool {
         .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
         .count();
     !(scheme > 1 && url[scheme..].starts_with("://"))
+}
+
+/// What a path reader (`file_get_contents()`, `file()`, `readfile()`, `hash_file()`) needs for a
+/// literal path. Unlike `fopen()` and `file_get_contents()`, `file()`, `readfile()` and
+/// `hash_file()` have no compile-time `phar://` or `https://` route: a literal URL in any letter
+/// case reads through the run-time dispatch, so it needs that dispatch's bridge.
+pub(crate) fn path_reader_url_needs(url: &str) -> LiteralStreamUrlNeeds {
+    let mut needs = literal_stream_url_needs(url);
+    needs.phar |= has_scheme(url, "phar://");
+    needs.tls |= has_scheme(url, "https://") || has_scheme(url, "ftps://");
+    needs
+}
+
+/// Reports whether `url` starts with `scheme` (lowercase, `://` included) in any letter case,
+/// as php's wrapper lookup matches it.
+pub(crate) fn has_scheme(url: &str, scheme: &str) -> bool {
+    url.as_bytes()
+        .get(..scheme.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
+}
+
+/// Reports whether `url` starts with `scheme` (lowercase, `://` included) spelled in another
+/// letter case. php finds wrappers without regard to ASCII case, but the literal lowerings and
+/// link requirements recognise the lowercase spelling at compile time; any other spelling
+/// (`PHAR://`, `HTTPS://`) reads through the run-time dispatch, which needs the same bridges.
+pub(crate) fn runtime_spelled_scheme(url: &str, scheme: &str) -> bool {
+    url.as_bytes()
+        .get(..scheme.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()) && head != scheme.as_bytes())
 }
 
 /// Decodes `%XX` escapes and `+` the way php's `php_url_decode()` does.
@@ -157,5 +192,33 @@ mod tests {
         assert_eq!(literal_include_url_needs("php://temp"), needs(false, false, false, false));
         assert_eq!(literal_include_url_needs("https://example.test/a.ini"), needs(false, false, false, false));
         assert_eq!(literal_include_url_needs("a b://x.ini"), needs(false, false, false, true));
+    }
+
+    /// A built-in scheme spelled in another letter case reads at run time, so it links the
+    /// bridge that run-time read goes through; the lowercase spelling keeps its literal path.
+    #[test]
+    fn literal_scheme_in_another_case_links_its_runtime_bridge() {
+        let needs = |tls, phar| LiteralStreamUrlNeeds { tls, phar, ..LiteralStreamUrlNeeds::default() };
+        assert_eq!(literal_stream_url_needs("PHAR://app.phar/a.txt"), needs(false, true));
+        assert_eq!(literal_stream_url_needs("Phar://app.phar/a.txt"), needs(false, true));
+        assert_eq!(literal_stream_url_needs("phar://app.phar/a.txt"), needs(false, false));
+        assert_eq!(literal_stream_url_needs("HTTPS://example.test/"), needs(true, false));
+        assert_eq!(literal_stream_url_needs("FTPS://example.test/a"), needs(true, false));
+        assert_eq!(literal_stream_url_needs("HTTP://example.test/"), needs(false, false));
+        assert!(!runtime_spelled_scheme("ph", "phar://"));
+    }
+
+    /// A path reader reads every `phar://` and `https://` literal at run time, so it links the
+    /// bridge for the lowercase spelling too.
+    #[test]
+    fn path_reader_literals_link_their_runtime_bridge_in_any_case() {
+        let needs = |tls, phar| LiteralStreamUrlNeeds { tls, phar, ..LiteralStreamUrlNeeds::default() };
+        assert_eq!(path_reader_url_needs("phar://app.phar/a.txt"), needs(false, true));
+        assert_eq!(path_reader_url_needs("PHAR://app.phar/a.txt"), needs(false, true));
+        assert_eq!(path_reader_url_needs("https://example.test/"), needs(true, false));
+        assert_eq!(path_reader_url_needs("ftps://example.test/a"), needs(true, false));
+        assert_eq!(path_reader_url_needs("a.txt"), needs(false, false));
+        assert!(has_scheme("pHaR://x", "phar://"));
+        assert!(!has_scheme("pha", "phar://"));
     }
 }
