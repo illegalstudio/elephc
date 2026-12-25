@@ -105,6 +105,19 @@ pub(super) fn eval_named_callable_with_call_user_func_args(
             values,
         );
     }
+    // Named arguments to a builtin bind to its parameter order, as for
+    // `call_user_func_array()` string keys.
+    if eval_builtin_uses_owned_arguments(name) {
+        return eval_builtin_callback_with_arguments(name, evaluated_args, false, context, values);
+    }
+    if let Some(result) =
+        eval_date_procedural_alias_with_evaluated_args(name, evaluated_args.clone(), context, values)?
+    {
+        return Ok(result);
+    }
+    if eval_php_visible_builtin_exists(name) {
+        return eval_bound_builtin_call(name, evaluated_args, context, values);
+    }
     if let Some(closure) = context.closure(name).cloned() {
         let parameter_is_by_ref = eval_call_user_func_by_value_ref_flags(
             closure.function().name(),

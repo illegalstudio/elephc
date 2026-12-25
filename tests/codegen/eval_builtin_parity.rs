@@ -315,6 +315,21 @@ foreach ($items as $key => $value) {
     assert_eq!(out, "1:ab:a:b|Ka1b2");
 }
 
+/// Verifies eval `call_user_func()` binds named arguments to a builtin's parameters (#2465).
+#[test]
+fn test_eval_call_user_func_builtin_name_binds_named_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo call_user_func("str_pad", "a", 3, pad_type: STR_PAD_LEFT), "|";
+echo call_user_func("str_pad", "a", 3, pad_string: "-"), "|";
+echo call_user_func("strtoupper", string: "ab"), "|";
+echo call_user_func("number_format", 1234.5, decimals: 1);');
+"#,
+    );
+
+    assert_eq!(out, "  a|a--|AB|1,234.5");
+}
+
 /// Verifies eval first-class and Closure builtin callables preserve ref-like parameters.
 #[test]
 fn test_eval_ref_like_builtin_closures_write_back_aliases() {
