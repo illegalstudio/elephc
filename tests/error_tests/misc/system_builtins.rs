@@ -10,6 +10,12 @@
 use super::*;
 
 expect_builtin_arity_error!(
+    test_error_sys_getloadavg_wrong_args,
+    "<?php sys_getloadavg(1);",
+    "sys_getloadavg() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_exit_wrong_args,
     "<?php exit(1, 2);",
     "exit() takes 0 or 1 arguments"

@@ -234,6 +234,7 @@ pub mod shell_exec;
 pub mod show_source;
 pub mod sleep;
 pub mod strtotime;
+pub mod sys_getloadavg;
 pub mod system;
 pub mod time;
 pub mod trigger_error;

@@ -9,6 +9,23 @@
 
 use crate::support::*;
 
+/// The libc samples are returned as three ordered PHP floats, including via namespace fallback.
+#[test]
+fn test_sys_getloadavg() {
+    let output = compile_and_run(
+        r#"<?php
+$loads = \SYS_GETLOADAVG();
+echo count($loads), ':';
+foreach ($loads as $value) {
+    echo is_float($value) && $value >= 0.0 ? '1' : '0';
+}
+$via_callable = call_user_func('sys_getloadavg');
+echo ':', count($via_callable);
+"#,
+    );
+    assert_eq!(output, "3:111:3");
+}
+
 #[path = "preg_capture_types.rs"]
 mod preg_capture_types;
 #[path = "preg_match_all_review.rs"]
