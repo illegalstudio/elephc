@@ -360,7 +360,7 @@ pub(super) fn signature_for_static_callable_binding(
     target: StaticCallableBinding,
 ) -> Option<FunctionSig> {
     match target {
-        StaticCallableBinding::UserFunction(name) => ctx.functions.get(&name).cloned(),
+        StaticCallableBinding::UserFunction(name) => ctx.user_function_call_signature(&name),
         StaticCallableBinding::ExternFunction(name) => ctx
             .extern_functions
             .get(&name)

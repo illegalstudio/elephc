@@ -130,8 +130,11 @@ pub(crate) struct Checker {
     /// Functions whose body is currently being checked.
     ///
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
-    /// declaration while it is in flight.
+    /// declaration while it is in flight; `in_flight_param_types` records what they pass.
     pub resolving_functions: HashSet<String>,
+    /// Parameter types of an in-flight function joined with the arguments of recursive calls that
+    /// disagree with them. `resolve_function_signature` takes the entry and walks the body again.
+    pub in_flight_param_types: HashMap<String, Vec<(String, PhpType)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)

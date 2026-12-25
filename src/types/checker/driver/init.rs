@@ -57,6 +57,7 @@ impl Checker {
             functions: HashMap::new(),
             function_name_indices: Default::default(),
             resolving_functions: HashSet::new(),
+            in_flight_param_types: HashMap::new(),
             functions_called_directly: HashSet::new(),
             constants,
             closure_return_types: HashMap::new(),

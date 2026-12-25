@@ -2698,6 +2698,44 @@ pub(crate) fn eir_signature_with_php_param_contracts(
     eir_signature
 }
 
+/// Returns a user function's signature with the parameter storage its call sites must produce.
+///
+/// The checker specializes an untyped by-value parameter from the calls it has seen, but the
+/// compiled body receives it as a boxed Mixed cell (`eir_signature_with_php_param_contracts`).
+/// Arguments have to be coerced to that cell, not to the specialized type: a recursive
+/// `depth($v)` whose `mixed` value was unboxed to the `array` an outer call passes handed the
+/// body an integer as an array pointer. Method tables are normalized before lowering
+/// (`program::metadata::normalize_method_map_for_eir`); this is the same rule for functions.
+///
+/// Only parameters change. The return type stays the checker's, because callers derive their
+/// view of it with `types::dynamic_params::caller_visible_return_type`.
+pub(crate) fn user_function_call_signature(
+    name: &str,
+    signature: &FunctionSig,
+    callable_param_sigs: &std::collections::HashMap<(String, String), FunctionSig>,
+) -> FunctionSig {
+    let mut call_signature = signature.clone();
+    for (index, (param_name, php_type)) in call_signature.params.iter_mut().enumerate() {
+        let declared = signature.declared_params.get(index).copied().unwrap_or(false);
+        let by_ref = signature.ref_params.get(index).copied().unwrap_or(false);
+        let variadic = signature.variadic.as_deref() == Some(param_name.as_str());
+        if !declared
+            && !by_ref
+            && !variadic
+            && !preserve_untyped_eir_param_contract(
+                name,
+                index,
+                param_name,
+                php_type,
+                callable_param_sigs,
+            )
+        {
+            *php_type = PhpType::Mixed;
+        }
+    }
+    call_signature
+}
+
 /// Boxes declared object-reference parameters while retaining their source type metadata.
 fn eir_signature_with_object_reference_contracts(signature: &FunctionSig) -> FunctionSig {
     let mut eir_signature = signature.clone();
