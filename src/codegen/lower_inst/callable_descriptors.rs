@@ -31,15 +31,17 @@ pub(super) fn lower_first_class_callable_new(ctx: &mut FunctionContext<'_>, inst
                 Some(info.static_method_impl_classes.get(method).unwrap_or(receiver).clone())
             })
         } else { None };
-        let invoker_label = descriptor
-            .sig
-            .as_ref()
-            .map(|sig| emit_runtime_callable_invoker_in_class(
-                ctx, sig, &[], owns_string_return,
-                descriptor.kind != callable_descriptor::CALLABLE_DESC_KIND_BUILTIN
-                    && descriptor.kind != callable_descriptor::CALLABLE_DESC_KIND_EXTERN,
-                default_scope.as_deref(),
-            ));
+        let invoker_label = descriptor.sig.as_ref().map(|sig| {
+            if descriptor.kind == callable_descriptor::CALLABLE_DESC_KIND_BUILTIN {
+                emit_runtime_builtin_callable_invoker(ctx, sig, owns_string_return)
+            } else {
+                emit_runtime_callable_invoker_in_class(
+                    ctx, sig, &[], owns_string_return,
+                    descriptor.kind != callable_descriptor::CALLABLE_DESC_KIND_EXTERN,
+                    default_scope.as_deref(),
+                )
+            }
+        });
         let descriptor_label = match descriptor.entry_label.as_deref() {
             Some(entry_label) => {
                 callable_descriptor::static_descriptor_with_optional_invoker_meta(
@@ -97,6 +99,49 @@ pub(super) fn declared_callable_name_cases(
     strict_php: bool,
 ) -> Result<Vec<crate::codegen_support::callable_dispatch::RuntimeCallableCase>> {
     let names: Vec<String> = ctx.module.declared_callable_names.iter().cloned().collect();
+    literal_builtin_name_cases(ctx, names, candidate_names, strict_php)
+}
+
+/// Builds runtime string dispatch cases for the builtins of a FINITE candidate-name set.
+///
+/// When reachability proves every name a runtime callable can hold (`$f = $c ? 'a' : 'b'`),
+/// each builtin among them is linked exactly as `name(...)` links it, whether or not it has a
+/// generic runtime wrapper contract (issue #1493). An open name set never reaches here, so a
+/// program does not carry a wrapper for every builtin. The callback hosts are left out: their
+/// runtime-selected form is lowered back to the host itself (`call_user_func` through a name).
+pub(super) fn candidate_builtin_name_cases(
+    ctx: &mut FunctionContext<'_>,
+    candidate_names: &[String],
+    strict_php: bool,
+) -> Result<Vec<crate::codegen_support::callable_dispatch::RuntimeCallableCase>> {
+    let names = candidate_names
+        .iter()
+        .filter(|name| {
+            !matches!(
+                crate::builtins::call_user_func_equivalent(name.as_str()),
+                "call_user_func" | "call_user_func_array"
+            ) && crate::builtins::registry::lookup(name).is_some_and(|definition| {
+                    !matches!(
+                        definition.spec.semantics.callable,
+                        crate::builtins::semantics::BuiltinCallablePolicy::DirectOnly(_)
+                    )
+                })
+        })
+        .cloned()
+        .collect();
+    literal_builtin_name_cases(ctx, names, Some(candidate_names), strict_php)
+}
+
+/// Builds first-class-style builtin descriptor cases for literal builtin names.
+///
+/// A name the program defines itself, a name outside `candidate_names`, and a builtin whose
+/// prelude helpers are absent are skipped.
+fn literal_builtin_name_cases(
+    ctx: &mut FunctionContext<'_>,
+    names: Vec<String>,
+    candidate_names: Option<&[String]>,
+    strict_php: bool,
+) -> Result<Vec<crate::codegen_support::callable_dispatch::RuntimeCallableCase>> {
     let mut cases = Vec::new();
     for name in names {
         let key = php_symbol_key(name.trim_start_matches('\\'));
@@ -114,9 +159,7 @@ pub(super) fn declared_callable_name_cases(
             continue;
         };
         let invoker_label = descriptor.sig.as_ref().map(|sig| {
-            emit_runtime_callable_invoker_in_class(
-                ctx, sig, &[], descriptor.owns_string_return, false, None,
-            )
+            emit_runtime_builtin_callable_invoker(ctx, sig, descriptor.owns_string_return)
         });
         let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
             ctx.data,

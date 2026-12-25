@@ -3028,3 +3028,24 @@ g(1, 2);
         "B B A\nC C A\nC C C\nError: Cannot call forward_static_call() when no class scope is active\n"
     );
 }
+
+/// A function declared inside `eval()` runs through a string variable as it does through
+/// `call_user_func()` (issue #2428), and a name eval does not know either throws the catchable
+/// `Error` naming it.
+#[test]
+fn test_eval_declared_function_through_string_variable() {
+    let out = compile_and_run(
+        r#"<?php
+eval('function dbl($x) { return $x * 2; }');
+var_dump(call_user_func('dbl', 5));
+$f = 'dbl'; var_dump($f(3));
+foreach (['dbl', 'nope'] as $name) {
+    try { var_dump($name(1)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(10)\nint(6)\nint(2)\nError: Call to undefined function nope()\n"
+    );
+}
