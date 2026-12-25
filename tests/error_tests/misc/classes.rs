@@ -268,6 +268,15 @@ fn test_error_object_class_name_requires_object() {
     );
 }
 
+/// Verifies `::class` still rejects a union receiver none of whose members can hold an object.
+#[test]
+fn test_error_object_class_name_requires_an_object_capable_union() {
+    expect_error(
+        "<?php function f(int|string $value) { return $value::class; } echo f(1);",
+        "Cannot use \"::class\" on int|string",
+    );
+}
+
 /// Verifies that a method call on an object union (`A|B`) is rejected when the
 /// method is absent from one of the member classes: every object member must
 /// provide the method for the runtime class-id dispatch to be sound.
