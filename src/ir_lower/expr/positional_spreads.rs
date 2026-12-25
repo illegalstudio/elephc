@@ -83,6 +83,11 @@ pub(super) fn lower_positional_spread_args_with_signature(
     {
         return None;
     }
+    // A collector forwarded as `...$rest` may hold names behind its `array<mixed>` type.
+    let may_hold_names = sig.variadic.is_some()
+        && matches!(&known_spread_type, Some(PhpType::Array(element))
+            if element.codegen_repr() == PhpType::Mixed)
+        && !matches!(&inner.kind, ExprKind::ArrayLiteral(items) if !items.iter().any(is_spread_arg));
     let (spread, known_spread_type) =
         match lower_converted_hash_values(ctx, sig, inner, spread_idx, regular_param_count) {
             Some((spread, list)) => (spread, Some(list)),
@@ -92,6 +97,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
                     ctx, sig, spread, inner.span, spread_idx, regular_param_count,
                 ) {
                     Some((values, list)) => (values, Some(list)),
+                    // Staged boxed, the tail is cut by the layout the block really has.
+                    None if may_hold_names
+                        && builtin_name.is_none()
+                        && spread_idx >= regular_param_count => (spread, None),
                     None => (spread, known_spread_type),
                 }
             }
@@ -101,6 +110,12 @@ pub(super) fn lower_positional_spread_args_with_signature(
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
+    if may_hold_names && (builtin_name.is_some() || spread_idx < regular_param_count) {
+        // A builtin takes no names, and fixed parameters are read by position.
+        super::dynamic_spreads::require_no_unpacked_names(
+            ctx, &spread_expr, builtin_name, args[spread_idx].span,
+        );
+    }
     let spread_value = lower_expr(ctx, &spread_expr);
     // The prefix parameters come before the unpacked ones, so their checks run before the
     // unpacked count is checked, as PHP's parameter-order binding does.
@@ -129,7 +144,7 @@ pub(super) fn lower_positional_spread_args_with_signature(
     }
     if let Some(name) = builtin_name {
         emit_builtin_spread_arity_guard(
-            ctx, spread_value.value, required_len,
+            ctx, spread_value.value, spread_idx, required_len,
             sig.variadic.is_none().then_some(regular_param_count - spread_idx),
             name, args[spread_idx].span,
         );
@@ -213,9 +228,14 @@ pub(super) fn lower_positional_spread_args_with_signature(
             );
             lower_expr(ctx, &tail)
         } else {
+            if builtin_name.is_none() {
+                super::dynamic_spreads::require_convertible_tail(
+                    ctx, sig, &spread_expr, tail_offset, args[spread_idx].span,
+                );
+            }
             lower_positional_spread_tail(
                 ctx,
-                sig,
+                &variadic_array_type(sig),
                 &spread_expr,
                 tail_offset,
                 args[spread_idx].span,
@@ -279,23 +299,35 @@ pub(super) fn lower_spread_length(
 }
 
 /// Rejects runtime builtin arity violations without discarding surplus unpacked values.
+///
+/// `prefix` arguments precede the unpack, so PHP's count of passed arguments and the bounds it
+/// names include them: `str_pad("a", ...$rest)` with an empty `$rest` reports
+/// `str_pad() expects at least 2 arguments, 1 given`.
 pub(super) fn emit_builtin_spread_arity_guard(
     ctx: &mut LoweringContext<'_, '_>,
     spread: ValueId,
+    prefix: usize,
     min: usize,
     max: Option<usize>,
     name: &str,
     span: Span,
 ) {
     let len = lower_spread_length(ctx, spread, span);
-    for (bound, predicate, direction) in [
-        (Some(min), CmpPredicate::Sge, "few"),
-        (max, CmpPredicate::Sle, "many"),
+    let offset = emit_i64_at_span(ctx, prefix as i64, span);
+    let given = ctx.emit_value(Op::IAdd, vec![len.value, offset.value], None, PhpType::Int,
+        Op::IAdd.default_effects(), Some(span));
+    let given_slot = ctx.declare_hidden_temp(PhpType::Int);
+    ctx.store_local(&given_slot, given, PhpType::Int, Some(span));
+    let name = php_symbol_key(name.trim_start_matches('\\'));
+    let exact = max.is_some_and(|max| max == min);
+    for (bound, predicate, relation) in [
+        (Some(min), CmpPredicate::Sge, if exact { "exactly" } else { "at least" }),
+        (max, CmpPredicate::Sle, if exact { "exactly" } else { "at most" }),
     ] {
         let Some(bound) = bound else { continue };
-        let bound = emit_i64_at_span(ctx, bound as i64, span);
+        let limit = emit_i64_at_span(ctx, bound as i64, span);
         let valid = ctx.emit_value(
-            Op::ICmp, vec![len.value, bound.value],
+            Op::ICmp, vec![len.value, limit.value],
             Some(Immediate::CmpPredicate(predicate)), PhpType::Bool,
             Op::ICmp.default_effects(), Some(span),
         );
@@ -306,11 +338,22 @@ pub(super) fn emit_builtin_spread_arity_guard(
             else_target: invalid, else_args: Vec::new(),
         });
         ctx.builder.position_at_end(invalid);
+        let total = prefix + bound;
+        let noun = if total == 1 { "argument" } else { "arguments" };
+        let text = |text: String| Expr::new(ExprKind::StringLiteral(text), span);
+        let concat = |left: Expr, right: Expr| Expr::new(ExprKind::BinaryOp {
+            left: Box::new(left), op: BinOp::Concat, right: Box::new(right),
+        }, span);
+        let message = concat(
+            concat(
+                text(format!("{name}() expects {relation} {total} {noun}, ")),
+                Expr::new(ExprKind::Variable(given_slot.clone()), span),
+            ),
+            text(" given".to_string()),
+        );
         let exception = Expr::new(ExprKind::NewObject {
             class_name: Name::unqualified("ArgumentCountError"),
-            args: vec![Expr::new(ExprKind::StringLiteral(
-                format!("{name}(): Too {direction} arguments for unpacked call")
-            ), span)],
+            args: vec![message],
         }, span);
         let exception = lower_expr(ctx, &exception);
         ctx.builder.terminate(Terminator::Throw { value: exception.value });
@@ -482,9 +525,9 @@ fn lower_converted_hash_values(
 }
 
 /// Lowers a compiler-generated spread tail with the variadic slot's concrete element layout.
-fn lower_positional_spread_tail(
+pub(super) fn lower_positional_spread_tail(
     ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
+    collector: &PhpType,
     spread: &Expr,
     offset: usize,
     span: crate::span::Span,
@@ -498,7 +541,7 @@ fn lower_positional_spread_tail(
         Some(Immediate::RuntimeCall(
             crate::ir::RuntimeCallTarget::Function(target),
         )),
-        variadic_array_type(sig),
+        collector.clone(),
         target.effects(),
         Some(span),
     )

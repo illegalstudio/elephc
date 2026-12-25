@@ -696,6 +696,7 @@ impl Checker {
                 // unpacking after named arguments while compiling the call.
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
                 self.record_unresolved_callee_argument_aliases(args);
+                self.promote_callable_names_for_unpack(args, env)?;
                 for arg in args {
                     self.infer_descriptor_call_arg_type(arg, env)?;
                 }
@@ -807,6 +808,7 @@ impl Checker {
         // still apply PHP's syntactic unpack-after-named rule.
         self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
         self.record_unresolved_callee_argument_aliases(args);
+        self.promote_callable_names_for_unpack(args, env)?;
         for arg in args {
             self.infer_descriptor_call_arg_type(arg, env)?;
         }
@@ -900,6 +902,7 @@ impl Checker {
             };
             self.require_valid_unresolved_call_argument_order(args, &callee_desc)?;
             self.record_unresolved_callee_argument_aliases(args);
+            self.promote_callable_names_for_unpack(args, env)?;
             for arg in args {
                 self.infer_descriptor_call_arg_type(arg, env)?;
             }
@@ -1084,6 +1087,7 @@ impl Checker {
         // recoverable from a recorded closure shape, but the PARAMETER binding modes are not.
         self.require_valid_unresolved_call_argument_order(args, "callable expression")?;
         self.record_unresolved_callee_argument_aliases(args);
+        self.promote_callable_names_for_unpack(args, env)?;
         for arg in args {
             self.infer_descriptor_call_arg_type(arg, env)?;
         }

@@ -40,6 +40,7 @@ impl Checker {
         mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
+        self.apply_unpacked_names_container(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
@@ -50,6 +51,9 @@ impl Checker {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
+                if result.is_err() {
+                    self.note_exact_collector_error(name);
+                }
                 return result;
             }
         }
@@ -75,6 +79,12 @@ impl Checker {
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
+        }
+        if let (Some(collector), false) = (&decl.variadic, decl.variadic_by_ref) {
+            if let Some(stored) = local_env.get(collector).cloned() {
+                let body_type = self.exact_collector_body_type(name, stored);
+                local_env.insert(collector.clone(), body_type);
+            }
         }
         // Seed the request superglobals so a function body can read/write
         // `$_SERVER`/`$_GET`/`$_POST` without a `global` declaration. `or_insert`
@@ -193,7 +203,8 @@ impl Checker {
         // call site specialized them to. The superglobals `local_env` also carries are not the
         // frame's own storage and are excluded from marking outright, so they are left out.
         let pre_bound_own_storage: std::collections::HashMap<String, PhpType> =
-            param_types.iter().cloned().collect();
+            param_types.iter().filter_map(|(name, _)| local_env.get_key_value(name))
+                .map(|(name, ty)| (name.clone(), ty.clone())).collect();
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(decl.return_type.as_ref(),
             decl.params.iter().zip(&decl.param_types).map(|(name, hint)| (name.as_str(), hint.as_ref())), &decl.body);
         let body_check_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(

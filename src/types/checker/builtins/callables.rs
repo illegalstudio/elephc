@@ -495,6 +495,7 @@ fn check_object_or_array_callable_call(
         // `Checker::record_unresolved_callee_argument_aliases`). This is the shape `$cls::m($a)`
         // and `$obj->$m($a)` desugar to.
         checker.record_unresolved_callee_argument_aliases(callback_args);
+        checker.promote_callable_names_for_unpack(callback_args, env)?;
         for arg in callback_args {
             if descriptor_traversable_spread {
                 checker.infer_descriptor_call_arg_type(arg, env)?;
@@ -1244,6 +1245,7 @@ fn check_callback_builtin_call_in_engine_frame(
         // comparators normalize the value into a descriptor the same way, which is also
         // what a `callable` parameter no caller has bound yet needs.
         checker.record_unresolved_callee_argument_aliases(callback_args);
+        checker.promote_callable_names_for_unpack(callback_args, env)?;
         for arg in callback_args {
             checker.infer_type(arg, env)?;
         }
@@ -1892,6 +1894,7 @@ fn check_call_user_func_array_callback(
         // array LITERAL there is not aliasable (PHP refuses to bind a literal element by
         // reference) and `record_reference_alias_root` correctly stops at it.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
+        checker.promote_callable_names_for_unpack(&args[1..], env)?;
         return Ok(PhpType::Mixed);
     }
     if matches!(callback_ty, PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed | PhpType::Union(_))
@@ -1900,6 +1903,7 @@ fn check_call_user_func_array_callback(
         // A Mixed/Union callback is validated and dispatched at runtime by tag
         // (string name, closure, or array), matching PHP's runtime callable check.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
+        checker.promote_callable_names_for_unpack(&args[1..], env)?;
         return Ok(PhpType::Mixed);
     }
     Err(CompileError::new(
@@ -2138,6 +2142,7 @@ fn check_call_user_func_callback(
             // lowering owns this exact string-literal shape through `EvalFunctionCall`; keep the
             // callback runtime-opaque while preserving conservative by-reference aliasing.
             checker.record_unresolved_callee_argument_aliases(&args[1..]);
+            checker.promote_callable_names_for_unpack(&args[1..], env)?;
             return Ok(PhpType::Mixed);
         }
         let target = CallableTarget::Function(Name::from(cb_name.clone()));
@@ -2181,6 +2186,7 @@ fn check_call_user_func_callback(
         // (see the `DoubleColon` arm of the Pratt parser), and a by-reference parameter behind it
         // would alias the local, so the arguments lose kill/retype eligibility.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
+        checker.promote_callable_names_for_unpack(&args[1..], env)?;
         for arg in &args[1..] {
             checker.infer_descriptor_call_arg_type(arg, env)?;
         }
@@ -2193,6 +2199,7 @@ fn check_call_user_func_callback(
         // array), matching PHP's runtime callable check. The concrete callee
         // return type is not statically known, so the call yields Mixed.
         checker.record_unresolved_callee_argument_aliases(&args[1..]);
+        checker.promote_callable_names_for_unpack(&args[1..], env)?;
         for arg in &args[1..] {
             checker.infer_descriptor_call_arg_type(arg, env)?;
         }
