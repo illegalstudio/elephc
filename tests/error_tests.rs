@@ -406,6 +406,8 @@ mod time_limit;
 mod process_info;
 #[path = "error_tests/time_sleep.rs"]
 mod time_sleep;
+#[path = "error_tests/process_title.rs"]
+mod process_title;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]

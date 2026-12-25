@@ -6,7 +6,8 @@
 //               escapeshellarg(), escapeshellcmd(), setlocale(), getmyuid(),
 //               getmygid(), getmyinode(), getlastmod(), get_current_user(),
 //               getrusage(), sys_getloadavg(), time_nanosleep(),
-//               time_sleep_until()
+//               time_sleep_until(), cli_set_process_title(),
+//               cli_get_process_title(), chroot()
 
 echo "=== System Info ===" . PHP_EOL;
 echo "OS: " . PHP_OS . PHP_EOL;
@@ -73,6 +74,16 @@ $loads = sys_getloadavg();
 if ($loads !== false) {
     echo "load averages: " . implode(" ", array_map(fn ($load) => number_format($load, 2), $loads)) . PHP_EOL;
 }
+
+// The title is what ps and top show for this process; it fits in the space
+// of the program's arguments and environment.
+echo "title before: \"" . cli_get_process_title() . "\"" . PHP_EOL;
+if (cli_set_process_title("system-info: reporting")) {
+    echo "title after: \"" . cli_get_process_title() . "\"" . PHP_EOL;
+}
+// Only a privileged process may change its root directory; others get a
+// warning (silenced here) and false.
+echo "chroot(\"/\") allowed: " . (@chroot("/") ? "yes" : "no") . PHP_EOL;
 
 echo PHP_EOL . "=== Time ===" . PHP_EOL;
 $t = time();
