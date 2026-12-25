@@ -675,6 +675,9 @@ pub(crate) struct Checker {
     /// already visits every expression with a typed environment, so no second AST walk is
     /// needed. See `crate::ir_lower::context::LoweringContext::boxed_incdec_storage_type`.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(scope, local)` pairs a reference may create as null
+    /// (`CheckResult::missing_reference_locals`).
+    pub missing_reference_locals: HashSet<(String, String)>,
     /// Stores into declared scalar locals that bind like a parameter, keyed by local name and
     /// value span (`CheckResult::typed_scalar_store_sites`).
     pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
@@ -1991,6 +1994,7 @@ fn check_types_on_compiler_stack(
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        missing_reference_locals: checker.missing_reference_locals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,

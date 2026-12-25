@@ -267,8 +267,12 @@ pub(super) fn lower_closure_with_context(
                 // widening metadata first leaves a raw array, object, or string in storage that
                 // `PromoteLocalRefCell` then interprets as a boxed Mixed pointer.
                 ctx.promote_local_mixed_ref_cell(capture, Some(expr.span));
-            } else if by_ref && !ctx.is_ref_bound_local(capture) {
-                // Keep a local cell owner independent of the descriptor's capture lease.
+            } else if by_ref
+                && (!ctx.is_ref_bound_local(capture) || ctx.ref_cell_owner_may_be_missing(capture))
+            {
+                // Keep a local cell owner independent of the descriptor's capture lease. A name
+                // only a sibling branch promoted has no cell on this path yet, and promotion is
+                // idempotent on the paths that do.
                 ctx.promote_local_ref_cell(capture, Some(expr.span));
             }
             let captured = if by_ref { ctx.load_local(capture, Some(expr.span)) }

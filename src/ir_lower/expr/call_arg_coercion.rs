@@ -332,8 +332,9 @@ fn lower_signature_argument(
     if let Some(value) = lower_by_ref_array_arg_with_signature(ctx, sig, index, place_arg) {
         return value;
     }
-    // PHP binds an undefined variable passed to a boxed by-reference parameter as a null
-    // reference cell before the call; leaving the frame slot uninitialized crashes the callee.
+    // PHP creates an undefined variable as null when it is passed by reference. Promote its
+    // null-initialized boxed slot in place: a store here would replace the value another path,
+    // or an earlier iteration of a surrounding loop, already gave the variable.
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && sig
             .params
@@ -341,13 +342,7 @@ fn lower_signature_argument(
             .is_some_and(|(_, ty)| ty.codegen_repr() == PhpType::Mixed)
     {
         if let ExprKind::Variable(name) = &arg.kind {
-            let uninitialized = ctx
-                .local_slots
-                .get(name)
-                .is_none_or(|slot| !ctx.slot_is_initialized(*slot));
-            if uninitialized && !ctx.local_uses_global_storage(name) {
-                let null = crate::ir_lower::expr::scalar_literals::lower_boxed_null(ctx, arg);
-                ctx.store_local(name, null, PhpType::Mixed, Some(arg.span));
+            if ctx.reference_source_may_be_unassigned(name) {
                 ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
             }
         }
