@@ -86,7 +86,7 @@ pub(crate) fn emit_mt_rand_php_deprecation(
     let line = ctx.emit_value(
         Op::ConstI64,
         Vec::new(),
-        Some(Immediate::I64(i64::from(report_span.line))),
+        Some(Immediate::I64(i64::from(report_span.reported_line()))),
         PhpType::Int,
         Op::ConstI64.default_effects(),
         Some(report_span),
@@ -365,7 +365,7 @@ pub(crate) fn emit_constant_deprecation(
     let line = ctx.emit_value(
         Op::ConstI64,
         Vec::new(),
-        Some(Immediate::I64(i64::from(span.line))),
+        Some(Immediate::I64(i64::from(span.reported_line()))),
         PhpType::Int,
         Op::ConstI64.default_effects(),
         Some(span),

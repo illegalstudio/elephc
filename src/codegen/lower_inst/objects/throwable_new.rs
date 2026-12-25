@@ -31,7 +31,7 @@ pub(super) fn lower_builtin_throwable_new(
     // exception synthesized by an optimizer pass, say) degrades to zero rather than to a guess.
     // Injected prelude code has a synthetic span; php attributes those throws to the user call
     // site published in `_php_diagnostic_line` before entering the prelude helper.
-    let creation_line = inst.span.map_or(0, |span| span.line);
+    let creation_line = inst.span.map_or(0, |span| span.reported_line());
     let runtime_line = inst.span.is_some_and(|span| !span.is_from_source());
     emit_throwable_allocation(ctx, class_id, creation_line, runtime_line);
     preserve_throwable_for_init(ctx);
@@ -129,7 +129,7 @@ pub(super) fn emit_regular_throwable_creation_line(
     let creation_line = ctx.function.value(source).and_then(|value| {
         let ValueDef::Instruction { inst, .. } = value.def else { return None };
         ctx.function.instruction(inst)?.span
-    }).map_or(0, |span| span.line);
+    }).map_or(0, |span| span.reported_line());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x9", i64::from(creation_line));

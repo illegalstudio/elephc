@@ -132,6 +132,8 @@ pub(super) fn analyze_closure_scope(
 /// (`crate::curl_prelude`), and before this exemption every compile of a
 /// program calling one printed an "Unused variable" warning pointing at a
 /// prelude line number the user cannot see.
+///
+/// A name declared by compiler-built code is never reported either, for the same reason.
 fn analyze_function_like_scope_with_reads(
     params: &[(String, Option<crate::parser::ast::TypeExpr>, Option<Expr>, bool)],
     variadic: Option<&String>,
@@ -158,7 +160,7 @@ fn analyze_function_like_scope_with_reads(
     }
     collect_scope_reads(body, &mut scope, warnings);
     for (name, span) in scope.declared {
-        if !scope.reads.contains(&name) && !name.starts_with('_') {
+        if span.is_from_source() && !scope.reads.contains(&name) && !name.starts_with('_') {
             warnings.push(CompileWarning::new(
                 span,
                 &format!("Unused variable: ${}", name),
@@ -416,4 +418,30 @@ pub(super) fn collect_free_reads_in_function_like(
         .into_iter()
         .filter(|name| !inner.declared.contains_key(name))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Which declarations the unused-variable analysis may report.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - Compiler-built declarations have no position a user could look at.
+
+    use crate::curl_prelude::declarations;
+    use crate::types::warnings::collect_warnings;
+
+    /// The user's unused variable is reported, those of the injected curl surface are not.
+    #[test]
+    fn only_variables_of_the_source_are_reported() {
+        let source = "<?php function f(): int { $unused = 1; return 2; }";
+        let mut program = declarations();
+        program.extend(crate::parser::parse_test_source(source).expect("fixture parses"));
+        let warnings = collect_warnings(&program);
+        let messages: Vec<&str> = warnings.iter().map(|warning| warning.message.as_str()).collect();
+        assert_eq!(messages, ["Unused variable: $unused"]);
+    }
 }

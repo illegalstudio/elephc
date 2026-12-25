@@ -47,7 +47,7 @@ pub(super) fn declarations(overrides: &[(String, String)]) -> Program {
         external("ini_value", &[("index", Int), ("startup", Int)], Str),
         external("ini_change", &[("index", Int), ("value", NullableStr)], Int),
     ];
-    out.extend(super::build::parse_adapter(include_str!("ini.php")));
+    out.extend(super::ini_accessors::declarations());
     let values: Vec<String> = SETTINGS
         .iter()
         .map(|(name, default)| {

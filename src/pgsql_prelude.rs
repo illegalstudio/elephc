@@ -8,8 +8,13 @@
 //! - Ordinary PHP calls, objects and extern calls go through EIR on all targets.
 
 mod advanced;
+mod advanced_async;
+mod advanced_copy;
+mod advanced_lob;
 mod build;
+mod fetch_object;
 pub(crate) mod ini;
+mod ini_accessors;
 mod metadata;
 mod legacy;
 mod handles;

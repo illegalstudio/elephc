@@ -10,9 +10,8 @@
 //! - Runs AFTER name resolution and autoloading: class names are canonical, `extends` is
 //!   resolved, and every base class the tests reach, including one autoloaded from `src/`
 //!   or `vendor/`, is in the AST. Running any earlier would miss those parents.
-//! - The driver is PHP TEXT parsed and name-resolved like a prelude, not hand-built AST: it
-//!   then has exactly the node shapes the rest of the pipeline expects for `new`, a closure
-//!   and `exit()`, and the one place that knows the driver's shape is the string below.
+//! - The driver is built as AST and name-resolved like a prelude. A unit test compares it with
+//!   the parse of its PHP form, so `new`, the closures and `exit()` keep the parser's shapes.
 //! - Every test is called through a closure (`fn() => $case->testX()`): declaration
 //!   reachability compiles only what the program reaches, and that call is what keeps the
 //!   method, and its class, in the binary. The `new` expressions root the classes.
@@ -43,9 +42,14 @@ use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::names::Name;
 use crate::parser::ast::{
-    ClassMethod, ExprKind, Program, Stmt, StmtKind, TraitAdaptation, TraitUse, Visibility,
+    ClassMethod, Expr, ExprKind, Program, Stmt, StmtKind, TraitAdaptation, TraitUse, Visibility,
 };
+use crate::source::SourceMode;
 use crate::span::Span;
+use crate::synthetic_class::{
+    arrow, e_bool, e_call, e_index, e_int, e_method_call, e_new_fq, e_static_call, e_str, e_var,
+    prelude_declarations, s_assign, s_expr, s_foreach,
+};
 
 /// The canonical root every test class descends from (the PHPUnit alias is its subclass).
 const TEST_CASE_ROOT: &str = "Elephc\\Testing\\TestCase";
@@ -117,12 +121,7 @@ pub fn append_driver(
     options: &DriverOptions,
 ) -> Result<Program, CompileError> {
     let tests = discover(&program, options.filter.as_deref())?;
-    let source = driver_source(&tests, options);
-    let tokens = crate::lexer::tokenize(&source)
-        .map_err(|error| error.with_file("<elephc test driver>".to_string()))?;
-    let driver = crate::parser::parse_internal(&tokens)
-        .map_err(|error| error.with_file("<elephc test driver>".to_string()))?;
-    let driver = crate::name_resolver::resolve(driver)?;
+    let driver = crate::name_resolver::resolve(driver(&tests, options))?;
     program.extend(driver);
     Ok(program)
 }
@@ -502,47 +501,77 @@ fn data_providers(method: &ClassMethod) -> Vec<String> {
         .collect()
 }
 
-/// Renders the driver: one runner built with the options, a fresh instance per test (or per
-/// provider row), one `run` call per test, and the runner's verdict as the exit code.
-pub fn driver_source(tests: &[DiscoveredTest], options: &DriverOptions) -> String {
-    let mut source = format!(
-        "<?php\n$__elephc_runner = new \\Elephc\\Testing\\Runner({}, {}, '{}', '{}');\n",
-        if options.isolate { "true" } else { "false" },
-        options.timeout,
-        php_single_quoted(options.filter.as_deref().unwrap_or("")),
-        php_single_quoted(options.junit.as_deref().unwrap_or("")),
-    );
-    for (index, test) in tests.iter().enumerate() {
-        let class = &test.class;
-        let method = &test.method;
-        if test.providers.is_empty() {
-            source.push_str(&format!(
-                "$__elephc_case_{index} = new \\{class}();\n\
-                 $__elephc_runner->run($__elephc_case_{index}, '{method}', fn() => $__elephc_case_{index}->{method}());\n"
-            ));
-            continue;
+/// Builds the driver: one runner with the options, a fresh instance per test (or per provider
+/// row), one `run` call per test, and the runner's verdict as the exit code.
+fn driver(tests: &[DiscoveredTest], options: &DriverOptions) -> Program {
+    prelude_declarations(SourceMode::Internal, || {
+        let mut driver = vec![s_assign(
+            RUNNER,
+            e_new_fq(
+                "Elephc\\Testing\\Runner",
+                vec![
+                    e_bool(options.isolate),
+                    e_int(options.timeout as i64),
+                    e_str(options.filter.as_deref().unwrap_or("")),
+                    e_str(options.junit.as_deref().unwrap_or("")),
+                ],
+            ),
+        )];
+        for (index, test) in tests.iter().enumerate() {
+            if test.providers.is_empty() {
+                driver.extend(run_statements(index, test));
+            }
+            for provider in &test.providers {
+                driver.push(provider_statement(index, test, provider));
+            }
         }
-        let arguments = (0..test.parameter_count)
-            .map(|position| format!("$__elephc_args_{index}[{position}]"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let quoted_class = php_single_quoted(class);
-        for provider in &test.providers {
-            source.push_str(&format!(
-                "foreach ($__elephc_runner->rows('{quoted_class}', '{method}', fn() => \\{class}::{provider}()) as $__elephc_key_{index} => $__elephc_args_{index}) {{\n\
-                 \x20   $__elephc_case_{index} = new \\{class}();\n\
-                 \x20   $__elephc_runner->runWithData($__elephc_case_{index}, '{method}', fn() => $__elephc_case_{index}->{method}({arguments}), $__elephc_key_{index});\n\
-                 }}\n"
-            ));
-        }
-    }
-    source.push_str("exit($__elephc_runner->finish());\n");
-    source
+        driver.push(s_expr(e_call("exit", vec![runner_call("finish", vec![])])));
+        driver
+    })
 }
 
-/// Escapes `text` for a single-quoted PHP string: only `\` and `'` are special there.
-fn php_single_quoted(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+/// The variable holding the driver's runner.
+const RUNNER: &str = "__elephc_runner";
+
+/// Calls a method of the driver's runner.
+fn runner_call(method: &str, args: Vec<Expr>) -> Expr {
+    e_method_call(e_var(RUNNER), method, args)
+}
+
+/// Instantiates the class of one test into the case variable numbered `index`.
+fn new_case(case: &str, test: &DiscoveredTest) -> Stmt {
+    s_assign(case, e_new_fq(&test.class, vec![]))
+}
+
+/// Builds the instance and the `run` call of a test without data provider.
+fn run_statements(index: usize, test: &DiscoveredTest) -> [Stmt; 2] {
+    let case = format!("__elephc_case_{index}");
+    let call = arrow(e_method_call(e_var(&case), &test.method, vec![])).captures(&case).build();
+    let run = runner_call("run", vec![e_var(&case), e_str(&test.method), call]);
+    [new_case(&case, test), s_expr(run)]
+}
+
+/// Builds the loop that runs a test once per row of one of its data providers.
+fn provider_statement(index: usize, test: &DiscoveredTest, provider: &str) -> Stmt {
+    let case = format!("__elephc_case_{index}");
+    let key = format!("__elephc_key_{index}");
+    let row = format!("__elephc_args_{index}");
+    let rows = arrow(e_static_call(&format!("\\{}", test.class), provider, vec![])).build();
+    let arguments: Vec<Expr> = (0..test.parameter_count)
+        .map(|position| e_index(e_var(&row), e_int(position as i64)))
+        .collect();
+    let reads_row = !arguments.is_empty();
+    let mut call = arrow(e_method_call(e_var(&case), &test.method, arguments)).captures(&case);
+    if reads_row {
+        call = call.captures(&row);
+    }
+    let run = vec![e_var(&case), e_str(&test.method), call.build(), e_var(&key)];
+    s_foreach(
+        runner_call("rows", vec![e_str(&test.class), e_str(&test.method), rows]),
+        Some(&key),
+        &row,
+        vec![new_case(&case, test), s_expr(runner_call("runWithData", run))],
+    )
 }
 
 #[cfg(test)]
@@ -690,7 +719,7 @@ final class BetaTest extends TestCase { public function testOne(): void {} }
     /// expands a provider test into one `foreach` per provider over `Runner::rows()` with the
     /// elements passed by index, and exits with the runner's verdict.
     #[test]
-    fn driver_source_has_the_documented_shape() {
+    fn driver_is_the_parse_of_its_php_form() {
         let tests = vec![
             DiscoveredTest { class: "App\\Tests\\AlphaTest".into(), method: "testOne".into(), parameter_count: 0, providers: vec![] },
             DiscoveredTest { class: "App\\Tests\\AlphaTest".into(), method: "testTwo".into(), parameter_count: 0, providers: vec![] },
@@ -702,8 +731,8 @@ final class BetaTest extends TestCase { public function testOne(): void {} }
             timeout: 5,
             junit: Some("out/report.xml".into()),
         };
-        assert_eq!(
-            driver_source(&tests, &options),
+        crate::synthetic_class::oracle::assert_matches_php(
+            &driver(&tests, &options),
             "<?php\n\
              $__elephc_runner = new \\Elephc\\Testing\\Runner(false, 5, 'it\\'s', 'out/report.xml');\n\
              $__elephc_case_0 = new \\App\\Tests\\AlphaTest();\n\
@@ -718,7 +747,8 @@ final class BetaTest extends TestCase { public function testOne(): void {} }
              \x20   $__elephc_case_2 = new \\BetaTest();\n\
              \x20   $__elephc_runner->runWithData($__elephc_case_2, 'testAdds', fn() => $__elephc_case_2->testAdds($__elephc_args_2[0], $__elephc_args_2[1]), $__elephc_key_2);\n\
              }\n\
-             exit($__elephc_runner->finish());\n"
+             exit($__elephc_runner->finish());\n",
+            SourceMode::Internal,
         );
     }
 

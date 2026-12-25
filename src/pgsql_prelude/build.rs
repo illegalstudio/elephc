@@ -14,16 +14,6 @@ use crate::synthetic_class::*;
 pub(super) const CONN: &str = "PgSql\\Connection";
 pub(super) const RESULT: &str = "PgSql\\Result";
 
-/// Parses a compiler-owned PHP fragment with distinct internal node identities.
-/// Adapters start at line one and must never share the caller's source positions.
-pub(super) fn parse_adapter(source: &str) -> Program {
-    let mut tokens = crate::lexer::tokenize(source).expect("valid pgsql adapter tokens");
-    for (_, metadata) in &mut tokens {
-        metadata.span = crate::span::Span::synthetic();
-    }
-    crate::parser::parse_internal(&tokens).expect("valid pgsql adapter declarations")
-}
-
 /// Builds a call to the corresponding private bridge operation.
 pub(super) fn native(name: &str, args: Vec<Expr>) -> Expr {
     e_call(&format!("\\elephc_pg_{name}"), args)
@@ -594,7 +584,7 @@ pub(super) fn declarations(version: PhpVersion) -> Program {
     decls.extend(super::metadata::declarations());
     decls.extend(super::advanced::declarations());
     decls.extend(super::relational::declarations());
-    decls.extend(parse_adapter(include_str!("fetch_object.php")));
+    decls.extend(super::fetch_object::declarations());
     add_aliases(&mut decls);
     decls.retain(|stmt| match &stmt.kind {
         StmtKind::FunctionDecl { name, .. } => elephc_builtin_contract::lookup(name)
