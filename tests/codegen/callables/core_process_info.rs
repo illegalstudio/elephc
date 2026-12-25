@@ -149,6 +149,44 @@ echo count(getrusage(1)), " ", count($f(0)), "\n";
     );
 }
 
+/// Verifies an object given straight to an `int` builtin parameter throws PHP's `TypeError`
+/// with its class name, an enum case included, in coercive and strict files. The shared
+/// guard used to fall through to the int conversion, which has no object case, so
+/// `getrusage(new Box())`, `set_time_limit(new Box())` and `assert_options(new Box())` did
+/// not compile; PHP 8.5.10 prints these messages.
+#[test]
+fn test_core_process_info_int_arguments_refuse_objects() {
+    let out = compile_and_run(
+        r##"<?php
+namespace App\Model;
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+class Box {}
+enum Suit { case Hearts; }
+try { getrusage(new Box()); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+try { getrusage(Suit::Hearts); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+try { set_time_limit(new Box()); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+try { assert_options(new Box()); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+echo ini_get("max_execution_time"), "\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        "getrusage(): Argument #1 ($mode) must be of type int, App\\Model\\Box given\n\
+getrusage(): Argument #1 ($mode) must be of type int, App\\Model\\Suit given\n\
+set_time_limit(): Argument #1 ($seconds) must be of type int, App\\Model\\Box given\n\
+8192|Function assert_options() is deprecated since 8.3\n\
+assert_options(): Argument #1 ($option) must be of type int, App\\Model\\Box given\n0\n"
+    );
+    let strict = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+class Box {}
+try { getrusage(new Box()); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(strict, "getrusage(): Argument #1 ($mode) must be of type int, Box given\n");
+}
+
 /// Verifies `sys_getloadavg()` answers a list of three non-negative floats, which array
 /// functions accept as an array.
 #[test]

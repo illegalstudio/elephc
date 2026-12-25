@@ -609,6 +609,13 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
         // A static callable reaches this guard with the types the checker refuses elsewhere.
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array",
         PhpType::Callable | PhpType::DeclaredCallable => "Closure",
+        // An object, an enum case included, is refused with its class name, as the bool
+        // guard does; `load_as_int()` has no object conversion.
+        PhpType::Object(class) => {
+            let class = class.trim_start_matches('\\').to_string();
+            super::exceptions::emit_type_error(ctx, &format!("{prefix}{class} given"));
+            return Ok(());
+        }
         _ => return super::builtins::strings::load_as_int(ctx, value, param.function),
     };
     super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
