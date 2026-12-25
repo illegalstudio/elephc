@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "date_default_timezone_get",
+    name: "date_default_timezone_get",
     area: Time,
+    params: [],
     direct: Time,
     values: Time,
 }

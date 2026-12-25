@@ -8,8 +8,9 @@
 //! - Restores protocols in the eval stream wrapper registry.
 
 eval_builtin! {
-    contract: "stream_wrapper_restore",
+    name: "stream_wrapper_restore",
     area: Filesystem,
+    params: [protocol],
     direct: Filesystem,
     values: Filesystem,
 }

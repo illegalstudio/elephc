@@ -10,9 +10,12 @@
 use super::super::*;
 use super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "strtotime",
+    name: "strtotime",
     area: Time,
+    params: [datetime, baseTimestamp = EvalBuiltinDefaultValue::Null],
     direct: Time,
     values: Time,
 }

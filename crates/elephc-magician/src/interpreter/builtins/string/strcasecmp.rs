@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the string-compare hook.
 
 eval_builtin! {
-    contract: "strcasecmp",
+    name: "strcasecmp",
     area: String,
+    params: [string1, string2],
     direct: StringCompare,
     values: StringCompare,
 }

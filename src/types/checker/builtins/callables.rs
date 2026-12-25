@@ -43,6 +43,16 @@ pub(crate) fn check_preg_replace_callback_first_class_call(
         .ok_or_else(|| CompileError::new(span, "preg_replace_callback() is not available"))
 }
 
+pub(crate) fn check_preg_replace_callback_array(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    preg_replace_callback::check_array(checker, args, span, env)?
+        .ok_or_else(|| CompileError::new(span, "preg_replace_callback_array() is not available"))
+}
+
 /// Specializes a user callback variadic parameter when runtime associative arrays can
 /// provide named arguments through `call_user_func_array()`.
 pub(super) fn specialize_dynamic_assoc_variadic_user_callback(

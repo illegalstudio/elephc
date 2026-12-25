@@ -6,95 +6,10 @@
 //!
 //! Key details:
 //! - Static cells, include state, scope stacks, errors, timezone, HTTP status, and magic paths live here.
-//! - Internal array pointers live here too, because runtime array cells carry no
-//!   PHP-visible cursor of their own.
 
 use super::*;
-use crate::errors::EvalStatus;
-use crate::interpreter::RuntimeValueOps;
 
 impl ElephcEvalContext {
-    /// Returns whether an earlier complex fragment requires full scope synchronization.
-    pub(crate) const fn eval_scope_sync_requires_full(&self) -> bool {
-        self.scope_sync_requires_full
-    }
-
-    /// Permanently selects full scope synchronization for this activation context.
-    pub(crate) fn require_full_eval_scope_sync(&mut self) {
-        self.scope_sync_requires_full = true;
-    }
-
-    /// Requires full escape validation once foreign callable metadata is possible.
-    /// Draining cell pins or replacing a handler never clears this capability.
-    pub(crate) fn needs_pcntl_escape_scan(&self) -> bool {
-        self.may_have_foreign_pcntl_callables
-    }
-
-    /// Pins one foreign callable cell and the context metadata needed to invoke it.
-    pub(crate) fn retain_pcntl_foreign_callable(
-        &mut self,
-        callback: RuntimeCellHandle,
-        owner: pcntl_runtime::EvalPcntlContextLease,
-        values: &mut impl RuntimeValueOps,
-    ) -> Result<(), EvalStatus> {
-        let identity = callback.as_ptr() as usize;
-        if self.pcntl_foreign_callables.contains_key(&identity) {
-            return Ok(());
-        }
-        let retained = values.retain(callback)?;
-        self.pcntl_foreign_callables
-            .insert(identity, (retained, owner));
-        self.may_have_foreign_pcntl_callables = true;
-        Ok(())
-    }
-
-    /// Propagates foreign callable metadata to an independently copied PHP value.
-    pub(crate) fn copy_pcntl_foreign_callable(
-        &mut self,
-        source: RuntimeCellHandle,
-        target: RuntimeCellHandle,
-        values: &mut impl RuntimeValueOps,
-    ) -> Result<(), EvalStatus> {
-        let source = source.as_ptr() as usize;
-        let target_identity = target.as_ptr() as usize;
-        if source == target_identity || self.pcntl_foreign_callables.contains_key(&target_identity) {
-            return Ok(());
-        }
-        let Some(owner) = self
-            .pcntl_foreign_callables
-            .get(&source)
-            .map(|(_, owner)| owner.clone())
-        else {
-            return Ok(());
-        };
-        let retained = values.retain(target)?;
-        self.pcntl_foreign_callables
-            .insert(target_identity, (retained, owner));
-        self.may_have_foreign_pcntl_callables = true;
-        Ok(())
-    }
-
-    /// Returns the retained owner lease for a PCNTL callable exported into this context.
-    pub(crate) fn pcntl_foreign_callable_owner(
-        &self,
-        callback: RuntimeCellHandle,
-    ) -> Option<&pcntl_runtime::EvalPcntlContextLease> {
-        self.pcntl_foreign_callables
-            .get(&(callback.as_ptr() as usize))
-            .map(|(_, owner)| owner)
-    }
-
-    /// Releases every cell pin before dropping its foreign context lease.
-    pub(crate) fn release_pcntl_foreign_callables(
-        &mut self,
-        values: &mut impl RuntimeValueOps,
-    ) {
-        for (_, (callback, owner)) in std::mem::take(&mut self.pcntl_foreign_callables) {
-            let _ = values.release(callback);
-            drop(owner);
-        }
-    }
-
     /// Returns true when the context has a dynamic or native function with this lowercase PHP name.
     pub fn has_function(&self, name: &str) -> bool {
         self.functions.contains_key(name) || self.native_functions.contains_key(name)
@@ -105,34 +20,11 @@ impl ElephcEvalContext {
         self.closures.contains_key(name)
     }
 
-    /// Detaches persistent value owners before native releases can reenter the context.
-    pub(crate) fn take_persistent_cell_owners(&mut self) -> Vec<RuntimeCellHandle> {
-        self.static_locals.drain().map(|(_, cell)| cell)
-            .chain(self.static_properties.drain().map(|(_, cell)| cell))
-            .chain(self.class_constants.drain().map(|(_, cell)| cell))
-            .chain(self.instance_defaults.drain().map(|(_, cell)| cell))
-            .collect()
-    }
-
-    /// Prevents nested ABI owner releases from freeing a context during destructor callbacks.
-    pub(crate) fn begin_teardown(&mut self) -> bool {
-        if self.teardown_active || self.has_abi_owners() { return false; }
-        self.teardown_active = true;
-        true
-    }
-
-    /// Ends the callback-sensitive release pass before final context reclamation.
-    pub(crate) fn end_teardown(&mut self) { self.teardown_active = false; }
-
-    /// Reports whether a native release callback is still using this context.
-    pub(crate) fn teardown_active(&self) -> bool { self.teardown_active }
-
     /// Returns a stored static local cell for an eval-declared function.
     pub fn static_local(&self, function_name: &str, name: &str) -> Option<RuntimeCellHandle> {
         self.static_locals
             .get(&(function_name.to_string(), name.to_string()))
             .copied()
-            .map(RuntimeCellHandle::borrowed)
     }
 
     /// Stores one static local cell and returns any replaced distinct cell.
@@ -153,7 +45,6 @@ impl ElephcEvalContext {
         self.static_properties
             .get(&(normalize_class_name(class_name), name.to_string()))
             .copied()
-            .map(RuntimeCellHandle::borrowed)
     }
 
     /// Stores one eval static property cell and returns any replaced distinct cell.
@@ -195,29 +86,6 @@ impl ElephcEvalContext {
         self.class_constants
             .get(&(normalize_class_name(class_name), name.to_string()))
             .copied()
-            .map(RuntimeCellHandle::borrowed)
-    }
-
-    /// Returns the instance default `class_name` evaluated for property storage `name` when it
-    /// was initialized.
-    pub fn instance_default_cell(&self, class_name: &str, name: &str) -> Option<RuntimeCellHandle> {
-        self.instance_defaults
-            .get(&(normalize_class_name(class_name), name.to_string()))
-            .copied()
-            .map(RuntimeCellHandle::borrowed)
-    }
-
-    /// Stores one evaluated instance default and returns any replaced distinct cell.
-    pub fn set_instance_default_cell(
-        &mut self,
-        class_name: &str,
-        name: impl Into<String>,
-        cell: RuntimeCellHandle,
-    ) -> Option<RuntimeCellHandle> {
-        let previous = self
-            .instance_defaults
-            .insert((normalize_class_name(class_name), name.into()), cell);
-        previous.filter(|previous| *previous != cell)
     }
 
     /// Stores one eval class constant cell and returns any replaced distinct cell.
@@ -233,185 +101,14 @@ impl ElephcEvalContext {
         previous.filter(|previous| *previous != cell)
     }
 
-    /// Returns the PHP internal array pointer tracked for one runtime array cell.
-    ///
-    /// Cells without a stored cursor answer `Position(0)`, matching PHP, where a
-    /// freshly built array points at its first element.
-    pub fn array_cursor(&self, array: RuntimeCellHandle) -> EvalArrayCursor {
-        self.array_cursors
-            .get(&(array.as_ptr() as usize))
-            .copied()
-            .unwrap_or(EvalArrayCursor::Position(0))
-    }
-
-    /// Stores the PHP internal array pointer for one runtime array cell.
-    ///
-    /// The default cursor is dropped instead of stored so a later array cell that
-    /// reuses this address starts from PHP's fresh-array state.
-    pub fn set_array_cursor(&mut self, array: RuntimeCellHandle, cursor: EvalArrayCursor) {
-        let key = array.as_ptr() as usize;
-        if cursor == EvalArrayCursor::Position(0) {
-            self.array_cursors.remove(&key);
-            return;
-        }
-        self.array_cursors.insert(key, cursor);
-    }
-
     /// Returns true when an eval include key was already loaded by this context.
     pub fn has_included_file(&self, path: &str) -> bool {
         self.included_files.contains(path)
     }
 
     /// Records one successfully loaded eval include key for include_once/require_once.
-    ///
-    /// The set retains the existing once-deduplication behavior; the separate list
-    /// records first inclusion rather than reconstructing a lexical order on reads.
-    /// The main script may already have been seeded without joining the once set.
     pub fn mark_included_file(&mut self, path: impl Into<String>) {
-        let path = path.into();
-        if self.included_files.insert(path.clone())
-            && self.included_main_file.as_deref() != Some(path.as_str())
-        {
-            self.included_file_order.push(path);
-        }
-    }
-
-    /// Seeds the first nonempty call site once, independently of earlier include entries.
-    ///
-    /// A nested include temporarily changes `call_file`, so subsequent call sites
-    /// must never reorder the inventory. Keep the seed out of the once set to
-    /// preserve that set's existing behavior, including explicitly including main.
-    fn seed_main_included_file(&mut self) {
-        if self.call_file.is_empty() || self.included_main_file.is_some() {
-            return;
-        }
-        if let Some(position) = self.included_file_order.iter().position(|name| name == &self.call_file) {
-            self.included_file_order.remove(position);
-        }
-        self.included_file_order.insert(0, self.call_file.clone());
-        self.included_main_file = Some(self.call_file.clone());
-    }
-
-    /// Returns the stable main entry followed by files in first-inclusion order.
-    pub(crate) fn included_file_names(&self) -> Vec<String> {
-        self.included_file_order.clone()
-    }
-
-    /// Returns the current error reporting mask, replacing it when a new mask is supplied.
-    pub(crate) fn update_error_reporting(&mut self, replacement: Option<i64>) -> i64 {
-        let previous = self.error_reporting;
-        if let Some(replacement) = replacement {
-            self.error_reporting = replacement;
-        }
-        previous
-    }
-
-    /// Returns the current error reporting mask without mutating it.
-    pub(crate) const fn error_reporting_mask(&self) -> i64 {
-        self.error_reporting
-    }
-
-    /// Installs an eval user error handler and returns the previously active handler.
-    pub(crate) fn push_error_handler(
-        &mut self,
-        replacement: Option<EvalErrorHandlerState>,
-    ) -> Option<EvalErrorHandlerState> {
-        let previous = self.error_handler;
-        self.error_handler_stack.push(previous);
-        self.error_handler = replacement;
-        previous
-    }
-
-    /// Restores the previous eval user error handler and returns the discarded current handler.
-    pub(crate) fn restore_error_handler_state(
-        &mut self,
-    ) -> Option<EvalErrorHandlerState> {
-        let discarded = self.error_handler.take();
-        self.error_handler = self.error_handler_stack.pop().flatten();
-        discarded
-    }
-
-    /// Returns the currently active eval user error handler.
-    pub(crate) const fn error_handler_state(&self) -> Option<EvalErrorHandlerState> {
-        self.error_handler
-    }
-
-    /// Temporarily removes the active handler without changing its restoration stack.
-    pub(crate) fn suspend_error_handler(&mut self) -> Option<EvalErrorHandlerState> {
-        self.error_handler.take()
-    }
-
-    /// Restores a suspended handler unless its callback installed a replacement.
-    pub(crate) fn resume_error_handler(
-        &mut self,
-        suspended: EvalErrorHandlerState,
-    ) -> Option<EvalErrorHandlerState> {
-        if self.error_handler.is_none() {
-            self.error_handler = Some(suspended);
-            None
-        } else {
-            Some(suspended)
-        }
-    }
-
-    /// Installs an eval uncaught-exception handler and returns the previous handler.
-    pub(crate) fn push_exception_handler(
-        &mut self,
-        replacement: Option<RuntimeCellHandle>,
-    ) -> Option<RuntimeCellHandle> {
-        let previous = self.exception_handler;
-        self.exception_handler_stack.push(previous);
-        self.exception_handler = replacement;
-        previous
-    }
-
-    /// Restores the previous eval exception handler and returns the discarded handler.
-    pub(crate) fn restore_exception_handler_state(&mut self) -> Option<RuntimeCellHandle> {
-        let discarded = self.exception_handler.take();
-        self.exception_handler = self.exception_handler_stack.pop().flatten();
-        discarded
-    }
-
-    /// Returns the currently active eval uncaught-exception handler without transferring ownership.
-    pub(crate) const fn exception_handler_state(&self) -> Option<RuntimeCellHandle> {
-        self.exception_handler
-    }
-
-    /// Returns active eval call frames from the current frame to the outermost frame.
-    pub(crate) fn backtrace_frames(&self) -> Vec<EvalBacktraceFrame> {
-        let mut frames = Vec::new();
-        for depth in 0..=self.function_args_stack.len() {
-            frames.extend(self.eval_backtrace_boundaries.iter()
-                .filter(|(position, _)| *position == depth)
-                .map(|(_, frame)| frame.clone()));
-            if let Some(frame) = self.function_args_stack.get(depth) {
-                frames.push(frame.clone());
-            }
-        }
-        frames.reverse();
-        frames
-    }
-
-    /// Records an eval boundary without changing func_* argument introspection scope.
-    pub(crate) fn push_eval_backtrace_boundary(&mut self) {
-        let (file, _, line, _) = self.call_site();
-        let frame = EvalBacktraceFrame::new("eval".to_string(),
-            EvalFunctionArgsFrame::new(Vec::new(), 0, Vec::new()), file, line,
-            None, None, None);
-        self.eval_backtrace_boundaries.push((self.function_args_stack.len(), frame));
-    }
-
-    /// Removes an eval boundary after successful execution or an interpreted throwable.
-    pub(crate) fn pop_eval_backtrace_boundary(&mut self) {
-        self.eval_backtrace_boundaries.pop();
-    }
-
-    /// Reports whether an `eval()` call (bridge or nested) is executing in this context.
-    ///
-    /// The native frame that installed the global scope handle is alive for the whole call,
-    /// whereas a context a callback retains can outlive that frame and its scopes.
-    pub(crate) fn in_eval_execution(&self) -> bool {
-        !self.eval_backtrace_boundaries.is_empty()
+        self.included_files.insert(path.into());
     }
 
     /// Stores the non-owned global scope handle used by eval `global` aliases.
@@ -445,56 +142,6 @@ impl ElephcEvalContext {
         self.function_stack.last().map(String::as_str)
     }
 
-    /// Pushes PHP argument-introspection metadata for a free-function activation.
-    pub(crate) fn push_function_args(&mut self, frame: EvalFunctionArgsFrame) {
-        self.push_function_args_with_backtrace(frame, None, None, false);
-    }
-
-    /// Pushes PHP argument metadata together with method or bound-closure backtrace metadata.
-    pub(crate) fn push_function_args_with_backtrace(
-        &mut self,
-        frame: EvalFunctionArgsFrame,
-        class_name: Option<String>,
-        object: Option<RuntimeCellHandle>,
-        is_static: bool,
-    ) {
-        let function = self
-            .current_function()
-            .unwrap_or_default()
-            .trim_start_matches('\\')
-            .to_string();
-        let function = class_name
-            .as_ref()
-            .and_then(|_| function.rsplit_once("::").map(|(_, method)| method.to_string()))
-            .unwrap_or(function);
-        let (file, _, line, _) = self.call_site();
-        let call_type = class_name
-            .as_ref()
-            .map(|_| if is_static { "::" } else { "->" });
-        self.function_args_stack.push(EvalBacktraceFrame::new(
-            function,
-            frame,
-            file,
-            line,
-            class_name,
-            object,
-            call_type,
-        ));
-    }
-
-    /// Pops activation metadata and transfers its retained snapshot cells for release.
-    pub(crate) fn pop_function_args(&mut self) -> Vec<RuntimeCellHandle> {
-        self.function_args_stack.pop()
-            .map(EvalBacktraceFrame::into_argument_cells).unwrap_or_default()
-    }
-
-    /// Returns PHP argument-introspection metadata for the active callable.
-    pub(crate) fn current_function_args(&self) -> Option<&EvalFunctionArgsFrame> {
-        self.function_args_stack
-            .last()
-            .map(EvalBacktraceFrame::arguments)
-    }
-
     /// Pushes the eval class whose method is currently executing.
     pub fn push_class_scope(&mut self, name: impl Into<String>) {
         self.class_stack.push(name.into());
@@ -507,50 +154,7 @@ impl ElephcEvalContext {
 
     /// Returns the current eval class scope, if execution is inside a method.
     pub fn current_class_scope(&self) -> Option<&str> {
-        self.class_stack
-            .last()
-            .and_then(|name| (!name.is_empty()).then_some(name.as_str()))
-    }
-
-    /// Starts one readonly reinitialization phase for a newly cloned object.
-    pub(crate) fn begin_clone_initialization(&mut self, identity: u64) {
-        self.clone_reinitialized_properties
-            .insert(identity, HashSet::new());
-    }
-
-    /// Starts the post-hook readonly reinitialization phase for clone property overrides.
-    pub(crate) fn restart_clone_initialization(&mut self, identity: u64) {
-        if let Some(properties) = self.clone_reinitialized_properties.get_mut(&identity) {
-            properties.clear();
-        }
-    }
-
-    /// Ends readonly reinitialization for one cloned object.
-    pub(crate) fn end_clone_initialization(&mut self, identity: u64) {
-        self.clone_reinitialized_properties.remove(&identity);
-    }
-
-    /// Returns whether the object is inside either readonly clone reinitialization phase.
-    pub(crate) fn clone_initialization_is_active(&self, identity: u64) -> bool {
-        self.clone_reinitialized_properties.contains_key(&identity)
-    }
-
-    /// Checks a readonly clone allowance without consuming it before visibility validation.
-    pub(crate) fn clone_property_can_be_reinitialized(&self, identity: u64, property: &str) -> bool {
-        self.clone_reinitialized_properties
-            .get(&identity)
-            .is_some_and(|properties| !properties.contains(property))
-    }
-
-    /// Consumes one property's single readonly rewrite allowance in the active phase.
-    pub(crate) fn consume_clone_reinitialization(
-        &mut self,
-        identity: u64,
-        property: &str,
-    ) -> bool {
-        self.clone_reinitialized_properties
-            .get_mut(&identity)
-            .is_some_and(|properties| properties.insert(property.to_string()))
+        self.class_stack.last().map(String::as_str)
     }
 
     /// Pushes the class name used to dispatch the current eval method call.
@@ -565,9 +169,7 @@ impl ElephcEvalContext {
 
     /// Returns the current late-static-bound eval class scope, if execution is inside a method.
     pub fn current_called_class_scope(&self) -> Option<&str> {
-        self.called_class_stack
-            .last()
-            .and_then(|name| (!name.is_empty()).then_some(name.as_str()))
+        self.called_class_stack.last().map(String::as_str)
     }
 
     /// Returns a dynamic called-class override for a generated/AOT frame entering eval.
@@ -783,15 +385,11 @@ impl ElephcEvalContext {
     }
 
     /// Updates the source file, directory, and line for the current eval call site.
-    ///
-    /// The first nonempty site seeds main once; temporary include sites and their
-    /// restoration never change the order subsequently reported by file inventories.
     pub fn set_call_site(&mut self, file: impl Into<String>, dir: impl Into<String>, line: i64) {
         self.call_file = file.into();
         self.call_dir = dir.into();
         self.call_line = line;
         self.file_magic_override = None;
-        self.seed_main_included_file();
     }
 
     /// Returns a copy of the current call-site metadata for temporary overrides.
@@ -823,45 +421,5 @@ impl ElephcEvalContext {
             return String::new();
         }
         format!("{}({}) : eval()'d code", self.call_file, self.call_line)
-    }
-}
-
-#[cfg(test)]
-mod persistent_owner_tests {
-    use super::*;
-
-    /// Every map entry owns a lease, including equal handles stored in different maps.
-    #[test]
-    fn persistent_cell_drain_preserves_each_map_lease() {
-        let mut context = ElephcEvalContext::new();
-        let first = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
-        let second = RuntimeCellHandle::from_raw(2usize as *mut crate::value::RuntimeCell);
-        context.set_static_local("function", "local", first);
-        context.set_static_property("Owner", "value", first);
-        context.set_class_constant_cell("Owner", "TOKEN", second);
-        let cells = context.take_persistent_cell_owners();
-        assert_eq!(cells.iter().filter(|cell| **cell == first).count(), 2);
-        assert_eq!(cells.iter().filter(|cell| **cell == second).count(), 1);
-        assert!(context.static_local("function", "local").is_none());
-        assert!(context.static_property("Owner", "value").is_none());
-        assert!(context.class_constant_cell("Owner", "TOKEN").is_none());
-        assert!(context.take_persistent_cell_owners().is_empty());
-        context.set_static_property("Owner", "replacement", second);
-        assert_eq!(context.take_persistent_cell_owners(), vec![second]);
-    }
-
-    /// Destructor callbacks cannot recursively claim a context already undergoing teardown.
-    #[test]
-    fn persistent_context_teardown_survives_nested_abi_owners() {
-        let mut context = ElephcEvalContext::new();
-        assert!(!context.begin_teardown());
-        assert!(context.release_abi_owner());
-        assert!(context.begin_teardown());
-        assert!(!context.begin_teardown());
-        context.retain_abi_owner().unwrap();
-        assert!(context.release_abi_owner());
-        assert!(context.teardown_active());
-        context.end_teardown();
-        assert!(context.begin_teardown());
     }
 }

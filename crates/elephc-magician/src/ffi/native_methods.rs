@@ -15,7 +15,7 @@ use super::util::abi_name_to_string;
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
 use crate::context::{
     NativeCallableArrayDefaultElement, NativeCallableArrayDefaultKey, NativeCallableDefault,
-    NativeCallableObjectDefaultArg, NativeCallableShape, NativeCallableSignature,
+    NativeCallableObjectDefaultArg, NativeCallableSignature,
 };
 use crate::eval_ir::{
     EvalAttribute, EvalAttributeArg, EvalInterfaceProperty, EvalParameterType,
@@ -24,8 +24,6 @@ use crate::eval_ir::{
 
 mod attribute_decoder;
 mod callable_metadata;
-mod callable_default_errors;
-mod callable_default_expressions;
 mod constructor_registration;
 mod method_registration;
 mod property_registration;
@@ -36,11 +34,7 @@ use callable_metadata::*;
 use constructor_registration::*;
 use method_registration::*;
 use property_registration::*;
-pub use property_registration::__elephc_eval_register_native_class_default_error;
-pub use property_registration::__elephc_eval_register_native_property_default_enum_case;
 pub use public_abi::*;
-pub use callable_default_errors::*;
-pub use callable_default_expressions::*;
 
 pub(in crate::ffi) use callable_metadata::{
     native_callable_array_default, native_callable_object_default, native_callable_scalar_default,
@@ -52,12 +46,10 @@ const NATIVE_DEFAULT_BOOL: u64 = 1;
 const NATIVE_DEFAULT_INT: u64 = 2;
 const NATIVE_DEFAULT_FLOAT: u64 = 3;
 pub(crate) const NATIVE_DEFAULT_EMPTY_ARRAY: u64 = 4;
-pub(crate) const NATIVE_DEFAULT_COMPILED: u64 = 5;
 const NATIVE_MEMBER_ATTRIBUTE_METHOD: u8 = 0;
 const NATIVE_MEMBER_ATTRIBUTE_PROPERTY: u8 = 1;
 const NATIVE_MEMBER_ATTRIBUTE_CLASS_CONSTANT: u8 = 2;
 const NATIVE_MEMBER_ATTRIBUTE_CLASS: u8 = 3;
-const NATIVE_MEMBER_ATTRIBUTE_FUNCTION: u8 = 4;
 const NATIVE_ATTRIBUTE_ARGS_UNSUPPORTED: u8 = 0;
 const NATIVE_ATTRIBUTE_ARGS_SUPPORTED: u8 = 1;
 const NATIVE_ATTRIBUTE_ARG_NULL: u8 = 0;
@@ -77,8 +69,6 @@ const NATIVE_ARRAY_DEFAULT_KEY_INT: u8 = 1;
 const NATIVE_ARRAY_DEFAULT_KEY_STRING: u8 = 2;
 const NATIVE_PROPERTY_REQUIRES_GET: u64 = 1;
 const NATIVE_PROPERTY_REQUIRES_SET: u64 = 2;
-/// The property's `get` contract is declared `&get` (returns by reference).
-const NATIVE_PROPERTY_GET_BY_REF: u64 = 4;
 const MAX_NATIVE_OBJECT_DEFAULT_ARGS: usize = u8::MAX as usize;
 
 #[derive(Clone, Copy)]

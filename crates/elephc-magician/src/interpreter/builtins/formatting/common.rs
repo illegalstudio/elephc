@@ -5,9 +5,8 @@
 //! - `crate::interpreter::builtins::formatting` number-format and printf helpers.
 //!
 //! Key details:
-//! - Float conversion delegates to runtime coercion first, then reads the IEEE 754
-//!   payload of the float cell. Going through the PHP string form instead would keep only
-//!   `precision` (14) significant digits and report PHP 8.5's NAN-to-string warning.
+//! - Float conversion delegates to runtime coercion first, then parses the runtime
+//!   string payload into the scalar value used by formatting logic.
 
 use super::super::super::*;
 
@@ -17,5 +16,9 @@ pub(in crate::interpreter) fn eval_float_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
     let value = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(value)?))
+    let bytes = values.string_bytes(value)?;
+    std::str::from_utf8(&bytes)
+        .map_err(|_| EvalStatus::RuntimeFatal)?
+        .parse::<f64>()
+        .map_err(|_| EvalStatus::RuntimeFatal)
 }

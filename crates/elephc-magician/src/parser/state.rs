@@ -1,18 +1,19 @@
 //! Purpose:
-//! Holds source and caller-scope metadata for runtime PHP fragments.
+//! Parses tokenized eval fragments into EvalIR.
+//! The parser state owns PHP statement and expression grammar for the runtime
+//! eval subset after tokenization has completed.
 //!
 //! Called from:
 //! - `crate::parser::parse_fragment()`.
 //!
 //! Key details:
-//! - Generic specialization carries the declaration's imports and strict mode.
-//! - Tokens retain CLI superglobal usage and the caller's variable access mask.
+//! - Namespace imports are tracked as parser state and restored across blocks.
+//! - Unsupported PHP constructs fail with explicit parse statuses instead of
+//!   partially lowering ambiguous syntax.
 
-use super::names::split_first_name_segment;
-use crate::eval_ir::{
-    eval_scope_name_mask, EvalProgram, EVAL_CLI_POPULATED_SUPERGLOBALS,
-    EVAL_SCOPE_ACCESS_ALL,
-};
+use super::cursor::split_first_name_segment;
+use crate::errors::EvalParseError;
+use crate::eval_ir::EvalProgram;
 use crate::lexer::{Token, TokenKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,56 +21,69 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static ANONYMOUS_CLASS_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static CLOSURE_FUNCTION_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// Retains source tokens and lexical scope for Chopper and EvalIR lowering.
-pub(super) struct FragmentInput {
-    /// `declare(strict_types=...)` active for this eval fragment.
-    pub(super) strict_types: bool,
+/// Parses tokenized eval fragments into EvalIR.
+pub(super) struct Parser {
     pub(super) tokens: Vec<TokenKind>,
     pub(super) token_lines: Vec<i64>,
-    pub(super) token_phpdoc: Vec<bool>,
+    pub(super) pos: usize,
     pub(super) source_len: usize,
     pub(super) namespace: String,
     pub(super) imports: NamespaceImports,
+    pub(super) allow_use_imports: bool,
+}
+
+/// A parsed PHP name plus whether it used a leading global namespace separator.
+pub(super) struct ParsedQualifiedName {
+    pub(super) name: String,
+    pub(super) absolute: bool,
 }
 
 /// Import alias tables active for the current namespace declaration region.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
-pub(crate) struct NamespaceImports {
+#[derive(Default)]
+pub(super) struct NamespaceImports {
     classes: HashMap<String, String>,
     functions: HashMap<String, String>,
     constants: HashMap<String, String>,
 }
 
+/// The `use` declaration namespace being imported.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(super) enum UseImportKind {
+    Class,
+    Function,
+    Const,
+}
+
 /// Returns a parser-global synthetic class name for one eval anonymous class expression.
-pub(crate) fn next_anonymous_class_name() -> String {
+pub(super) fn next_anonymous_class_name() -> String {
     let id = ANONYMOUS_CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("class@anonymous#eval{id}")
 }
 
 /// Returns a parser-global synthetic function name for one eval closure expression.
-pub(crate) fn next_closure_function_name() -> String {
+pub(super) fn next_closure_function_name() -> String {
     let id = CLOSURE_FUNCTION_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{{closure:eval:function:{id}}}")
 }
 
 impl NamespaceImports {
     /// Stores one class import under PHP's case-insensitive class alias key.
-    pub(crate) fn insert_class(&mut self, alias: String, name: String) {
+    pub(super) fn insert_class(&mut self, alias: String, name: String) {
         self.classes.insert(alias.to_ascii_lowercase(), name);
     }
 
     /// Stores one function import under PHP's case-insensitive function alias key.
-    pub(crate) fn insert_function(&mut self, alias: String, name: String) {
+    pub(super) fn insert_function(&mut self, alias: String, name: String) {
         self.functions.insert(alias.to_ascii_lowercase(), name);
     }
 
     /// Stores one constant import under PHP's case-sensitive constant alias key.
-    pub(crate) fn insert_constant(&mut self, alias: String, name: String) {
+    pub(super) fn insert_constant(&mut self, alias: String, name: String) {
         self.constants.insert(alias, name);
     }
 
     /// Resolves a class import, including aliases used as the first segment of a class name.
-    pub(crate) fn resolve_class(&self, name: &str) -> Option<String> {
+    pub(super) fn resolve_class(&self, name: &str) -> Option<String> {
         let (first, tail) = split_first_name_segment(name);
         let imported = self.classes.get(&first.to_ascii_lowercase())?;
         Some(match tail {
@@ -79,117 +93,40 @@ impl NamespaceImports {
     }
 
     /// Resolves an unqualified function alias.
-    pub(crate) fn resolve_function(&self, name: &str) -> Option<&str> {
+    pub(super) fn resolve_function(&self, name: &str) -> Option<&str> {
         self.functions
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
     }
 
     /// Resolves a case-sensitive unqualified constant alias.
-    pub(crate) fn resolve_constant(&self, name: &str) -> Option<&str> {
+    pub(super) fn resolve_constant(&self, name: &str) -> Option<&str> {
         self.constants.get(name).map(String::as_str)
     }
 }
 
-impl FragmentInput {
+impl Parser {
     /// Creates a parser over tokens produced from a source fragment.
     pub(super) fn new(tokens: Vec<Token>, source_len: usize) -> Self {
-        let tokens = super::docblocks::apply(tokens);
-        let token_phpdoc = tokens.iter().map(Token::phpdoc).collect();
         let token_lines = tokens.iter().map(Token::line).collect();
         let tokens = tokens.into_iter().map(Token::into_kind).collect();
         Self {
-            strict_types: false,
             tokens,
             token_lines,
-            token_phpdoc,
+            pos: 0,
             source_len,
             namespace: String::new(),
             imports: NamespaceImports::default(),
+            allow_use_imports: true,
         }
     }
 
-    /// Preserves token-based metadata for EvalIR produced by Chopper.
-    pub(super) fn finish_program(&self, statements: Vec<crate::eval_ir::EvalStmt>) -> EvalProgram {
-        let program = EvalProgram::new(self.source_len, statements);
-        program.with_cli_superglobals(self.named_cli_superglobals())
-            .with_scope_access_mask(self.scope_access_mask())
-            .with_strict_types(self.strict_types)
-    }
-
-    /// Builds a conservative mask of caller-scope variable names named by this fragment.
-    fn scope_access_mask(&self) -> u64 {
-        if !self.has_direct_scalar_scope_access_only() {
-            return EVAL_SCOPE_ACCESS_ALL;
+    /// Parses a complete eval fragment until EOF.
+    pub(super) fn parse_program(mut self) -> Result<EvalProgram, EvalParseError> {
+        let mut statements = Vec::new();
+        while !matches!(self.current(), TokenKind::Eof) {
+            statements.extend(self.parse_stmt()?);
         }
-        let mut mask = 0_u64;
-        for token in &self.tokens {
-            match token {
-                TokenKind::DollarIdent(name) if name == "GLOBALS" => {
-                    return EVAL_SCOPE_ACCESS_ALL;
-                }
-                TokenKind::DollarIdent(name) => mask |= eval_scope_name_mask(name),
-                _ => {}
-            }
-        }
-        mask
-    }
-
-    /// Accepts only direct numeric expressions that cannot retain indirect scope access.
-    fn has_direct_scalar_scope_access_only(&self) -> bool {
-        for (index, token) in self.tokens.iter().enumerate() {
-            if !matches!(
-                token,
-                TokenKind::DollarIdent(_)
-                    | TokenKind::Int(_)
-                    | TokenKind::Float(_)
-                    | TokenKind::Plus
-                    | TokenKind::PlusPlus
-                    | TokenKind::PlusEqual
-                    | TokenKind::Minus
-                    | TokenKind::MinusMinus
-                    | TokenKind::MinusEqual
-                    | TokenKind::Star
-                    | TokenKind::StarStar
-                    | TokenKind::StarStarEqual
-                    | TokenKind::StarEqual
-                    | TokenKind::Slash
-                    | TokenKind::SlashEqual
-                    | TokenKind::Percent
-                    | TokenKind::PercentEqual
-                    | TokenKind::Equal
-                    | TokenKind::Semicolon
-                    | TokenKind::LParen
-                    | TokenKind::RParen
-                    | TokenKind::Eof
-            ) {
-                return false;
-            }
-            if matches!(token, TokenKind::LParen)
-                && index > 0
-                && matches!(
-                    self.tokens[index - 1],
-                    TokenKind::DollarIdent(_) | TokenKind::RParen
-                )
-            {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Returns the CLI-populated superglobals any `$name` token of the fragment spells.
-    ///
-    /// String interpolation is lexed into ordinary variable tokens, so `"$_SERVER[argv]"`
-    /// counts too; a dynamic `${'_ENV'}` name does not, since no token spells it.
-    fn named_cli_superglobals(&self) -> Vec<&'static str> {
-        EVAL_CLI_POPULATED_SUPERGLOBALS
-            .into_iter()
-            .filter(|superglobal| {
-                self.tokens.iter().any(|token| {
-                    matches!(token, TokenKind::DollarIdent(name) if name == superglobal)
-                })
-            })
-            .collect()
+        Ok(EvalProgram::new(self.source_len, statements))
     }
 }

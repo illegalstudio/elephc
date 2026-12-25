@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the directory listing helper.
 
 eval_builtin! {
-    contract: "scandir",
+    name: "scandir",
     area: Filesystem,
+    params: [directory],
     direct: Filesystem,
     values: Filesystem,
 }

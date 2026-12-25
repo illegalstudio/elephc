@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the scalar stat helper.
 
 eval_builtin! {
-    contract: "filectime",
+    name: "filectime",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

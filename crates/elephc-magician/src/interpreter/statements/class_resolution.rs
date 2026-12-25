@@ -6,7 +6,6 @@
 //!
 //! Key details:
 //! - self/parent/static scope, native parents, constructor modes, and clone hooks are resolved here.
-//! - Instantiation initializes the class first; per-object default evaluation stays silent.
 
 use super::*;
 
@@ -176,81 +175,66 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let object = eval_dynamic_class_allocate_object(class, context, caller_scope, values)?;
-    let initialized = (|| {
-        if let Some((constructor_class, constructor)) =
-            context.class_method(class.name(), "__construct")
+    if let Some((constructor_class, constructor)) =
+        context.class_method(class.name(), "__construct")
+    {
+        if validate_eval_member_access(&constructor_class, constructor.visibility(), context)
+            .is_err()
         {
-            if validate_eval_member_access(&constructor_class, constructor.visibility(), context)
-                .is_err()
-            {
-                return eval_throw_method_access_error(
-                    &constructor_class,
-                    constructor.name(),
-                    constructor.visibility(),
-                    context,
-                    values,
-                );
-            }
-            let result = eval_dynamic_method_with_values_and_ref_mode(
+            let _ = values.release(object);
+            return eval_throw_method_access_error(
                 &constructor_class,
-                class.name(),
-                &constructor,
+                constructor.name(),
+                constructor.visibility(),
+                context,
+                values,
+            );
+        }
+        let result = eval_dynamic_method_with_values_and_ref_mode(
+            &constructor_class,
+            class.name(),
+            &constructor,
+            object,
+            constructor.parameter_is_by_ref(),
+            evaluated_args,
+            by_ref_mode,
+            context,
+            values,
+        )?;
+        eval_release_value(context, values, result)?;
+    } else if !evaluated_args.is_empty() {
+        if let Some(parent) = context.class_native_parent_name(class.name()) {
+            eval_native_constructor_with_evaluated_args_and_ref_mode(
+                &parent,
                 object,
-                constructor.parameter_is_by_ref(),
                 evaluated_args,
                 by_ref_mode,
                 context,
                 values,
             )?;
-            eval_release_value(context, values, result)?;
-        } else if !evaluated_args.is_empty() {
-            if let Some(parent) = context.class_native_parent_name(class.name()) {
-                eval_native_constructor_with_evaluated_args_and_ref_mode(
-                    &parent,
-                    object,
-                    evaluated_args,
-                    by_ref_mode,
-                    context,
-                    values,
-                )?;
-            } else {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-        } else if let Some(parent) = context.class_native_parent_name(class.name()) {
-            if eval_aot_method_dispatch_metadata_in_hierarchy(
+        } else {
+            return Err(EvalStatus::RuntimeFatal);
+        }
+    } else if let Some(parent) = context.class_native_parent_name(class.name()) {
+        if eval_aot_method_dispatch_metadata_in_hierarchy(
+            &parent,
+            "__construct",
+            context,
+            values,
+        )?
+        .is_some()
+        {
+            eval_native_constructor_with_evaluated_args_and_ref_mode(
                 &parent,
-                "__construct",
+                object,
+                Vec::new(),
+                by_ref_mode,
                 context,
                 values,
-            )?
-            .is_some()
-            {
-                eval_native_constructor_with_evaluated_args_and_ref_mode(
-                    &parent,
-                    object,
-                    Vec::new(),
-                    by_ref_mode,
-                    context,
-                    values,
-                )?;
-            }
+            )?;
         }
-        Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
     }
     Ok(object)
-}
-
-/// Releases a partial receiver while preserving its error and suppressing its destructor.
-pub(super) fn discard_failed_dynamic_object(object: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps) {
-    if let Ok(identity) = values.object_identity(object) {
-        // An escaped `$this` retains class metadata, but PHP never runs its failed receiver's destructor.
-        context.suppress_dynamic_object_destructor(identity);
-    }
-    let _ = values.release(object);
 }
 
 /// Creates a PHP shallow clone and invokes an eval-declared `__clone()` hook when present.
@@ -259,34 +243,10 @@ pub(in crate::interpreter) fn eval_object_clone_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_object_clone_with_properties_result(object, None, None, context, values)
-}
-
-/// Copies an object, runs its native clone handler or `__clone()`, then applies property overrides.
-pub(crate) fn eval_object_clone_with_properties_result(
-    object: RuntimeCellHandle,
-    with_properties: Option<RuntimeCellHandle>,
-    scope: Option<&ElephcEvalScope>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     let identity = values.object_identity(object)?;
     let dynamic_class_name = context
         .dynamic_object_class(identity)
         .map(|class| class.name().to_string());
-    if elephc_builtin_contract::classes().iter().any(|contract| {
-        !contract.cloneable && context.native_constructor_signature(contract.name).is_some()
-    }) {
-        let runtime_name = match &dynamic_class_name {
-            Some(name) => name.clone(),
-            None => eval_runtime_object_class_name(object, values)?,
-        };
-        let mut ancestry = context.class_parent_names(&runtime_name);
-        ancestry.push(runtime_name.clone());
-        if ancestry.iter().any(|name| elephc_builtin_contract::lookup_class(name).is_some_and(|contract| !contract.cloneable)) {
-            return eval_throw_error(&format!("Trying to clone an uncloneable object of class {runtime_name}"), context, values);
-        }
-    }
     let clone_method = dynamic_class_name
         .as_deref()
         .and_then(|class_name| context.class_method(class_name, "__clone"));
@@ -300,7 +260,7 @@ pub(crate) fn eval_object_clone_with_properties_result(
             );
         }
     }
-    let dynamic_native_clone_hook = if clone_method.is_none() {
+    let dynamic_native_clone_hook_scope = if clone_method.is_none() {
         if let Some(class_name) = dynamic_class_name.as_deref() {
             eval_dynamic_native_clone_hook_is_callable(class_name, context, values)?
         } else {
@@ -309,180 +269,53 @@ pub(crate) fn eval_object_clone_with_properties_result(
     } else {
         None
     };
-    let aot_clone_hook = if dynamic_class_name.is_none() {
+    let should_call_aot_clone_hook = if dynamic_class_name.is_none() {
         eval_aot_clone_hook_is_callable(object, context, values)?
     } else {
-        None
+        false
     };
 
     let clone = values.object_clone_shallow(object)?;
-    let clone_identity = match values.object_identity(clone) {
-        Ok(identity) => identity,
-        Err(status) => {
-            let _ = eval_release_value(context, values, clone);
-            return Err(status);
+    if let Some(class_name) = dynamic_class_name {
+        let clone_identity = values.object_identity(clone)?;
+        context.register_dynamic_object(clone_identity, &class_name);
+        context.clone_dynamic_property_aliases(identity, clone_identity);
+        if let Some((declaring_class, method)) = clone_method {
+            let result = eval_dynamic_method_with_values(
+                &declaring_class,
+                &class_name,
+                &method,
+                clone,
+                Vec::new(),
+                context,
+                values,
+            )?;
+            eval_release_value(context, values, result)?;
+        } else if let Some(scope) = dynamic_native_clone_hook_scope {
+            let result = eval_native_method_call_with_scope(
+                &scope,
+                None,
+                clone,
+                "__clone",
+                Vec::new(),
+                context,
+                values,
+            )?;
+            values.release(result)?;
         }
-    };
-    context.begin_clone_initialization(clone_identity);
-    let initialization = (|| {
-        if let Some(class_name) = dynamic_class_name.as_deref() {
-            context.register_dynamic_object(clone_identity, class_name);
-            context.clone_dynamic_property_aliases(identity, clone_identity);
-        }
-        let native_cloned = super::super::runtime_ops::object_operators::clone_native_storage(values, clone)?;
-        if !native_cloned {
-            if let Some(class_name) = dynamic_class_name {
-                if let Some((declaring_class, method)) = clone_method {
-                    let result = eval_dynamic_method_with_values(
-                        &declaring_class,
-                        &class_name,
-                        &method,
-                        clone,
-                        Vec::new(),
-                        context,
-                        values,
-                    )?;
-                    eval_release_value(context, values, result)?;
-                } else if let Some(hook) = dynamic_native_clone_hook {
-                    let result = eval_native_method_with_positional_values_unchecked_bridge_scope(
-                        clone,
-                        &hook.called_class,
-                        "__clone",
-                        Vec::new(),
-                        Some(&hook.declaring_class),
-                        Some(&hook.called_class),
-                        context,
-                        values,
-                    )?;
-                    values.release(result)?;
-                }
-            } else if let Some(hook) = aot_clone_hook {
-                let result = eval_native_method_with_positional_values_unchecked_bridge_scope(
-                    clone,
-                    &hook.called_class,
-                    "__clone",
-                    Vec::new(),
-                    Some(&hook.declaring_class),
-                    Some(&hook.called_class),
-                    context,
-                    values,
-                )?;
-                values.release(result)?;
-            }
-        }
-
-        context.restart_clone_initialization(clone_identity);
-        if let Some(properties) = with_properties {
-            eval_apply_clone_properties(clone, properties, scope, context, values)?;
-        }
-        Ok(())
-    })();
-    context.end_clone_initialization(clone_identity);
-    if let Err(status) = initialization {
-        let _ = eval_release_value(context, values, clone);
-        return Err(status);
+    } else if should_call_aot_clone_hook {
+        let result = values.method_call(clone, "__clone", Vec::new())?;
+        values.release(result)?;
     }
     Ok(clone)
 }
 
-/// Applies clone property overrides in PHP array iteration order.
-fn eval_apply_clone_properties(
-    clone: RuntimeCellHandle,
-    properties: RuntimeCellHandle,
-    scope: Option<&ElephcEvalScope>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let len = values.array_len(properties)?;
-    for position in 0..len {
-        let key = values.array_iter_key(properties, position)?;
-        let mut owners = vec![key];
-        let mut result = (|| {
-            let value = values.array_get(properties, key)?;
-            owners.push(value);
-            let key_string = values.cast_string(key)?;
-            owners.push(key_string);
-            let key_bytes = values.string_bytes(key_string)?;
-            let property_name =
-                String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
-            if property_name.starts_with('\0') {
-                return eval_throw_error(
-                    "Cannot access property starting with \"\\0\"",
-                    context,
-                    values,
-                );
-            }
-            // Two independent sources can prove this entry is still part of a reference set.
-            // The eval alias table describes targets a hash entry cannot (variables, nested
-            // elements, object and static properties, cells, invoker slots), and it only knows
-            // arrays eval itself built. An override array generated code built carries its
-            // state in the native hash entry instead. Both are read for every entry, and
-            // either one refusing throws at this exact point in php's iteration order.
-            let alias_is_shared = eval_array_reference_key(key, values)?
-                .and_then(|key| context.array_element_alias(properties, &key).cloned())
-                .is_some_and(|reference| eval_clone_property_reference_is_shared(&reference, scope));
-            let entry_is_shared = crate::runtime_hooks::array_entry_is_shared_reference(
-                properties,
-                &property_name,
-                Some(value),
-            );
-            if alias_is_shared || entry_is_shared {
-                return eval_throw_error(
-                    "Cannot assign by reference when cloning with updated properties",
-                    context,
-                    values,
-                );
-            }
-            eval_property_set_result(clone, &property_name, value, context, values)
-        })();
-        for owner in owners.into_iter().rev() {
-            let released = eval_release_value(context, values, owner);
-            if result.is_ok() {
-                result = released;
-            }
-        }
-        result?;
-    }
-    Ok(())
-}
-
-/// Returns whether a clone override still shares its array element with another storage slot.
-fn eval_clone_property_reference_is_shared(target: &EvalReferenceTarget, scope: Option<&ElephcEvalScope>) -> bool {
-    match target {
-        EvalReferenceTarget::Variable { scope, name } => unsafe {
-            scope.as_ref().is_some_and(|scope| scope.contains_visible(name))
-        },
-        EvalReferenceTarget::ArrayElement {
-            scope, array_name, ..
-        } => unsafe {
-            scope
-                .as_ref()
-                .is_some_and(|scope| scope.contains_visible(array_name))
-        },
-        EvalReferenceTarget::NestedArrayElement { array_target, .. }
-        | EvalReferenceTarget::PersistentArrayElement { array_target, .. } => {
-            eval_clone_property_reference_is_shared(array_target, scope)
-        }
-        EvalReferenceTarget::Cell { cell } => scope.map_or(true, |scope| scope.visible_entries()
-            .iter().any(|(_, visible)| visible.as_ptr() == cell.as_ptr())),
-        EvalReferenceTarget::ObjectProperty { .. }
-        | EvalReferenceTarget::StaticProperty { .. }
-        | EvalReferenceTarget::InvokerSlot { .. } => true,
-    }
-}
-
-/// Generated clone-hook scopes needed by native method dispatch.
-pub(super) struct EvalNativeCloneHook {
-    declaring_class: String,
-    called_class: String,
-}
-
-/// Returns the declaring and called scopes for an inherited generated/AOT `__clone()` hook.
+/// Returns the declaring scope for an inherited generated/AOT `__clone()` hook.
 pub(super) fn eval_dynamic_native_clone_hook_is_callable(
     class_name: &str,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<EvalNativeCloneHook>, EvalStatus> {
+) -> Result<Option<String>, EvalStatus> {
     let Some((declaring_class, visibility, is_static, is_abstract)) =
         eval_dynamic_class_native_method_metadata(class_name, "__clone", context, values)?
     else {
@@ -494,10 +327,7 @@ pub(super) fn eval_dynamic_native_clone_hook_is_callable(
     if validate_eval_member_access(&declaring_class, visibility, context).is_err() {
         return eval_throw_clone_access_error(&declaring_class, visibility, context, values);
     }
-    Ok(Some(EvalNativeCloneHook {
-        declaring_class,
-        called_class: class_name.to_string(),
-    }))
+    Ok(Some(declaring_class))
 }
 
 /// Calls one generated/AOT method while presenting an explicit PHP class scope to the bridge.
@@ -514,10 +344,8 @@ pub(super) fn eval_native_method_call_with_scope(
     if let Some(called_class) = called_class_scope {
         context.push_called_class_scope(called_class.to_string());
     }
-    let _native_context = match called_class_scope {
-        Some(called_class) => push_native_frame_called_class_override(context, scope, called_class),
-        None => push_native_frame_context(context),
-    };
+    let _called_class_override = called_class_scope
+        .map(|called_class| push_native_frame_called_class_override(context, scope, called_class));
     let result = values.method_call(object, method_name, evaluated_args);
     if called_class_scope.is_some() {
         context.pop_called_class_scope();
@@ -540,10 +368,8 @@ pub(super) fn eval_native_static_method_call_with_scope(
     if let Some(called_class) = called_class_scope {
         context.push_called_class_scope(called_class.to_string());
     }
-    let _native_context = match called_class_scope {
-        Some(called_class) => push_native_frame_called_class_override(context, scope, called_class),
-        None => push_native_frame_context(context),
-    };
+    let _called_class_override = called_class_scope
+        .map(|called_class| push_native_frame_called_class_override(context, scope, called_class));
     let result = values.static_method_call(class_name, method_name, evaluated_args);
     if called_class_scope.is_some() {
         context.pop_called_class_scope();
@@ -553,36 +379,15 @@ pub(super) fn eval_native_static_method_call_with_scope(
 }
 
 /// Runs one generated/AOT bridge operation while exposing an explicit PHP class scope.
-pub(in crate::interpreter) fn eval_with_native_bridge_scope<T, V: RuntimeValueOps>(
+pub(super) fn eval_with_native_bridge_scope<T>(
     scope: &str,
     context: &mut ElephcEvalContext,
-    values: &mut V,
-    call: impl FnOnce(&mut V) -> Result<T, EvalStatus>,
+    call: impl FnOnce() -> Result<T, EvalStatus>,
 ) -> Result<T, EvalStatus> {
     context.push_class_scope(scope.to_string());
-    let previous = values.replace_native_class_scope(Some(scope.to_string()));
-    let mut guard = NativeBridgeScope { context, values, previous };
-    call(guard.values())
-}
-
-/// Restores both interpreter and adapter scopes on normal, error and panic exits.
-struct NativeBridgeScope<'a, V: RuntimeValueOps> {
-    context: &'a mut ElephcEvalContext,
-    values: &'a mut V,
-    previous: Option<String>,
-}
-
-impl<V: RuntimeValueOps> NativeBridgeScope<'_, V> {
-    /// Lends the adapter while keeping restoration owned by this scope guard.
-    fn values(&mut self) -> &mut V { self.values }
-}
-
-impl<V: RuntimeValueOps> Drop for NativeBridgeScope<'_, V> {
-    /// Removes the temporary bridge authorization before returning to its caller.
-    fn drop(&mut self) {
-        self.values.replace_native_class_scope(self.previous.take());
-        self.context.pop_class_scope();
-    }
+    let result = call();
+    context.pop_class_scope();
+    result
 }
 
 /// Returns generated/AOT property metadata inherited by an eval-declared class.
@@ -595,61 +400,7 @@ pub(super) fn eval_dynamic_class_native_property_metadata(
     let Some(parent) = context.class_native_parent_name(called_class_name) else {
         return Ok(None);
     };
-    eval_native_instance_property_metadata_for_access(
-        called_class_name,
-        &parent,
-        property_name,
-        context,
-        values,
-    )
-}
-
-/// Resolves native instance metadata while treating a strict ancestor's private name as absent.
-pub(super) fn eval_native_instance_property_metadata_for_access(
-    runtime_class_name: &str,
-    metadata_class_name: &str,
-    property_name: &str,
-    context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<(String, EvalVisibility, EvalVisibility, bool)>, EvalStatus> {
-    if let Some(scope) = context.current_class_scope() {
-        if native_class_is_a(metadata_class_name, scope, context) {
-            if let Some(metadata) =
-                eval_reflection_aot_property_access_metadata(scope, property_name, values)?
-            {
-                if metadata.1 == EvalVisibility::Private
-                    && !metadata.3
-                    && same_eval_class_name(&metadata.0, scope)
-                {
-                    return Ok(Some(metadata));
-                }
-            }
-        }
-    }
-    let metadata =
-        eval_reflection_aot_property_access_metadata(metadata_class_name, property_name, values)?;
-    Ok(metadata.filter(|(owner, visibility, _, _)| {
-        *visibility != EvalVisibility::Private
-            || same_eval_class_name(owner, runtime_class_name)
-    }))
-}
-
-/// Accesses an already authorized eval property using its non-private native slot's declaring scope.
-/// Eval visibility checks stay at the caller; private parent slots never become child overrides.
-pub(super) fn eval_with_native_property_storage_scope<T, V: RuntimeValueOps>(
-    class_name: &str,
-    storage_name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut V,
-    operation: impl FnOnce(&mut V) -> Result<T, EvalStatus>,
-) -> Result<T, EvalStatus> {
-    let native = eval_dynamic_class_native_property_metadata(class_name, storage_name, context, values)?;
-    if let Some((declaring_class, visibility, _, false)) = native {
-        if visibility != EvalVisibility::Private {
-            return eval_with_native_bridge_scope(&declaring_class, context, values, |values| operation(values));
-        }
-    }
-    operation(values)
+    eval_reflection_aot_property_access_metadata(&parent, property_name, values)
 }
 
 /// Returns generated/AOT class-constant metadata inherited by an eval-declared class.
@@ -678,17 +429,17 @@ pub(super) fn eval_dynamic_class_native_constant_metadata(
     Ok(Some((declaring_class, visibility)))
 }
 
-/// Returns the declaring and called scopes for an accessible instance AOT `__clone()` hook.
+/// Returns whether an accessible instance AOT `__clone()` hook should run.
 pub(super) fn eval_aot_clone_hook_is_callable(
     object: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<EvalNativeCloneHook>, EvalStatus> {
+) -> Result<bool, EvalStatus> {
     let class_name = eval_runtime_object_class_name(object, values)?;
     let Some((declaring_class, visibility, is_static, is_abstract)) =
         eval_aot_method_dispatch_metadata(&class_name, "__clone", values)?
     else {
-        return Ok(None);
+        return Ok(false);
     };
     if is_static || is_abstract {
         return Err(EvalStatus::RuntimeFatal);
@@ -696,10 +447,7 @@ pub(super) fn eval_aot_clone_hook_is_callable(
     if validate_eval_member_access(&declaring_class, visibility, context).is_err() {
         return eval_throw_clone_access_error(&declaring_class, visibility, context, values);
     }
-    Ok(Some(EvalNativeCloneHook {
-        declaring_class,
-        called_class: class_name,
-    }))
+    Ok(true)
 }
 
 /// Reads the PHP-visible runtime class name for one AOT object handle.
@@ -714,107 +462,51 @@ pub(super) fn eval_runtime_object_class_name(
 }
 
 /// Creates a backing object for an eval-declared class without running its constructor.
-pub(in crate::interpreter) fn eval_dynamic_class_allocate_object(
+pub(super) fn eval_dynamic_class_allocate_object(
     class: &EvalClass,
     context: &mut ElephcEvalContext,
     caller_scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_dynamic_class_allocate_object_inner(class, context, caller_scope, values, false)
-}
-
-/// Native factories materialize abstract wrappers without changing ordinary allocation.
-pub(in crate::interpreter) fn eval_dynamic_class_allocate_native_object(
-    class: &EvalClass,
-    context: &mut ElephcEvalContext,
-    caller_scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_dynamic_class_allocate_object_inner(class, context, caller_scope, values, true)
-}
-
-/// Shares property initialization and unwind cleanup under the caller's allocation policy.
-fn eval_dynamic_class_allocate_object_inner(
-    class: &EvalClass,
-    context: &mut ElephcEvalContext,
-    caller_scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-    native_factory: bool,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if (class.is_abstract() && !native_factory) || context.has_enum(class.name()) {
+    if class.is_abstract() || context.has_enum(class.name()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    // Instantiation initializes the class first, as php-src's object creation does.
-    eval_raise_class_initialization_deprecations(class.name(), context, values)?;
     let backing_class = context
         .class_native_parent_name(class.name())
         .unwrap_or_else(|| String::from("stdClass"));
     let object = values.new_object(&backing_class)?;
-    let initialized = (|| {
-        let identity = values.object_identity(object)?;
-        context.register_dynamic_object(identity, class.name());
-        let object_class_name = class.name().to_string();
-        let mut class_chain = context.class_chain(class.name());
-        if class_chain.is_empty() {
-            class_chain.push(class.clone());
-        }
-        for class in &class_chain {
-            for property in class
-                .properties()
-                .iter()
-                .filter(|property| !property.is_static() && !property.is_abstract())
-            {
-                // A non-private redeclaration replaces the parent's slot and its default.
-                // A typed child with no default must remain uninitialized.
-                if property.visibility() != EvalVisibility::Private
-                    && context.class_property(&object_class_name, property.name())
-                        .is_some_and(|(owner, _)| !same_eval_class_name(&owner, class.name()))
-                {
-                    continue;
-                }
-                let value = if let Some(default) = property.default() {
-                    // The class initialization above evaluated the default once; the object
-                    // copies that value. Only a class initialized in a silent evaluation (which
-                    // stores nothing) evaluates it here, silently.
-                    let storage_name = eval_instance_property_storage_name(class.name(), property);
-                    match context.instance_default_cell(&object_class_name, &storage_name) {
-                        Some(cell) => Some(cell),
-                        None => {
-                            context.begin_deprecation_silence();
-                            let value = eval_class_like_member_default(
-                                class.name(),
-                                property.trait_origin(),
-                                default,
-                                context,
-                                caller_scope,
-                                values,
-                            );
-                            context.end_deprecation_silence();
-                            Some(value?)
-                        }
-                    }
-                } else if property.property_type().is_none() {
-                    Some(values.null()?)
-                } else {
-                    None
-                };
-                let storage_name = eval_instance_property_storage_name(class.name(), property);
-                if let Some(value) = value {
-                    let written = eval_with_native_property_storage_scope(
-                        class.name(), &storage_name, context, values,
-                        |values| values.property_set(object, &storage_name, value),
-                    );
-                    let released = release_expr_result(value, context, values);
-                    written.and(released)?;
-                    context.mark_dynamic_property_initialized(identity, &storage_name);
-                }
+    let identity = values.object_identity(object)?;
+    context.register_dynamic_object(identity, class.name());
+    let mut class_chain = context.class_chain(class.name());
+    if class_chain.is_empty() {
+        class_chain.push(class.clone());
+    }
+    for class in &class_chain {
+        for property in class
+            .properties()
+            .iter()
+            .filter(|property| !property.is_static() && !property.is_abstract())
+        {
+            let value = if let Some(default) = property.default() {
+                Some(eval_class_like_member_default(
+                    class.name(),
+                    property.trait_origin(),
+                    default,
+                    context,
+                    caller_scope,
+                    values,
+                )?)
+            } else if property.property_type().is_none() {
+                Some(values.null()?)
+            } else {
+                None
+            };
+            let storage_name = eval_instance_property_storage_name(class.name(), property);
+            if let Some(value) = value {
+                values.property_set(object, &storage_name, value)?;
+                context.mark_dynamic_property_initialized(identity, &storage_name);
             }
         }
-        Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
     }
     Ok(object)
 }

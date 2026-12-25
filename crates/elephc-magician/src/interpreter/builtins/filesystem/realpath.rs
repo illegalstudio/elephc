@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the canonical path helper.
 
 eval_builtin! {
-    contract: "realpath",
+    name: "realpath",
     area: Filesystem,
+    params: [path],
     direct: Filesystem,
     values: Filesystem,
 }

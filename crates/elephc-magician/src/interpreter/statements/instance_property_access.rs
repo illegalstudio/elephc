@@ -16,53 +16,13 @@ pub(in crate::interpreter) fn eval_property_get_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_property_get_result_with_ownership(object, property_name, context, values, None)
-}
-
-/// Reads a property while optionally retaining reference-backed values for a native caller.
-pub(in crate::interpreter) fn eval_property_get_result_with_ownership(
-    object: RuntimeCellHandle,
-    property_name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-    owned: Option<&mut Vec<RuntimeCellHandle>>,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_property_read_result(object, property_name, context, values, owned, false)
-}
-
-/// Fetches an unset container quietly while preserving visibility and direct magic getter calls.
-pub(super) fn eval_unset_property_get_result(
-    object: RuntimeCellHandle, property_name: &str, context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if super::property_write_receivers::is_unset_closure(object, context, values)? {
-        return eval_throw_error(&format!("Cannot create dynamic property Closure::${property_name}"), context, values);
-    }
-    eval_property_read_result(object, property_name, context, values, None, true)
-}
-
-/// Shares ordinary and quiet container reads without using an isset guard before a getter.
-pub(super) fn eval_property_read_result(
-    object: RuntimeCellHandle, property_name: &str, context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps, owned: Option<&mut Vec<RuntimeCellHandle>>, quiet: bool,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     let Ok(identity) = values.object_identity(object) else {
         return values.property_get(object, property_name);
     };
-    if let Some(value) = super::super::runtime_ops::simplexml_properties::invoke(
-        values, object, property_name, if quiet { elephc_builtin_contract::ObjectProperty::WriteSelect }
-            else { elephc_builtin_contract::ObjectProperty::Get }, None,
-    )? { return Ok(value); }
     let Some(class) = context.dynamic_object_class(identity) else {
         let class_name = eval_runtime_object_class_name(object, values)?;
         if let Some((declaring_class, visibility, _, is_static)) =
-            eval_native_instance_property_metadata_for_access(
-                &class_name,
-                &class_name,
-                property_name,
-                context,
-                values,
-            )?
+            eval_reflection_aot_property_access_metadata(&class_name, property_name, values)?
         {
             if !is_static && validate_eval_member_access(&declaring_class, visibility, context).is_err() {
                 return eval_throw_property_access_error(
@@ -73,16 +33,6 @@ pub(super) fn eval_property_read_result(
                     values,
                 );
             }
-            if !is_static {
-                return eval_native_property_get_for_container(
-                    object, &declaring_class, property_name, quiet, context, values,
-                );
-            }
-        }
-        if quiet && !values.object_dynamic_property_exists(object, property_name)?
-            && values.reflection_method_flags(&class_name, "__get")?.is_none()
-        {
-            return eval_missing_unset_property(object, &class_name, property_name, context, values);
         }
         return values.property_get(object, property_name);
     };
@@ -118,7 +68,7 @@ pub(super) fn eval_property_read_result(
         {
             let (hook_class, hook_method) = context
                 .class_method(
-                    &declaring_class,
+                    &object_class_name,
                     &property_hook_get_method(property.name()),
                 )
                 .ok_or(EvalStatus::RuntimeFatal)?;
@@ -135,7 +85,6 @@ pub(super) fn eval_property_read_result(
         if property.property_type().is_some()
             && !context.dynamic_property_is_initialized(identity, &storage_property_name)
         {
-            if quiet { return values.null(); }
             return eval_throw_uninitialized_property_error(
                 &declaring_class,
                 property.name(),
@@ -143,6 +92,11 @@ pub(super) fn eval_property_read_result(
                 values,
             );
         }
+    }
+    if !declared_property_found
+        && eval_object_public_property_exists(object, property_name, values)?
+    {
+        return values.property_get(object, property_name);
     }
     if !declared_property_found {
         if let Some((declaring_class, visibility, _, is_static)) =
@@ -172,16 +126,11 @@ pub(super) fn eval_property_read_result(
                         values,
                     );
                 }
-                return eval_native_property_get_for_container(
-                    object, &declaring_class, property_name, quiet, context, values,
-                );
+                return eval_with_native_bridge_scope(&declaring_class, context, || {
+                    values.property_get(object, property_name)
+                });
             }
         }
-    }
-    if !declared_property_found
-        && eval_object_public_property_exists(object, property_name, values)?
-    {
-        return values.property_get(object, property_name);
     }
     if !declared_property_found {
         if let Some(result) =
@@ -190,90 +139,34 @@ pub(super) fn eval_property_read_result(
             return Ok(result);
         }
     }
-    if quiet && !declared_property_found {
-        return eval_missing_unset_property(object, &object_class_name, property_name, context, values);
-    }
     if let Some(target) = context
         .dynamic_property_alias(identity, &storage_property_name)
         .cloned()
     {
-        return match owned {
-                Some(owners) => eval_owned_reference_target_value(&target, context, values, owners),
-                None => eval_reference_target_value(&target, context, values),
-            };
+        return eval_reference_target_value(&target, context, values);
     }
-    eval_with_native_property_storage_scope(
-        &object_class_name, &storage_property_name, context, values,
-        |values| values.property_get(object, &storage_property_name),
-    )
-}
-
-/// Rejects null write receivers before a native property bridge can report a runtime fatal.
-pub(super) fn validate_property_write_receiver(
-    object: RuntimeCellHandle, property: &str, verb: &str,
-    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    if values.type_tag(object)? == EVAL_TAG_NULL {
-        return eval_throw_error(&format!("Attempt to {verb} property \"{property}\" on null"), context, values);
-    }
-    Ok(())
+    values.property_get(object, &storage_property_name)
 }
 
 /// Writes one object property while enforcing eval-declared member visibility.
-pub(crate) fn eval_property_set_result(
+pub(in crate::interpreter) fn eval_property_set_result(
     object: RuntimeCellHandle,
     property_name: &str,
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    validate_property_write_receiver(object, property_name, "assign", context, values)?;
     let Ok(identity) = values.object_identity(object) else {
         return values.property_set(object, property_name, value);
     };
-    if let Some(result) = super::super::runtime_ops::simplexml_properties::invoke(
-        values, object, property_name, elephc_builtin_contract::ObjectProperty::Set, Some(value),
-    )? { return values.release(result); }
     let Some(class) = context.dynamic_object_class(identity) else {
         let class_name = eval_runtime_object_class_name(object, values)?;
-        if let Some((declaring_class, visibility, write_visibility, is_static)) =
-            eval_native_instance_property_metadata_for_access(
-                &class_name,
-                &class_name,
-                property_name,
-                context,
-                values,
-            )?
+        if let Some((declaring_class, _, write_visibility, is_static)) =
+            eval_reflection_aot_property_access_metadata(&class_name, property_name, values)?
         {
-            if !is_static && validate_eval_member_access(&declaring_class, visibility, context).is_ok() {
-                validate_native_readonly_property_access(
-                    object, identity, &declaring_class, property_name, write_visibility, context, values,
-                )?;
-            }
             if !is_static
                 && validate_eval_member_access(&declaring_class, write_visibility, context).is_err()
             {
-                if eval_object_public_property_exists(object, property_name, values)? {
-                    return eval_write_public_dynamic_property(
-                        object,
-                        identity,
-                        &class_name,
-                        property_name,
-                        value,
-                        context,
-                        values,
-                    );
-                }
-                if eval_native_magic_property_set(
-                    object,
-                    &class_name,
-                    property_name,
-                    value,
-                    context,
-                    values,
-                )? {
-                    return Ok(());
-                }
                 return eval_throw_property_access_error(
                     &declaring_class,
                     property_name,
@@ -282,64 +175,6 @@ pub(crate) fn eval_property_set_result(
                     values,
                 );
             }
-            if !is_static {
-                validate_native_readonly_property_write(
-                    object,
-                    identity,
-                    &declaring_class,
-                    property_name,
-                    context,
-                    values,
-                )?;
-                return eval_native_property_set_authorized(
-                    object, &declaring_class, property_name, value, context, values,
-                );
-            }
-        }
-        if eval_object_public_property_exists(object, property_name, values)? {
-            return eval_write_public_dynamic_property(
-                object,
-                identity,
-                &class_name,
-                property_name,
-                value,
-                context,
-                values,
-            );
-        }
-        if eval_native_magic_property_set(
-            object,
-            &class_name,
-            property_name,
-            value,
-            context,
-            values,
-        )? {
-            return Ok(());
-        }
-        if elephc_builtin_contract::internal_class_forbids_dynamic_properties(&class_name)
-            || values.reflection_class_flags(&class_name)?
-                .is_some_and(|flags| flags & EVAL_REFLECTION_CLASS_FLAG_READONLY != 0)
-        {
-            return eval_throw_dynamic_property_creation_error(
-                &class_name,
-                property_name,
-                context,
-                values,
-            );
-        }
-        if !eval_object_public_property_exists(object, property_name, values)?
-            && !eval_class_allows_dynamic_properties(&class_name, context)
-        {
-            eval_dispatch_php_error(
-                &format!(
-                    "Creation of dynamic property {}::${property_name} is deprecated",
-                    class_name.trim_start_matches('\\')
-                ),
-                E_DEPRECATED,
-                context,
-                values,
-            )?;
         }
         return values.property_set(object, property_name, value);
     };
@@ -355,17 +190,6 @@ pub(crate) fn eval_property_set_result(
     {
         declared_property_found = true;
         if validate_eval_member_access(&declaring_class, property.visibility(), context).is_err() {
-            if eval_object_public_property_exists(object, property_name, values)? {
-                return eval_write_public_dynamic_property(
-                    object,
-                    identity,
-                    &object_class_name,
-                    property_name,
-                    value,
-                    context,
-                    values,
-                );
-            }
             if eval_magic_property_set(
                 object,
                 &object_class_name,
@@ -384,20 +208,6 @@ pub(crate) fn eval_property_set_result(
                 values,
             );
         }
-        storage_property_name = eval_instance_property_storage_name(&declaring_class, &property);
-        // An initialized readonly value rejects an overwrite before implicit protected(set)
-        // access is checked. An authorized clone can still consume its one rewrite later.
-        if property.is_readonly()
-            && context.dynamic_property_is_initialized(identity, &storage_property_name)
-            && !context.clone_property_can_be_reinitialized(identity, &storage_property_name)
-        {
-            return eval_throw_readonly_property_modification_error(
-                &declaring_class,
-                property.name(),
-                context,
-                values,
-            );
-        }
         if validate_eval_property_write_access(&declaring_class, &property, context).is_err() {
             return eval_throw_property_write_access_error(
                 &declaring_class,
@@ -406,14 +216,7 @@ pub(crate) fn eval_property_set_result(
                 values,
             );
         }
-        if validate_eval_readonly_property_write(
-            &declaring_class,
-            &property,
-            Some((identity, &storage_property_name)),
-            context,
-        )
-        .is_err()
-        {
+        if validate_eval_readonly_property_write(&declaring_class, &property, context).is_err() {
             return eval_throw_readonly_property_modification_error(
                 &declaring_class,
                 property.name(),
@@ -421,12 +224,7 @@ pub(crate) fn eval_property_set_result(
                 values,
             );
         }
-        if property.requires_set_hook() && property.is_readonly() && !property.has_set_hook() {
-            // The inherited abstract setter is callable but has no body or backing-slot write.
-            return eval_inherited_abstract_setter_write(
-                &declaring_class, property.name(), value, context, values,
-            );
-        }
+        storage_property_name = eval_instance_property_storage_name(&declaring_class, &property);
         if property.has_set_hook() {
             if !current_eval_property_hook_is(
                 &declaring_class,
@@ -436,7 +234,7 @@ pub(crate) fn eval_property_set_result(
             ) {
                 let (hook_class, hook_method) = context
                     .class_method(
-                        &declaring_class,
+                        &object_class_name,
                         &property_hook_set_method(property.name()),
                     )
                     .ok_or(EvalStatus::RuntimeFatal)?;
@@ -446,7 +244,6 @@ pub(crate) fn eval_property_set_result(
                     &hook_method,
                     object,
                     vec![EvaluatedCallArg {
-                        evaluation_owner: None,
                         name: None,
                         value,
                         ref_target: None,
@@ -457,7 +254,7 @@ pub(crate) fn eval_property_set_result(
                 values.release(hook_result)?;
                 return Ok(());
             }
-        } else if property.has_get_hook() && property.is_virtual() {
+        } else if property.has_get_hook() {
             return eval_throw_property_hook_readonly_error(
                 &declaring_class,
                 property.name(),
@@ -465,10 +262,9 @@ pub(crate) fn eval_property_set_result(
                 values,
             );
         }
-        eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
     }
     if !declared_property_found {
-        if let Some((declaring_class, visibility, write_visibility, is_static)) =
+        if let Some((declaring_class, _, write_visibility, is_static)) =
             eval_dynamic_class_native_property_metadata(
                 &object_class_name,
                 property_name,
@@ -477,25 +273,9 @@ pub(crate) fn eval_property_set_result(
             )?
         {
             if !is_static {
-                if validate_eval_member_access(&declaring_class, visibility, context).is_ok() {
-                    validate_native_readonly_property_access(
-                        object, identity, &declaring_class, property_name, write_visibility, context, values,
-                    )?;
-                }
                 if validate_eval_member_access(&declaring_class, write_visibility, context)
                     .is_err()
                 {
-                    if eval_object_public_property_exists(object, property_name, values)? {
-                        return eval_write_public_dynamic_property(
-                            object,
-                            identity,
-                            &object_class_name,
-                            property_name,
-                            value,
-                            context,
-                            values,
-                        );
-                    }
                     if eval_magic_property_set(
                         object,
                         &object_class_name,
@@ -514,24 +294,13 @@ pub(crate) fn eval_property_set_result(
                         values,
                     );
                 }
-                validate_native_readonly_property_write(
-                    object,
-                    identity,
-                    &declaring_class,
-                    property_name,
-                    context,
-                    values,
-                )?;
-                return eval_native_property_set_authorized(
-                    object, &declaring_class, property_name, value, context, values,
-                );
+                return eval_with_native_bridge_scope(&declaring_class, context, || {
+                    values.property_set(object, property_name, value)
+                });
             }
         }
     }
-    let existing_public_dynamic = !declared_property_found
-        && eval_object_public_property_exists(object, property_name, values)?;
     if !declared_property_found
-        && !existing_public_dynamic
         && eval_magic_property_set(
             object,
             &object_class_name,
@@ -543,8 +312,7 @@ pub(crate) fn eval_property_set_result(
     {
         return Ok(());
     }
-    // An internal row factory can seed dynamic keys even on a readonly instance.
-    if !declared_property_found && !existing_public_dynamic && class_is_readonly {
+    if !declared_property_found && class_is_readonly {
         return eval_throw_dynamic_property_creation_error(
             &object_class_name,
             property_name,
@@ -552,28 +320,10 @@ pub(crate) fn eval_property_set_result(
             values,
         );
     }
-    if !declared_property_found
-        && !existing_public_dynamic
-        && !eval_class_allows_dynamic_properties(&object_class_name, context)
-    {
-        eval_dispatch_php_error(
-            &format!(
-                "Creation of dynamic property {}::${property_name} is deprecated",
-                object_class_name.trim_start_matches('\\')
-            ),
-            E_DEPRECATED,
-            context,
-            values,
-        )?;
-    }
     if let Some(target) = context
         .dynamic_property_alias(identity, &storage_property_name)
         .cloned()
     {
-        let storage = match &target {
-            EvalReferenceTarget::Cell { cell } if values.is_reference(*cell)? => *cell,
-            _ => value,
-        };
         eval_reference_target_write(
             identity,
             &storage_property_name,
@@ -583,97 +333,14 @@ pub(crate) fn eval_property_set_result(
             values,
         )?;
         context.mark_dynamic_property_initialized(identity, &storage_property_name);
-        return eval_with_native_property_storage_scope(
-            &object_class_name, &storage_property_name, context, values,
-            |values| values.property_set(object, &storage_property_name, storage),
-        );
+        return values.property_set(object, &storage_property_name, value);
     }
-    eval_with_native_property_storage_scope(
-        &object_class_name, &storage_property_name, context, values,
-        |values| values.property_set(object, &storage_property_name, value),
-    )?;
+    values.property_set(object, &storage_property_name, value)?;
     context.mark_dynamic_property_initialized(identity, &storage_property_name);
     Ok(())
 }
 
-/// Returns whether an eval or seeded native class inherits permission for dynamic properties.
-pub(super) fn eval_class_allows_dynamic_properties(class_name: &str, context: &ElephcEvalContext) -> bool {
-    let mut current = class_name.trim_start_matches('\\').to_string();
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(current.to_ascii_lowercase()) {
-        if current.eq_ignore_ascii_case("stdClass") {
-            return true;
-        }
-        if let Some(class) = context.class(&current) {
-            if eval_class_has_allow_dynamic_properties_attribute(class) {
-                return true;
-            }
-            let Some(parent) = class.parent() else {
-                return false;
-            };
-            current = context
-                .resolve_class_name(parent)
-                .unwrap_or_else(|| parent.trim_start_matches('\\').to_string());
-            continue;
-        }
-        if eval_attributes_have_global_builtin_attribute(
-            &context.native_class_attributes(&current),
-            "AllowDynamicProperties",
-        ) {
-            return true;
-        }
-        let Some(parent) = context.native_class_parent(&current) else {
-            return false;
-        };
-        current = parent.to_string();
-    }
-    false
-}
-
-/// Writes a public dynamic entry without resolving an inaccessible declared slot of the same name.
-pub(super) fn eval_write_public_dynamic_property(
-    object: RuntimeCellHandle,
-    identity: u64,
-    class_name: &str,
-    property_name: &str,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    eval_with_native_property_storage_scope(class_name, property_name, context, values, |values| {
-        values.property_set(object, property_name, value)
-    })?;
-    context.mark_dynamic_property_initialized(identity, property_name);
-    Ok(())
-}
-
 /// Binds one eval object property to a by-reference source parameter.
-/// Checks an AOT array property before forwarding a write to its native setter.
-pub(super) fn validate_eval_native_array_property_assignment(
-    declaring_class: &str,
-    property_name: &str,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let Some(property_type) = context.native_property_type(declaring_class, property_name) else {
-        return Ok(());
-    };
-    let requires_array = !property_type.allows_null()
-        && !property_type.is_intersection()
-        && !property_type.variants().is_empty()
-        && property_type.variants().iter().all(|variant| matches!(variant, EvalParameterTypeVariant::Array));
-    if !requires_array || matches!(values.type_tag(value)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
-        return Ok(());
-    }
-    eval_throw_type_error(
-        &format!("Cannot assign value to property {}::{} of type array", declaring_class, property_name),
-        context,
-        values,
-    )
-}
-
-/// Binds a writable instance property to a source reference and publishes its initialized storage.
 pub(super) fn eval_property_reference_bind_result(
     object: RuntimeCellHandle,
     property_name: &str,
@@ -698,7 +365,6 @@ pub(super) fn eval_property_reference_bind_result(
         return Err(EvalStatus::RuntimeFatal);
     }
     let storage_property_name = eval_instance_property_storage_name(&declaring_class, &property);
-    eval_preflight_property_reference_source(&declaring_class, &property, source_name, context, scope, values)?;
     let target = eval_property_reference_target(
         identity,
         &storage_property_name,
@@ -708,12 +374,8 @@ pub(super) fn eval_property_reference_bind_result(
         values,
     )?;
     let value = eval_reference_target_value(&target, context, values)?;
-    eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
     context.bind_dynamic_property_alias(identity, &storage_property_name, target);
-    eval_with_native_property_storage_scope(
-        &object_class_name, &storage_property_name, context, values,
-        |values| values.property_set(object, &storage_property_name, value),
-    )?;
+    values.property_set(object, &storage_property_name, value)?;
     context.mark_dynamic_property_initialized(identity, &storage_property_name);
     Ok(())
 }
@@ -723,28 +385,14 @@ pub(super) fn eval_property_reference_target(
     object_identity: u64,
     storage_property_name: &str,
     source_name: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalReferenceTarget, EvalStatus> {
     if let Some(target) = scope.reference_target(source_name).cloned() {
-        let resolved = persistent_reference_target(target.clone())?;
-        if reference_target_has_object_root(&resolved) {
-            if let Some(cell) = eval_persistent_variable_reference(source_name, context, scope, values)? {
-                return Ok(EvalReferenceTarget::Cell { cell });
-            }
-        }
-        if let Some(detached) = detach_inherited_element_target(&target, context, values)? {
-            return Ok(detached);
-        }
         return Ok(target);
     }
     if context.current_function().is_some() {
-        if !generic_local_contracts(scope, source_name, context).is_empty() {
-            if let Some(cell) = eval_persistent_variable_reference(source_name, context, scope, values)? {
-                return Ok(EvalReferenceTarget::Cell { cell });
-            }
-        }
         let cell =
             visible_scope_cell(context, scope, source_name).map_or_else(|| values.null(), Ok)?;
         return Ok(EvalReferenceTarget::Cell { cell });
@@ -796,22 +444,6 @@ pub(in crate::interpreter) fn eval_reference_target_value(
             let array = eval_reference_target_value(array_target, context, values)?;
             values.array_get(array, *index)
         }
-        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
-            let index = materialize_array_reference_key(key, values)?;
-            let result = (|| {
-                let array = eval_reference_target_value(array_target, context, values)?;
-                values.array_get(array, index)
-            })();
-            let cleanup = values.release(index);
-            match (result, cleanup) {
-                (Ok(value), Ok(())) => Ok(value),
-                (Err(status), _) => Err(status),
-                (Ok(value), Err(status)) => {
-                    let _ = release_expr_result(value, context, values);
-                    Err(status)
-                },
-            }
-        }
         EvalReferenceTarget::ObjectProperty {
             object,
             property,
@@ -832,7 +464,7 @@ pub(in crate::interpreter) fn eval_reference_target_value(
             context.replace_execution_scope(previous_scope);
             result
         }
-        EvalReferenceTarget::Cell { cell } => Ok(cell.borrowed()),
+        EvalReferenceTarget::Cell { cell } => Ok(*cell),
         EvalReferenceTarget::InvokerSlot { slot, source_tag } => {
             eval_invoker_slot_ref_target_value(*slot, *source_tag, values)
         }
@@ -848,12 +480,7 @@ pub(super) fn eval_reference_target_write(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    if let EvalReferenceTarget::Variable { scope, name } = &target {
-        let scope = unsafe { scope.as_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
-        return write_back_owned_variable_ref_target(scope, name, value, context, values);
-    }
-    if let EvalReferenceTarget::Cell { cell } = target {
-        if values.is_reference(cell)? { return write_back_method_ref_target(&EvalReferenceTarget::Cell { cell }, value, context, values); }
+    if matches!(target, EvalReferenceTarget::Cell { .. }) {
         context.bind_dynamic_property_alias(
             object_identity,
             storage_property_name,
@@ -871,26 +498,13 @@ pub(in crate::interpreter) fn eval_property_isset_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    if let Some(result) = super::super::runtime_ops::simplexml_properties::invoke(
-        values, object, property_name, elephc_builtin_contract::ObjectProperty::Isset, None,
-    )? {
-        let truthy = values.truthy(result);
-        let released = values.release(result);
-        return truthy.and_then(|value| released.map(|()| value));
-    }
     let Ok(identity) = values.object_identity(object) else {
         let value = values.property_get(object, property_name)?;
-        return eval_property_probe_value_is_set(value, context, values);
+        return Ok(!values.is_null(value)?);
     };
     let Some(class) = context.dynamic_object_class(identity) else {
-        // Native typed slots represent unset with an initialization marker.
-        // Their ordinary getter deliberately rejects that state, while isset
-        // must return false without attempting the read.
-        if !values.property_is_initialized(object, property_name)? {
-            return Ok(false);
-        }
         let value = values.property_get(object, property_name)?;
-        return eval_property_probe_value_is_set(value, context, values);
+        return Ok(!values.is_null(value)?);
     };
     let object_class_name = class.name().to_string();
     if let Some((declaring_class, property)) =
@@ -905,7 +519,7 @@ pub(in crate::interpreter) fn eval_property_isset_result(
                 return Ok(false);
             }
             let value = eval_property_get_result(object, property_name, context, values)?;
-            return eval_property_probe_value_is_set(value, context, values);
+            return Ok(!values.is_null(value)?);
         }
         return eval_magic_property_isset(
             object,
@@ -918,7 +532,7 @@ pub(in crate::interpreter) fn eval_property_isset_result(
     }
     if eval_object_public_property_exists(object, property_name, values)? {
         let value = values.property_get(object, property_name)?;
-        return eval_property_probe_value_is_set(value, context, values);
+        return Ok(!values.is_null(value)?);
     }
     if let Some((declaring_class, visibility, _, is_static)) =
         eval_dynamic_class_native_property_metadata(
@@ -939,83 +553,42 @@ pub(in crate::interpreter) fn eval_property_isset_result(
                 )
                 .map(|result| result.unwrap_or(false));
             }
-            if !eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+            if !eval_with_native_bridge_scope(&declaring_class, context, || {
                 values.property_is_initialized(object, property_name)
             })? {
                 return Ok(false);
             }
-            let value = eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+            let value = eval_with_native_bridge_scope(&declaring_class, context, || {
                 values.property_get(object, property_name)
             })?;
-            return eval_property_probe_value_is_set(value, context, values);
+            return Ok(!values.is_null(value)?);
         }
     }
     eval_magic_property_isset(object, &object_class_name, property_name, context, values)
         .map(|result| result.unwrap_or(false))
 }
 
-/// Retires an owned probe result while preserving borrowed property-reference cells.
-fn eval_property_probe_value_is_set(
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    let is_null = values.is_null(value);
-    let released = release_expr_result(value, context, values);
-    is_null.and_then(|is_null| released.map(|()| !is_null))
-}
-
-/// Evaluates PHP `unset($object->property)` across eval declarations and native storage.
+/// Evaluates PHP `unset($object->property)` for eval-declared object receivers.
 pub(in crate::interpreter) fn eval_property_unset_result(
     object: RuntimeCellHandle,
     property_name: &str,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    if let Some(result) = super::super::runtime_ops::simplexml_properties::invoke(
-        values, object, property_name, elephc_builtin_contract::ObjectProperty::Unset, None,
-    )? { return values.release(result); }
     let Ok(identity) = values.object_identity(object) else {
         return Ok(());
     };
     let Some(class) = context.dynamic_object_class(identity) else {
-        let class_name = eval_runtime_object_class_name(object, values)?;
-        if !eval_native_property_unset_result(object, &class_name, property_name, context, values)? {
-            eval_magic_property_unset(object, &class_name, property_name, context, values)?;
-        }
         return Ok(());
     };
     let object_class_name = class.name().to_string();
     if context.has_enum(&object_class_name) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if eval_native_private_property_unset_scope(&object_class_name, property_name, context, values)?.is_some() {
-        return eval_native_property_unset_result(object, &object_class_name, property_name, context, values)
-            .map(|_| ());
-    }
     if let Some((declaring_class, property)) =
         eval_dynamic_property_for_access(&object_class_name, property_name, context)
     {
         if validate_eval_member_access(&declaring_class, property.visibility(), context).is_ok() {
-            if property.has_get_hook() || property.has_set_hook() {
-                return eval_throw_hooked_property_unset_error(
-                    &object_class_name, property.name(), context, values,
-                );
-            }
-            let storage_property_name =
-                eval_instance_property_storage_name(&declaring_class, &property);
-            if property.is_readonly()
-                && context.dynamic_property_is_initialized(identity, &storage_property_name)
-            {
-                return eval_throw_readonly_property_unset_error(
-                    &declaring_class, property.name(), context, values,
-                );
-            }
-            if property.is_readonly() {
-                eval_validate_readonly_unset_scope(
-                    &declaring_class, property.name(), property.write_visibility(), context, values,
-                )?;
-            }
             if validate_eval_property_write_access(&declaring_class, &property, context).is_err() {
                 return eval_throw_property_unset_access_error(
                     &declaring_class,
@@ -1024,37 +597,29 @@ pub(in crate::interpreter) fn eval_property_unset_result(
                     values,
                 );
             }
+            if validate_eval_readonly_property_write(&declaring_class, &property, context).is_err() {
+                return eval_throw_readonly_property_unset_error(
+                    &declaring_class,
+                    property.name(),
+                    context,
+                    values,
+                );
+            }
+            let storage_property_name =
+                eval_instance_property_storage_name(&declaring_class, &property);
             context.remove_dynamic_property_alias(identity, &storage_property_name);
             context.mark_dynamic_property_uninitialized(identity, &storage_property_name);
-            if eval_with_native_property_storage_scope(
-                &object_class_name, &storage_property_name, context, values,
-                |values| values.unset_native_typed_property(object, &storage_property_name),
-            )? {
-                return Ok(());
-            }
             let null = values.null()?;
-            let written = eval_with_native_property_storage_scope(
-                &object_class_name, &storage_property_name, context, values,
-                |values| values.property_set(object, &storage_property_name, null),
-            );
-            let released = release_expr_result(null, context, values);
-            return written.and(released);
+            return values.property_set(object, &storage_property_name, null);
         }
         if eval_magic_property_unset(object, &object_class_name, property_name, context, values)? {
             return Ok(());
         }
-        return eval_throw_property_access_error(
-            &declaring_class, property.name(), property.visibility(), context, values,
-        );
-    }
-    if eval_native_property_unset_result(object, &object_class_name, property_name, context, values)? {
         return Ok(());
     }
     if eval_object_public_property_exists(object, property_name, values)? {
         let null = values.null()?;
-        let written = values.property_set(object, property_name, null);
-        let released = release_expr_result(null, context, values);
-        return written.and(released);
+        return values.property_set(object, property_name, null);
     }
     let _ = eval_magic_property_unset(object, &object_class_name, property_name, context, values)?;
     Ok(())
@@ -1075,16 +640,16 @@ pub(super) fn eval_magic_property_get(
         return Err(EvalStatus::RuntimeFatal);
     }
     let property = values.string(property_name)?;
-    let result = eval_dynamic_method_with_values(
+    eval_dynamic_method_with_values(
         &declaring_class,
         object_class_name,
         &method,
         object,
-        positional_args(vec![property.borrowed()]),
+        positional_args(vec![property]),
         context,
         values,
-    );
-    finish_magic_property_name(result, property, context, values).map(Some)
+    )
+    .map(Some)
 }
 
 /// Dispatches an undefined or inaccessible eval property write through `__set()`.
@@ -1096,37 +661,24 @@ pub(super) fn eval_magic_property_set(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let identity = values.object_identity(object)?;
     let Some((declaring_class, method)) = context.class_method(object_class_name, "__set") else {
         return Ok(false);
     };
     if method.is_static() || method.is_abstract() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let mut native_node = std::pin::pin!([0_u64; 4]);
-    if !values.native_magic_set_guard_push(
-        identity,
-        property_name,
-        native_node.as_mut().get_mut(),
-    )? {
-        return Ok(false);
-    }
-    let result = (|| {
-        let property = values.string(property_name)?;
-        let result = eval_dynamic_method_with_values(
-            &declaring_class,
-            object_class_name,
-            &method,
-            object,
-            positional_args(vec![property.borrowed(), value]),
-            context,
-            values,
-        );
-        let result = finish_magic_property_name(result, property, context, values)?;
-        release_expr_result(result, context, values)
-    })();
-    let popped = values.native_magic_set_guard_pop(native_node.as_mut().get_mut());
-    result.and(popped).map(|()| true)
+    let property = values.string(property_name)?;
+    let result = eval_dynamic_method_with_values(
+        &declaring_class,
+        object_class_name,
+        &method,
+        object,
+        positional_args(vec![property, value]),
+        context,
+        values,
+    )?;
+    values.release(result)?;
+    Ok(true)
 }
 
 /// Dispatches an undefined or inaccessible eval property probe through `__isset()`.
@@ -1149,30 +701,13 @@ pub(super) fn eval_magic_property_isset(
         object_class_name,
         &method,
         object,
-        positional_args(vec![property.borrowed()]),
+        positional_args(vec![property]),
         context,
         values,
-    );
-    let result = finish_magic_property_name(result, property, context, values)?;
-    let truthy = values.truthy(result);
-    let released = release_expr_result(result, context, values);
-    truthy.and_then(|truthy| released.map(|()| Some(truthy)))
-}
-
-/// Retires a synthesized magic-property name while preserving an independently owned result.
-fn finish_magic_property_name(
-    result: Result<RuntimeCellHandle, EvalStatus>, property: RuntimeCellHandle,
-    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let released = release_expr_result(property, context, values);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = release_expr_result(value, context, values);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    )?;
+    let truthy = values.truthy(result)?;
+    values.release(result)?;
+    Ok(Some(truthy))
 }
 
 /// Dispatches an undefined or inaccessible eval property unset through `__unset()`.
@@ -1183,23 +718,8 @@ pub(super) fn eval_magic_property_unset(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let identity = values.object_identity(object)?;
-    let Some(_guard) = EvalPropertyUnsetGuard::enter(identity, property_name) else {
-        return Ok(false);
-    };
-    eval_magic_property_unset_inner(object, object_class_name, property_name, context, values)
-}
-
-/// Calls an eval or native magic unsetter while its recursion guard is held by the caller.
-fn eval_magic_property_unset_inner(
-    object: RuntimeCellHandle,
-    object_class_name: &str,
-    property_name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
     let Some((declaring_class, method)) = context.class_method(object_class_name, "__unset") else {
-        return eval_native_magic_property_unset(object, object_class_name, property_name, context, values);
+        return Ok(false);
     };
     if method.is_static() || method.is_abstract() {
         return Err(EvalStatus::RuntimeFatal);
@@ -1210,13 +730,12 @@ fn eval_magic_property_unset_inner(
         object_class_name,
         &method,
         object,
-        positional_args(vec![property.borrowed()]),
+        positional_args(vec![property]),
         context,
         values,
-    );
-    let result = result.and_then(|result| release_expr_result(result, context, values));
-    let released = release_expr_result(property, context, values);
-    result.and(released).map(|()| true)
+    )?;
+    values.release(result)?;
+    Ok(true)
 }
 
 /// Returns whether the object already has a public dynamic property with this exact name.
@@ -1225,7 +744,16 @@ pub(super) fn eval_object_public_property_exists(
     property_name: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    values.object_dynamic_property_exists(object, property_name)
+    let property_count = values.object_property_len(object)?;
+    for position in 0..property_count {
+        let key = values.object_property_iter_key(object, position)?;
+        let key_bytes = values.string_bytes(key);
+        values.release(key)?;
+        if key_bytes? == property_name.as_bytes() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Validates that an object property may be used as a by-reference method argument.
@@ -1266,20 +794,16 @@ pub(in crate::interpreter) fn current_eval_property_hook_is(
     let Some(current_class) = context.current_class_scope() else {
         return false;
     };
+    if !same_eval_class_name(current_class, declaring_class) {
+        return false;
+    }
     let Some((_, method)) = context
         .current_function()
         .and_then(|function| function.rsplit_once("::"))
     else {
         return false;
     };
-    let same_property_hook = method.eq_ignore_ascii_case(hook_method)
+    method.eq_ignore_ascii_case(hook_method)
         || method.eq_ignore_ascii_case(&property_hook_get_method(property_name))
-        || method.eq_ignore_ascii_case(&property_hook_set_method(property_name));
-    if !same_property_hook {
-        return false;
-    }
-    // A redeclared child property may inherit either concrete accessor independently.
-    // Its backing access belongs to that accessor's lexical owner, not to the child.
-    context.class_method(declaring_class, method)
-        .is_some_and(|(owner, _)| same_eval_class_name(current_class, &owner))
+        || method.eq_ignore_ascii_case(&property_hook_set_method(property_name))
 }

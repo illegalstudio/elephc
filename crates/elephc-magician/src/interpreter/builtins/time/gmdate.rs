@@ -9,9 +9,12 @@
 
 use super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "gmdate",
+    name: "gmdate",
     area: Time,
+    params: [format, timestamp = EvalBuiltinDefaultValue::Null],
     direct: Time,
     values: Time,
 }

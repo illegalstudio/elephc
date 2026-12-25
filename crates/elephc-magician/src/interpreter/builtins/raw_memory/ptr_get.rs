@@ -13,8 +13,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_get",
+    name: "ptr_get",
     area: RawMemory,
+    params: [pointer],
     direct: PtrGet,
     values: PtrGet,
 }

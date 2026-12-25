@@ -11,8 +11,9 @@ use super::super::super::*;
 use super::super::*;
 
 eval_builtin! {
-    contract: "sleep",
+    name: "sleep",
     area: Time,
+    params: [seconds],
     direct: Time,
     values: Time,
 }

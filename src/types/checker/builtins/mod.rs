@@ -43,7 +43,7 @@ pub(crate) use callables::{
     check_array_walk_callback_builtin_call,
     check_call_user_func, check_call_user_func_array, check_forward_static_call,
     check_forward_static_call_array, check_function_exists,
-    check_preg_replace_callback_first_class_call,
+    check_preg_replace_callback_array, check_preg_replace_callback_first_class_call,
     contextual_callback_arg_positions,
     runtime_callable_array_type,
 };

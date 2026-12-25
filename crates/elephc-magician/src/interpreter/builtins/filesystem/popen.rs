@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the process-pipe open helper.
 
 eval_builtin! {
-    contract: "popen",
+    name: "popen",
     area: Filesystem,
+    params: [command, mode],
     direct: Filesystem,
     values: Filesystem,
 }
@@ -93,10 +94,7 @@ pub(in crate::interpreter) fn eval_pclose_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_process_pipe_resource_id(handle, values)?;
     match context.stream_resources_mut().pclose(id) {
-        Some(status) => {
-            values.resource_closed(handle)?;
-            values.int(status)
-        }
+        Some(status) => values.int(status),
         None => values.bool_value(false),
     }
 }
@@ -119,5 +117,9 @@ fn eval_process_pipe_resource_id(
     handle: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    eval_resource_payload(handle, values)
+    if values.type_tag(handle)? != EVAL_TAG_RESOURCE {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let display_id = eval_int_value(handle, values)?;
+    display_id.checked_sub(1).ok_or(EvalStatus::RuntimeFatal)
 }

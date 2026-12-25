@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and implemented through the gzip/zlib hook.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "gzuncompress",
+    name: "gzuncompress",
     area: String,
+    params: [data, max_length = EvalBuiltinDefaultValue::Int(0)],
     direct: Gzip,
     values: Gzip,
 }

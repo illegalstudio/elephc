@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_float",
+    name: "is_float",
     area: Types,
+    params: [value],
     direct: IsFloat,
     values: IsFloat,
 }

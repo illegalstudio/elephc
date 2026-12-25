@@ -10,8 +10,9 @@
 use super::*;
 
 eval_builtin! {
-    contract: "long2ip",
+    name: "long2ip",
     area: NetworkEnv,
+    params: [ip],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

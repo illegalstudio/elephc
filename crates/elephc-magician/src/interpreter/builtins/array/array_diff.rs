@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_diff",
+    name: "array_diff",
     area: Array,
+    params: [array],
+    variadic: arrays,
     direct: Array,
     values: Array,
 }

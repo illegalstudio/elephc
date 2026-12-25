@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_infinite",
+    name: "is_infinite",
     area: Types,
+    params: [num],
     direct: IsInfinite,
     values: IsInfinite,
 }

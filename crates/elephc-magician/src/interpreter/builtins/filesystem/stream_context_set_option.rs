@@ -8,9 +8,18 @@
 //! - Owns both `stream_context_set_option($context, $options)` and the
 //!   four-argument nested option form.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "stream_context_set_option",
+    name: "stream_context_set_option",
     area: Filesystem,
+    params: [
+        context,
+        wrapper_or_options,
+        option_name = EvalBuiltinDefaultValue::Null,
+        value = EvalBuiltinDefaultValue::Null
+    ],
+    required: 2,
     direct: Filesystem,
     values: Filesystem,
 }
@@ -117,7 +126,11 @@ pub(in crate::interpreter) fn eval_stream_context_resource_id(
     stream_context: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    eval_resource_payload(stream_context, values)
+    if values.type_tag(stream_context)? != EVAL_TAG_RESOURCE {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let display_id = eval_int_value(stream_context, values)?;
+    display_id.checked_sub(1).ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Returns the nested wrapper options array, creating one when missing or scalar.

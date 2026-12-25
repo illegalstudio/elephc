@@ -8,8 +8,9 @@
 //! - No-op stub behavior is shared with `spl_autoload()`.
 
 eval_builtin! {
-    contract: "spl_autoload_call",
+    name: "spl_autoload_call",
     area: Symbols,
+    params: [class],
     direct: Symbols,
     values: Symbols,
 }

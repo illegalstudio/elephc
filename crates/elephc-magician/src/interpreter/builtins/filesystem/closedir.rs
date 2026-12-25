@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the directory resource close helper.
 
 eval_builtin! {
-    contract: "closedir",
+    name: "closedir",
     area: Filesystem,
+    params: [dir_handle],
     direct: Filesystem,
     values: Filesystem,
 }
@@ -65,12 +66,9 @@ pub(in crate::interpreter) fn eval_unary_directory_result(
     match name {
         "closedir" => {
             if let Some(result) = eval_user_wrapper_closedir_result(id, context, values)? {
-                values.resource_closed(dir_handle)?;
                 return Ok(result);
             }
-            if context.stream_resources_mut().close_directory(id) {
-                values.resource_closed(dir_handle)?;
-            }
+            context.stream_resources_mut().close_directory(id);
             values.null()
         }
         "readdir" => {
@@ -98,5 +96,9 @@ fn eval_directory_resource_id(
     dir_handle: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    eval_resource_payload(dir_handle, values)
+    if values.type_tag(dir_handle)? != EVAL_TAG_RESOURCE {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let display_id = eval_int_value(dir_handle, values)?;
+    display_id.checked_sub(1).ok_or(EvalStatus::RuntimeFatal)
 }

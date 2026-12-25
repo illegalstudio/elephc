@@ -9,8 +9,9 @@
 //!   the primary declaration table and the interface/trait variants reuse it.
 
 eval_builtin! {
-    contract: "get_declared_classes",
+    name: "get_declared_classes",
     area: Symbols,
+    params: [],
     direct: Symbols,
     values: Symbols,
 }

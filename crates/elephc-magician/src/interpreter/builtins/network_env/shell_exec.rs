@@ -10,8 +10,9 @@
 use super::*;
 
 eval_builtin! {
-    contract: "shell_exec",
+    name: "shell_exec",
     area: NetworkEnv,
+    params: [command],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

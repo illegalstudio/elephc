@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the string-search predicate hook.
 
 eval_builtin! {
-    contract: "str_contains",
+    name: "str_contains",
     area: String,
+    params: [haystack, needle],
     direct: StringSearch,
     values: StringSearch,
 }

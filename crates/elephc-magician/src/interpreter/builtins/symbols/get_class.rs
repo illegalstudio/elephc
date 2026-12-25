@@ -8,9 +8,12 @@
 //! - Eval-created object class names are resolved from eval context before
 //!   falling back to runtime object metadata.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "get_class",
+    name: "get_class",
     area: Symbols,
+    params: [object = EvalBuiltinDefaultValue::Null],
     direct: Symbols,
     values: Symbols,
 }

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the static stream-filter list helper.
 
 eval_builtin! {
-    contract: "stream_get_filters",
+    name: "stream_get_filters",
     area: String,
+    params: [],
     direct: StreamIntrospection,
     values: StreamIntrospection,
 }

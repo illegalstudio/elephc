@@ -68,6 +68,7 @@ pub(crate) mod iconv_constants;
 pub(crate) mod builtin_classes;
 /// The compiler's view over the shared global-constant catalog.
 pub(crate) mod predefined_constants;
+pub(crate) mod preg_constants;
 /// `defined('Class::CONST')` existence lookup over class/interface/enum metadata.
 mod defined;
 /// Type checker diagnostics and warnings.

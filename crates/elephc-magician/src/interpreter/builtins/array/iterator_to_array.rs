@@ -7,11 +7,14 @@
 //! Key details:
 //! - Runtime behavior stays delegated to the non-mutating array hook.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "iterator_to_array",
+    name: "iterator_to_array",
     area: Array,
+    params: [iterator, preserve_keys = EvalBuiltinDefaultValue::Bool(true)],
     direct: Array,
     values: Array,
 }

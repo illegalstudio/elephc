@@ -13,8 +13,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "sscanf",
+    name: "sscanf",
     area: Formatting,
+    params: [string, format],
+    variadic: vars,
     direct: Sscanf,
     values: Sscanf,
 }

@@ -73,24 +73,9 @@ impl FakeOps {
         }
     }
 
-    /// Returns PHP scalar ordering and whether a numeric comparison was IEEE unordered.
-    pub(super) fn php_ordering(
-        &self,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> (std::cmp::Ordering, bool) {
-        let left = self.get(left);
-        let right = self.get(right);
-        if matches!(left, FakeValue::Bool(_)) || matches!(right, FakeValue::Bool(_)) {
-            return (self.fake_truthy(&left).cmp(&self.fake_truthy(&right)), false);
-        }
-        if let (FakeValue::Int(left), FakeValue::Int(right)) = (&left, &right) {
-            return (left.cmp(right), false);
-        }
-        let Some(ordering) = self.fake_numeric(&left).partial_cmp(&self.fake_numeric(&right)) else {
-            return (std::cmp::Ordering::Greater, true);
-        };
-        (ordering, false)
+    /// Converts one fake scalar cell to a numeric value for comparison tests.
+    pub(super) fn numeric(&self, handle: RuntimeCellHandle) -> Result<f64, EvalStatus> {
+        Ok(self.fake_numeric(&self.get(handle)))
     }
 
     /// Converts a fake value to the numeric scalar used by comparison tests.
@@ -109,7 +94,7 @@ impl FakeOps {
             FakeValue::Array(value) => value.len() as f64,
             FakeValue::Assoc(value) => value.len() as f64,
             FakeValue::Object(_) | FakeValue::Iterator { .. } => 1.0,
-            FakeValue::Resource(value) => self.fake_resource_id(*value) as f64,
+            FakeValue::Resource(value) => (*value + 1) as f64,
             FakeValue::InvokerRefCell(_) => 0.0,
         }
     }
@@ -149,7 +134,7 @@ impl FakeOps {
             FakeValue::Array(_) => "Array".to_string(),
             FakeValue::Assoc(_) => "Array".to_string(),
             FakeValue::Object(_) | FakeValue::Iterator { .. } => "Object".to_string(),
-            FakeValue::Resource(value) => format!("Resource id #{}", self.fake_resource_id(value)),
+            FakeValue::Resource(value) => format!("Resource id #{}", value + 1),
             FakeValue::InvokerRefCell(_) => "[invoker-ref]".to_string(),
         }
     }
@@ -175,7 +160,7 @@ impl FakeOps {
             FakeValue::Bytes(value) => String::from_utf8_lossy(value).into_owned(),
             FakeValue::Array(_) | FakeValue::Assoc(_) => "Array".to_string(),
             FakeValue::Object(_) | FakeValue::Iterator { .. } => "Object".to_string(),
-            FakeValue::Resource(value) => format!("Resource id #{}", self.fake_resource_id(*value)),
+            FakeValue::Resource(value) => format!("Resource id #{}", value + 1),
             FakeValue::InvokerRefCell(_) => "[invoker-ref]".to_string(),
         }
     }

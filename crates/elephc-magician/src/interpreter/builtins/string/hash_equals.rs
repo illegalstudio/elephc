@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the constant-time byte compare hook.
 
 eval_builtin! {
-    contract: "hash_equals",
+    name: "hash_equals",
     area: String,
+    params: [known_string, user_string],
     direct: HashEquals,
     values: HashEquals,
 }

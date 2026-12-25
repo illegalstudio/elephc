@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_map",
+    name: "array_map",
     area: Array,
+    params: [callback, array],
+    variadic: arrays,
     direct: Array,
     values: Array,
 }
@@ -28,12 +30,11 @@ pub(in crate::interpreter) fn eval_array_map_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_map` array builtin.
 pub(in crate::interpreter) fn eval_array_map_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some((callback, arrays)) = evaluated_args.split_first() else { return Err(EvalStatus::RuntimeFatal); };
-    eval_array_map_result_from_scope(*callback, arrays, lexical_scope, context, values)
+    eval_array_map_result(*callback, arrays, context, values)
 }
 
 /// Evaluates PHP `array_map()` for one or more arrays and an optional callback.
@@ -52,6 +53,16 @@ pub(in crate::interpreter) fn eval_builtin_array_map(
         evaluated_arrays.push(eval_expr(array, context, scope, values)?);
     }
     eval_array_map_result_from_scope(callback, &evaluated_arrays, Some(scope), context, values)
+}
+
+/// Maps one eval array with PHP key preservation for the one-array form.
+pub(in crate::interpreter) fn eval_array_map_result(
+    callback: RuntimeCellHandle,
+    arrays: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_array_map_result_from_scope(callback, arrays, None, context, values)
 }
 
 /// Maps one or more eval arrays with optional lexical scope for callback names.
@@ -81,21 +92,19 @@ fn eval_array_map_result_from_scope(
             values,
         )?)
     };
-    with_optional_evaluated_callable(callback, context, values, |callback, context, values| {
-        let len = values.array_len(*array)?;
-        let mut result = values.assoc_new(len)?;
-        for position in 0..len {
-            let key = values.array_iter_key(*array, position)?;
-            let value = values.array_get(*array, key)?;
-            let mapped = if let Some(callback) = callback.as_ref() {
-                eval_evaluated_callable_with_values(callback, vec![value], context, values)?
-            } else {
-                value
-            };
-            result = values.array_set(result, key, mapped)?;
-        }
-        Ok(result)
-    })
+    let len = values.array_len(*array)?;
+    let mut result = values.assoc_new(len)?;
+    for position in 0..len {
+        let key = values.array_iter_key(*array, position)?;
+        let value = values.array_get(*array, key)?;
+        let mapped = if let Some(callback) = callback.as_ref() {
+            eval_evaluated_callable_with_values(callback, vec![value], context, values)?
+        } else {
+            value
+        };
+        result = values.array_set(result, key, mapped)?;
+    }
+    Ok(result)
 }
 
 /// Maps multiple eval arrays with optional lexical scope for callback names.
@@ -119,37 +128,35 @@ fn eval_array_map_variadic_result_from_scope(
             values,
         )?)
     };
-    with_optional_evaluated_callable(callback, context, values, |callback, context, values| {
-        let mut lengths = Vec::with_capacity(arrays.len());
-        let mut max_len = 0;
-        for array in arrays {
-            let len = values.array_len(*array)?;
-            max_len = max_len.max(len);
-            lengths.push(len);
-        }
+    let mut lengths = Vec::with_capacity(arrays.len());
+    let mut max_len = 0;
+    for array in arrays {
+        let len = values.array_len(*array)?;
+        max_len = max_len.max(len);
+        lengths.push(len);
+    }
 
-        let mut result = values.array_new(max_len)?;
-        for position in 0..max_len {
-            let mut callback_args = Vec::with_capacity(arrays.len());
-            for (array, len) in arrays.iter().zip(lengths.iter()) {
-                let value = if position < *len {
-                    let key = values.array_iter_key(*array, position)?;
-                    values.array_get(*array, key)?
-                } else {
-                    values.null()?
-                };
-                callback_args.push(value);
-            }
-            let mapped = if let Some(callback) = callback.as_ref() {
-                eval_evaluated_callable_with_values(callback, callback_args, context, values)?
+    let mut result = values.array_new(max_len)?;
+    for position in 0..max_len {
+        let mut callback_args = Vec::with_capacity(arrays.len());
+        for (array, len) in arrays.iter().zip(lengths.iter()) {
+            let value = if position < *len {
+                let key = values.array_iter_key(*array, position)?;
+                values.array_get(*array, key)?
             } else {
-                eval_array_map_zipped_row(callback_args, values)?
+                values.null()?
             };
-            let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-            result = values.array_set(result, key, mapped)?;
+            callback_args.push(value);
         }
-        Ok(result)
-    })
+        let mapped = if let Some(callback) = callback.as_ref() {
+            eval_evaluated_callable_with_values(callback, callback_args, context, values)?
+        } else {
+            eval_array_map_zipped_row(callback_args, values)?
+        };
+        let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
+        result = values.array_set(result, key, mapped)?;
+    }
+    Ok(result)
 }
 
 /// Builds one row for `array_map(null, $a, $b, ...)`.

@@ -12,315 +12,12 @@
 
 use std::ffi::c_void;
 
-use elephc_builtin_contract::RuntimeBuiltinId;
-
 use crate::errors::EvalStatus;
 use crate::eval_ir::EvalBinOp;
 use crate::value::RuntimeCellHandle;
 
-mod builtins;
-pub(in crate::interpreter) mod object_operators;
-pub(in crate::interpreter) mod simplexml_properties;
-pub(crate) use builtins::default_builtin_call;
-
-thread_local! {
-    /// Fallback recursion chain for embedders without the generated Fiber-aware runtime hook.
-    static FALLBACK_MAGIC_SET_GUARDS: std::cell::RefCell<Vec<(usize, u64, String)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// One PHP-visible parameter decoded from a native callable descriptor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeCallableParameterMetadata {
-    /// PHP parameter name, without `$`.
-    pub name: String,
-    /// Descriptor ABI type tag for the parameter's physical representation.
-    pub type_tag: u64,
-    /// Whether the PHP declaration passes this parameter by reference.
-    pub by_ref: bool,
-}
-
-/// The caller-visible argument shape carried by a native callable descriptor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeCallableSignatureMetadata {
-    /// PHP display name retained by the descriptor.
-    pub display_name: String,
-    /// Caller-visible regular parameters followed by the source variadic, when present.
-    pub parameters: Vec<NativeCallableParameterMetadata>,
-    /// Number of non-variadic parameters visible to PHP callers.
-    pub regular_param_count: usize,
-    /// Public index of the source-declared variadic parameter.
-    pub variadic_index: Option<usize>,
-}
-
 /// Runtime value hooks required by the EvalIR interpreter.
 pub trait RuntimeValueOps {
-    /// Replaces the explicitly authorized native bridge scope, returning the previous override.
-    fn replace_native_class_scope(&mut self, _scope: Option<String>) -> Option<String> { None }
-
-    /// Boxes a borrowed persistent native callable descriptor for Reflection default factories.
-    fn native_callable_from_raw(&mut self, _descriptor: usize) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Decodes the public signature of a boxed native callable descriptor.
-    fn native_callable_signature(
-        &mut self,
-        _callback: RuntimeCellHandle,
-    ) -> Result<Option<NativeCallableSignatureMetadata>, EvalStatus> {
-        Ok(None)
-    }
-
-    /// Invokes a borrowed native callable and supplied argument box under an explicit native scope.
-    /// Implementors return an owned result and contain native exceptions below the Rust boundary.
-    fn invoke_native_callable(
-        &mut self,
-        _callback: RuntimeCellHandle,
-        _arguments: RuntimeCellHandle,
-        _invocation_scope: i64,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Invokes a reviewed static operator adapter using PHP-visible arguments.
-    /// Native implementations bind hidden physical parameters before entering the method.
-    fn operator_static_call(&mut self, class: &str, method: &str, args: Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.static_method_call(class, method, args)
-    }
-
-    /// Invokes a reviewed instance operator adapter using PHP-visible arguments.
-    fn operator_method_call(&mut self, object: RuntimeCellHandle, method: &str, args: Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.method_call(object, method, args)
-    }
-
-    /// Converts a borrowed value into an independently owned PHP array.
-    fn cast_array(&mut self, _value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Checks the shared native formatter recursion stack before invoking a debug hook.
-    fn debug_guard_find(&mut self, _object: RuntimeCellHandle) -> Result<bool, EvalStatus> { Ok(false) }
-
-    /// Pushes one native formatter receiver, returning the previous shared depth when supported.
-    fn debug_guard_push(&mut self, _object: RuntimeCellHandle) -> Result<Option<u64>, EvalStatus> { Ok(None) }
-
-    /// Restores a previously acquired native formatter recursion depth.
-    fn debug_guard_restore(&mut self, _depth: u64) -> Result<(), EvalStatus> { Ok(()) }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn add(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Add, left, right)? {
-            return Ok(result);
-        }
-        self.add_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn sub(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Sub, left, right)? {
-            return Ok(result);
-        }
-        self.sub_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn mul(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Mul, left, right)? {
-            return Ok(result);
-        }
-        self.mul_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn div(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Div, left, right)? {
-            return Ok(result);
-        }
-        self.div_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn modulo(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Mod, left, right)? {
-            return Ok(result);
-        }
-        self.modulo_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar runtime arithmetic.
-    fn pow(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::arithmetic(self, elephc_builtin_contract::ObjectArithmetic::Pow, left, right)? {
-            return Ok(result);
-        }
-        self.pow_raw(left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar bitwise operations.
-    fn bitwise_dispatch(
-        &mut self,
-        op: EvalBinOp,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        object_operators::bitwise_result(self, op, left, right)
-    }
-
-    /// Applies the shared internal-class handler before scalar bitwise NOT.
-    fn bit_not_dispatch(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::bit_not(self, value)? {
-            return Ok(result);
-        }
-        self.bit_not(value)
-    }
-
-    /// Materializes PHP's `_IS_NUMBER` view of an internal value object for numeric aggregates.
-    fn number_value(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        match object_operators::number_cast(self, value)? {
-            Some(number) => Ok(number),
-            None => Ok(value),
-        }
-    }
-
-    /// Compares internal value classes while preserving strict object identity.
-    fn compare(&mut self, op: EvalBinOp, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if !matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq) {
-            if let Some(result) = object_operators::comparison(self, op, left, right)? { return Ok(result); }
-        }
-        self.compare_raw(op, left, right)
-    }
-
-    /// Orders internal value classes through their full-precision comparison contract.
-    fn spaceship(&mut self, left: RuntimeCellHandle, right: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        if let Some(result) = object_operators::comparison(self, EvalBinOp::Spaceship, left, right)? { return Ok(result); }
-        self.spaceship_raw(left, right)
-    }
-
-    /// Reads the reviewed internal boolean handler before ordinary object truthiness.
-    fn truthy(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
-        if let Some(result) = object_operators::truthy(self, value)? { return Ok(result); }
-        self.truthy_raw(value)
-    }
-
-    /// Boolean casts and conditional tests consume the same internal object contract.
-    fn cast_bool(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        let truthy = self.truthy(value)?;
-        self.bool_value(truthy)
-    }
-
-    /// Publishes a successful eval-owned resource close to a shared native inventory.
-    fn resource_closed(&mut self, _resource: RuntimeCellHandle) -> Result<(), EvalStatus> { Ok(()) }
-
-    /// Writes a diagnostic already dispatched and filtered by its precise PHP error level.
-    fn warning_unhandled(&mut self, message: &str) -> Result<(), EvalStatus> {
-        self.warning(message)
-    }
-
-    /// Records a diagnostic that reached PHP's default error path for `error_get_last()`.
-    /// Implementations without a native runtime keep no such record.
-    fn record_last_error(&mut self, _level: i64, _message: &str, _file: &str, _line: i64) -> Result<(), EvalStatus> {
-        Ok(())
-    }
-
-    /// Materializes one suspended native PHP frame, or returns None at the end of the stack.
-    fn runtime_backtrace_entry(&mut self, _index: usize, _options: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Ok(None)
-    }
-
-    /// Returns the process resource inventory when a shared native runtime is available.
-    fn runtime_resource_inventory(&mut self, _selector: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Ok(None)
-    }
-
-    /// Calls a typed boxed-cell runtime builtin when this implementation supports it.
-    /// Arguments are borrowed for the call. A successful result owns an independent
-    /// lease, or carries borrowed provenance so its caller can retain it before cleanup.
-    /// Returning `None` declines dispatch without consuming any argument.
-    ///
-    /// Test and embedding implementations inherit this adapter over the existing
-    /// value-operation contract. The generated-runtime adapter overrides it with
-    /// the versioned C ABI, so Magician does not select production helpers by name.
-    fn runtime_builtin_call(
-        &mut self,
-        id: RuntimeBuiltinId,
-        args: &[RuntimeCellHandle],
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        default_builtin_call(self, id, args)
-    }
-
-    /// Transfers a pending exception produced by the boxed builtin runtime to its eval caller.
-    fn take_pending_runtime_throwable(&mut self) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Ok(None)
-    }
-
-    /// Gets or replaces the process-wide error-reporting mask through the generated runtime.
-    ///
-    /// Pure interpreter implementations return `UnsupportedConstruct` so the
-    /// eval context can retain its local mask.
-    fn runtime_error_reporting(
-        &mut self,
-        _replacement: Option<i64>,
-    ) -> Result<i64, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Installs a process-wide user error handler through the generated runtime.
-    fn runtime_error_handler_set(
-        &mut self,
-        _callback: Option<RuntimeCellHandle>,
-        _levels: i64,
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Restores the prior process-wide user error handler through the generated runtime.
-    fn runtime_error_handler_restore(&mut self) -> Result<(), EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Returns an independently owned copy of the process-wide user error handler callback.
-    ///
-    /// `Ok(None)` means no handler is active. Pure interpreter implementations return
-    /// `UnsupportedConstruct` so the eval context can read its local handler stack.
-    fn runtime_error_handler_get(&mut self) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Invokes the active process-wide user error handler with borrowed callback arguments.
-    ///
-    /// Returns `Ok(None)` when no handler covers `level`, otherwise returns the
-    /// handler's owned boxed result for exact-false classification by eval.
-    fn runtime_error_handler_dispatch(
-        &mut self,
-        _level: i64,
-        _args: &[RuntimeCellHandle],
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Installs a process-wide exception handler through the generated runtime.
-    ///
-    /// Pure interpreter implementations return `UnsupportedConstruct` so the
-    /// eval context can use its local handler stack instead.
-    fn runtime_exception_handler_set(
-        &mut self,
-        _callback: Option<RuntimeCellHandle>,
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Restores the prior process-wide exception handler through the generated runtime.
-    fn runtime_exception_handler_restore(&mut self) -> Result<(), EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Returns an independently owned copy of the process-wide exception handler callback.
-    ///
-    /// `Ok(None)` means no handler is active. Pure interpreter implementations return
-    /// `UnsupportedConstruct` so the eval context can read its local handler stack.
-    fn runtime_exception_handler_get(&mut self) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
     /// Creates a runtime indexed-array cell with room for at least `capacity` elements.
     fn array_new(&mut self, capacity: usize) -> Result<RuntimeCellHandle, EvalStatus>;
 
@@ -332,18 +29,6 @@ pub trait RuntimeValueOps {
         &mut self,
         array: RuntimeCellHandle,
         value: &str,
-    ) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Creates a runtime indexed-array cell specialized for direct object payload slots: the
-    /// storage compiled `array<Class>` readers (a reflector's member list) expect.
-    fn object_array_new(&mut self, capacity: usize) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Appends one object to a runtime object-array cell, retaining it for the array; the
-    /// caller keeps its own owner.
-    fn object_array_push(
-        &mut self,
-        array: RuntimeCellHandle,
-        object: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Creates a runtime associative-array cell with room for at least `capacity` elements.
@@ -358,41 +43,6 @@ pub trait RuntimeValueOps {
         array: RuntimeCellHandle,
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Returns an owned argument read, preserving a stored PHP reference when supported.
-    fn array_get_preserving_references(
-        &mut self,
-        array: RuntimeCellHandle,
-        index: RuntimeCellHandle,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.array_get(array, index)
-    }
-
-    /// Copies a stored element, preserving only references with another owner before the read.
-    fn array_get_for_structural_copy(
-        &mut self,
-        array: RuntimeCellHandle,
-        index: RuntimeCellHandle,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let value = self.array_get_preserving_references(array, index)?;
-        let reference = match self.is_reference(value) {
-            Ok(reference) => reference,
-            Err(status) => {
-                if !value.is_borrowed() { let _ = self.release(value); }
-                return Err(status);
-            }
-        };
-        if !reference { return Ok(value); }
-        // The source array still owns this slot. Retire the read lease before testing
-        // whether some other PHP owner shares it, just as native array COW does.
-        if !value.is_borrowed() { self.release(value)?; }
-        let stored = value.borrowed();
-        if self.reference_is_shared(stored)? {
-            self.retain(stored)
-        } else {
-            self.copy_value(stored)
-        }
-    }
 
     /// Checks whether a normalized PHP array key exists without conflating null values with misses.
     fn array_key_exists(
@@ -409,8 +59,6 @@ pub trait RuntimeValueOps {
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Writes one element to a runtime array-like Mixed cell and returns the target cell.
-    /// Borrows the receiver, key, and value. Storage retains the value; callers must
-    /// release temporary key/value owners separately. The returned receiver adds no owner.
     fn array_set(
         &mut self,
         array: RuntimeCellHandle,
@@ -418,76 +66,23 @@ pub trait RuntimeValueOps {
         value: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
-    /// Fetches an owned child cell attached to trusted internal SPL storage for mutation.
-    fn spl_storage_fetch_for_write(
-        &mut self,
-        _array: RuntimeCellHandle,
-        _index: RuntimeCellHandle,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Stores one element through the protected companion path for an attached SPL child cell.
-    fn spl_storage_array_set(
-        &mut self,
-        _array: RuntimeCellHandle,
-        _index: RuntimeCellHandle,
-        _value: RuntimeCellHandle,
-    ) -> Result<(), EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Reads one insertion-order element using the same ownership contract as array_get.
-    /// Providers with distinct numeric string keys must override the normalized-key fallback.
-    fn array_iter_value(&mut self, array: RuntimeCellHandle, position: usize) -> Result<RuntimeCellHandle, EvalStatus> {
-        let key = self.array_iter_key(array, position)?;
-        self.array_get(array, key)
-    }
-
-    /// Creates an independent PHP array value for a by-value variable assignment.
-    /// Native implementations may share the payload until an ordinary COW write.
-    fn copy_array_value(
-        &mut self,
-        array: RuntimeCellHandle,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.array_clone_shallow(array)
-    }
-
     /// Creates a shallow array copy before writeback paths perform PHP COW writes.
     fn array_clone_shallow(
         &mut self,
         array: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         let len = self.array_len(array)?;
-        let result = match self.type_tag(array)? {
+        let mut result = match self.type_tag(array)? {
             EVAL_TAG_ARRAY => self.array_new(len)?,
             EVAL_TAG_ASSOC => self.assoc_new(len)?,
             _ => return Err(EvalStatus::RuntimeFatal),
         };
-        let mut operands = Vec::new();
-        let mut copied = (|| {
-            for position in 0..len {
-                let key = self.array_iter_key(array, position)?;
-                operands.push(key);
-                let value = self.array_get_for_structural_copy(array, key)?;
-                operands.push(value);
-                self.array_set(result, key, value)?;
-            }
-            Ok(())
-        })();
-        for operand in operands {
-            if !operand.is_borrowed() {
-                let released = self.release(operand);
-                if copied.is_ok() { copied = released; }
-            }
+        for position in 0..len {
+            let key = self.array_iter_key(array, position)?;
+            let value = self.array_get(array, key)?;
+            result = self.array_set(result, key, value)?;
         }
-        match copied {
-            Ok(()) => Ok(result),
-            Err(status) => {
-                let _ = self.release(result);
-                Err(status)
-            }
-        }
+        Ok(result)
     }
 
     /// Reads a named property from a runtime object held in a boxed Mixed cell.
@@ -497,13 +92,6 @@ pub trait RuntimeValueOps {
         property: &str,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
-    /// Returns an owned native reference in the declaring scope authorized by the interpreter.
-    fn property_reference(
-        &mut self, _object: RuntimeCellHandle, _property: &str, _scope: &str,
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Ok(None)
-    }
-
     /// Checks whether a generated/AOT instance property is initialized.
     fn property_is_initialized(
         &mut self,
@@ -511,8 +99,7 @@ pub trait RuntimeValueOps {
         property: &str,
     ) -> Result<bool, EvalStatus>;
 
-    /// Writes a named property while borrowing both boxed operands.
-    /// Stored values acquire an independent reference; callers still own their input leases.
+    /// Writes a named property on a runtime object held in a boxed Mixed cell.
     fn property_set(
         &mut self,
         object: RuntimeCellHandle,
@@ -520,58 +107,12 @@ pub trait RuntimeValueOps {
         value: RuntimeCellHandle,
     ) -> Result<(), EvalStatus>;
 
-    /// Mirrors an eval `__set` pair into the generated runtime's Fiber-local guard chain.
-    fn native_magic_set_guard_push(
-        &mut self,
-        object_identity: u64,
-        property: &str,
-        node: &mut [u64; 4],
-    ) -> Result<bool, EvalStatus> {
-        FALLBACK_MAGIC_SET_GUARDS.with(|guards| {
-            let mut guards = guards.borrow_mut();
-            if guards.iter().any(|(_, active_object, active_property)| {
-                *active_object == object_identity && active_property == property
-            }) {
-                return Ok(false);
-            }
-            guards.push((node.as_ptr() as usize, object_identity, property.to_string()));
-            Ok(true)
-        })
-    }
-
-    /// Removes a guard node previously accepted by `native_magic_set_guard_push`.
-    fn native_magic_set_guard_pop(
-        &mut self,
-        node: &mut [u64; 4],
-    ) -> Result<(), EvalStatus> {
-        FALLBACK_MAGIC_SET_GUARDS.with(|guards| {
-            let removed = guards.borrow_mut().pop();
-            debug_assert_eq!(removed.as_ref().map(|guard| guard.0), Some(node.as_ptr() as usize));
-        });
-        Ok(())
-    }
-
-    /// Uninitializes an authorized typed native slot, returning false for eval-only storage.
-    /// The native owner is released after the slot receives its uninitialized marker.
-    fn unset_native_typed_property(
-        &mut self,
-        _object: RuntimeCellHandle,
-        _property: &str,
-    ) -> Result<bool, EvalStatus> {
-        Ok(false)
-    }
-
     /// Reads a generated/AOT static property through the generated bridge.
     fn static_property_get(
         &mut self,
         class_name: &str,
         property: &str,
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus>;
-
-    /// Retains an eligible native static property's persistent PHP reference when supported.
-    fn static_property_reference(
-        &mut self, _class_name: &str, _property: &str, _scope: &str,
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> { Ok(None) }
 
     /// Checks whether a generated/AOT static property is initialized.
     fn static_property_is_initialized(
@@ -610,28 +151,6 @@ pub trait RuntimeValueOps {
         object: RuntimeCellHandle,
         position: usize,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Reports whether the object has a public dynamic-property entry with this exact name.
-    ///
-    /// Pure interpreter implementations can derive this from their visible-property iterator.
-    /// The generated runtime overrides it because user-class dynamic hashes are layout-specific
-    /// and deliberately absent from the stdClass-oriented object iterator.
-    fn object_dynamic_property_exists(
-        &mut self,
-        object: RuntimeCellHandle,
-        property: &str,
-    ) -> Result<bool, EvalStatus> {
-        let property_count = self.object_property_len(object)?;
-        for position in 0..property_count {
-            let key = self.object_property_iter_key(object, position)?;
-            let key_bytes = self.string_bytes(key);
-            self.release(key)?;
-            if key_bytes? == property.as_bytes() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 
     /// Calls a named method on a runtime object held in a boxed Mixed cell.
     fn method_call(
@@ -689,6 +208,12 @@ pub trait RuntimeValueOps {
         constant_value: RuntimeCellHandle,
         backing_value: RuntimeCellHandle,
         constructor: RuntimeCellHandle,
+        // `getNumberOfParameters()` reads a dedicated baked count slot rather than
+        // `count(__parameters)` (the compiled AOT side backs it the same way — see
+        // `crate::types::checker::builtin_types::reflection` on the elephc side) because a
+        // dynamic descriptor-backed `ReflectionFunction` construction path can report a count
+        // without materializing a real `ReflectionParameter[]` array.
+        parameter_count: u64,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Returns generated AOT ReflectionMethod flags for a class/method pair.
@@ -835,12 +360,6 @@ pub trait RuntimeValueOps {
     /// Returns the visible element count for an array-like runtime cell.
     fn array_len(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus>;
 
-    /// Borrows the host's persistent next integer index; None reports an exhausted append.
-    fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus>;
-
-    /// Copies exact append history into a freshly reconstructed associative array.
-    fn array_copy_index_history(&mut self, source: RuntimeCellHandle, destination: RuntimeCellHandle) -> Result<(), EvalStatus>;
-
     /// Returns whether a runtime cell can be indexed like an array by eval writes.
     fn is_array_like(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus>;
 
@@ -853,41 +372,10 @@ pub trait RuntimeValueOps {
     /// Creates an invoker-only by-reference marker for a staged Mixed slot.
     fn invoker_ref_cell(
         &mut self,
-        slot: *mut *mut crate::value::RuntimeCell,
+        slot: *mut RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
-    /// Allocates a retainable native Mixed slot owning an existing persistent PHP reference.
-    /// Embeddings without native managed cells keep the temporary staging representation.
-    fn native_mixed_reference_cell(
-        &mut self,
-        _reference: RuntimeCellHandle,
-        _pin: *mut c_void,
-    ) -> Result<Option<u64>, EvalStatus> {
-        Ok(None)
-    }
-
-    /// Consumes a native staging-cell lease, containing any destructor exception in the host ABI.
-    fn release_native_mixed_reference_cell(
-        &mut self, cell: u64, _pin: *mut c_void,
-    ) -> Result<(), EvalStatus> {
-        self.release_raw_heap_word(cell)
-    }
-
-    /// Retains one source lease in a six-word root associated with its native cell and staging pin.
-    /// Native parameter acquisition makes the root invisible; staging retirement cancels association.
-    /// Unsupported embeddings leave the original evaluation owner unchanged.
-    fn pin_native_reference_argument_owner(
-        &mut self, _reference: RuntimeCellHandle, _pin: *mut c_void, _cell: u64, _staging: *mut c_void,
-    ) -> Result<bool, EvalStatus> {
-        Ok(false)
-    }
-
-    /// Unlinks a root, returning no owner when native parameter entry already consumed it.
-    fn take_native_reference_argument_owner(&mut self, _pin: *mut c_void) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Creates an invoker-only marker for raw storage whose source tag identifies its full layout.
+    /// Creates an invoker-only by-reference marker for a staged raw one-word slot.
     fn invoker_raw_ref_cell(
         &mut self,
         slot: *mut c_void,
@@ -928,12 +416,6 @@ pub trait RuntimeValueOps {
     /// Returns the unboxed object payload pointer used for PHP object identity.
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
 
-    /// Returns the PHP OBJECT HANDLE — the small dense integer `spl_object_id()`
-    /// reports and `var_dump()` prints as `object(C)#N`. This is deliberately not
-    /// `object_identity`: that one is the storage address, which destructor
-    /// bookkeeping keys on, while this one must match the AOT engine's pool.
-    fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
-
     /// Returns the object identity that would be freed by releasing this owned cell, if any.
     fn final_object_identity_for_release(
         &mut self,
@@ -943,96 +425,11 @@ pub trait RuntimeValueOps {
     /// Releases one owned runtime cell that is no longer held by the eval scope.
     fn release(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus>;
 
-    /// Collects native cycles after an explicit root removal.
-    fn collect_cycles(&mut self) -> Result<(), EvalStatus> {
-        self.gc_collect_cycles().map(|_| ())
-    }
-
-    /// Forces a cycle-collection pass and returns the number of reclaimed graph nodes.
-    fn gc_collect_cycles(&mut self) -> Result<i64, EvalStatus>;
-
-    /// Disables automatic cycle-collection safe points.
-    fn gc_disable(&mut self) -> Result<(), EvalStatus>;
-
-    /// Enables automatic cycle-collection safe points.
-    fn gc_enable(&mut self) -> Result<(), EvalStatus>;
-
-    /// Reports whether automatic cycle collection is enabled.
-    fn gc_enabled(&mut self) -> Result<bool, EvalStatus>;
-
-    /// Releases detachable allocator caches and returns the reclaimed byte count.
-    fn gc_mem_caches(&mut self) -> Result<i64, EvalStatus>;
-
-    /// Reads one integer GC status metric using the shared runtime selector ABI.
-    fn gc_status_metric(&mut self, metric: u64) -> Result<i64, EvalStatus>;
-
-    /// Reads one floating-point GC status metric through the shared scalar selector ABI.
-    fn gc_status_time(&mut self, metric: u64) -> Result<f64, EvalStatus>;
-
     /// Retains one runtime cell so the eval caller receives an independent owner.
     fn retain(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus>;
 
-    /// Reports whether the host stores PHP references independently of eval scope metadata.
-    fn supports_persistent_references(&self) -> bool { false }
-
-    /// Reports whether a boxed value is a writable persistent PHP reference.
-    fn is_reference(&mut self, _value: RuntimeCellHandle) -> Result<bool, EvalStatus> { Ok(false) }
-
-    /// Reports whether a reference still has another physical owner before array COW.
-    fn reference_is_shared(&mut self, _value: RuntimeCellHandle) -> Result<bool, EvalStatus> { Ok(false) }
-
-    /// Creates an owned reference containing an independent PHP value.
-    fn reference_new(&mut self, _value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Replaces a reference value and transfers its previous owner.
-    fn reference_replace(&mut self, _reference: RuntimeCellHandle, _value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        Err(EvalStatus::UnsupportedConstruct)
-    }
-
-    /// Copies a PHP value independently from a persistent reference wrapper.
-    fn copy_value(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> { self.retain(value) }
-
-    /// Retains hidden object-owned edges for native GC; arena-backed adapters need no extra owners.
-    fn retain_object_children(
-        &mut self,
-        _object: RuntimeCellHandle,
-        _children: &[RuntimeCellHandle],
-    ) -> Result<(), EvalStatus> {
-        Ok(())
-    }
-
     /// Emits or suppresses one PHP runtime warning through the target runtime.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus>;
-
-    /// Emits one PHP warning reported at an explicit source line.
-    ///
-    /// Adapters that cannot carry a line fall back to the interpreter's current line.
-    fn warning_at(&mut self, message: &str, line: usize) -> Result<(), EvalStatus> {
-        let _ = line;
-        self.warning(message)
-    }
-
-    /// Emits one unsuppressible PHP fatal diagnostic and stops eval execution.
-    fn fatal(&mut self, message: &str) -> Result<(), EvalStatus> {
-        self.warning(message)?;
-        Err(EvalStatus::RuntimeFatal)
-    }
-
-    /// Publishes whether eval is invoking a signal handler so Fiber switches can be rejected.
-    fn set_pcntl_dispatching(&mut self, active: bool) -> Result<(), EvalStatus> {
-        crate::context::pcntl_runtime::set_fiber_dispatching(active);
-        Ok(())
-    }
-
-    /// Retains an AOT-installed signal handler value for eval introspection when available.
-    fn pcntl_aot_signal_handler(
-        &mut self,
-        _signal: i64,
-    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        Ok(None)
-    }
 
     /// Creates a runtime null cell.
     fn null(&mut self) -> Result<RuntimeCellHandle, EvalStatus>;
@@ -1046,51 +443,11 @@ pub trait RuntimeValueOps {
     /// Creates a runtime resource cell with a zero-based native resource payload.
     fn resource(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus>;
 
-    /// Creates a runtime cell for an eval-owned incremental hash context.
-    ///
-    /// SEPARATE FROM `resource()` ON PURPOSE. PHP 8's `hash_init()` returns a
-    /// `HashContext` OBJECT, which draws from the object-handle space and consumes
-    /// nothing from the per-request RESOURCE counter that `get_resource_id()` and
-    /// `var_dump()` report. Routing hash contexts through `resource()` made
-    /// `eval('hash_init("md5"); $x = fopen(...);')` report an id one higher than PHP
-    /// for `$x`, and shifted the host program's later `fopen()`s too, because eval and
-    /// the compiled program share one id counter.
-    ///
-    /// The cell still carries runtime tag 9, because that is the shape
-    /// `eval_resource_payload` reads the table key back out of; what changes is the
-    /// resource KIND word, which becomes 5 = eval-owned inert handle: no PHP id is
-    /// bound and no destructor runs. `value` is a key into `EvalStreamResources`, which
-    /// owns the real `elephc_crypto` handle and frees it in its own `Drop` — this cell
-    /// must never free anything.
-    fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Creates a runtime cell for an eval-owned curl easy/multi/share handle.
-    ///
-    /// A DEFAULT METHOD, not a new generated-runtime wrapper: PHP 8's `CurlHandle` /
-    /// `CurlMultiHandle` / `CurlShareHandle` are OBJECTS that consume nothing from the
-    /// resource counter, exactly like `HashContext` above, and the box shape that fact
-    /// requires — runtime tag 9, resource kind 5, no PHP id, no destructor — is already
-    /// exactly what `hash_context()` produces. Reusing it here means curl needs no new
-    /// entry in the generated `__elephc_eval_value_*` wrapper family
-    /// (`elephc::codegen_support::runtime::eval_bridge`) at all. `value` is a key into
-    /// `EvalStreamResources`'s curl tables (`crate::stream_resources::curl`, behind the
-    /// `curl` Cargo feature), which own the real `elephc_curl_*` handle and free it in
-    /// `EvalStreamResources`'s own `Drop`.
-    fn curl_handle(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.hash_context(value)
-    }
-
     /// Creates a runtime float cell.
     fn float(&mut self, value: f64) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Creates a runtime string cell.
     fn string(&mut self, value: &str) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Creates a PHP literal with interned logical identity when the runtime models string origins.
-    fn string_literal(&mut self, value: &str) -> Result<RuntimeCellHandle, EvalStatus> { self.string(value) }
-
-    /// Creates an interned PHP literal from raw bytes without assuming valid UTF-8.
-    fn string_literal_bytes(&mut self, value: &[u8]) -> Result<RuntimeCellHandle, EvalStatus> { self.string_bytes_value(value) }
 
     /// Creates a runtime byte-string cell from raw PHP string bytes.
     fn string_bytes_value(&mut self, value: &[u8]) -> Result<RuntimeCellHandle, EvalStatus>;
@@ -1105,7 +462,7 @@ pub trait RuntimeValueOps {
     fn cast_string(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Casts one runtime cell to a boxed PHP boolean cell.
-    fn cast_bool_raw(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus>;
+    fn cast_bool(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Computes PHP `abs()` for one runtime cell while preserving integer/float result typing.
     fn abs(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus>;
@@ -1137,42 +494,42 @@ pub trait RuntimeValueOps {
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Adds two runtime cells using PHP addition semantics.
-    fn add_raw(
+    fn add(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Subtracts two runtime cells using PHP numeric semantics.
-    fn sub_raw(
+    fn sub(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Multiplies two runtime cells using PHP numeric semantics.
-    fn mul_raw(
+    fn mul(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Divides two runtime cells using PHP numeric semantics.
-    fn div_raw(
+    fn div(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Computes modulo for two runtime cells using PHP integer modulo semantics.
-    fn modulo_raw(
+    fn modulo(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Raises one runtime cell to another using PHP exponentiation semantics.
-    fn pow_raw(
+    fn pow(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -1204,7 +561,7 @@ pub trait RuntimeValueOps {
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Compares two runtime cells and returns a boxed PHP boolean cell.
-    fn compare_raw(
+    fn compare(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
@@ -1212,18 +569,11 @@ pub trait RuntimeValueOps {
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
     /// Compares two runtime cells and returns a boxed PHP spaceship integer.
-    fn spaceship_raw(
+    fn spaceship(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
-
-    /// Compares two normalized PHP array keys with native `SORT_REGULAR` semantics.
-    fn regular_key_compare(
-        &mut self,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> Result<i64, EvalStatus>;
 
     /// Emits one runtime cell to stdout using PHP echo semantics.
     fn echo(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus>;
@@ -1232,7 +582,7 @@ pub trait RuntimeValueOps {
     fn string_bytes(&mut self, value: RuntimeCellHandle) -> Result<Vec<u8>, EvalStatus>;
 
     /// Converts one runtime cell to PHP boolean truthiness.
-    fn truthy_raw(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus>;
+    fn truthy(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus>;
 
     /// Pushes a new output buffer with handler metadata; false when refused.
     /// `handler_id` is a magician ob-handler registry id (None = default handler),
@@ -1281,25 +631,20 @@ pub trait RuntimeValueOps {
 
     /// Stores the (semantically inert) implicit-flush flag.
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus>;
-
-    /// Runs PHP `flush()`: freezes the response headers and, under `--web`, sends them.
-    fn flush(&mut self) -> Result<(), EvalStatus>;
 }
 
-pub(crate) const EVAL_TAG_INT: u64 = 0;
-pub(crate) const EVAL_TAG_STRING: u64 = 1;
-pub(crate) const EVAL_TAG_FLOAT: u64 = 2;
-pub(crate) const EVAL_TAG_BOOL: u64 = 3;
+pub(super) const EVAL_TAG_INT: u64 = 0;
+pub(super) const EVAL_TAG_STRING: u64 = 1;
+pub(super) const EVAL_TAG_FLOAT: u64 = 2;
+pub(super) const EVAL_TAG_BOOL: u64 = 3;
 pub(super) const EVAL_TAG_ARRAY: u64 = 4;
 pub(super) const EVAL_TAG_ASSOC: u64 = 5;
 pub(super) const EVAL_TAG_OBJECT: u64 = 6;
 pub(super) const EVAL_TAG_MIXED: u64 = 7;
-pub(crate) const EVAL_TAG_NULL: u64 = 8;
+pub(super) const EVAL_TAG_NULL: u64 = 8;
 pub(super) const EVAL_TAG_RESOURCE: u64 = 9;
 pub(super) const EVAL_TAG_CALLABLE: u64 = 10;
 pub(super) const EVAL_TAG_INVOKER_REF_CELL: u64 = 11;
-/// Internal invoker source shape for a two-word nullable integer, never a PHP value tag.
-pub(super) const EVAL_INVOKER_TAGGED_SCALAR_SOURCE: u64 = 12;
 
 pub(super) const EVAL_REFLECTION_OWNER_CLASS: u64 = 0;
 pub(super) const EVAL_REFLECTION_OWNER_METHOD: u64 = 1;

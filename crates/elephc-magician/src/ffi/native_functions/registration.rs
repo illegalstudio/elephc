@@ -46,38 +46,6 @@ pub(super) unsafe fn register_native_function_inner(
     )
 }
 
-/// Runs the native function shape registration ABI body after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_register_native_function_shape`; invalid handles, names, or counts
-/// fail closed as `false`.
-pub(super) unsafe fn register_native_function_shape_inner(
-    ctx: *mut ElephcEvalContext,
-    function_name_ptr: *const u8,
-    function_name_len: u64,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
-) -> i32 {
-    let Some(context) = ctx.as_mut() else {
-        return 0;
-    };
-    if context.abi_version() != ABI_VERSION {
-        return 0;
-    }
-    let Ok(function_name) = abi_name_to_string(function_name_ptr, function_name_len) else {
-        return 0;
-    };
-    let Some(shape) = NativeCallableShape::from_abi(
-        visible_regular_param_count,
-        required_param_count,
-        shape_flags,
-    ) else {
-        return 0;
-    };
-    i32::from(context.define_native_function_shape(&function_name.to_ascii_lowercase(), shape))
-}
-
 /// Runs the native parameter-name registration ABI body after installing a panic boundary.
 ///
 /// # Safety
@@ -165,16 +133,7 @@ pub(super) unsafe fn register_native_function_param_flags_inner(
         return 0;
     };
     let function_name = function_name.to_ascii_lowercase();
-    if !matches!(is_by_ref, 0 | 1 | 3 | 5) {
-        return 0;
-    }
-    if !context.define_native_function_param_by_ref(&function_name, param_index, is_by_ref & 1 != 0) {
-        return 0;
-    }
-    if !context.define_native_function_param_tagged_scalar_ref(&function_name, param_index, is_by_ref & 2 != 0) {
-        return 0;
-    }
-    if !context.define_native_function_param_boxed_ref(&function_name, param_index, is_by_ref & 4 != 0) {
+    if !context.define_native_function_param_by_ref(&function_name, param_index, is_by_ref != 0) {
         return 0;
     }
     if is_variadic != 0 {
@@ -259,28 +218,6 @@ pub(super) unsafe fn register_native_function_return_type_inner(
     ))
 }
 
-/// Runs native function by-reference-return registration after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_register_native_function_returns_reference`; invalid handles or
-/// names, or a function not registered yet, fail closed as `false`.
-pub(super) unsafe fn register_native_function_returns_reference_inner(
-    ctx: *mut ElephcEvalContext,
-    function_name_ptr: *const u8,
-    function_name_len: u64,
-) -> i32 {
-    let Some(context) = ctx.as_mut() else {
-        return 0;
-    };
-    if context.abi_version() != ABI_VERSION {
-        return 0;
-    }
-    let Ok(function_name) = abi_name_to_string(function_name_ptr, function_name_len) else {
-        return 0;
-    };
-    i32::from(context.define_native_function_returns_reference(&function_name.to_ascii_lowercase()))
-}
-
 /// Runs native function scalar-default registration after installing a panic boundary.
 ///
 /// # Safety
@@ -319,7 +256,7 @@ pub(super) unsafe fn register_native_function_param_default_string_inner(
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let Ok(default) = crate::ffi::util::abi_data_bytes(default_ptr, default_len) else {
+    let Ok(default) = abi_name_to_string(default_ptr, default_len) else {
         return 0;
     };
     register_native_function_param_default_inner(
@@ -327,7 +264,7 @@ pub(super) unsafe fn register_native_function_param_default_string_inner(
         function_name_ptr,
         function_name_len,
         param_index,
-        NativeCallableDefault::from_php_bytes(default),
+        NativeCallableDefault::String(default),
     )
 }
 
@@ -386,7 +323,7 @@ pub(super) unsafe fn register_native_function_param_default_array_inner(
 /// # Safety
 /// `ctx` and `function_name_ptr` must be valid for their declared use; callers
 /// are the exported ABI wrappers above.
-pub(in crate::ffi) unsafe fn register_native_function_param_default_inner(
+pub(super) unsafe fn register_native_function_param_default_inner(
     ctx: *mut ElephcEvalContext,
     function_name_ptr: *const u8,
     function_name_len: u64,

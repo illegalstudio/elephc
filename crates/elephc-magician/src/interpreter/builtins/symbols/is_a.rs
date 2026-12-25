@@ -8,9 +8,12 @@
 //! - Eval-created classes are checked first, then generated/AOT object and
 //!   interface metadata fills inherited relationships.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "is_a",
+    name: "is_a",
     area: Symbols,
+    params: [object_or_class, r#class, allow_string = EvalBuiltinDefaultValue::Bool(false)],
     direct: Symbols,
     values: Symbols,
 }
@@ -158,7 +161,7 @@ fn eval_class_string_is_a(
 }
 
 /// Returns eval class interfaces plus generated/AOT inherited interface names.
-pub(in crate::interpreter) fn eval_class_runtime_interface_names(
+fn eval_class_runtime_interface_names(
     class_name: &str,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -201,15 +204,13 @@ fn eval_interface_runtime_parent_names(
 }
 
 /// Returns generated/AOT interface names visible for one class-like symbol.
-pub(in crate::interpreter) fn eval_runtime_class_interface_names(
+fn eval_runtime_class_interface_names(
     class_name: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let names_array = values.reflection_class_interface_names(class_name)?;
-    let names = eval_string_array_to_vec(names_array, values);
-    let released = values.release(names_array);
-    let names = names?;
-    released?;
+    let names = eval_string_array_to_vec(names_array, values)?;
+    values.release(names_array)?;
     Ok(names)
 }
 
@@ -222,14 +223,8 @@ fn eval_string_array_to_vec(
     let mut result = Vec::with_capacity(len);
     for position in 0..len {
         let key = values.int(position as i64)?;
-        let value = values.array_get(array, key);
-        let released_key = values.release(key);
-        let value = value?;
-        let bytes = values.string_bytes(value);
-        let released_value = values.release(value);
-        released_key?;
-        let bytes = bytes?;
-        released_value?;
+        let value = values.array_get(array, key)?;
+        let bytes = values.string_bytes(value)?;
         result.push(String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?);
     }
     Ok(result)

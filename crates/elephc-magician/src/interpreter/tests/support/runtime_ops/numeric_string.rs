@@ -48,7 +48,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_fmod(left, right)
     }
     /// Adds fake numeric cells for interpreter tests.
-    fn add_raw(
+    fn add(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -56,7 +56,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_add(left, right)
     }
     /// Subtracts fake numeric cells for interpreter tests.
-    fn sub_raw(
+    fn sub(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -64,7 +64,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_sub(left, right)
     }
     /// Multiplies fake numeric cells for interpreter tests.
-    fn mul_raw(
+    fn mul(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -72,7 +72,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_mul(left, right)
     }
     /// Divides fake numeric cells for interpreter tests.
-    fn div_raw(
+    fn div(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -80,7 +80,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_div(left, right)
     }
     /// Computes fake integer modulo for interpreter tests.
-    fn modulo_raw(
+    fn modulo(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -88,7 +88,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_modulo(left, right)
     }
     /// Raises fake numeric cells for interpreter tests.
-    fn pow_raw(
+    fn pow(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -125,7 +125,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_concat(left, right)
     }
     /// Compares fake scalar cells and returns a fake PHP boolean.
-    fn compare_raw(
+    fn compare(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
@@ -134,20 +134,12 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_compare(op, left, right)
     }
     /// Compares fake numeric cells and returns a PHP spaceship integer.
-    fn spaceship_raw(
+    fn spaceship(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         self.runtime_spaceship(left, right)
-    }
-    /// Compares fake normalized array keys with PHP regular ordering.
-    fn regular_key_compare(
-        &mut self,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> Result<i64, EvalStatus> {
-        self.runtime_regular_key_compare(left, right)
     }
     /// Appends fake echo output for interpreter tests.
     fn echo(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus> {
@@ -158,7 +150,7 @@ macro_rules! impl_fake_numeric_string_ops {
         self.runtime_string_bytes(value)
     }
     /// Returns PHP-like truthiness for fake runtime cells.
-    fn truthy_raw(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+    fn truthy(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
         self.runtime_truthy(value)
     }
     /// Pushes a fake output buffer, mirroring the runtime's 64-level nesting cap.
@@ -273,11 +265,6 @@ macro_rules! impl_fake_numeric_string_ops {
     /// Records the (inert) fake implicit-flush flag.
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus> {
         self.ob_implicit_flush = enable;
-        Ok(())
-    }
-
-    /// Accepts `flush()`: the fake runtime has no response head to send.
-    fn flush(&mut self) -> Result<(), EvalStatus> {
         Ok(())
     }
 

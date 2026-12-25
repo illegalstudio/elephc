@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_values",
+    name: "array_values",
     area: Array,
+    params: [array],
     direct: ArrayValues,
     values: ArrayValues,
 }

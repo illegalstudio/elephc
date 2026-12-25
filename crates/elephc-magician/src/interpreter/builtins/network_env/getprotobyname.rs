@@ -10,8 +10,9 @@
 use super::*;
 
 eval_builtin! {
-    contract: "getprotobyname",
+    name: "getprotobyname",
     area: NetworkEnv,
+    params: [protocol],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

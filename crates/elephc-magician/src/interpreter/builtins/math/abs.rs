@@ -1,16 +1,40 @@
 //! Purpose:
-//! Joins Magician to the shared runtime builtin contract for `abs`.
+//! Eval registry entry and implementation for `abs`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::registry` inventory assembly.
+//! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Behavior dispatches by `RuntimeBuiltinId` through the versioned
-//!   generated-runtime boxed-cell ABI; no Magician algorithm lives here.
+//! - Runtime scalar absolute-value coercions stay delegated to `RuntimeValueOps`.
+
+use super::super::super::*;
 
 eval_builtin! {
-    contract: "abs",
+    name: "abs",
     area: Math,
-    direct: none,
-    values: none,
+    params: [num],
+    direct: Abs,
+    values: Abs,
+}
+
+/// Evaluates PHP `abs()` over one eval expression.
+pub(in crate::interpreter) fn eval_builtin_abs(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let [num] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let num = eval_expr(num, context, scope, values)?;
+    eval_abs_result(num, values)
+}
+
+/// Applies PHP `abs()` to one already evaluated value.
+pub(in crate::interpreter) fn eval_abs_result(
+    num: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    values.abs(num)
 }

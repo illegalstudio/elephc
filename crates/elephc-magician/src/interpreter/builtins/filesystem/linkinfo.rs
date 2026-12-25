@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the symbolic-link metadata helper.
 
 eval_builtin! {
-    contract: "linkinfo",
+    name: "linkinfo",
     area: Filesystem,
+    params: [path],
     direct: Filesystem,
     values: Filesystem,
 }

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the existing URL decode hook.
 
 eval_builtin! {
-    contract: "rawurldecode",
+    name: "rawurldecode",
     area: String,
+    params: [string],
     direct: UrlDecode,
     values: UrlDecode,
 }

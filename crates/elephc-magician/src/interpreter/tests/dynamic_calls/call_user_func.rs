@@ -11,27 +11,6 @@
 use super::super::super::*;
 use super::super::support::*;
 
-/// Callback selection preserves variadic argument names and their temporary return owners.
-#[test]
-fn execute_program_call_user_func_forwards_named_arguments() {
-    for call in [
-        r#"call_user_func("named", second: "b", first: "a")"#,
-        r#"call_user_func(callback: "named", second: "b", first: "a")"#,
-        r#"call_user_func(second: "b", first: "a", callback: "named")"#,
-    ] {
-        let program = parse_fragment(format!(
-            "function named($first, $second) {{ return $first . $second; }} return {call};"
-        ).as_bytes()).unwrap();
-        let mut scope = ElephcEvalScope::new();
-        let mut values = FakeOps::default();
-        let result = execute_program(&program, &mut scope, &mut values).unwrap();
-        assert_eq!(values.get(result), FakeValue::String("ab".into()), "{call}");
-        assert!(!result.is_borrowed());
-        values.release(result).unwrap();
-        assert!(values.cell_owners.values().all(|owners| *owners == 0), "{call}");
-    }
-}
-
 /// Verifies `call_user_func` inside eval can dispatch an eval-declared function.
 #[test]
 fn execute_program_call_user_func_dispatches_declared_function() {
@@ -79,10 +58,9 @@ fn execute_program_call_user_func_releases_literal_callback_after_dispatch() {
     );
 }
 
-/// Verifies `call_user_func` releases literal callback temporaries when the dispatched builtin
-/// refuses its argument count: `strlen()` with no argument throws PHP's `ArgumentCountError`.
+/// Verifies `call_user_func` releases literal callback temporaries after dispatch fatal.
 #[test]
-fn execute_program_call_user_func_releases_literal_callback_after_arity_error() {
+fn execute_program_call_user_func_releases_literal_callback_after_dispatch_fatal() {
     let program =
         parse_fragment(br#"return call_user_func("strlen");"#).expect("parse eval fragment");
     let mut scope = ElephcEvalScope::new();
@@ -90,7 +68,7 @@ fn execute_program_call_user_func_releases_literal_callback_after_arity_error() 
 
     let result = execute_program(&program, &mut scope, &mut values);
 
-    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
     assert!(
         values
             .releases
@@ -110,8 +88,7 @@ fn execute_program_call_user_func_releases_literal_callback_after_arg_eval_fatal
 
     let result = execute_program(&program, &mut scope, &mut values);
 
-    // The undefined constant throws PHP's `Error`.
-    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
     assert!(
         values
             .releases

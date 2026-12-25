@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "time",
+    name: "time",
     area: Time,
+    params: [],
     direct: Time,
     values: Time,
 }

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the stream write helper.
 
 eval_builtin! {
-    contract: "fwrite",
+    name: "fwrite",
     area: Filesystem,
+    params: [stream, data],
     direct: Filesystem,
     values: Filesystem,
 }
@@ -66,6 +67,8 @@ pub(in crate::interpreter) fn eval_fwrite_result(
     if let Some(result) = eval_user_wrapper_fwrite_result(id, &data, context, values)? {
         return Ok(result);
     }
-    let outcome = context.stream_resources_mut().write_reporting_errno(id, &data);
-    eval_stream_write_outcome("fwrite", id, data.len(), outcome, None, context, values)
+    match context.stream_resources_mut().write(id, &data) {
+        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
+        None => values.bool_value(false),
+    }
 }

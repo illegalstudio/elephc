@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the streaming file output helper.
 
 eval_builtin! {
-    contract: "readfile",
+    name: "readfile",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

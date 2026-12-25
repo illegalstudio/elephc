@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the existing hex encode hook.
 
 eval_builtin! {
-    contract: "bin2hex",
+    name: "bin2hex",
     area: String,
+    params: [string],
     direct: Bin2Hex,
     values: Bin2Hex,
 }

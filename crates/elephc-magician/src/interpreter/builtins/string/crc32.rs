@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the existing checksum hook.
 
 eval_builtin! {
-    contract: "crc32",
+    name: "crc32",
     area: String,
+    params: [string],
     direct: Crc32,
     values: Crc32,
 }

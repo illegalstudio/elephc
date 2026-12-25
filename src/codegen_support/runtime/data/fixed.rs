@@ -1202,6 +1202,14 @@ pub(crate) fn emit_runtime_data_fixed(
             "_iterator_iterator_downcast_msg",
             "Class to downcast to not found or not base class or does not implement Traversable",
         ),
+        (
+            "_preg_match_offset_min_msg",
+            "preg_match(): Argument #5 ($offset) must be greater than -9223372036854775808",
+        ),
+        (
+            "_preg_match_all_offset_min_msg",
+            "preg_match_all(): Argument #5 ($offset) must be greater than -9223372036854775808",
+        ),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }

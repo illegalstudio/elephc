@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_real",
+    name: "is_real",
     area: Types,
+    params: [value],
     direct: IsReal,
     values: IsReal,
 }

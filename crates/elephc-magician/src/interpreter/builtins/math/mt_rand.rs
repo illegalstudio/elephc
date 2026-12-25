@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "mt_rand",
+    name: "mt_rand",
     area: Math,
+    params: [min, max],
     direct: MtRand,
     values: MtRand,
 }

@@ -7,9 +7,12 @@
 //! Key details:
 //! - Returns eval's shared default stream context resource.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "stream_context_get_default",
+    name: "stream_context_get_default",
     area: Filesystem,
+    params: [options = EvalBuiltinDefaultValue::Null],
     direct: Filesystem,
     values: Filesystem,
 }

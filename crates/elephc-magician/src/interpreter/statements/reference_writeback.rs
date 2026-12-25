@@ -6,7 +6,6 @@
 //!
 //! Key details:
 //! - Invoker slots, arrays, nested arrays, object properties, and static properties preserve aliases.
-//! - Array writeback clones preserve element aliases and cursors before replacing shared storage.
 
 use super::*;
 
@@ -52,9 +51,7 @@ pub(in crate::interpreter) fn bind_method_scope_args(
     params: &[String],
     parameter_is_by_ref: &[bool],
     bound_args: &[BoundMethodArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
+) {
     for (position, (name, bound_arg)) in params.iter().zip(bound_args.iter()).enumerate() {
         if parameter_is_by_ref.get(position).copied().unwrap_or(false) {
             method_scope.set_reference(
@@ -66,24 +63,11 @@ pub(in crate::interpreter) fn bind_method_scope_args(
             if let Some(target) = bound_arg.ref_target.clone() {
                 method_scope.set_reference_target(name.clone(), target);
             }
-            if bound_arg.ref_target.is_some() && values.supports_persistent_references() && !values.is_reference(bound_arg.value)? {
-                let reference = values.reference_new(bound_arg.value)?;
-                context.copy_array_metadata(bound_arg.value, reference);
-                for old in method_scope.set_respecting_references(name.clone(), reference, ScopeCellOwnership::Owned) {
-                    eval_release_value(context, values, old)?;
-                }
-            }
-            if let Some(target) = bound_arg.ref_target.as_ref() {
-                if let Some(reference) = method_scope.visible_cell(name).filter(|_| values.supports_persistent_references()) {
-                    context.bind_local_reference_types(reference, &generic_reference_contracts(target, context));
-                }
-            }
         } else {
-            let value = copy_scope_value(bound_arg.value, context, values)?;
-            method_scope.set(name.clone(), value, ScopeCellOwnership::Owned);
+            method_scope.set(name.clone(), bound_arg.value, ScopeCellOwnership::Borrowed);
         }
     }
-    alias_duplicate_method_ref_args(method_scope, params, bound_args, context, values)
+    alias_duplicate_method_ref_args(method_scope, params, bound_args);
 }
 
 /// Creates local aliases when two by-reference method parameters point at the same caller variable.
@@ -91,9 +75,7 @@ pub(super) fn alias_duplicate_method_ref_args(
     method_scope: &mut ElephcEvalScope,
     params: &[String],
     bound_args: &[BoundMethodArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
+) {
     for (position, bound_arg) in bound_args.iter().enumerate() {
         let Some(target) = bound_arg.ref_target.as_ref() else {
             continue;
@@ -105,31 +87,25 @@ pub(super) fn alias_duplicate_method_ref_args(
             let Some(previous_target) = bound_args[previous_position].ref_target.as_ref() else {
                 continue;
             };
-            if !same_method_ref_target(target, previous_target, values)? {
+            if !same_method_ref_target(target, previous_target) {
                 continue;
             }
             if let Some(previous_param) = params.get(previous_position) {
-                let replaced = method_scope.set_reference(
+                method_scope.set_reference(
                     param.clone(),
                     previous_param.clone(),
                     bound_args[previous_position].value,
                     ScopeCellOwnership::Borrowed,
                 );
-                for old in replaced { eval_release_value(context, values, old)?; }
             }
             break;
         }
     }
-    Ok(())
 }
 
 /// Returns true when two evaluated arguments target the same caller-side variable.
-pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalReferenceTarget, values: &mut impl RuntimeValueOps) -> Result<bool, EvalStatus> {
-    Ok(match (left, right) {
-        (EvalReferenceTarget::PersistentArrayElement { array_target, key }, other)
-        | (other, EvalReferenceTarget::PersistentArrayElement { array_target, key }) => {
-            same_persistent_array_ref_target(array_target, key, other, values)?
-        },
+pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalReferenceTarget) -> bool {
+    match (left, right) {
         (
             EvalReferenceTarget::Variable {
                 scope: left_scope,
@@ -151,7 +127,7 @@ pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalRef
                 array_name: right_name,
                 index: right_index,
             },
-        ) => left_scope == right_scope && left_name == right_name && same_reference_index(*left_index, *right_index, values)?,
+        ) => left_scope == right_scope && left_name == right_name && left_index == right_index,
         (
             EvalReferenceTarget::NestedArrayElement {
                 array_target: left_target,
@@ -161,7 +137,7 @@ pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalRef
                 array_target: right_target,
                 index: right_index,
             },
-        ) => same_reference_index(*left_index, *right_index, values)? && same_method_ref_target(left_target, right_target, values)?,
+        ) => left_index == right_index && same_method_ref_target(left_target, right_target),
         (
             EvalReferenceTarget::ObjectProperty {
                 object: left_object,
@@ -209,40 +185,7 @@ pub(super) fn same_method_ref_target(left: &EvalReferenceTarget, right: &EvalRef
                 && left_access_scope == right_access_scope
         }
         _ => false,
-    })
-}
-
-/// Compares value-key aliases with persistent or temporary element targets.
-fn same_persistent_array_ref_target(
-    parent: &EvalReferenceTarget,
-    key: &EvalArrayReferenceKey,
-    other: &EvalReferenceTarget,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    match other {
-        EvalReferenceTarget::PersistentArrayElement { array_target, key: other_key } => {
-            Ok(key == other_key && same_method_ref_target(parent, array_target, values)?)
-        },
-        EvalReferenceTarget::NestedArrayElement { array_target, index } => {
-            Ok(eval_array_reference_key(*index, values)?.as_ref() == Some(key)
-                && same_method_ref_target(parent, array_target, values)?)
-        },
-        EvalReferenceTarget::ArrayElement { scope, array_name, index } => {
-            let array_target = EvalReferenceTarget::Variable { scope: *scope, name: array_name.clone() };
-            Ok(eval_array_reference_key(*index, values)?.as_ref() == Some(key)
-                && same_method_ref_target(parent, &array_target, values)?)
-        },
-        _ => Ok(false),
     }
-}
-
-/// Compares normalized PHP array keys instead of the identity of their temporary boxes.
-fn same_reference_index(left: RuntimeCellHandle, right: RuntimeCellHandle, values: &mut impl RuntimeValueOps) -> Result<bool, EvalStatus> {
-    if left == right { return Ok(true); }
-    Ok(match (eval_array_reference_key(left, values)?, eval_array_reference_key(right, values)?) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    })
 }
 
 /// Writes completed by-reference method parameter values back to their caller-side variables.
@@ -293,29 +236,9 @@ pub(super) fn write_back_method_variadic_ref_args(
     }
     for (key, target) in &bound_arg.variadic_ref_targets {
         let value = values.array_get(entry.cell(), *key)?;
-        let written = write_back_method_ref_target(target, value.borrowed(), context, values);
-        let released = release_expr_result(value, context, values);
-        written.and(released)?;
+        write_back_method_ref_target(target, value, context, values)?;
     }
     Ok(())
-}
-
-/// Gives a persistent variable reference its own value owner before releasing displaced storage.
-pub(super) fn write_back_owned_variable_ref_target(
-    scope: &mut ElephcEvalScope,
-    name: &str,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let retained = values.retain(value)?;
-    let replaced = set_owned_scope_cell(context, scope, name.to_string(), retained, values)?;
-    let mut result = Ok(());
-    for replaced in replaced {
-        let released = eval_release_value(context, values, replaced);
-        if result.is_ok() { result = released; }
-    }
-    result
 }
 
 /// Stores one by-reference result in the original caller-side target.
@@ -330,18 +253,12 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
             let Some(scope) = (unsafe { scope.as_mut() }) else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            if visible_scope_cell(context, scope, name) == Some(value) {
-                mark_scope_binding_changed(context, scope, name)?;
-                return Ok(());
-            }
-            let value = values.retain(value)?;
             for replaced in set_scope_cell(
                 context,
                 scope,
                 name.clone(),
                 value,
-                ScopeCellOwnership::Owned,
-                values,
+                ScopeCellOwnership::Borrowed,
             )? {
                 values.release(replaced)?;
             }
@@ -369,12 +286,6 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
             context,
             values,
         ),
-        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
-            let index = materialize_array_reference_key(key, values)?;
-            with_eval_value_lease(index, context, values, |index, context, values| {
-                write_back_method_nested_array_element_ref_target(array_target, index, value, context, values)
-            })
-        },
         EvalReferenceTarget::ObjectProperty {
             object,
             property,
@@ -399,15 +310,7 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
             context,
             values,
         ),
-        EvalReferenceTarget::Cell { cell } => {
-            for declared in context.local_reference_types(*cell) { validate_generic_local(&declared, "reference", value, context, values)?; }
-            if *cell != value && values.is_reference(*cell)? {
-                let previous = values.reference_replace(*cell, value)?;
-                context.copy_array_metadata(value, *cell);
-                eval_release_value(context, values, previous)?;
-            }
-            Ok(())
-        },
+        EvalReferenceTarget::Cell { .. } => Ok(()),
         EvalReferenceTarget::InvokerSlot { slot, source_tag } => {
             write_back_invoker_slot_ref_target(*slot, *source_tag, value, values)
         }
@@ -415,20 +318,12 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
 }
 
 /// Reads a value from a native descriptor-invoker by-reference slot.
-pub(in crate::interpreter) fn eval_invoker_slot_ref_target_value(
+pub(super) fn eval_invoker_slot_ref_target_value(
     slot: usize,
     source_tag: u64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match source_tag {
-        EVAL_INVOKER_TAGGED_SCALAR_SOURCE => {
-            let words = unsafe { *(slot as *const [u64; 2]) };
-            match words[1] {
-                EVAL_TAG_INT => values.raw_word_value(EVAL_TAG_INT, words[0]),
-                EVAL_TAG_NULL => values.null(),
-                _ => Err(EvalStatus::RuntimeFatal),
-            }
-        }
         EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL | EVAL_TAG_RESOURCE => {
             let word = unsafe { *(slot as *const u64) };
             values.raw_word_value(source_tag, word)
@@ -442,9 +337,7 @@ pub(in crate::interpreter) fn eval_invoker_slot_ref_target_value(
             values.raw_word_value(source_tag, word)
         }
         EVAL_TAG_MIXED => {
-            let value = RuntimeCellHandle::from_raw(unsafe {
-                *(slot as *const *mut crate::value::RuntimeCell)
-            });
+            let value = unsafe { *(slot as *const RuntimeCellHandle) };
             values.retain(value)
         }
         _ => Err(EvalStatus::RuntimeFatal),
@@ -452,20 +345,13 @@ pub(in crate::interpreter) fn eval_invoker_slot_ref_target_value(
 }
 
 /// Writes a value back into a native descriptor-invoker by-reference slot.
-pub(in crate::interpreter) fn write_back_invoker_slot_ref_target(
+pub(super) fn write_back_invoker_slot_ref_target(
     slot: usize,
     source_tag: u64,
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     match source_tag {
-        EVAL_INVOKER_TAGGED_SCALAR_SOURCE => {
-            let tag = values.type_tag(value)?;
-            if !matches!(tag, EVAL_TAG_INT | EVAL_TAG_NULL) { return Err(EvalStatus::RuntimeFatal); }
-            let word = values.raw_value_word(value)?;
-            unsafe { *(slot as *mut [u64; 2]) = [word, tag]; }
-            Ok(())
-        }
         EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL | EVAL_TAG_RESOURCE => {
             let word = values.raw_value_word(value)?;
             unsafe {
@@ -478,18 +364,11 @@ pub(in crate::interpreter) fn write_back_invoker_slot_ref_target(
             write_back_invoker_heap_slot(slot, source_tag, value, values)
         }
         EVAL_TAG_MIXED => {
-            let current = RuntimeCellHandle::from_raw(unsafe {
-                *(slot as *const *mut crate::value::RuntimeCell)
-            });
-            if values.is_reference(current)? {
-                let previous = values.reference_replace(current, value)?;
-                return values.release(previous);
-            }
             let retained = values.retain(value)?;
             let replaced = unsafe {
-                let slot = slot as *mut *mut crate::value::RuntimeCell;
-                let replaced = RuntimeCellHandle::from_raw(*slot);
-                *slot = retained.as_ptr();
+                let slot = slot as *mut RuntimeCellHandle;
+                let replaced = *slot;
+                *slot = retained;
                 replaced
             };
             values.release(replaced)
@@ -541,29 +420,21 @@ pub(super) fn write_back_invoker_heap_slot(
 }
 
 /// Stores one by-reference method result in a caller-side array element.
-/// Preserves the receiver's array metadata before writing the clone back to shared storage.
 pub(super) fn write_back_method_array_element_ref_target(
     scope: &mut ElephcEvalScope,
     array_name: &str,
     index: RuntimeCellHandle,
     value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let mut ownership = ScopeCellOwnership::Owned;
-    if let Some(current) = visible_scope_cell(context, scope, array_name) {
-        for declared in generic_local_contracts(scope, array_name, context) {
-            validate_generic_local_element(Some(&declared), current, index, value, context, values)?;
-        }
-    }
     let array = if let Some(existing) =
         scope_entry(context, scope, array_name).filter(|entry| entry.flags().is_visible())
     {
         if values.is_array_like(existing.cell())? {
             ownership = existing.flags().ownership;
-            let array = values.array_clone_shallow(existing.cell())?;
-            context.copy_array_metadata(existing.cell(), array);
-            array
+            values.array_clone_shallow(existing.cell())?
         } else {
             eval_new_array_for_index(index, values)?
         }
@@ -571,14 +442,13 @@ pub(super) fn write_back_method_array_element_ref_target(
         eval_new_array_for_index(index, values)?
     };
     let array = values.array_set(array, index, value)?;
-    for replaced in set_scope_cell(context, scope, array_name.to_string(), array, ownership, values)? {
+    for replaced in set_scope_cell(context, scope, array_name.to_string(), array, ownership)? {
         values.release(replaced)?;
     }
     Ok(())
 }
 
 /// Stores one by-reference method result in an element of a nested caller-side array target.
-/// Copies the live receiver's metadata before replacing a nested persistent reference.
 pub(super) fn write_back_method_nested_array_element_ref_target(
     array_target: &EvalReferenceTarget,
     index: RuntimeCellHandle,
@@ -587,19 +457,13 @@ pub(super) fn write_back_method_nested_array_element_ref_target(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let current = eval_reference_target_value(array_target, context, values)?;
-    with_eval_value_lease(current, context, values, |current, context, values| {
-        let array = if values.is_array_like(current)? {
-            let array = values.array_clone_shallow(current)?;
-            context.copy_array_metadata(current, array);
-            array
-        } else {
-            eval_new_array_for_index(index, values)?
-        };
-        with_eval_value_lease(array, context, values, |array, context, values| {
-            let array = values.array_set(array, index, value)?;
-            write_back_method_ref_target(array_target, array, context, values)
-        })
-    })
+    let array = if values.is_array_like(current)? {
+        values.array_clone_shallow(current)?
+    } else {
+        eval_new_array_for_index(index, values)?
+    };
+    let array = values.array_set(array, index, value)?;
+    write_back_method_ref_target(array_target, array, context, values)
 }
 
 /// Stores one by-reference method result in a caller-side object property.
@@ -612,15 +476,7 @@ pub(super) fn write_back_method_object_property_ref_target(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let previous_scope = context.replace_execution_scope(access_scope);
-    let result = (|| {
-        if values.supports_persistent_references() && values.is_reference(value)?
-            && values.reference_is_shared(value)?
-            && super::property_reference_owners::bind_escaped_cell(object, property, value, context, values)?
-        {
-            return Ok(());
-        }
-        eval_property_set_result(object, property, value, context, values)
-    })();
+    let result = eval_property_set_result(object, property, value, context, values);
     context.replace_execution_scope(previous_scope);
     result
 }

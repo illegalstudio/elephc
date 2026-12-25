@@ -5,17 +5,23 @@
 //! - `crate::interpreter::builtins::string`.
 //!
 //! Key details:
-//! - Runtime dispatch is declared here and implemented through the HTML entity hook, which
-//!   honours `$flags` the way `htmlspecialchars()` does.
+//! - Runtime dispatch is declared here and implemented through the HTML entity hook.
 
 eval_builtin! {
-    contract: "htmlentities",
+    name: "htmlentities",
     area: String,
+    params: [
+        string,
+        flags = EvalBuiltinDefaultValue::Int(11),
+        encoding = EvalBuiltinDefaultValue::String("UTF-8"),
+    ],
     direct: HtmlEntity,
     values: HtmlEntity,
 }
 
 use super::super::super::*;
+use super::super::spec::EvalBuiltinDefaultValue;
+
 /// Evaluates PHP `htmlentities(...)` over one eval string expression.
 pub(in crate::interpreter) fn eval_builtin_htmlentities(
     args: &[EvalExpr],
@@ -26,13 +32,10 @@ pub(in crate::interpreter) fn eval_builtin_htmlentities(
     super::htmlspecialchars::eval_builtin_html_entity_named("htmlentities", args, context, scope, values)
 }
 
-/// Applies PHP `htmlentities(...)` to one evaluated string value under `$flags`.
-///
-/// Shares the `htmlspecialchars()` encoder, as the compiled lowering does.
+/// Applies PHP `htmlentities(...)` to one evaluated string value.
 pub(in crate::interpreter) fn eval_htmlentities_result(
     value: RuntimeCellHandle,
-    flags: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::htmlspecialchars::eval_htmlspecialchars_result(value, flags, values)
+    super::htmlspecialchars::eval_htmlspecialchars_result(value, values)
 }

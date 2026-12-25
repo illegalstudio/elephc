@@ -5,11 +5,12 @@
 //! - `crate::interpreter::builtins::string`.
 //!
 //! Key details:
-//! - Direct calls consume temporary operands; value hooks borrow their already-materialized input.
+//! - Runtime dispatch is declared here and implemented through the existing string-length hook.
 
 eval_builtin! {
-    contract: "strlen",
+    name: "strlen",
     area: String,
+    params: [string],
     direct: Strlen,
     values: Strlen,
 }
@@ -26,9 +27,8 @@ pub(in crate::interpreter) fn eval_builtin_strlen(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    with_eval_operands(&[value], context, scope, values, |args, _, _, values| {
-        eval_strlen_result(args[0], values)
-    })
+    let value = eval_expr(value, context, scope, values)?;
+    eval_strlen_result(value, values)
 }
 
 /// Returns the byte length of one materialized eval string.

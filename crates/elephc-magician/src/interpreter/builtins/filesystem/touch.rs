@@ -7,9 +7,16 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the timestamp mutation helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "touch",
+    name: "touch",
     area: Filesystem,
+    params: [
+        filename,
+        mtime = EvalBuiltinDefaultValue::Null,
+        atime = EvalBuiltinDefaultValue::Null
+    ],
     direct: Filesystem,
     values: Filesystem,
 }

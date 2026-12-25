@@ -12,23 +12,12 @@
 use super::*;
 
 mod calls;
-mod closures;
-mod control_operators;
-
-use closures::eval_closure_expr;
-use control_operators::{eval_constant_property_receiver, eval_error_suppressed_expr, eval_throw_expr};
-pub(in crate::interpreter) use control_operators::eval_throwable_operand;
-pub(in crate::interpreter) use closures::eval_closure_object_expr;
 
 pub(in crate::interpreter) use calls::*;
 mod evaluation;
-mod owned;
-
-use owned::*;
-pub(in crate::interpreter) use owned::{copy_scope_value, eval_output_expr, eval_output_value};
 
 pub(in crate::interpreter) use evaluation::{
-    eval_array_access_object_matches, eval_array_get_result, eval_binary_result, eval_cast_value,
+    eval_array_access_object_matches, eval_array_get_result, eval_binary_result,
     eval_dynamic_class_name, eval_dynamic_member_name, eval_match_expr,
 };
 use evaluation::*;
@@ -40,69 +29,12 @@ pub(in crate::interpreter) fn eval_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_expr_with_result_ownership(expr, context, scope, values, false)
-}
-
-/// Evaluates a value that can be stored or returned independently of the current scope.
-pub(in crate::interpreter) fn eval_owned_expr(
-    expr: &EvalExpr,
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let value = eval_expr_with_result_ownership(expr, context, scope, values, true)?;
-    if value.is_borrowed() {
-        copy_scope_value(value, context, values)
-    } else {
-        Ok(value)
-    }
-}
-
-/// Evaluates the quiet property probe required by PHP null coalescing.
-fn eval_null_coalesce_value(
-    expr: &EvalExpr,
-    own_result: bool,
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     match expr {
-        EvalExpr::PropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, _, values| {
-                if !eval_property_isset_result(object, property, context, values)? {
-                    return values.null();
-                }
-                eval_property_get_with_result_ownership(object, property, context, values, true)
-            })
-        }
-        EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                if !eval_property_isset_result(object, &property, context, values)? {
-                    return values.null();
-                }
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
-            })
-        }
-        _ => eval_expr_with_result_ownership(expr, context, scope, values, own_result),
-    }
-}
-
-/// Preserves expression evaluation order while optionally owning the selected result.
-fn eval_expr_with_result_ownership(
-    expr: &EvalExpr,
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-    own_result: bool,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    match expr {
-        EvalExpr::DeferredDefaultError(message) => throwables::eval_throw_error(message, context, values),
         EvalExpr::Array(elements) => {
             if elements
                 .iter()
                 .any(|element| {
-                    native_default_array_spread(element).is_some() || matches!(
+                    matches!(
                         element,
                         EvalArrayElement::KeyValue { .. }
                             | EvalArrayElement::KeyReference { .. }
@@ -115,10 +47,9 @@ fn eval_expr_with_result_ownership(
             }
         }
         EvalExpr::ArrayGet { array, index } => {
-            with_eval_operands(&[array, index], context, scope, values, |args, context, _, values| {
-                let result = eval_array_get_result(args[0], args[1], context, values)?;
-                if result.is_borrowed() { values.retain(result) } else { Ok(result) }
-            })
+            let array = eval_expr(array, context, scope, values)?;
+            let index = eval_expr(index, context, scope, values)?;
+            eval_array_get_result(array, index, context, values)
         }
         EvalExpr::Call { name, args } => eval_call(name, args, context, scope, values),
         EvalExpr::Cast { target, expr } => eval_cast_expr(target, expr, context, scope, values),
@@ -153,81 +84,84 @@ fn eval_expr_with_result_ownership(
             method,
             args,
         } => {
-            with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
-                let method = eval_dynamic_member_name(method, context, scope, values)?;
-                with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
-                    eval_method_call_result_with_evaluated_args(receiver[0], &method, arguments, context, values)
-                })
-            })
+            let object = eval_expr(object, context, scope, values)?;
+            let method = eval_dynamic_member_name(method, context, scope, values)?;
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_method_call_result_with_evaluated_args(
+                object,
+                &method,
+                evaluated_args,
+                context,
+                values,
+            )
         }
         EvalExpr::DynamicNewObject { class_name, args } => {
-            with_eval_operands(&[class_name], context, scope, values, |receiver, context, scope, values| {
-                let class_name = eval_dynamic_class_name(receiver[0], context, values)?;
-                let modes = CallArgumentModes::for_constructor(&class_name, context);
-                with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
-                    eval_new_object_result(&class_name, arguments, context, scope, values)
-                })
-            })
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
+            let args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_new_object_result(&class_name, args, context, scope, values)
         }
         EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
-            })
+            let object = eval_expr(object, context, scope, values)?;
+            let property = eval_dynamic_member_name(property, context, scope, values)?;
+            eval_property_get_result(object, &property, context, values)
         }
         EvalExpr::DynamicStaticMethodCall {
             class_name,
             method,
             args,
         } => {
-            with_eval_operands(&[class_name], context, scope, values, |receiver, context, scope, values| {
-                let class_name = eval_dynamic_class_name(receiver[0], context, values)?;
-                let method = eval_dynamic_member_name(method, context, scope, values)?;
-                let modes = CallArgumentModes::for_class_method(&class_name, &method, true, context);
-                with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
-                    eval_static_method_call_result_from_scope(&class_name, &method, arguments, scope, context, values)
-                })
-            })
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
+            let method = eval_dynamic_member_name(method, context, scope, values)?;
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_static_method_call_result_from_scope(
+                &class_name,
+                &method,
+                evaluated_args,
+                scope,
+                context,
+                values,
+            )
         }
         EvalExpr::DynamicStaticPropertyGet {
             class_name,
             property,
-        } => with_eval_operands(&[class_name], context, scope, values, |classes, context, _, values| {
-            let class_name = eval_dynamic_class_name(classes[0], context, values)?;
-            eval_static_property_get_with_result_ownership(&class_name, property, context, values, own_result)
-        }),
+        } => {
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
+            eval_static_property_get_result(&class_name, property, context, values)
+        }
         EvalExpr::DynamicStaticPropertyNameGet {
             class_name,
             property,
-        } => with_eval_operands(&[class_name], context, scope, values, |classes, context, scope, values| {
-            let class_name = eval_dynamic_class_name(classes[0], context, values)?;
+        } => {
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
             let property = eval_dynamic_member_name(property, context, scope, values)?;
-            eval_static_property_get_with_result_ownership(&class_name, &property, context, values, own_result)
-        }),
+            eval_static_property_get_result(&class_name, &property, context, values)
+        }
         EvalExpr::DynamicClassConstantFetch {
             class_name,
             constant,
-        } => with_eval_operands(&[class_name], context, scope, values, |classes, context, _, values| {
-            let class_name = eval_dynamic_class_name(classes[0], context, values)?;
+        } => {
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
             eval_class_constant_fetch_result(&class_name, constant, context, values)
-        }),
+        }
         EvalExpr::DynamicClassConstantNameFetch {
             class_name,
             constant,
-        } => with_eval_operands(&[class_name], context, scope, values, |classes, context, scope, values| {
-            let class_name = eval_dynamic_class_name(classes[0], context, values)?;
+        } => {
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            let class_name = eval_dynamic_class_name(class_name, context, values)?;
             let constant = eval_dynamic_member_name(constant, context, scope, values)?;
             eval_class_constant_fetch_result(&class_name, &constant, context, values)
-        }),
-        EvalExpr::DynamicClassNameFetch { class_name } => with_eval_operands(
-            &[class_name],
-            context,
-            scope,
-            values,
-            |classes, context, _, values| {
-                eval_dynamic_class_name_fetch_result(classes[0], context, values)
-            },
-        ),
+        }
+        EvalExpr::DynamicClassNameFetch { class_name } => {
+            let class_name = eval_expr(class_name, context, scope, values)?;
+            eval_dynamic_class_name_fetch_result(class_name, context, values)
+        }
         EvalExpr::Include {
             path,
             required,
@@ -237,45 +171,18 @@ fn eval_expr_with_result_ownership(
             eval_instanceof_expr(value, target, context, scope, values)
         }
         EvalExpr::LoadVar(name) => {
-            if let Some(value) = visible_scope_cell(context, scope, name) {
-                if own_result { copy_scope_value(value, context, values) } else { Ok(value) }
-            } else {
-                values.warning(&format!("Warning: Undefined variable ${name}\n"))?;
-                values.null()
-            }
+            visible_scope_cell(context, scope, name).map_or_else(|| values.null(), Ok)
         }
-        EvalExpr::Assign { name, value } => {
-            let value = eval_owned_expr(value, context, scope, values)?;
-            for replaced in assign_owned_scope_cell(
-                context,
-                scope,
-                name.clone(),
-                value,
-                values,
-            )? {
-                eval_release_value(context, values, replaced)?;
-            }
-            // The scope owns the stored cell; the expression result borrows that owner so
-            // `eval_owned_expr` retains once when the surrounding call needs its own lease.
-            Ok(value.borrowed())
-        }
-        EvalExpr::PropertyCompoundAssign { object, property, dynamic, op, value } =>
-            eval_property_compound_expression(object, property, *dynamic, *op, value, context, scope, values),
-        EvalExpr::PropertyIncDec { object, property, dynamic, increment, prefix } =>
-            eval_property_inc_dec_expression(object, property, *dynamic, *increment, *prefix, context, scope, values),
         EvalExpr::Magic(magic) => eval_magic_const(magic, context, values),
         EvalExpr::Match {
             subject,
             arms,
             default,
-        } => eval_match_expr(subject, arms, default.as_deref(), context, scope, values, own_result),
-        EvalExpr::Clone(object) => with_eval_operands(
-            &[object.as_ref()],
-            context,
-            scope,
-            values,
-            |args, context, _, values| eval_object_clone_result(args[0], context, values),
-        ),
+        } => eval_match_expr(subject, arms, default.as_deref(), context, scope, values),
+        EvalExpr::Clone(object) => {
+            let object = eval_expr(object, context, scope, values)?;
+            eval_object_clone_result(object, context, values)
+        }
         EvalExpr::NamespacedCall {
             name,
             fallback_name,
@@ -286,130 +193,128 @@ fn eval_expr_with_result_ownership(
             fallback_name,
         } => eval_namespaced_const_fetch(name, fallback_name, context, values),
         EvalExpr::NewObject { class_name, args } => {
-            let class = eval_new_object_class_name(class_name, context).unwrap_or_else(|_| class_name.clone());
-            let modes = CallArgumentModes::for_constructor(&class, context);
-            with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
-                let class_name = eval_new_object_class_name(class_name, context)?;
-                eval_new_object_result(&class_name, arguments, context, scope, values)
-            })
+            let args = eval_method_call_arg_values(args, context, scope, values)?;
+            let class_name = eval_new_object_class_name(class_name, context)?;
+            eval_new_object_result(&class_name, args, context, scope, values)
         }
         EvalExpr::NewAnonymousClass { class, args } => {
             ensure_eval_anonymous_class_decl(class, context, scope, values)?;
-            let modes = CallArgumentModes::for_constructor(class.name(), context);
-            with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
-                let class = context.class(class.name()).cloned().ok_or(EvalStatus::RuntimeFatal)?;
-                eval_dynamic_class_new_object(&class, arguments, context, scope, values)
-            })
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            let class = context
+                .class(class.name())
+                .cloned()
+                .ok_or(EvalStatus::RuntimeFatal)?;
+            eval_dynamic_class_new_object(&class, evaluated_args, context, scope, values)
         }
         EvalExpr::StaticMethodCall {
             class_name,
             method,
             args,
         } => {
-            let class = resolve_eval_static_method_receiver(class_name, context).map(|receiver| receiver.dispatch_class)
-                .unwrap_or_else(|_| class_name.clone());
-            let modes = CallArgumentModes::for_class_method(&class, method, true, context);
-            with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |evaluated_args, context, scope, values| {
-            let concrete = ensure_generic_class(class_name, Some(&evaluated_args), method, context, scope, values)?;
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
             eval_static_method_call_result_from_scope(
-                &concrete,
+                class_name,
                 method,
                 evaluated_args,
                 scope,
                 context,
                 values,
             )
-            })
-        },
+        }
         EvalExpr::StaticPropertyGet {
             class_name,
             property,
-        } => {
-            let concrete = ensure_generic_class(class_name, None, "", context, scope, values)?;
-            eval_static_property_get_with_result_ownership(&concrete, property, context, values, own_result)
-        },
+        } => eval_static_property_get_result(class_name, property, context, values),
         EvalExpr::ClassConstantFetch {
             class_name,
             constant,
-        } => {
-            let concrete = ensure_generic_class(class_name, None, "", context, scope, values)?;
-            eval_class_constant_fetch_result(&concrete, constant, context, values)
-        },
+        } => eval_class_constant_fetch_result(class_name, constant, context, values),
         EvalExpr::ClassNameFetch { class_name } => {
-            let concrete = ensure_generic_class(class_name, None, "", context, scope, values)?;
-            eval_class_name_fetch_result(&concrete, context, values)
+            eval_class_name_fetch_result(class_name, context, values)
         }
         EvalExpr::MethodCall {
             object,
             method,
             args,
-        } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
-            with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
-                eval_method_call_result_with_evaluated_args(receiver[0], method, arguments, context, values)
-            })
-        }),
+        } => {
+            let object = eval_expr(object, context, scope, values)?;
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_method_call_result_with_evaluated_args(
+                object,
+                method,
+                evaluated_args,
+                context,
+                values,
+            )
+        }
         EvalExpr::NullsafeMethodCall {
             object,
             method,
             args,
-        } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
-            if values.is_null(receiver[0])? {
+        } => {
+            let object = eval_expr(object, context, scope, values)?;
+            if values.is_null(object)? {
                 return values.null();
             }
-            with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
-                eval_method_call_result_with_evaluated_args(receiver[0], method, arguments, context, values)
-            })
-        }),
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_method_call_result_with_evaluated_args(
+                object,
+                method,
+                evaluated_args,
+                context,
+                values,
+            )
+        }
         EvalExpr::NullsafeDynamicMethodCall {
             object,
             method,
             args,
-        } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
-            if values.is_null(receiver[0])? {
+        } => {
+            let object = eval_expr(object, context, scope, values)?;
+            if values.is_null(object)? {
                 return values.null();
             }
             let method = eval_dynamic_member_name(method, context, scope, values)?;
-            with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
-                eval_method_call_result_with_evaluated_args(receiver[0], &method, arguments, context, values)
-            })
-        }),
+            let evaluated_args = eval_method_call_arg_values(args, context, scope, values)?;
+            eval_method_call_result_with_evaluated_args(
+                object,
+                &method,
+                evaluated_args,
+                context,
+                values,
+            )
+        }
         EvalExpr::NullCoalesce { value, default } => {
-            let value = if let EvalExpr::LoadVar(name) = value.as_ref() {
-                match visible_scope_cell(context, scope, name) {
-                    Some(value) if own_result => copy_scope_value(value, context, values)?,
-                    Some(value) => value,
-                    None => values.null()?,
-                }
-            } else {
-                eval_null_coalesce_value(value, own_result, context, scope, values)?
-            };
+            let value = eval_expr(value, context, scope, values)?;
             if values.is_null(value)? {
-                release_expr_result(value, context, values)?;
                 eval_expr(default, context, scope, values)
             } else {
                 Ok(value)
             }
         }
         EvalExpr::NullsafePropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, _scope, values| {
-                if values.is_null(object)? { return values.null(); }
-                eval_property_get_with_result_ownership(object, property, context, values, true)
-            })
+            let object = eval_expr(object, context, scope, values)?;
+            if values.is_null(object)? {
+                return values.null();
+            }
+            eval_property_get_result(object, property, context, values)
         }
         EvalExpr::NullsafeDynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                if values.is_null(object)? { return values.null(); }
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
-            })
+            let object = eval_expr(object, context, scope, values)?;
+            if values.is_null(object)? {
+                return values.null();
+            }
+            let property = eval_dynamic_member_name(property, context, scope, values)?;
+            eval_property_get_result(object, &property, context, values)
         }
         EvalExpr::PropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, _scope, values| {
-                eval_property_get_with_result_ownership(object, property, context, values, true)
-            })
+            let object = eval_expr(object, context, scope, values)?;
+            eval_property_get_result(object, property, context, values)
         }
         EvalExpr::Print(inner) => {
-            eval_output_expr(inner, context, scope, values)?;
+            let value = eval_expr(inner, context, scope, values)?;
+            let value = eval_string_context_value(value, context, values)?;
+            values.echo(value)?;
             values.int(1)
         }
         EvalExpr::Ternary {
@@ -417,30 +322,57 @@ fn eval_expr_with_result_ownership(
             then_branch,
             else_branch,
         } => {
-            if let Some(then_branch) = then_branch {
-                let selected = if eval_condition(condition, context, scope, values)? {
-                    then_branch
+            let condition = eval_expr(condition, context, scope, values)?;
+            if values.truthy(condition)? {
+                if let Some(then_branch) = then_branch {
+                    eval_expr(then_branch, context, scope, values)
                 } else {
-                    else_branch
-                };
-                return eval_expr(selected, context, scope, values);
+                    Ok(condition)
+                }
+            } else {
+                eval_expr(else_branch, context, scope, values)
             }
-            let condition = eval_owned_expr(condition, context, scope, values)?;
-            let truthy = values.truthy(condition);
-            if matches!(truthy, Ok(true)) { return Ok(condition); }
-            let released = eval_release_value(context, values, condition);
-            truthy?;
-            released?;
-            eval_expr(else_branch, context, scope, values)
         }
-        EvalExpr::Unary { op, expr } => eval_unary_expr(*op, expr, context, scope, values),
-        EvalExpr::Binary { op, left, right } => eval_binary_expr(*op, left, right, context, scope, values),
-        EvalExpr::ErrorSuppress(operand) => {
-            eval_error_suppressed_expr(operand, own_result, context, scope, values)
+        EvalExpr::Unary { op, expr } => {
+            let value = eval_expr(expr, context, scope, values)?;
+            match op {
+                EvalUnaryOp::Plus => {
+                    let zero = values.int(0)?;
+                    values.add(zero, value)
+                }
+                EvalUnaryOp::Negate => {
+                    let zero = values.int(0)?;
+                    values.sub(zero, value)
+                }
+                EvalUnaryOp::LogicalNot => {
+                    let truthy = values.truthy(value)?;
+                    values.bool_value(!truthy)
+                }
+                EvalUnaryOp::BitNot => values.bit_not(value),
+            }
         }
-        EvalExpr::Throw(operand) => eval_throw_expr(operand, context, scope, values),
-        EvalExpr::ConstantPropertyReceiver { object, nullsafe } => {
-            eval_constant_property_receiver(object, *nullsafe, own_result, context, scope, values)
+        EvalExpr::Binary { op, left, right } => {
+            if *op == EvalBinOp::LogicalAnd {
+                let left = eval_expr(left, context, scope, values)?;
+                if !values.truthy(left)? {
+                    return values.bool_value(false);
+                }
+                let right = eval_expr(right, context, scope, values)?;
+                let truthy = values.truthy(right)?;
+                return values.bool_value(truthy);
+            }
+            if *op == EvalBinOp::LogicalOr {
+                let left = eval_expr(left, context, scope, values)?;
+                if values.truthy(left)? {
+                    return values.bool_value(true);
+                }
+                let right = eval_expr(right, context, scope, values)?;
+                let truthy = values.truthy(right)?;
+                return values.bool_value(truthy);
+            }
+            let left = eval_expr(left, context, scope, values)?;
+            let right = eval_expr(right, context, scope, values)?;
+            eval_binary_result(*op, left, right, context, values)
         }
     }
 }

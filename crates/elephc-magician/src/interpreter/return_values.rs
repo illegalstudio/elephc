@@ -14,7 +14,6 @@ use super::*;
 
 /// Applies one declared function or method return type to a completed control result.
 pub(in crate::interpreter) fn eval_declared_return_control_value(
-    callee: &str,
     return_type: Option<&EvalParameterType>,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -23,40 +22,26 @@ pub(in crate::interpreter) fn eval_declared_return_control_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match control {
-        EvalControl::None | EvalControl::ReturnVoid => {
-            let result = if matches!(control, EvalControl::None) { eval_declared_implicit_return_value(return_type, values) }
-                else { eval_declared_void_return_value(return_type, values) };
-            if result == Err(EvalStatus::RuntimeFatal) && context.current_function().is_some_and(|name| name.contains('<')) {
-                return eval_throw_type_error("Missing return value for specialized return type", context, values);
-            }
-            result
-        }
-        EvalControl::Return(value) => {
-            let result = eval_declared_explicit_return_value(
-                callee,
-                return_type,
-                return_owner,
-                called_class_name,
-                value,
-                context,
-                values,
-            );
-            finish_declared_return_value(value, result, context, values)
-        }
+        EvalControl::None => eval_declared_implicit_return_value(return_type, values),
+        EvalControl::ReturnVoid => eval_declared_void_return_value(return_type, values),
+        EvalControl::Return(result) => eval_declared_explicit_return_value(
+            return_type,
+            return_owner,
+            called_class_name,
+            result,
+            context,
+            values,
+        ),
         EvalControl::Throw(result) => {
-            let thrown = if result.is_borrowed() { values.retain(result)? } else { result };
-            context.set_pending_throw(thrown);
+            context.set_pending_throw(result);
             Err(EvalStatus::UncaughtThrowable)
         }
-        EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_) => {
-            Err(EvalStatus::UnsupportedConstruct)
-        }
+        EvalControl::Break | EvalControl::Continue => Err(EvalStatus::UnsupportedConstruct),
     }
 }
 
 /// Applies a registered native/AOT return type to an already materialized result.
 pub(in crate::interpreter) fn eval_declared_native_return_value(
-    callee: Option<&str>,
     return_type: Option<&EvalParameterType>,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -64,43 +49,27 @@ pub(in crate::interpreter) fn eval_declared_native_return_value(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let result = (|| {
-        let Some(return_type) = return_type else {
-            return Ok(value);
+    let Some(return_type) = return_type else {
+        return Ok(value);
+    };
+    if eval_declared_return_type_is_void(return_type) {
+        return if values.type_tag(value)? == EVAL_TAG_NULL {
+            Ok(value)
+        } else {
+            Err(EvalStatus::RuntimeFatal)
         };
-        if eval_declared_return_type_is_void(return_type) {
-            return if values.type_tag(value)? == EVAL_TAG_NULL {
-                Ok(value)
-            } else {
-                Err(EvalStatus::RuntimeFatal)
-            };
-        }
-        if eval_declared_return_type_is_never(return_type) {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        eval_declared_return_value(
-            callee, false, return_type, return_owner, called_class_name, value, context, values,
-        )
-    })();
-    finish_declared_return_value(value, result, context, values)
-}
-
-/// Consumes an owned return cell when type validation rejects it or replaces it with a coerced value.
-fn finish_declared_return_value(
-    original: RuntimeCellHandle,
-    result: Result<RuntimeCellHandle, EvalStatus>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if !matches!(&result, Ok(value) if *value == original) {
-        if let Err(status) = eval_release_value(context, values, original) {
-            if let Ok(coerced) = result {
-                eval_release_value(context, values, coerced)?;
-            }
-            return Err(status);
-        }
     }
-    result
+    if eval_declared_return_type_is_never(return_type) {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    eval_declared_return_value(
+        return_type,
+        return_owner,
+        called_class_name,
+        value,
+        context,
+        values,
+    )
 }
 
 /// Materializes an implicit return according to the declared return type.
@@ -133,7 +102,6 @@ fn eval_declared_void_return_value(
 
 /// Validates or coerces an explicit returned value according to a declared return type.
 fn eval_declared_explicit_return_value(
-    callee: &str,
     return_type: Option<&EvalParameterType>,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -149,14 +117,7 @@ fn eval_declared_explicit_return_value(
     {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if eval_nonnull_object_boundary(return_type) && values.type_tag(value)? == EVAL_TAG_NULL {
-        let expected = eval_null_boundary_type_label(return_type, return_owner, called_class_name, context)?;
-        let callee = eval_boundary_callable_label(callee, context);
-        return eval_throw_type_error(&format!("{callee}(): Return value must be of type {expected}, null returned"), context, values);
-    }
     eval_declared_return_value(
-        Some(callee),
-        context.strict_types(),
         return_type,
         return_owner,
         called_class_name,
@@ -167,12 +128,7 @@ fn eval_declared_explicit_return_value(
 }
 
 /// Applies a non-void declared return type to one returned runtime value.
-///
-/// `strict` selects PHP's strict return rules; compiled AOT callables pass `false` because
-/// their declared return values are already checked when the host is compiled.
 fn eval_declared_return_value(
-    callee: Option<&str>,
-    strict: bool,
     return_type: &EvalParameterType,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,
@@ -191,44 +147,14 @@ fn eval_declared_return_value(
         return Ok(value);
     }
     if return_type.is_intersection() {
-        if context.current_function().is_some_and(|name| name.contains('<')) {
-            return eval_throw_type_error("Return value does not satisfy the specialized intersection type", context, values);
-        }
         return Err(EvalStatus::RuntimeFatal);
     }
-    if strict {
-        // A strict fragment allows only exact return types plus int-to-float widening.
-        if values.type_tag(value)? == EVAL_TAG_INT
-            && return_type
-                .variants()
-                .iter()
-                .any(|variant| matches!(variant, EvalParameterTypeVariant::Float))
+    for variant in return_type.variants() {
+        if let Some(coerced) =
+            eval_method_parameter_scalar_coercion(variant, value, context, values)?
         {
-            return values.cast_float(value);
+            return Ok(coerced);
         }
-        if let Some(callee) = callee {
-            return eval_throw_return_type_error(
-                callee,
-                return_owner,
-                called_class_name,
-                return_type,
-                value,
-                context,
-                values,
-            );
-        }
-    } else {
-        for variant in return_type.variants() {
-            if let Some(coerced) =
-                eval_method_parameter_scalar_coercion(variant, value, context, values)?
-            {
-                return Ok(coerced);
-            }
-        }
-    }
-    if return_type.variants().iter().any(|ty| matches!(ty, EvalParameterTypeVariant::Generic(_)))
-        || context.current_function().is_some_and(|name| name.contains('<')) {
-        return eval_throw_type_error(&format!("Return value does not satisfy {}", crate::eval_ir::generic_type(return_type)), context, values);
     }
     Err(EvalStatus::RuntimeFatal)
 }
@@ -289,12 +215,11 @@ fn eval_declared_return_variant_accepts_exact(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     match variant {
-        EvalParameterTypeVariant::Generic(ty) => generic_value_accepts(ty, value, context, values),
         EvalParameterTypeVariant::Array => Ok(matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)),
         EvalParameterTypeVariant::Bool => Ok(tag == EVAL_TAG_BOOL),
         EvalParameterTypeVariant::Callable => Ok(matches!(
             tag,
-            EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE
+            EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT
         )),
         EvalParameterTypeVariant::Class(class_name) => eval_declared_return_class_accepts(
             value,
@@ -334,7 +259,7 @@ fn eval_declared_return_variant_accepts_exact(
         }
         EvalParameterTypeVariant::Mixed => Ok(true),
         EvalParameterTypeVariant::Never | EvalParameterTypeVariant::Void => Ok(false),
-        EvalParameterTypeVariant::Object => Ok(matches!(tag, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE)),
+        EvalParameterTypeVariant::Object => Ok(tag == EVAL_TAG_OBJECT),
         EvalParameterTypeVariant::String => Ok(tag == EVAL_TAG_STRING),
     }
 }
@@ -349,7 +274,7 @@ fn eval_declared_return_class_accepts(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    if !matches!(tag, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE) {
+    if tag != EVAL_TAG_OBJECT {
         return Ok(false);
     }
     let target = eval_declared_return_runtime_class_name(
@@ -358,9 +283,6 @@ fn eval_declared_return_class_accepts(
         called_class_name,
         context,
     )?;
-    if tag == EVAL_TAG_CALLABLE {
-        return Ok(target.eq_ignore_ascii_case("Closure"));
-    }
     let identity = values.object_identity(value)?;
     if let Some(class) = context.dynamic_object_class(identity) {
         return Ok(eval_declared_dynamic_object_is_a(
@@ -394,7 +316,7 @@ fn eval_declared_dynamic_object_is_a(
 }
 
 /// Resolves class keywords and aliases in a declared return type atom.
-pub(in crate::interpreter) fn eval_declared_return_runtime_class_name(
+fn eval_declared_return_runtime_class_name(
     class_name: &str,
     return_owner: Option<&str>,
     called_class_name: Option<&str>,

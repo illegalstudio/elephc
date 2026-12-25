@@ -8,8 +8,10 @@
 //! - Variadic values are formatted by the existing printf-family helper.
 
 eval_builtin! {
-    contract: "fprintf",
+    name: "fprintf",
     area: Filesystem,
+    params: [stream, format],
+    variadic: values,
     direct: Filesystem,
     values: Filesystem,
 }
@@ -39,7 +41,7 @@ pub(in crate::interpreter) fn eval_fprintf_declared_values_result(
     let Some((format, format_args)) = rest.split_first() else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    eval_fprintf_result("fprintf", *stream, *format, format_args, context, values)
+    eval_fprintf_result(*stream, *format, format_args, context, values)
 }
 
 /// Evaluates PHP `fprintf($stream, $format, ...$values)` over eval expressions.
@@ -58,14 +60,11 @@ pub(in crate::interpreter) fn eval_builtin_fprintf(
     for arg in &args[2..] {
         format_args.push(eval_expr(arg, context, scope, values)?);
     }
-    eval_fprintf_result("fprintf", stream, format, &format_args, context, values)
+    eval_fprintf_result(stream, format, &format_args, context, values)
 }
 
 /// Formats and writes `fprintf()` arguments to a materialized stream resource.
-///
-/// `name` is the PHP builtin (`fprintf` or `vfprintf`) a write-failure notice names.
 pub(in crate::interpreter) fn eval_fprintf_result(
-    name: &str,
     stream: RuntimeCellHandle,
     format: RuntimeCellHandle,
     format_args: &[RuntimeCellHandle],
@@ -74,9 +73,9 @@ pub(in crate::interpreter) fn eval_fprintf_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_resource_id(stream, values)?;
     let format = values.string_bytes(format)?;
-    let output = eval_sprintf_bytes(&format, format_args, context, values)?;
-    let outcome = context.stream_resources_mut().write_reporting_errno(id, &output);
-    // PHP's fprintf() returns the formatted length whatever the write reported.
-    let formatted = Some(output.len());
-    eval_stream_write_outcome(name, id, output.len(), outcome, formatted, context, values)
+    let output = eval_sprintf_bytes(&format, format_args, values)?;
+    match context.stream_resources_mut().write(id, &output) {
+        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
+        None => values.bool_value(false),
+    }
 }

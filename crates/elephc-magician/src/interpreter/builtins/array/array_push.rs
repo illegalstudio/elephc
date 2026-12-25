@@ -10,8 +10,11 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_push",
+    name: "array_push",
     area: Array,
+    params: [array: by_ref],
+    variadic: values,
+    by_ref: [array],
     direct: none,
     values: ArrayMutating,
 }

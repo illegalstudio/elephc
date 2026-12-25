@@ -8,9 +8,17 @@
 //! - Direct and dynamic-ref paths preserve `$callable_name` writeback.
 //! - Syntax-only callable checks avoid resolving non-object string targets.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "is_callable",
+    name: "is_callable",
     area: Symbols,
+    params: [
+        value,
+        syntax_only = EvalBuiltinDefaultValue::Bool(false),
+        callable_name: by_ref = EvalBuiltinDefaultValue::Null
+    ],
+    by_ref: [callable_name],
     direct: Symbols,
     values: Symbols,
 }
@@ -43,14 +51,13 @@ pub(in crate::interpreter) fn eval_builtin_is_callable_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, scope, values| {
-        eval_is_callable_call_with_evaluated_args_from_scope(
-            &evaluated_args,
-            Some(scope),
-            context,
-            values,
-        )
-    })
+    let evaluated_args = eval_call_arg_values(args, context, scope, values)?;
+    eval_is_callable_call_with_evaluated_args_from_scope(
+        &evaluated_args,
+        Some(scope),
+        context,
+        values,
+    )
 }
 
 /// Evaluates `is_callable()` from already evaluated arguments that may retain ref targets.
@@ -119,8 +126,35 @@ pub(in crate::interpreter) fn eval_builtin_is_callable(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let args = args.iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
-    eval_builtin_is_callable_call(&args, context, scope, values)
+    match args {
+        [value] => {
+            let value = eval_expr(value, context, scope, values)?;
+            eval_is_callable_result(value, false, None, Some(scope), context, values)
+        }
+        [value, syntax_only] => {
+            let value = eval_expr(value, context, scope, values)?;
+            let syntax_only = eval_expr(syntax_only, context, scope, values)?;
+            let syntax_only = values.truthy(syntax_only)?;
+            eval_is_callable_result(value, syntax_only, None, Some(scope), context, values)
+        }
+        [value, syntax_only, callable_name] => {
+            let value = eval_expr(value, context, scope, values)?;
+            let syntax_only = eval_expr(syntax_only, context, scope, values)?;
+            let syntax_only = values.truthy(syntax_only)?;
+            let (_, callable_name_target) =
+                eval_call_arg_value(callable_name, context, scope, values)?;
+            let callable_name_target = callable_name_target.ok_or(EvalStatus::RuntimeFatal)?;
+            eval_is_callable_result(
+                value,
+                syntax_only,
+                Some(&callable_name_target),
+                Some(scope),
+                context,
+                values,
+            )
+        }
+        _ => Err(EvalStatus::RuntimeFatal),
+    }
 }
 
 /// Returns whether one runtime value is callable from the current eval scope.
@@ -130,18 +164,14 @@ pub(in crate::interpreter) fn eval_is_callable_value(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let Ok((callback, receiver)) =
-        eval_callable_for_probe(value, context, lexical_scope, values)
-    else {
+    let callback = match lexical_scope {
+        Some(scope) => eval_callable_from_scope(value, context, scope, values),
+        None => eval_callable(value, context, values),
+    };
+    let Ok(callback) = callback else {
         return Ok(false);
     };
-    let probed = eval_callable_probe_exists(&callback, context, values);
-    let released = receiver.map_or(Ok(()), |receiver| values.release(receiver));
-    match (probed, released) {
-        (Err(status), _) => Err(status),
-        (Ok(_), Err(status)) => Err(status),
-        (Ok(exists), Ok(())) => Ok(exists),
-    }
+    eval_callable_probe_exists(&callback, context, values)
 }
 
 /// Evaluates `is_callable()` and writes PHP's display callable name when requested.
@@ -260,32 +290,15 @@ fn eval_callable_object_class_name(
 }
 
 /// Returns whether a normalized eval callback has an invokable target.
-///
-/// Exposed beyond `is_callable()` itself for `crate::interpreter::builtins::curl::callbacks`:
-/// `curl_setopt()`'s KIND 8 options validate their callable EAGERLY, at setopt time, exactly
-/// as php-src and the AOT prelude do (`is_callable($value)` there), and normalization alone
-/// does not answer that question — `eval_callable("no_such_function")` happily produces a
-/// `Named` callable for a name nothing defines.
-pub(in crate::interpreter) fn eval_callable_probe_exists(
+fn eval_callable_probe_exists(
     callback: &EvaluatedCallable,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     match callback {
-        EvaluatedCallable::ForeignContext { callback, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_ref() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_callable_probe_exists(callback, owner_context, values)
-        }
-        EvaluatedCallable::NativeDescriptor { callback, .. } => {
-            Ok(values.native_callable_signature(*callback)?.is_some())
-        }
         EvaluatedCallable::Named { name, .. } => Ok(context.has_closure(name)
-            || generic_function_is_callable(name, context)
             || super::function_exists::eval_function_probe_exists(context, name)),
         EvaluatedCallable::BoundClosure { name, .. } => Ok(context.has_closure(name)
-            || generic_function_is_callable(name, context)
             || super::function_exists::eval_function_probe_exists(context, name)),
         EvaluatedCallable::InvokableObject { object } => {
             eval_object_method_callable_probe(*object, "__invoke", context, values)

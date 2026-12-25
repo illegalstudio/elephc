@@ -8,16 +8,14 @@
 //! - Callable normalization and invocation stay in `registry::callable` because
 //!   the callable engine is shared beyond this builtin.
 
+use super::call_user_func::eval_call_user_func_callback_expr_is_temporary;
 use super::super::super::*;
-use super::super::registry::{
-    eval_call_user_func_array_values_as, eval_call_user_func_array_with_values_from_scope,
-};
-use super::func_args::eval_literal_func_args_callback;
+use super::super::registry::eval_call_user_func_array_with_values_from_scope;
 
 eval_builtin! {
-    contract: "call_user_func_array",
+    name: "call_user_func_array",
     area: Core,
-    source_arguments: true,
+    params: [callback, args],
     direct: Core,
     values: Core,
 }
@@ -29,73 +27,35 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_array(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_call_user_func_array_as("call_user_func_array", args, context, scope, values)
-}
-
-/// Evaluates `call_user_func_array()` or `forward_static_call_array()`, as `function_name`
-/// says, inside a runtime eval fragment.
-pub(in crate::interpreter) fn eval_builtin_call_user_func_array_as(
-    function_name: &str,
-    args: &[EvalExpr],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     let [callback, arg_array] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    // php-src compiles a literal `call_user_func_array('func_*', [...])` into the direct call,
-    // but not `forward_static_call_array()`, whose callback is a dynamic call that the general
-    // path refuses. That path also binds a builtin callback from `forward_static_call_array()`'s
-    // internal frame, never strictly.
-    let forwarding = function_name == "forward_static_call_array";
-    if let Some(name) = eval_literal_func_args_callback(callback).filter(|_| !forwarding) {
-        return eval_literal_func_args_array_call(name, arg_array, context, scope, values);
-    }
-    let callback = eval_owned_expr(callback, context, scope, values)?;
-    if let Some(name) = eval_owned_argument_callback_name(callback, context, Some(scope), values)? {
-        if eval_builtin_uses_owned_arguments(&name) && !forwarding {
-            let result = eval_builtin_call_array_expr(&name, arg_array, context, scope, values);
-            return finish_eval_argument_values(result, [callback], context, values);
-        }
-    }
-    let result = with_eval_operands(&[arg_array], context, scope, values, |args, context, scope, values| {
-        eval_call_user_func_array_values_as(
-            function_name, callback, args[0], Some(scope), context, values,
-        )
-    });
-    finish_eval_argument_values(result, [callback], context, values)
-}
-
-/// Invokes a literal `func_*` callback using one runtime `call_user_func_array` argument list.
-fn eval_literal_func_args_array_call(
-    name: &str,
-    arg_array: &EvalExpr,
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[arg_array], context, scope, values, |args, context, _, values| {
-        let arg_array = args[0];
-        if !values.is_array_like(arg_array)? {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        with_eval_array_call_arguments(arg_array, context, values, |arguments, context, values| {
-            if arguments.iter().any(|arg| {
-                arg.name.as_deref()
-                    .is_some_and(|argument| name != "func_get_arg" || argument != "position")
-            }) {
-                return Err(EvalStatus::RuntimeFatal);
+    let release_callback = eval_call_user_func_callback_expr_is_temporary(callback);
+    let release_arg_array = matches!(arg_array, EvalExpr::Array(_));
+    let callback = eval_expr(callback, context, scope, values)?;
+    let arg_array = match eval_expr(arg_array, context, scope, values) {
+        Ok(arg_array) => arg_array,
+        Err(status) => {
+            if release_callback {
+                values.release(callback)?;
             }
-            let evaluated_values = arguments.iter().map(|arg| arg.value).collect::<Vec<_>>();
-            match name {
-                "func_get_arg" => eval_func_get_arg_values_result(&evaluated_values, context, values),
-                "func_get_args" => eval_func_get_args_values_result(&evaluated_values, context, values),
-                "func_num_args" => eval_func_num_args_values_result(&evaluated_values, context, values),
-                _ => unreachable!("literal func-args callback was canonicalized"),
-            }
-        })
-    })
+            return Err(status);
+        }
+    };
+    let result = eval_call_user_func_array_with_values_from_scope(
+        callback,
+        arg_array,
+        Some(scope),
+        context,
+        values,
+    );
+    if release_arg_array {
+        values.release(arg_array)?;
+    }
+    if release_callback {
+        values.release(callback)?;
+    }
+    result
 }
 
 /// Dispatches `call_user_func_array` after callback and array arguments are evaluated.

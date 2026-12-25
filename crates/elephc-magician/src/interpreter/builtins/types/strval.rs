@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "strval",
+    name: "strval",
     area: Types,
+    params: [value],
     direct: Strval,
     values: Strval,
 }

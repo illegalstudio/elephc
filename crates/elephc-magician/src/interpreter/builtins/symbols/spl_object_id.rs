@@ -8,8 +8,9 @@
 //! - `spl_object_hash()` shares the same object-identity implementation.
 
 eval_builtin! {
-    contract: "spl_object_id",
+    name: "spl_object_id",
     area: Symbols,
+    params: [object],
     direct: Symbols,
     values: Symbols,
 }
@@ -53,13 +54,7 @@ pub(in crate::interpreter) fn eval_builtin_spl_object_identity(
     eval_spl_object_identity_result(name, object, values)
 }
 
-/// Returns the PHP object handle in the native SPL builtin spelling.
-///
-/// `spl_object_id()` is the handle itself — the same small dense integer the AOT
-/// engine reports and `var_dump()` prints as `object(C)#N`. `spl_object_hash()` is
-/// PHP's 32-character rendering of that handle: 16 zero-padded hex digits followed
-/// by 16 zeros, so handle `1` gives `"00000000000000010000000000000000"` (verified
-/// against PHP 8.5.6).
+/// Returns the unboxed object-payload identity in the native SPL builtin spelling.
 pub(in crate::interpreter) fn eval_spl_object_identity_result(
     name: &str,
     object: RuntimeCellHandle,
@@ -68,10 +63,10 @@ pub(in crate::interpreter) fn eval_spl_object_identity_result(
     if values.type_tag(object)? != EVAL_TAG_OBJECT {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let handle = values.php_object_handle(object)?;
+    let identity = values.object_identity(object)? as i64;
     match name {
-        "spl_object_id" => values.int(handle as i64),
-        "spl_object_hash" => values.string(&format!("{:016x}{:016x}", handle, 0)),
+        "spl_object_id" => values.int(identity),
+        "spl_object_hash" => values.string(&identity.to_string()),
         _ => Err(EvalStatus::UnsupportedConstruct),
     }
 }

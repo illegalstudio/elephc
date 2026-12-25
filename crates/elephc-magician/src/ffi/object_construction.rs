@@ -7,9 +7,6 @@
 //! - Generated EIR backend assembly through `__elephc_eval_new_object`.
 //! - Generated EIR backend assembly through `__elephc_eval_try_new_object`.
 //! - Generated EIR backend assembly through `__elephc_eval_method_call`.
-//! - Generated runtime assembly through `__elephc_eval_string_context`.
-//! - Generated runtime assembly through `__elephc_eval_sprintf_numeric_warning`.
-//! - Generated runtime assembly through `__elephc_eval_object_is_enum`.
 //! - Generated EIR backend assembly through `__elephc_eval_static_method_call`.
 //!
 //! Key details:
@@ -19,10 +16,9 @@
 
 use super::util::{abi_name_to_string, clear_result, write_outcome};
 use crate::abi::{ElephcEvalContext, ElephcEvalResult, ABI_VERSION};
-use crate::context::{live_native_context_for_class, native_frame_active_eval_context, native_frame_called_class_override_context};
+use crate::context::native_frame_called_class_override_context;
 use crate::errors::EvalStatus;
 use crate::interpreter;
-use crate::interpreter::RuntimeValueOps;
 use crate::runtime_hooks::ElephcRuntimeOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 use std::slice;
@@ -72,79 +68,6 @@ pub unsafe extern "C" fn __elephc_eval_try_new_object(
     .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }
 
-/// Attempts constructorless allocation in the current interpreter activation.
-///
-/// # Safety
-/// `ctx` must be null or a valid live eval context. A null context borrows the active
-/// native-frame context or a live request owner. The name must be readable for `name_len`
-/// bytes; `out` may be null. Returns -1 if no owning context or matching eval class exists.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_try_allocate_object_v1(
-    ctx: *mut ElephcEvalContext,
-    name_ptr: *const u8,
-    name_len: u64,
-    out: *mut ElephcEvalResult,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe {
-        eval_try_allocate_object_inner(ctx, name_ptr, name_len, out, false)
-    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
-}
-
-/// Allocates a native factory wrapper, including abstract subclasses, without a constructor.
-///
-/// # Safety
-/// The context, name and output pointer obey `__elephc_eval_try_allocate_object_v1`.
-/// The native factory validates the requested class family before calling this helper.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_try_allocate_native_object_v1(
-    ctx: *mut ElephcEvalContext,
-    name_ptr: *const u8,
-    name_len: u64,
-    out: *mut ElephcEvalResult,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe {
-        eval_try_allocate_object_inner(ctx, name_ptr, name_len, out, true)
-    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
-}
-
-/// Shares context discovery while keeping native factory and Reflection allocation distinct.
-///
-/// # Safety
-/// Pointer validity is inherited from the two exported constructorless allocation helpers.
-#[cfg(not(test))]
-unsafe fn eval_try_allocate_object_inner(
-    ctx: *mut ElephcEvalContext,
-    name_ptr: *const u8,
-    name_len: u64,
-    out: *mut ElephcEvalResult,
-    native_factory: bool,
-) -> i32 {
-    unsafe {
-        clear_result(out);
-        let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
-            return EvalStatus::RuntimeFatal.code();
-        };
-        let ctx = native_frame_active_eval_context().or_else(|| (!ctx.is_null()).then_some(ctx))
-            .or_else(|| live_native_context_for_class(&name)).unwrap_or(std::ptr::null_mut());
-        let Some(context) = ctx.as_mut() else { return -1; };
-        if context.abi_version() != ABI_VERSION { return EvalStatus::AbiMismatch.code(); }
-        context.sync_global_eval_classes();
-        let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
-        let result = if native_factory {
-            interpreter::execute_context_try_allocate_native_object_outcome(context, &name, &mut values)
-        } else {
-            interpreter::execute_context_try_allocate_object_outcome(context, &name, &mut values)
-        };
-        match result {
-            Ok(Some(outcome)) => write_outcome(outcome, out).code(),
-            Ok(None) => -1,
-            Err(status) => status.code(),
-        }
-    }
-}
-
 /// Calls a method on a value that may be an eval-created object.
 ///
 /// # Safety
@@ -166,68 +89,6 @@ pub unsafe extern "C" fn __elephc_eval_method_call(
         eval_method_call_inner(ctx, object, method_ptr, method_len, arg_pack, out)
     })
     .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
-}
-
-/// Applies eval-aware PHP string-context semantics to a boxed runtime value.
-///
-/// # Safety
-/// `ctx` may be null when `value` is an eval-created object still registered with its
-/// owning context. Otherwise it must be a valid eval context handle. `value` must point
-/// at a boxed runtime cell, and `out` may be null.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_string_context(
-    ctx: *mut ElephcEvalContext,
-    value: *mut RuntimeCell,
-    out: *mut ElephcEvalResult,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe { eval_string_context_inner(ctx, value, out) })
-        .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
-}
-
-/// Emits the PHP warning for numeric conversion of an eval-created object.
-///
-/// # Safety
-/// `ctx` may be null when `object` remains registered with its owning eval context.
-/// `object` must be a live eval-created object payload. `is_float != 0` selects the
-/// float wording; zero selects the integer wording.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_sprintf_numeric_warning(
-    ctx: *mut ElephcEvalContext,
-    object: *mut RuntimeCell,
-    is_float: u64,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe {
-        eval_sprintf_numeric_warning_inner(ctx, object, is_float)
-    })
-    .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
-}
-
-/// Reports whether an object payload is an enum case declared through `eval()`.
-///
-/// Returns 1 for an eval enum case and 0 otherwise, including for unregistered objects.
-///
-/// # Safety
-/// `object` must be null or a live object payload; it is only used as an identity key.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_object_is_enum(object: *mut RuntimeCell) -> u64 {
-    std::panic::catch_unwind(|| unsafe {
-        let identity = object as u64;
-        let Some(context) = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)
-            .and_then(|context| context.as_ref())
-        else {
-            return 0;
-        };
-        if context.abi_version() != ABI_VERSION {
-            return 0;
-        }
-        context
-            .dynamic_object_class_name(identity)
-            .is_some_and(|name| context.has_enum(&name)) as u64
-    })
-    .unwrap_or(0)
 }
 
 /// Calls a static method on a class previously declared through `eval()`.
@@ -315,7 +176,7 @@ unsafe fn eval_new_object_inner(
     } else {
         slice::from_raw_parts(args, arg_count)
             .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
+            .map(|arg| RuntimeCellHandle::from_raw(*arg))
             .collect()
     };
     clear_result(out);
@@ -360,7 +221,7 @@ unsafe fn eval_try_new_object_inner(
     } else {
         slice::from_raw_parts(args, arg_count)
             .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
+            .map(|arg| RuntimeCellHandle::from_raw(*arg))
             .collect()
     };
     clear_result(out);
@@ -407,7 +268,7 @@ unsafe fn eval_static_method_call_inner(
     } else {
         slice::from_raw_parts(arg_ptrs, arg_count)
             .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
+            .map(|arg| RuntimeCellHandle::from_raw(*arg))
             .collect()
     };
     clear_result(out);
@@ -460,7 +321,7 @@ unsafe fn eval_native_frame_static_method_call_inner(
     } else {
         slice::from_raw_parts(arg_ptrs, arg_count)
             .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
+            .map(|arg| RuntimeCellHandle::from_raw(*arg))
             .collect()
     };
     clear_result(out);
@@ -510,14 +371,14 @@ unsafe fn eval_method_call_inner(
     } else {
         slice::from_raw_parts(arg_ptrs, arg_count)
             .iter()
-            .map(|arg| RuntimeCellHandle::from_raw(*arg).borrowed())
+            .map(|arg| RuntimeCellHandle::from_raw(*arg))
             .collect()
     };
     clear_result(out);
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     match interpreter::execute_context_method_call_outcome(
         context,
-        RuntimeCellHandle::from_raw(object).borrowed(),
+        RuntimeCellHandle::from_raw(object),
         &method,
         args,
         &mut values,
@@ -525,114 +386,4 @@ unsafe fn eval_method_call_inner(
         Ok(outcome) => write_outcome(outcome, out).code(),
         Err(status) => status.code(),
     }
-}
-
-/// Runs the eval-aware string-context ABI body after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_string_context`; callers must provide a boxed cell. Dynamic
-/// objects recover their owning eval context from the process registry, so they remain
-/// stringable after crossing into an ordinary AOT helper that has no local eval slot.
-#[cfg(not(test))]
-unsafe fn eval_string_context_inner(
-    ctx: *mut ElephcEvalContext,
-    value: *mut RuntimeCell,
-    out: *mut ElephcEvalResult,
-) -> i32 {
-    if value.is_null() {
-        return EvalStatus::RuntimeFatal.code();
-    }
-    let value = RuntimeCellHandle::from_raw(value).borrowed();
-    let mut probe = ElephcRuntimeOps::new();
-    let owner = probe.object_identity(value).ok().and_then(|identity| {
-        crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)
-    });
-    let resolved_context = owner.unwrap_or(ctx);
-    let Some(context) = resolved_context.as_mut() else {
-        return EvalStatus::RuntimeFatal.code();
-    };
-    if context.abi_version() != ABI_VERSION {
-        return EvalStatus::AbiMismatch.code();
-    }
-    clear_result(out);
-    let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
-    match interpreter::execute_context_string_outcome(
-        context,
-        value,
-        &mut values,
-    ) {
-        Ok(outcome) => write_outcome(outcome, out).code(),
-        Err(status) => status.code(),
-    }
-}
-
-/// Runs the eval-created object numeric-warning ABI body after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_sprintf_numeric_warning`; `object` must remain live for the
-/// duration of the registry lookup and warning emission.
-#[cfg(not(test))]
-unsafe fn eval_sprintf_numeric_warning_inner(
-    ctx: *mut ElephcEvalContext,
-    object: *mut RuntimeCell,
-    is_float: u64,
-) -> i32 {
-    if object.is_null() {
-        return EvalStatus::RuntimeFatal.code();
-    }
-    let identity = object as u64;
-    let owner = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity);
-    let resolved_context = owner.unwrap_or(ctx);
-    let Some(context) = resolved_context.as_mut() else {
-        return EvalStatus::RuntimeFatal.code();
-    };
-    if context.abi_version() != ABI_VERSION {
-        return EvalStatus::AbiMismatch.code();
-    }
-    let Some(class_name) = context.dynamic_object_class_name(identity) else {
-        return EvalStatus::RuntimeFatal.code();
-    };
-    let target = if is_float == 0 { "int" } else { "float" };
-    let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
-    match values.warning(&format!(
-        "Warning: Object of class {} could not be converted to {target}\n",
-        class_name.trim_start_matches('\\')
-    )) {
-        Ok(()) => EvalStatus::Ok.code(),
-        Err(status) => status.code(),
-    }
-}
-
-/// Fetches a PostgreSQL row for a runtime-declared class, returning -1 on a missing declaration.
-///
-/// # Safety
-/// The caller supplies four borrowed boxed argument cells and an output slot for the
-/// owned result or Throwable. The cells must remain live until the call returns.
-#[cfg(not(test))]
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_pgsql_runtime_fetch_v1(
-    args: *const *mut RuntimeCell, out: *mut ElephcEvalResult,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe {
-        if args.is_null() || out.is_null() { return EvalStatus::RuntimeFatal.code() }
-        clear_result(out);
-        let pointers = slice::from_raw_parts(args, 4);
-        if pointers.iter().any(|p| p.is_null()) { return EvalStatus::RuntimeFatal.code() }
-        let arguments: Vec<_> = pointers.iter()
-            .map(|&p| RuntimeCellHandle::from_raw(p).borrowed()).collect();
-        let Ok(bytes) = ElephcRuntimeOps::new().string_bytes(arguments[2]) else {
-            return EvalStatus::RuntimeFatal.code();
-        };
-        let Ok(name) = std::str::from_utf8(&bytes) else { return -1 };
-        let Some(ctx) = live_native_context_for_class(name).or_else(native_frame_active_eval_context) else { return -1 };
-        let Some(context) = ctx.as_mut() else { return -1 };
-        if context.abi_version() != ABI_VERSION { return EvalStatus::AbiMismatch.code() }
-        context.sync_global_eval_classes();
-        let mut values = ElephcRuntimeOps::with_context(ctx);
-        match interpreter::execute_context_pgsql_fetch(context, &arguments, &mut values) {
-            Ok(Some(outcome)) => write_outcome(outcome, out).code(),
-            Ok(None) => -1,
-            Err(status) => status.code(),
-        }
-    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }

@@ -13,12 +13,6 @@
 
 use super::super::super::*;
 
-/// The `url_stat()` flags PHP hands a wrapper for its integer stat getters (`filesize()`,
-/// `filemtime()`, `fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()` and
-/// `fileinode()`): its internal no-cache bit, which userland never sees named. The compiled
-/// runtime passes the same value (`URL_STAT_FLAGS_NOCACHE` in the AOT lowering).
-pub(in crate::interpreter) const EVAL_URL_STAT_FLAGS_NOCACHE: i64 = 4;
-
 /// Dispatches `fstat()` to a wrapper object's `stream_stat()`.
 pub(in crate::interpreter) fn eval_user_wrapper_fstat_result(
     id: i64,
@@ -33,7 +27,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_fstat_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let result = eval_dynamic_method_with_owned_values(
+    let result = eval_dynamic_method_with_values(
         &declaring_class,
         &info.class_name,
         &stream_stat,
@@ -86,10 +80,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_file_stat_scalar_from_stat(
     };
     match eval_user_wrapper_stat_int_field(stat, field, values)? {
         Some(value) => values.int(value),
-        // `filemtime` used to be carved out here to answer `int(0)`, alone among the eight names
-        // this function serves. PHP returns `false` from every one of them when the field cannot
-        // be read, so the carve-out was a divergence, and it was invisible from the compiled side
-        // where the same call now yields `false`.
+        None if name == "filemtime" => values.int(0),
         None => values.bool_value(false),
     }
 }

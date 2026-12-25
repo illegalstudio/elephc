@@ -56,6 +56,7 @@ pub mod get_class_vars;
 pub mod get_object_vars;
 pub mod method_exists;
 pub mod preg_replace_callback;
+pub mod preg_replace_callback_array;
 pub mod property_exists;
 
 // Internal clone-override refusal, reached only from the generated clone override

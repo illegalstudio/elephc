@@ -13,11 +13,8 @@
 
 pub mod abi;
 pub mod context;
-#[cfg(feature = "curl")]
-mod curl_ffi;
 pub mod errors;
 pub mod eval_ir;
-mod eval_php_profile;
 mod ffi;
 pub mod interpreter;
 mod json_validate;
@@ -25,13 +22,8 @@ mod lexer;
 pub mod lower;
 mod parse_cache;
 pub mod parser;
-mod regex_provider;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod repl;
-mod mbregex_provider;
 pub mod runtime_hooks;
 pub mod scope;
-pub mod script_cache;
 mod strict_php_mode;
 mod stream_resources;
 mod stream_wrappers;
@@ -39,9 +31,3 @@ pub mod value;
 
 pub use interpreter::builtin_metadata;
 pub use ffi::*;
-pub use regex_provider::__elephc_eval_register_regex_provider;
-
-// The interpreter's key derivations charge `memory_limit` through `elephc-crypto`; this
-// crate's own test binary links no compiled runtime, so it defines the host symbols.
-#[cfg(test)]
-elephc_memory_contract::test_host!();

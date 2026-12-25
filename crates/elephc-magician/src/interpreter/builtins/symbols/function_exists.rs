@@ -9,8 +9,9 @@
 //!   resolver rewrites do not run inside runtime eval fragments.
 
 eval_builtin! {
-    contract: "function_exists",
+    name: "function_exists",
     area: Symbols,
+    params: [function],
     direct: Symbols,
     values: Symbols,
 }
@@ -101,7 +102,7 @@ pub(in crate::interpreter) fn eval_function_exists_declared_values_result(
     }
 }
 
-/// Owns the direct function-name argument through probing and releases it on success or failure.
+/// Evaluates `function_exists()` inside an eval fragment.
 pub(in crate::interpreter) fn eval_builtin_function_exists(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
@@ -111,17 +112,8 @@ pub(in crate::interpreter) fn eval_builtin_function_exists(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_owned_expr(value, context, scope, values)?;
-    let result = eval_function_exists_result(value, context, values);
-    let cleanup = eval_release_value(context, values, value);
-    match (result, cleanup) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(status), _) => Err(status),
-        (Ok(result), Err(status)) => {
-            let _ = eval_release_value(context, values, result);
-            Err(status)
-        }
-    }
+    let value = eval_expr(value, context, scope, values)?;
+    eval_function_exists_result(value, context, values)
 }
 
 /// Evaluates `function_exists()` from one materialized function-name argument.
@@ -140,29 +132,10 @@ pub(in crate::interpreter) fn eval_function_probe_exists(
     context: &ElephcEvalContext,
     name: &str,
 ) -> bool {
-    if name.starts_with("__elephc_") {
-        return false;
-    }
-    // The version filter is applied to the BUILTIN arm only: a user-declared function with
-    // one of these names (which PHP allows precisely because the extension function does not
-    // exist on that profile) must still be reported. The xml surface is filtered the same
-    // way: its names exist only when the host program linked the bridge.
     !name.contains("::")
         && (context.has_function(name)
-            || (eval_php_visible_builtin_exists(name)
-                && !eval_builtin_hidden_by_php_version(name)
-                && eval_xml_builtin_linked(context, name)
-                && eval_host_prelude_builtin_linked(context, name)
-                && eval_locale_builtin_linked(context, name)
-                && eval_tidy_builtin_linked(context, name)
-                && eval_filter_builtin_linked(context, name)
-                && eval_ftp_builtin_linked(context, name)
-                && eval_readline_builtin_linked(context, name))
-            || eval_date_procedural_alias_exists(name)
-            || eval_opcache_configuration_function_exists(name)
-            || eval_opcache_reset_function_exists(name)
-            || eval_opcache_get_status_function_exists(name)
-            || eval_opcache_file_function_exists(name))
+            || eval_php_visible_builtin_exists(name)
+            || eval_date_procedural_alias_exists(name))
 }
 
 /// Returns the procedural date/time alias names the eval dispatcher accepts

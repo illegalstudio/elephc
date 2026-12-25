@@ -8,8 +8,9 @@
 //! - Registration stub behavior is shared with `spl_autoload_register()`.
 
 eval_builtin! {
-    contract: "spl_autoload_unregister",
+    name: "spl_autoload_unregister",
     area: Symbols,
+    params: [callback],
     direct: Symbols,
     values: Symbols,
 }

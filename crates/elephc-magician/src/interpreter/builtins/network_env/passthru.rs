@@ -10,8 +10,9 @@
 use super::*;
 
 eval_builtin! {
-    contract: "passthru",
+    name: "passthru",
     area: NetworkEnv,
+    params: [command],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

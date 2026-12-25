@@ -11,8 +11,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_null",
+    name: "ptr_null",
     area: RawMemory,
+    params: [],
     direct: PtrNull,
     values: PtrNull,
 }

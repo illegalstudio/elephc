@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the string-search predicate hook.
 
 eval_builtin! {
-    contract: "str_ends_with",
+    name: "str_ends_with",
     area: String,
+    params: [haystack, needle],
     direct: StringSearch,
     values: StringSearch,
 }

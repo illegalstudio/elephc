@@ -12,22 +12,15 @@
 //!   evaluated, object, static, and call-array entry surfaces.
 
 mod array_dispatch;
-mod call_user_func;
 mod execution;
-mod forward_static_call;
-mod native_descriptor;
 mod object_dispatch;
-mod ownership;
-pub(in crate::interpreter) use ownership::*;
 mod static_dispatch;
 
 use super::*;
 
 pub(in crate::interpreter) use array_dispatch::*;
-pub(in crate::interpreter) use call_user_func::*;
 pub(in crate::interpreter) use execution::*;
 use object_dispatch::*;
-use native_descriptor::*;
 use static_dispatch::*;
 
 /// Distinguishes PHP's invokable-object callback form from an explicit method callback.
@@ -39,34 +32,6 @@ enum EvalObjectCallbackKind {
     Method,
 }
 
-/// Returns the canonical name of a scope builtin that PHP forbids through dynamic invocation.
-fn eval_forbidden_dynamic_scope_builtin(name: &str) -> Option<&'static str> {
-    if name.eq_ignore_ascii_case("func_get_arg") {
-        Some("func_get_arg")
-    } else if name.eq_ignore_ascii_case("func_get_args") {
-        Some("func_get_args")
-    } else if name.eq_ignore_ascii_case("func_num_args") {
-        Some("func_num_args")
-    } else if name.eq_ignore_ascii_case("get_defined_vars") {
-        Some("get_defined_vars")
-    } else {
-        None
-    }
-}
-
-/// Throws PHP's dynamic-call diagnostic for one forbidden scope builtin.
-fn eval_throw_forbidden_dynamic_scope_builtin<T>(
-    name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<T, EvalStatus> {
-    eval_throw_error(
-        &format!("Cannot call {name}() dynamically"),
-        context,
-        values,
-    )
-}
-
 /// Dispatches `call_user_func_array` with optional lexical scope for special class receivers.
 pub(in crate::interpreter) fn eval_call_user_func_array_with_values_from_scope(
     callback: RuntimeCellHandle,
@@ -75,68 +40,18 @@ pub(in crate::interpreter) fn eval_call_user_func_array_with_values_from_scope(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_call_user_func_array_values_as(
-        "call_user_func_array",
-        callback,
-        arg_array,
-        lexical_scope,
-        context,
-        values,
-    )
-}
-
-/// Dispatches `call_user_func_array()` or `forward_static_call_array()`, named by
-/// `function_name` in callback errors; the latter forwards the frame's called class.
-pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
-    function_name: &str,
-    callback: RuntimeCellHandle,
-    arg_array: RuntimeCellHandle,
-    lexical_scope: Option<&ElephcEvalScope>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let callback_is_object = values.type_tag(callback)? == EVAL_TAG_OBJECT;
     let callback = eval_call_user_func_callback(
         callback,
-        function_name,
+        "call_user_func_array",
         lexical_scope,
         context,
         values,
     )?;
-    let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
-    callback.with_values(context, values, |callback, context, values| {
-        if !values.is_array_like(arg_array)? {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        with_eval_array_call_arguments(arg_array, context, values, |evaluated_args, context, values| {
-            if let EvaluatedCallable::Named { name, .. } = &callback {
-                if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {
-                    if forbidden != "get_defined_vars" || callback_is_object {
-                        // php-src parses the parameters before it refuses the dynamic call.
-                        eval_check_builtin_arity(forbidden, evaluated_args.len(), context, values)?;
-                        return eval_throw_forbidden_dynamic_scope_builtin(forbidden, context, values);
-                    }
-                }
-                if name.eq_ignore_ascii_case("get_defined_vars") {
-                    if let Some(lexical_scope) = lexical_scope {
-                        if evaluated_args.iter().any(|arg| arg.name.is_some()) {
-                            return Err(EvalStatus::RuntimeFatal);
-                        }
-                        let evaluated_values =
-                            evaluated_args.iter().map(|arg| arg.value).collect::<Vec<_>>();
-                        return eval_get_defined_vars_from_scope(
-                            &evaluated_values,
-                            lexical_scope,
-                            values,
-                        );
-                    }
-                }
-            }
-            forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
-                eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
-            })
-        })
-    })
+    if !values.is_array_like(arg_array)? {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let evaluated_args = eval_array_call_arg_values(arg_array, context, values)?;
+    eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
 }
 
 /// Dispatches `call_user_func` with optional lexical scope for special class receivers.
@@ -146,49 +61,17 @@ pub(in crate::interpreter) fn eval_call_user_func_with_values_from_scope(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_call_user_func_values_as("call_user_func", evaluated_args, lexical_scope, context, values)
-}
-
-/// Dispatches `call_user_func()` or `forward_static_call()`, named by `function_name` in
-/// callback errors; the latter forwards the frame's called class.
-pub(in crate::interpreter) fn eval_call_user_func_values_as(
-    function_name: &str,
-    evaluated_args: Vec<RuntimeCellHandle>,
-    lexical_scope: Option<&ElephcEvalScope>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some((callback, callback_args)) = evaluated_args.split_first() else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let callback_is_object = values.type_tag(*callback)? == EVAL_TAG_OBJECT;
     let callback =
-        eval_call_user_func_callback(*callback, function_name, lexical_scope, context, values)?;
-    let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
-    callback.with_values(context, values, |callback, context, values| {
-        if let EvaluatedCallable::Named { name, .. } = &callback {
-            if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {
-                if forbidden != "get_defined_vars" || callback_is_object {
-                    // php-src parses the parameters before it refuses the dynamic call.
-                    eval_check_builtin_arity(forbidden, callback_args.len(), context, values)?;
-                    return eval_throw_forbidden_dynamic_scope_builtin(forbidden, context, values);
-                }
-            }
-            if name.eq_ignore_ascii_case("get_defined_vars") {
-                if let Some(lexical_scope) = lexical_scope {
-                    return eval_get_defined_vars_from_scope(callback_args, lexical_scope, values);
-                }
-            }
-        }
-        forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
-            eval_evaluated_callable_with_call_user_func_values(
-                &callback,
-                callback_args.to_vec(),
-                context,
-                values,
-            )
-        })
-    })
+        eval_call_user_func_callback(*callback, "call_user_func", lexical_scope, context, values)?;
+    eval_evaluated_callable_with_call_user_func_values(
+        &callback,
+        callback_args.to_vec(),
+        context,
+        values,
+    )
 }
 
 /// Normalizes a `call_user_func*` callback and maps non-invokable objects to PHP's TypeError.
@@ -198,13 +81,10 @@ fn eval_call_user_func_callback(
     lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<ResolvedEvalCallable, EvalStatus> {
+) -> Result<EvaluatedCallable, EvalStatus> {
     match eval_callable_with_optional_scope(callback, context, lexical_scope, values) {
         Ok(callback) => {
-            if let Err(status) = eval_validate_call_user_func_callback(&callback.callable, function_name, context, values) {
-                let _ = callback.release(context, values);
-                return Err(status);
-            }
+            eval_validate_call_user_func_callback(&callback, function_name, context, values)?;
             Ok(callback)
         }
         Err(EvalStatus::UnsupportedConstruct) if values.type_tag(callback)? == EVAL_TAG_OBJECT => {
@@ -224,7 +104,7 @@ pub(in crate::interpreter) fn eval_callable(
     callback: RuntimeCellHandle,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<ResolvedEvalCallable, EvalStatus> {
+) -> Result<EvaluatedCallable, EvalStatus> {
     eval_callable_with_optional_scope(callback, context, None, values)
 }
 
@@ -234,23 +114,8 @@ pub(in crate::interpreter) fn eval_callable_from_scope(
     context: &ElephcEvalContext,
     scope: &ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
-) -> Result<ResolvedEvalCallable, EvalStatus> {
+) -> Result<EvaluatedCallable, EvalStatus> {
     eval_callable_with_optional_scope(callback, context, Some(scope), values)
-}
-
-/// Normalizes one callback for a non-invoking probe and reports any owned array receiver.
-pub(in crate::interpreter) fn eval_callable_for_probe(
-    callback: RuntimeCellHandle,
-    context: &ElephcEvalContext,
-    lexical_scope: Option<&ElephcEvalScope>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(EvaluatedCallable, Option<RuntimeCellHandle>), EvalStatus> {
-    eval_callable_with_optional_scope_and_array_receiver(
-        callback,
-        context,
-        lexical_scope,
-        values,
-    )
 }
 
 /// Normalizes one PHP callback with optional scope-sensitive special class receivers.
@@ -259,60 +124,14 @@ pub(in crate::interpreter) fn eval_callable_with_optional_scope(
     context: &ElephcEvalContext,
     lexical_scope: Option<&ElephcEvalScope>,
     values: &mut impl RuntimeValueOps,
-) -> Result<ResolvedEvalCallable, EvalStatus> {
-    eval_callable_with_optional_scope_and_array_receiver(
-        callback,
-        context,
-        lexical_scope,
-        values,
-    )
-    .map(|(callback, owner)| ResolvedEvalCallable::new(callback, owner))
-}
-
-/// Normalizes one callback while preserving ownership supplied by an array read.
-fn eval_callable_with_optional_scope_and_array_receiver(
-    callback: RuntimeCellHandle,
-    context: &ElephcEvalContext,
-    lexical_scope: Option<&ElephcEvalScope>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(EvaluatedCallable, Option<RuntimeCellHandle>), EvalStatus> {
-    if let Some(owner) =
-        crate::context::pcntl_runtime::begin_callable_use(callback, context)
-    {
-        let Some(owner_context) = (unsafe { owner.context_ptr().as_ref() }) else {
-            return Err(EvalStatus::RuntimeFatal);
-        };
-        let (callback, array_receiver) = eval_callable_with_optional_scope_and_array_receiver(
-            callback,
-            owner_context,
-            None,
-            values,
-        )?;
-        return Ok((
-            EvaluatedCallable::ForeignContext {
-                callback: Box::new(callback),
-                owner,
-            },
-            array_receiver,
-        ));
-    }
+) -> Result<EvaluatedCallable, EvalStatus> {
     if values.type_tag(callback)? == EVAL_TAG_OBJECT {
-        return eval_object_callable(callback, context, values).map(|callback| (callback, None));
-    }
-    if values.type_tag(callback)? == EVAL_TAG_CALLABLE {
-        let signature = values
-            .native_callable_signature(callback)?
-            .ok_or(EvalStatus::UnsupportedConstruct)?;
-        return Ok((EvaluatedCallable::NativeDescriptor {
-            callback,
-            display_name: signature.display_name,
-        }, None));
+        return eval_object_callable(callback, context, values);
     }
     if values.is_array_like(callback)? {
-        return eval_array_callable_with_receiver_owner(callback, context, lexical_scope, values);
+        return eval_array_callable(callback, context, lexical_scope, values);
     }
     eval_string_callable(callback, context, lexical_scope, values)
-        .map(|callback| (callback, None))
 }
 
 /// Normalizes one invokable eval object for dynamic callable dispatch.
@@ -324,21 +143,6 @@ pub(in crate::interpreter) fn eval_object_callable(
     let identity = values.object_identity(callback)?;
     if let Some(target) = context.closure_object_target(identity) {
         return Ok(eval_closure_object_target_callable(target));
-    }
-    #[cfg(not(test))]
-    if let Some(owner_pointer) = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity) {
-        if !std::ptr::eq(owner_pointer, context as *const ElephcEvalContext) {
-            if let Some(owner_context) = unsafe { owner_pointer.as_ref() }
-                .filter(|owner| owner.abi_version() == crate::abi::ABI_VERSION)
-            {
-                if let Some(target) = owner_context.closure_object_target(identity) {
-                    return Ok(EvaluatedCallable::ForeignContext {
-                        callback: Box::new(eval_closure_object_target_callable(target)),
-                        owner: crate::context::pcntl_runtime::EvalPcntlContextLease::for_live_dynamic_object(owner_pointer),
-                    });
-                }
-            }
-        }
     }
     let Some(class) = context.dynamic_object_class(identity) else {
         let class_name = runtime_object_class_name(callback, values)?;
@@ -374,18 +178,6 @@ pub(in crate::interpreter) fn eval_object_callable(
 /// Converts a PHP-visible eval `Closure` object target into the shared callback enum.
 fn eval_closure_object_target_callable(target: &EvalClosureObjectTarget) -> EvaluatedCallable {
     match target {
-        EvalClosureObjectTarget::ForeignContext { target, owner } => {
-            EvaluatedCallable::ForeignContext {
-                callback: Box::new(eval_closure_object_target_callable(target)),
-                owner: owner.clone(),
-            }
-        }
-        EvalClosureObjectTarget::NativeDescriptor { callback, display_name } => {
-            EvaluatedCallable::NativeDescriptor {
-                callback: *callback,
-                display_name: display_name.clone(),
-            }
-        }
         EvalClosureObjectTarget::Named(name) => EvaluatedCallable::Named {
             name: name.clone(),
             display_name: name.clone(),
@@ -431,112 +223,100 @@ fn eval_closure_object_target_callable(target: &EvalClosureObjectTarget) -> Eval
     }
 }
 
-/// Normalizes a callable array and identifies the owned object extracted for dispatch.
-fn eval_array_callable_with_receiver_owner(
+/// Normalizes one two-element object-method or static-method callable array.
+pub(in crate::interpreter) fn eval_array_callable(
     callback: RuntimeCellHandle,
     context: &ElephcEvalContext,
     lexical_scope: Option<&ElephcEvalScope>,
     values: &mut impl RuntimeValueOps,
-) -> Result<(EvaluatedCallable, Option<RuntimeCellHandle>), EvalStatus> {
+) -> Result<EvaluatedCallable, EvalStatus> {
     if values.array_len(callback)? != 2 {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let mut temporaries = Vec::with_capacity(4);
-    let result = (|| {
-        let zero = values.int(0)?;
-        temporaries.push(zero);
-        let one = values.int(1)?;
-        temporaries.push(one);
-        let receiver = values.array_get(callback, zero)?;
-        temporaries.push(receiver);
-        let method = values.array_get(callback, one)?;
-        temporaries.push(method);
-        let method =
-            String::from_utf8(values.string_bytes(method)?).map_err(|_| EvalStatus::RuntimeFatal)?;
-        match values.type_tag(receiver)? {
-            EVAL_TAG_OBJECT => {
-                let native_dispatch = context
-                    .eval_object_callable_native_dispatch(callback, receiver, &method)
-                    .map(|(native_class, bridge_scope, called_class)| {
-                        (
-                            native_class.to_string(),
-                            bridge_scope.to_string(),
-                            called_class.to_string(),
-                        )
-                    });
-                let (native_class, bridge_scope, called_class) = native_dispatch
-                    .map(|(native_class, bridge_scope, called_class)| {
-                        (Some(native_class), Some(bridge_scope), Some(called_class))
-                    })
-                    .unwrap_or((None, None, None));
-                Ok(EvaluatedCallable::ObjectMethod {
-                    object: receiver,
-                    method,
-                    called_class,
-                    native_class,
-                    bridge_scope,
-                })
-            }
-            EVAL_TAG_STRING => {
-                let class_name = String::from_utf8(values.string_bytes(receiver)?)
-                    .map_err(|_| EvalStatus::RuntimeFatal)?;
-                if let Some(callable) = eval_special_class_array_callable(
-                    &class_name,
-                    &method,
-                    lexical_scope,
-                    context,
-                    values,
-                )? {
-                    return Ok(callable);
-                }
-                let called_class = context
-                    .eval_static_callable_called_class(callback, &class_name, &method)
-                    .map(str::to_string);
-                let native_dispatch = context
-                    .eval_static_callable_native_dispatch(callback, &class_name, &method)
-                    .map(|(native_class, bridge_scope)| {
-                        (native_class.to_string(), bridge_scope.to_string())
-                    });
-                let (native_class, bridge_scope) = native_dispatch
-                    .map(|(native_class, bridge_scope)| (Some(native_class), Some(bridge_scope)))
-                    .unwrap_or((None, None));
-                Ok(EvaluatedCallable::StaticMethod {
-                    class_name,
-                    method,
-                    called_class,
-                    native_class,
-                    bridge_scope,
-                })
-            }
-            _ => Err(EvalStatus::UnsupportedConstruct),
+    let zero = values.int(0)?;
+    let one = match values.int(1) {
+        Ok(one) => one,
+        Err(status) => {
+            values.release(zero)?;
+            return Err(status);
         }
-    })();
-    // Only an object-method result transfers the array read's receiver owner.
-    // Special class strings resolve to a borrowed $this, not the temporary string cell.
-    let receiver = match &result {
-        Ok(EvaluatedCallable::ObjectMethod { object, .. })
-            if !object.is_borrowed() && temporaries.contains(object) =>
-        {
-            Some(*object)
-        }
-        _ => None,
     };
-    let mut cleanup = Ok(());
-    for temporary in temporaries {
-        if Some(temporary) != receiver {
-            let released = values.release(temporary);
-            if cleanup.is_ok() { cleanup = released; }
+    let receiver = match values.array_get(callback, zero) {
+        Ok(receiver) => receiver,
+        Err(status) => {
+            values.release(zero)?;
+            values.release(one)?;
+            return Err(status);
         }
-    }
-    match (result, cleanup) {
-        (Err(status), _) => Err(status),
-        (Ok(_), Err(status)) => {
-            if let Some(receiver) = receiver.filter(|cell| !cell.is_borrowed()) {
-                let _ = values.release(receiver);
+    };
+    let method = match values.array_get(callback, one) {
+        Ok(method) => method,
+        Err(status) => {
+            values.release(zero)?;
+            values.release(one)?;
+            return Err(status);
+        }
+    };
+    values.release(zero)?;
+    values.release(one)?;
+    let method =
+        String::from_utf8(values.string_bytes(method)?).map_err(|_| EvalStatus::RuntimeFatal)?;
+    match values.type_tag(receiver)? {
+        EVAL_TAG_OBJECT => {
+            let native_dispatch = context
+                .eval_object_callable_native_dispatch(callback, receiver, &method)
+                .map(|(native_class, bridge_scope, called_class)| {
+                    (
+                        native_class.to_string(),
+                        bridge_scope.to_string(),
+                        called_class.to_string(),
+                    )
+                });
+            let (native_class, bridge_scope, called_class) = native_dispatch
+                .map(|(native_class, bridge_scope, called_class)| {
+                    (Some(native_class), Some(bridge_scope), Some(called_class))
+                })
+                .unwrap_or((None, None, None));
+            Ok(EvaluatedCallable::ObjectMethod {
+                object: receiver,
+                method,
+                called_class,
+                native_class,
+                bridge_scope,
+            })
+        }
+        EVAL_TAG_STRING => {
+            let class_name = String::from_utf8(values.string_bytes(receiver)?)
+                .map_err(|_| EvalStatus::RuntimeFatal)?;
+            if let Some(callable) = eval_special_class_array_callable(
+                &class_name,
+                &method,
+                lexical_scope,
+                context,
+                values,
+            )? {
+                return Ok(callable);
             }
-            Err(status)
+            let called_class = context
+                .eval_static_callable_called_class(callback, &class_name, &method)
+                .map(str::to_string);
+            let native_dispatch = context
+                .eval_static_callable_native_dispatch(callback, &class_name, &method)
+                .map(|(native_class, bridge_scope)| {
+                    (native_class.to_string(), bridge_scope.to_string())
+                });
+            let (native_class, bridge_scope) = native_dispatch
+                .map(|(native_class, bridge_scope)| (Some(native_class), Some(bridge_scope)))
+                .unwrap_or((None, None));
+            Ok(EvaluatedCallable::StaticMethod {
+                class_name,
+                method,
+                called_class,
+                native_class,
+                bridge_scope,
+            })
         }
-        (Ok(callable), Ok(())) => Ok((callable, receiver)),
+        _ => Err(EvalStatus::UnsupportedConstruct),
     }
 }
 
@@ -651,23 +431,4 @@ pub(in crate::interpreter) fn eval_string_callable(
         name: display_name.to_ascii_lowercase(),
         display_name,
     })
-}
-
-
-/// Probes the owned-argument builtin fast path without retaining an array receiver read.
-pub(in crate::interpreter) fn eval_owned_argument_callback_name(
-    callback: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    lexical_scope: Option<&ElephcEvalScope>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<String>, EvalStatus> {
-    let Ok(resolved) = eval_callable_with_optional_scope(callback, context, lexical_scope, values) else {
-        return Ok(None);
-    };
-    let name = match &resolved.callable {
-        EvaluatedCallable::Named { name, .. } if eval_builtin_uses_owned_arguments(name) => Some(name.clone()),
-        _ => None,
-    };
-    resolved.release(context, values)?;
-    Ok(name)
 }

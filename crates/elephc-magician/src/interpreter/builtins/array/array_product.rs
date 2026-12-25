@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_product",
+    name: "array_product",
     area: Array,
+    params: [array],
     direct: ArrayAggregate,
     values: ArrayAggregate,
 }

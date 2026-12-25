@@ -12,33 +12,6 @@
 use super::*;
 
 impl EvalStreamResources {
-    /// Returns every PHP resource incarnation, retaining closed entries as `Unknown`.
-    pub(crate) fn resource_entries(&self) -> Vec<(i64, &'static str)> {
-        let mut entries = self
-            .resource_types
-            .iter()
-            .map(|(payload, resource_type)| {
-                let visible_type = if self.is_live(*payload) {
-                    *resource_type
-                } else {
-                    "Unknown"
-                };
-                (*payload, visible_type)
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|(payload, _)| *payload);
-        entries
-    }
-
-    /// Returns the current PHP type name for one eval-owned resource payload.
-    pub(crate) fn resource_type(&self, payload: i64) -> Option<&'static str> {
-        let original = self.resource_types.get(&payload).copied()?;
-        Some(if self.is_live(payload) {
-            original
-        } else {
-            "Unknown"
-        })
-    }
 
     /// Removes a stream resource from the table, closing its file handle.
     pub(crate) fn close(&mut self, id: i64) -> bool {
@@ -62,78 +35,6 @@ impl EvalStreamResources {
     /// Returns whether a file-like stream resource exists.
     pub(crate) fn has_stream(&self, id: i64) -> bool {
         self.streams.contains_key(&id) || self.user_wrapper_streams.contains_key(&id)
-    }
-
-    /// Returns whether an eval-owned resource payload is still OPEN.
-    ///
-    /// Eval-created resources carry no close sentinel: their payload IS the key of these
-    /// tables (`EVAL_RESOURCE_PAYLOAD_BASE + n`), so negating it the way the compiled side
-    /// does would break every builtin that later resolves the handle. Their close state
-    /// therefore lives in the tables instead — `close()`, `pclose()` and
-    /// `close_directory()` REMOVE the entry, and `take_next_id()` never reuses a payload —
-    /// so "handed out and now in no table" is exactly "closed". That is what lets
-    /// `var_dump()` and `get_resource_type()` rename a closed eval resource to `Unknown`,
-    /// as PHP 8.5.6 does.
-    ///
-    /// THE PREDICATE IS "CLOSED UNLESS FOUND", so a table forgotten here would report a
-    /// LIVE resource as closed. The destructure below is therefore exhaustive and names
-    /// every field explicitly instead of sweeping the rest with `..`: adding a resource
-    /// table to `EvalStreamResources` must break this function's compile rather than
-    /// silently mislabel the resources it holds.
-    ///
-    /// `stream_contexts` and `hash_contexts` are consulted even though no close path ever
-    /// removes them, which keeps them permanently live — the behaviour eval `hash_init()`
-    /// has today, where the interpreter still hands back a resource although the compiled
-    /// side models a `HashContext` as an object. `curl_easy_handles` (curl feature only)
-    /// is the same shape for the same reason: `curl_close()` is a documented PHP 8 no-op,
-    /// so a curl handle id never leaves this table before `EvalStreamResources::drop`.
-    pub(crate) fn is_live(&self, id: i64) -> bool {
-        let EvalStreamResources {
-            chunk_sizes: _,
-            default_stream_context: _,
-            disabled_builtin_stream_wrappers: _,
-            next_id: _,
-            socket_names: _,
-            user_stream_wrapper_classes: _,
-            user_stream_wrappers: _,
-            directories,
-            filter_resources,
-            hash_contexts,
-            process_children,
-            resource_types: _,
-            socket_listeners,
-            stream_contexts,
-            streams,
-            user_wrapper_directories,
-            user_wrapper_streams,
-            #[cfg(feature = "curl")]
-            curl_easy_handles,
-            #[cfg(feature = "curl")]
-            curl_multi_handles,
-            #[cfg(feature = "curl")]
-            curl_share_handles,
-        } = self;
-        streams.contains_key(&id)
-            || user_wrapper_streams.contains_key(&id)
-            || directories.contains_key(&id)
-            || user_wrapper_directories.contains_key(&id)
-            || filter_resources.contains(&id)
-            || socket_listeners.contains_key(&id)
-            || hash_contexts.contains_key(&id)
-            || stream_contexts.contains_key(&id)
-            || process_children.contains_key(&id)
-            || {
-                #[cfg(feature = "curl")]
-                {
-                    curl_easy_handles.contains_key(&id)
-                        || curl_multi_handles.contains_key(&id)
-                        || curl_share_handles.contains_key(&id)
-                }
-                #[cfg(not(feature = "curl"))]
-                {
-                    false
-                }
-            }
     }
 
     /// Returns a local or remote socket name for a socket resource.
@@ -164,9 +65,9 @@ impl EvalStreamResources {
 
     /// Allocates an eval-local stream filter resource handle.
     pub(crate) fn open_filter_resource(&mut self) -> i64 {
-        let id = self.take_next_id();
+        let id = self.next_id;
+        self.next_id += 1;
         self.filter_resources.insert(id);
-        self.resource_types.insert(id, "stream filter");
         id
     }
 
@@ -203,26 +104,6 @@ impl EvalStreamResources {
         self.directories.get_mut(&id)?.read()
     }
 
-    /// Returns whether `id` names an open directory handle, native or userspace.
-    ///
-    /// PHP types a directory handle "stream": it is an open stream whose reads fail.
-    pub(crate) fn has_directory(&self, id: i64) -> bool {
-        self.directories.contains_key(&id) || self.user_wrapper_directories.contains_key(&id)
-    }
-
-    /// Returns whether `id` names a stream context resource.
-    pub(crate) fn has_stream_context(&self, id: i64) -> bool {
-        self.stream_contexts.contains_key(&id)
-    }
-
-    /// Returns whether `id` names a hash context that is still live.
-    ///
-    /// `finalize_hash_context()` removes the entry, so a context that was handed out and is
-    /// no longer here is exactly PHP's "finalized HashContext".
-    pub(crate) fn has_hash_context(&self, id: i64) -> bool {
-        self.hash_contexts.contains_key(&id)
-    }
-
     /// Feeds bytes into an incremental hash context.
     pub(crate) fn update_hash_context(&mut self, id: i64, data: &[u8]) -> bool {
         let Some(context) = self.hash_contexts.get_mut(&id) else {
@@ -238,10 +119,7 @@ impl EvalStreamResources {
 
     /// Returns the persisted options for a stream context resource.
     pub(crate) fn stream_context_options(&self, id: i64) -> Option<RuntimeCellHandle> {
-        self.stream_contexts
-            .get(&id)
-            .and_then(|context| context.options)
-            .map(RuntimeCellHandle::borrowed)
+        self.stream_contexts.get(&id).and_then(|context| context.options)
     }
 
     /// Replaces persisted options for a stream context resource.
@@ -290,21 +168,6 @@ impl EvalStreamResources {
         Some(output)
     }
 
-    /// Writes bytes to a stream resource, reporting a failed write's OS errno.
-    ///
-    /// Returns `None` for an unknown id, `Some(Ok(n))` after a write, and
-    /// `Some(Err(errno))` when the descriptor rejected it (e.g. `EPIPE`).
-    pub(crate) fn write_reporting_errno(&mut self, id: i64, data: &[u8]) -> Option<Result<usize, i32>> {
-        let stream = self.streams.get_mut(&id)?;
-        match stream.file.write(data) {
-            Ok(written) => {
-                stream.eof = false;
-                Some(Ok(written))
-            }
-            Err(error) => Some(Err(error.raw_os_error().unwrap_or(libc::EIO))),
-        }
-    }
-
     /// Writes all provided bytes to a stream resource and returns the written byte count.
     pub(crate) fn write(&mut self, id: i64, data: &[u8]) -> Option<usize> {
         let stream = self.streams.get_mut(&id)?;
@@ -328,14 +191,6 @@ impl EvalStreamResources {
             libc::isatty(stream.file.as_raw_fd())
         };
         Some(result == 1)
-    }
-
-    /// Returns the host file descriptor backing an eval-owned stream or socket listener.
-    pub(crate) fn raw_fd(&self, id: i64) -> Option<i32> {
-        self.streams
-            .get(&id)
-            .map(|stream| stream.file.as_raw_fd())
-            .or_else(|| self.socket_listeners.get(&id).map(AsRawFd::as_raw_fd))
     }
 
     /// Toggles blocking mode on a stream's file descriptor.
@@ -453,12 +308,8 @@ impl EvalStreamResources {
         let context = self.hash_contexts.remove(&id)?;
         let mut output = [0_u8; 64];
         let len = unsafe {
-            // `elephc_crypto_final` digests a clone and leaves the handle alive for its
-            // owner. The table entry was just removed, so this is the last owner and the
-            // handle is freed here; `Drop` only frees the contexts still in the table.
-            let len = elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr());
-            elephc_crypto::elephc_crypto_free(context.handle);
-            len
+            // elephc-crypto consumes and frees the owned context handle here.
+            elephc_crypto::elephc_crypto_final(context.handle, output.as_mut_ptr())
         };
         eval_hash_digest_bytes(len, &output)
     }
@@ -543,53 +394,4 @@ impl EvalStreamResources {
         })
     }
 
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A payload that was never handed out is not live, and one that was is — until the
-    /// matching close removes it.
-    ///
-    /// This is the predicate `var_dump()` and `get_resource_type()` invert to decide
-    /// between `stream` and `Unknown`, so both directions matter: an always-true answer
-    /// would keep the pre-fix behaviour, and an always-false one would rename every LIVE
-    /// eval resource to `Unknown`.
-    #[test]
-    fn a_filter_resource_is_live_only_between_its_open_and_close() {
-        let mut resources = EvalStreamResources::default();
-        let unused = resources.take_next_id();
-        assert!(!resources.is_live(unused));
-
-        let id = resources.open_filter_resource();
-        assert!(resources.is_live(id));
-        assert!(resources.close_filter_resource(id));
-        assert!(!resources.is_live(id));
-    }
-
-    /// A payload from outside the eval namespace is never live here.
-    ///
-    /// Host resources are keyed by file descriptors and allocator handles and live in the
-    /// compiled program, not in these tables, so `is_live` must not be consulted for them
-    /// — `eval_resource_is_closed` gates on `EVAL_RESOURCE_PAYLOAD_BASE` for exactly that
-    /// reason. This pins the shape of the answer if the gate is ever removed by accident.
-    #[test]
-    fn a_host_payload_is_never_live_in_the_eval_tables() {
-        let resources = EvalStreamResources::default();
-        assert!(!resources.is_live(3));
-        assert!(!resources.is_live(0));
-    }
-
-    /// A stream context stays live forever, because no close path removes one.
-    ///
-    /// `is_live` is a "closed unless found" test, so a table left out of it would report
-    /// its live resources as `Unknown`. `stream_contexts` and `hash_contexts` are the two
-    /// tables with no remover at all, which makes them the most likely to be forgotten.
-    #[test]
-    fn a_stream_context_stays_live_because_nothing_closes_one() {
-        let mut resources = EvalStreamResources::default();
-        let id = resources.insert_stream_context(EvalStreamContext { options: None });
-        assert!(resources.is_live(id));
-    }
 }

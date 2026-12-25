@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the eval stream-wrapper registry helper.
 
 eval_builtin! {
-    contract: "stream_get_wrappers",
+    name: "stream_get_wrappers",
     area: String,
+    params: [],
     direct: StreamIntrospection,
     values: StreamIntrospection,
 }

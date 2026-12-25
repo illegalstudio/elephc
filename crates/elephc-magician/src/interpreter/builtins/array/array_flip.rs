@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_flip",
+    name: "array_flip",
     area: Array,
+    params: [array],
     direct: ArrayFlip,
     values: ArrayFlip,
 }

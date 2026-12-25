@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "log2",
+    name: "log2",
     area: Math,
+    params: [num],
     direct: Log2,
     values: Log2,
 }

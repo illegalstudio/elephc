@@ -8,8 +8,9 @@
 //! - Eval does not maintain a PHP realpath cache, so this returns a stable empty array.
 
 eval_builtin! {
-    contract: "realpath_cache_get",
+    name: "realpath_cache_get",
     area: Filesystem,
+    params: [],
     direct: Filesystem,
     values: Filesystem,
 }

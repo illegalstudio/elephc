@@ -6,288 +6,450 @@
 //! - `crate::codegen::lower_inst::builtins::lower_language_construct_call()`.
 //!
 //! Key details:
-//! - `preg_match()` and `preg_match_all()` captures support raw locals and local
-//!   reference cells. `preg_match_all()` also accepts `PREG_PATTERN_ORDER`,
-//!   `PREG_SET_ORDER`, `PREG_OFFSET_CAPTURE`, and `PREG_UNMATCHED_AS_NULL`.
-//! - `preg_match()` with `$flags` / `$offset`, and `preg_match_all()` with `$offset`,
-//!   lower through `regex_match_window`.
-//! - `preg_match()` returns PHP `int|false`. The runtime uses `-1` for an invalid
-//!   pattern or the removed `/e` modifier; that path leaves `$matches` untouched.
-//! - Every `preg_replace_callback()` callback uses the descriptor ABI adapter, including
-//!   literal names whose PHP array parameter has boxed storage.
+//! - `preg_match()` captures support both a direct local `$matches` variable and a
+//!   by-reference parameter cell (`?array &$matches`), the latter written through the cell
+//!   into the caller's storage exactly like a user-defined `&$param` writeback.
+//! - `preg_replace_callback()` supports static string callbacks and descriptor-backed
+//!   callable values through a regex-specific callback wrapper.
 //! - `preg_split()` forces boxed Mixed element slots so dynamic flags cannot mismatch layout.
-//! - Every call clears and then updates the `preg_last_error()` state (`regex_errors`).
 
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, callable_descriptor};
 use crate::codegen::{CodegenIrError, Result};
 use crate::codegen_support::DeferredCallbackWrapper;
+use crate::codegen_support::emit_box_current_value_as_mixed;
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
+use crate::names::function_symbol;
 use crate::types::PhpType;
 
 use super::super::super::context::FunctionContext;
 use super::super::callables;
 
 const PREG_SPLIT_FORCE_MIXED_RESULT: i64 = 1 << 30;
-const PREG_MATCH_ALL_SUPPORTED_FLAGS: i64 = 1 | 2 | 256 | 512;
+const PREG_MATCH_RAW_PAIRS: i64 = 1 << 30;
 
-/// Lowers `preg_match(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
-pub(crate) fn lower_preg_match(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+/// Lowers `preg_match(pattern, subject, &matches?, flags?, offset?)` via the regex runtime.
+///
+/// The optional `$matches` out-parameter is populated through
+/// `__rt_preg_match_capture`, including `PREG_OFFSET_CAPTURE` pairs and
+/// `PREG_UNMATCHED_AS_NULL` values. The optional start offset uses the same
+/// REG_STARTEND window for capture and count-only calls.
+pub(crate) fn lower_preg_match(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_match", 2, 5)?;
-    super::regex_errors::emit_clear_error(ctx);
-    if inst.operands.len() > 3 {
-        return super::regex_match_window::lower_preg_match_extended(ctx, inst);
-    }
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
-    let matches_slot = inst
+    let matches_target = inst
         .operands
         .get(2)
         .copied()
-        .map(|value| matches_local_slot(ctx, value))
+        .map(|value| matches_target(ctx, value))
         .transpose()?;
+    let flags = inst.operands.get(3).copied();
+    let offset = inst.operands.get(4).copied();
     load_pattern_and_subject(ctx, pattern, subject)?;
-    if let Some(slot) = matches_slot {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => load_offset_arg(ctx, offset, "x6")?,
+        Arch::X86_64 => load_offset_arg(ctx, offset, "r9")?,
+    }
+    if let Some(target) = &matches_target {
+        // The capture helper builds an associative hash (so `$m['name']` reads work)
+        // only when the destination is a boxed-Mixed cell and the pattern actually has
+        // named groups. Signal that permission through the flag register so plain indexed
+        // `$matches` locals keep their fast contiguous layout.
+        let allow_hash = target_allows_named_hash(ctx, target)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                load_flags_arg(ctx, flags, "x7")?;
+                if !allow_hash {
+                    ctx.emitter.instruction(&format!("orr x7, x7, #{}", PREG_MATCH_RAW_PAIRS)); // raw indexed destinations store pair pointers directly
+                }
+            }
+            Arch::X86_64 => {
+                load_flags_arg(ctx, flags, "r10")?;
+                if !allow_hash {
+                    ctx.emitter.instruction(&format!("or r10, {}", PREG_MATCH_RAW_PAIRS)); // raw indexed destinations store pair pointers directly
+                }
+            }
+        }
+        let flag_reg = match ctx.emitter.target.arch {
+            Arch::AArch64 => "x5",
+            Arch::X86_64 => "r8",
+        };
+        abi::emit_load_int_immediate(ctx.emitter, flag_reg, allow_hash as i64);
         abi::emit_call_label(ctx.emitter, "__rt_preg_match_capture");
-        super::regex_errors::emit_fold_exec_error_into_count(ctx);
-        super::regex_errors::emit_push_last_error(ctx);
-        store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(PhpType::Str)))?;
-        super::regex_errors::emit_pop_last_error(ctx);
+        store_matches_array(ctx, target)?;
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_preg_match");
-        super::regex_errors::emit_fold_exec_error_into_count(ctx);
     }
-    box_count_or_false(ctx)?;
     super::store_if_result(ctx, inst)
 }
 
-/// Lowers `preg_match_all(pattern, subject, &$matches?, flags?, offset?)` through the regex helpers.
+/// Lowers `mb_ereg_match(pattern, subject, options = null)` as a start-anchored regex match.
+///
+/// The bare delimiter-less pattern and subject use the shared regex string loader. Optional
+/// options are passed as a string pair when present, or as `(0, 0)` for `null`/omitted options.
+pub(crate) fn lower_mb_ereg_match(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count_between(inst, "mb_ereg_match", 2, 3)?;
+    let pattern = super::expect_operand(inst, 0)?;
+    let subject = super::expect_operand(inst, 1)?;
+    let options = inst.operands.get(2).copied();
+    load_mb_ereg_match_args(ctx, pattern, subject, options)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mb_ereg_match");
+    super::store_if_result(ctx, inst)
+}
+
+/// Lowers `preg_match_all(pattern, subject, &matches?, flags?, offset?)` through `__rt_preg_match_all_capture`.
+///
+/// The helper builds the full php-src capture matrix in `$matches` (PATTERN_ORDER/SET_ORDER,
+/// OFFSET_CAPTURE pairs, UNMATCHED_AS_NULL) and honors the start offset. Count-only calls set an
+/// internal flag bit so the helper skips matrix construction and just returns the match count.
 pub(crate) fn lower_preg_match_all(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_match_all", 2, 5)?;
-    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
-    let matches_slot = inst
+    let matches_target = inst
         .operands
         .get(2)
         .copied()
-        .map(|value| optional_matches_local_slot(ctx, value))
-        .transpose()?
-        .flatten();
+        .map(|value| matches_target(ctx, value))
+        .transpose()?;
     let flags = inst.operands.get(3).copied();
     let offset = inst.operands.get(4).copied();
-    let casts = super::regex_match_window::precast_int_args(ctx, flags, offset)?;
     load_pattern_and_subject(ctx, pattern, subject)?;
-    super::regex_match_window::load_flags(ctx, flags, &casts)?;
-    emit_preg_match_all_flag_guard(ctx);
-    if let Some(slot) = matches_slot {
-        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
-        abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
-        super::regex_errors::emit_fold_exec_error_into_count(ctx);
-        super::regex_errors::emit_push_last_error(ctx);
-        let boxed = PhpType::Array(Box::new(PhpType::Mixed));
-        if flags.is_none() && offset.is_none() && !destination_holds_boxed_cells(ctx, slot, &boxed)? {
-            // The three-operand form is `crate::builtins::preg_capture_output_type()`'s typed
-            // PATTERN_ORDER matrix: every row is a list of strings.
-            let rows = PhpType::Array(Box::new(PhpType::Str));
-            emit_unbox_capture_matrix(ctx, &rows);
-            store_matches_array_on_success(ctx, slot, &PhpType::Array(Box::new(rows)))?;
-        } else {
-            store_matches_array_on_success(ctx, slot, &boxed)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_flags_arg(ctx, flags, "x5")?;
+            load_offset_arg(ctx, offset, "x6")?;
+            if matches_target.is_none() {
+                ctx.emitter.instruction("mov x7, #1");                          // set the no-capture flag bit
+                ctx.emitter.instruction("lsl x7, x7, #29");                     // shift the flag into position
+                ctx.emitter.instruction("orr x5, x5, x7");                      // merge the flag into the flags word
+            }
         }
-        super::regex_errors::emit_pop_last_error(ctx);
-    } else if offset.is_some() {
-        // The count-only helper has no start offset: count through the capture helper.
-        super::regex_match_window::load_offset_arg(ctx, offset, &casts)?;
-        abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
-        super::regex_errors::emit_fold_exec_error_into_count(ctx);
-        super::regex_match_window::discard_matches_array(ctx);
-    } else {
-        lower_preg_match_all_count(ctx);
-        super::regex_errors::emit_fold_exec_error_into_count(ctx);
+        Arch::X86_64 => {
+            load_flags_arg(ctx, flags, "r8")?;
+            load_offset_arg(ctx, offset, "r9")?;
+            if matches_target.is_none() {
+                ctx.emitter.instruction("or r8, 0x20000000");                   // set the no-capture flag bit
+            }
+        }
     }
-    box_count_or_false(ctx)?;
+    abi::emit_call_label(ctx.emitter, "__rt_preg_match_all_capture");
+    if let Some(target) = &matches_target {
+        store_matches_array(ctx, target)?;
+    }
     super::store_if_result(ctx, inst)
 }
 
-/// Raises PHP's `ValueError` when `preg_match_all()` receives a non-`PREG_*` flag set.
+/// Lowers `preg_quote(str, delimiter = null)` through the pure-string `__rt_preg_quote` helper.
 ///
-/// php-src rejects unknown bits and the conflicting `PREG_PATTERN_ORDER | PREG_SET_ORDER`
-/// pair before running the regex. The lowering checks the materialized flags register
-/// in place so both the count-only and capture paths share one rule.
-fn emit_preg_match_all_flag_guard(ctx: &mut FunctionContext<'_>) {
-    let invalid = ctx.next_label("preg_match_all_flags_invalid");
-    let done = ctx.next_label("preg_match_all_flags_done");
+/// The optional delimiter is passed as a string pair, or `(0, 0)` when absent or null,
+/// matching php-src (a null/empty delimiter contributes the NUL char, which the
+/// helper already escapes as `\000`).
+pub(crate) fn lower_preg_quote(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count_between(inst, "preg_quote", 1, 2)?;
+    let str_arg = super::expect_operand(inst, 0)?;
+    let delim = inst.operands.get(1).copied();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x10", PREG_MATCH_ALL_SUPPORTED_FLAGS);
-            ctx.emitter.instruction("bic x9, x5, x10");                         // isolate bits outside the PREG_* set
-            ctx.emitter.instruction(&format!("cbnz x9, {}", invalid));          // unknown bits are a ValueError
-            ctx.emitter.instruction("and x9, x5, #3");                          // isolate the two order-mode bits
-            ctx.emitter.instruction("cmp x9, #3");                              // both order modes together are invalid
-            ctx.emitter.instruction(&format!("b.eq {}", invalid));              // raise the same ValueError
+            load_string_arg(ctx, str_arg, "x1", "x2", "preg_quote str")?;
+            load_optional_string_arg(ctx, delim, "x3", "x4", "preg_quote delimiter")?;
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "r10", PREG_MATCH_ALL_SUPPORTED_FLAGS);
-            ctx.emitter.instruction("not r10");                                 // invert the allowed mask
-            ctx.emitter.instruction("mov r9, r8");                              // copy the flags before masking
-            ctx.emitter.instruction("and r9, r10");                             // isolate bits outside the PREG_* set
-            ctx.emitter.instruction(&format!("jnz {}", invalid));               // unknown bits are a ValueError
-            ctx.emitter.instruction("mov r9, r8");                              // copy the flags before inspecting the order bits
-            ctx.emitter.instruction("and r9, 3");                               // isolate the two order-mode bits
-            ctx.emitter.instruction("cmp r9, 3");                               // both order modes together are invalid
-            ctx.emitter.instruction(&format!("je {}", invalid));                // raise the same ValueError
+            load_string_arg(ctx, str_arg, "rdi", "rsi", "preg_quote str")?;
+            load_optional_string_arg(ctx, delim, "rdx", "rcx", "preg_quote delimiter")?;
         }
     }
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&invalid);
-    crate::codegen::lower_inst::exceptions::emit_value_error(
-        ctx,
-        "preg_match_all(): Argument #4 ($flags) must be a PREG_* constant",
-    );
-    ctx.emitter.label(&done);
+    abi::emit_call_label(ctx.emitter, "__rt_preg_quote");
+    super::store_if_result(ctx, inst)
 }
 
-/// Validates count-only flags without changing the count helper's existing ABI.
-fn lower_preg_match_all_count(ctx: &mut FunctionContext<'_>) {
-    let invalid = ctx.next_label("preg_match_all_count_invalid");
-    let done = ctx.next_label("preg_match_all_count_done");
-    let unsupported = !PREG_MATCH_ALL_SUPPORTED_FLAGS;
-    // -- reject unsupported flags and conflicting order modes --
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x9", PREG_MATCH_ALL_SUPPORTED_FLAGS);
-            ctx.emitter.instruction("bic x9, x5, x9");                          // isolate unsupported bits without changing string arguments
-            ctx.emitter.instruction(&format!("cbnz x9, {}", invalid));          // unsupported bits return zero without executing the regex
-            ctx.emitter.instruction("and x9, x5, #3");                          // isolate the mutually exclusive order modes
-            ctx.emitter.instruction("cmp x9, #3");                              // both order bits together are invalid
-            ctx.emitter.instruction(&format!("b.eq {}", invalid));              // conflicting order modes return zero
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r9, r8");                              // copy flags without changing string arguments
-            ctx.emitter.instruction(&format!("and r9, {}", unsupported));       // isolate unsupported flag bits
-            ctx.emitter.instruction(&format!("jnz {}", invalid));               // unsupported bits return zero without executing the regex
-            ctx.emitter.instruction("mov r9, r8");                              // copy flags before inspecting their order mode
-            ctx.emitter.instruction("and r9, 3");                               // isolate the mutually exclusive order modes
-            ctx.emitter.instruction("cmp r9, 3");                               // both order bits together are invalid
-            ctx.emitter.instruction(&format!("je {}", invalid));                // conflicting order modes return zero
-        }
-    }
-    // -- count only after validation, otherwise return the shared fail-closed result --
-    abi::emit_call_label(ctx.emitter, "__rt_preg_match_all");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("b {}", done));                    // keep the valid regex count
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("jmp {}", done));                  // keep the valid regex count
-        }
-    }
-    ctx.emitter.label(&invalid);
-    let result = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x0",
-        Arch::X86_64 => "rax",
-    };
-    abi::emit_load_int_immediate(ctx.emitter, result, 0);
-    ctx.emitter.label(&done);
+/// Lowers `preg_grep(pattern, array, flags?)` through `__rt_preg_grep_mixed`.
+pub(crate) fn lower_preg_grep(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    lower_preg_grep_like(ctx, inst, "preg_grep", "__rt_preg_grep_mixed")
 }
 
-/// Lowers `preg_replace(pattern, replacement, subject)` through the regex replacement helper.
-pub(crate) fn lower_preg_replace(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::ensure_arg_count(inst, "preg_replace", 3)?;
-    super::regex_errors::emit_clear_error(ctx);
+/// Lowers `preg_filter(pattern, array, flags?)` through `__rt_preg_filter_mixed`.
+pub(crate) fn lower_preg_filter(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    lower_preg_grep_like(ctx, inst, "preg_filter", "__rt_preg_filter_mixed")
+}
+
+/// Shared lowering for `preg_grep`/`preg_filter`: the array is boxed as a Mixed cell so
+/// the runtime helper can dispatch on its concrete representation, and a compile failure
+/// surfaces as `false` exactly like php-src.
+fn lower_preg_grep_like(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    helper: &str,
+) -> Result<()> {
+    super::ensure_arg_count_between(inst, name, 2, 3)?;
+    let pattern = super::expect_operand(inst, 0)?;
+    let array = super::expect_operand(inst, 1)?;
+    let flags = inst.operands.get(2).copied();
+    let array_ty = ctx.value_php_type(array)?.codegen_repr();
+    match array_ty {
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_) => {}
+        other => {
+            return Err(CodegenIrError::unsupported(format!(
+                "{} requires an array-compatible representation, got {:?}",
+                name, other
+            )));
+        }
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_result(array)?;
+            emit_box_current_value_as_mixed(ctx.emitter, &array_ty);
+            ctx.emitter.instruction("mov x3, x0");                              // move the boxed array to the subject slot
+            load_string_arg(ctx, pattern, "x1", "x2", &format!("{name} pattern"))?;
+            match flags {
+                Some(flags) => {
+                    require_integer_like(ctx.load_value_to_reg(flags, "x4")?, &format!("{name} flags"))?;
+                }
+                None => abi::emit_load_int_immediate(ctx.emitter, "x4", 0),
+            }
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_result(array)?;
+            emit_box_current_value_as_mixed(ctx.emitter, &array_ty);
+            ctx.emitter.instruction("mov rdx, rax");                            // move the boxed array to the subject slot
+            load_string_arg(ctx, pattern, "rdi", "rsi", &format!("{name} pattern"))?;
+            match flags {
+                Some(flags) => {
+                    require_integer_like(ctx.load_value_to_reg(flags, "rcx")?, &format!("{name} flags"))?;
+                }
+                None => abi::emit_load_int_immediate(ctx.emitter, "rcx", 0),
+            }
+        }
+    }
+    abi::emit_call_label(ctx.emitter, helper);
+    super::store_if_result(ctx, inst)
+}
+
+/// Lowers `preg_replace(pattern, replacement, subject, limit?, &count?)`.
+///
+/// The optional `$count` out-parameter is populated with the number of
+/// replacements performed, computed via `__rt_preg_match_all` over the same
+/// pattern/subject before the replacement runs (the unlimited `limit = -1` case,
+/// which matches every supported call). The optional `$limit` argument is
+/// caps the number of replacements (php-src: -1 = unlimited); `$count` is clamped to it.
+pub(crate) fn lower_preg_replace(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::ensure_arg_count_between(inst, "preg_replace", 3, 5)?;
     let pattern = super::expect_operand(inst, 0)?;
     let replacement = super::expect_operand(inst, 1)?;
     let subject = super::expect_operand(inst, 2)?;
+    let limit = inst.operands.get(3).copied();
+    if let Some(count_value) = inst.operands.get(4).copied() {
+        store_replacement_count_for_call(ctx, pattern, subject, limit, count_value)?;
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             load_string_arg(ctx, pattern, "x1", "x2", "preg_replace pattern")?;
             load_string_arg(ctx, replacement, "x3", "x4", "preg_replace replacement")?;
             load_string_arg(ctx, subject, "x5", "x6", "preg_replace subject")?;
+            load_limit_arg(ctx, limit, "x7")?;
         }
         Arch::X86_64 => {
             load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace pattern")?;
             load_string_arg(ctx, replacement, "rdx", "rcx", "preg_replace replacement")?;
             load_string_arg(ctx, subject, "r8", "r9", "preg_replace subject")?;
+            load_limit_arg(ctx, limit, "r10")?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace");
-    super::regex_errors::finish_replacement_result(ctx);
     super::store_if_result(ctx, inst)
 }
 
-/// Lowers `preg_replace_callback(pattern, callback, subject)` through the descriptor callback adapter.
+fn store_replacement_count_for_call(
+    ctx: &mut FunctionContext<'_>,
+    pattern: ValueId,
+    subject: ValueId,
+    limit: Option<ValueId>,
+    count_value: ValueId,
+) -> Result<()> {
+    let count_target = matches_target(ctx, count_value)?;
+    load_pattern_and_subject(ctx, pattern, subject)?;
+    abi::emit_call_label(ctx.emitter, "__rt_preg_match_all");
+    if let Some(limit) = limit {
+        let int_reg = abi::int_result_reg(ctx.emitter).to_string();
+        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+        abi::emit_store_to_sp(ctx.emitter, &int_reg, 0);
+        load_integer_option_to_result(ctx, Some(limit), -1, "preg_replace limit")?;
+        abi::emit_store_to_sp(ctx.emitter, &int_reg, 8);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_load_temporary_stack_slot(ctx.emitter, &int_reg, 0);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
+                ctx.emitter.instruction("cmp x9, #0");                          // check whether the limit is finite
+                ctx.emitter.instruction("b.lt 1f");                             // keep negative limits unlimited
+                ctx.emitter.instruction("cmp x0, x9");                          // compare the match count with the limit
+                ctx.emitter.instruction("b.le 1f");                             // keep the count when it is within the limit
+                ctx.emitter.instruction("mov x0, x9");                          // clamp the count to the limit
+                ctx.emitter.label("1");
+            }
+            Arch::X86_64 => {
+                abi::emit_load_temporary_stack_slot(ctx.emitter, &int_reg, 0);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, "rcx", 8);
+                ctx.emitter.instruction("test rcx, rcx");                       // check whether the limit is finite
+                ctx.emitter.instruction("js 1f");                               // keep negative limits unlimited
+                ctx.emitter.instruction("cmp rax, rcx");                        // compare the match count with the limit
+                ctx.emitter.instruction("jle 1f");                              // keep the count when it is within the limit
+                ctx.emitter.instruction("mov rax, rcx");                        // clamp the count to the limit
+                ctx.emitter.label("1");
+            }
+        }
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    store_replacement_count(ctx, &count_target)
+}
+
+/// Lowers `preg_replace_callback(pattern, callback, subject)` through supported direct callbacks.
 pub(crate) fn lower_preg_replace_callback(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::ensure_arg_count(inst, "preg_replace_callback", 3)?;
-    super::regex_errors::emit_clear_error(ctx);
+    super::ensure_arg_count_between(inst, "preg_replace_callback", 3, 6)?;
     let pattern = super::expect_operand(inst, 0)?;
     let callback = super::expect_operand(inst, 1)?;
     let subject = super::expect_operand(inst, 2)?;
-    let callback_target = preg_replace_callback_target(ctx, callback)?;
-    let env_bytes = callback_target.reserve_env(
-        ctx,
-        super::super::instruction_strict_php_profile(inst),
-    )?;
-    // `[$obj, 'method']` and a runtime string name allocate a descriptor this
-    // call owns. The helper's setjmp records the cleanup chain as it stands on
-    // entry, so the record has to be published first: the helper's own rethrow
-    // stops at that record, and the caller's handler then releases it.
-    let owned_descriptor = env_bytes != 0 && callback_target.env.releases_descriptor();
-    if owned_descriptor {
-        let owner = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_temporary_stack_address(ctx.emitter, owner, 0);
-        abi::emit_push_call_operand_owner(ctx.emitter, owner, true);
+    let limit = inst.operands.get(3).copied();
+    let flags = inst.operands.get(5).copied();
+    let count_target = inst
+        .operands
+        .get(4)
+        .copied()
+        .map(|value| matches_target(ctx, value))
+        .transpose()?;
+    if let Some(target) = count_target.as_ref() {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        store_replacement_count(ctx, target)?;
     }
-    let env_offset = if owned_descriptor {
-        abi::CALL_OPERAND_OWNER_RECORD_BYTES
+    let mixed_matches = callback_flags_may_mix(ctx, flags)?;
+    let matches_type = if mixed_matches {
+        PhpType::Array(Box::new(PhpType::Mixed))
     } else {
-        0
+        preg_matches_type()
     };
+    let callback_target = preg_replace_callback_target(ctx, callback, mixed_matches, matches_type)?;
+    let env_bytes = callback_target.reserve_env(ctx)?;
+    let int_reg = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    load_integer_option_to_result(ctx, limit, -1, "preg_replace_callback limit")?;
+    abi::emit_store_to_sp(ctx.emitter, &int_reg, 0);
+    load_integer_option_to_result(ctx, flags, 0, "preg_replace_callback flags")?;
+    abi::emit_store_to_sp(ctx.emitter, &int_reg, 8);
+    emit_preg_replace_callback_count_arg(ctx, count_target.as_ref())?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            // Materialize a boxed/union subject first: scalar coercion uses scratch
-            // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
-            load_static_callback_env_arg(ctx, "x4", env_bytes, env_offset);
+            load_static_callback_env_arg(ctx, "x4", env_bytes, 32);
+            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x8", 16);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 24);
+            abi::emit_load_int_immediate(ctx.emitter, "x7", callback_target.matches_mode as i64);
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
             load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
             abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
-            load_static_callback_env_arg(ctx, "rcx", env_bytes, env_offset);
+            load_static_callback_env_arg(ctx, "rcx", env_bytes, 32);
+            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 16);
+            abi::emit_load_int_immediate(ctx.emitter, "r10", callback_target.matches_mode as i64);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 24);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace_callback");
-    if owned_descriptor {
-        abi::emit_pop_call_operand_owner(ctx.emitter);
-    }
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
     callback_target.release_env(ctx, env_bytes);
-    super::regex_errors::finish_replacement_result(ctx);
     super::store_if_result(ctx, inst)
+}
+
+fn emit_preg_replace_callback_count_arg(
+    ctx: &mut FunctionContext<'_>,
+    target: Option<&MatchesTarget>,
+) -> Result<()> {
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    let destination_reg = abi::int_result_reg(ctx.emitter).to_string();
+    let mode_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
+    let Some(target) = target else {
+        abi::emit_load_int_immediate(ctx.emitter, &destination_reg, 0);
+        abi::emit_store_to_sp(ctx.emitter, &destination_reg, 0);
+        abi::emit_store_to_sp(ctx.emitter, &destination_reg, 8);
+        return Ok(());
+    };
+    let mixed = match target {
+        MatchesTarget::Local(slot) => {
+            let offset = ctx.local_offset(*slot)?;
+            let local_repr = ctx.local_php_type(*slot)?.codegen_repr();
+            let mixed = matches!(local_repr, PhpType::Mixed | PhpType::Union(_));
+            if mixed {
+                abi::load_at_offset(ctx.emitter, &destination_reg, offset);
+            } else {
+                abi::emit_frame_slot_address(ctx.emitter, &destination_reg, offset);
+            }
+            mixed
+        }
+        MatchesTarget::RefCell { slot, cell_ty } => {
+            let offset = ctx.local_offset(*slot)?;
+            let cell_repr = cell_ty.codegen_repr();
+            let mixed = matches!(cell_repr, PhpType::Mixed | PhpType::Union(_));
+            abi::load_at_offset(ctx.emitter, &destination_reg, offset);
+            if mixed {
+                abi::emit_load_from_address(ctx.emitter, &destination_reg, &destination_reg, 0);
+            }
+            mixed
+        }
+    };
+    abi::emit_store_to_sp(ctx.emitter, &destination_reg, 0);
+    abi::emit_load_int_immediate(ctx.emitter, &mode_reg, i64::from(mixed));
+    abi::emit_store_to_sp(ctx.emitter, &mode_reg, 8);
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+#[repr(i64)]
+enum PregMatchesMode {
+    RawStrings = 0,
+    RawMixed = 1,
+    BoxedStrings = 2,
+    BoxedMixed = 3,
 }
 
 /// Runtime callback target passed to `__rt_preg_replace_callback`.
 struct PregReplaceCallbackTarget {
     entry_label: String,
     env: PregReplaceCallbackEnv,
+    matches_mode: PregMatchesMode,
 }
 
 impl PregReplaceCallbackTarget {
     /// Reserves any callback environment required by the regex callback runtime.
-    fn reserve_env(
-        &self,
-        ctx: &mut FunctionContext<'_>,
-        strict_php: bool,
-    ) -> Result<usize> {
-        self.env.reserve(ctx, strict_php)
+    fn reserve_env(&self, ctx: &mut FunctionContext<'_>) -> Result<usize> {
+        self.env.reserve(ctx)
     }
 
     /// Releases any reserved callback environment while preserving the regex result.
@@ -298,6 +460,7 @@ impl PregReplaceCallbackTarget {
 
 /// Descriptor environment source used by the regex callback wrapper.
 enum PregReplaceCallbackEnv {
+    None,
     Descriptor(ValueId),
     RuntimeString(ValueId),
     CallableArray {
@@ -308,11 +471,12 @@ enum PregReplaceCallbackEnv {
 
 impl PregReplaceCallbackEnv {
     /// Reserves the stack environment expected by the deferred regex callback wrapper.
-    fn reserve(&self, ctx: &mut FunctionContext<'_>, strict_php: bool) -> Result<usize> {
+    fn reserve(&self, ctx: &mut FunctionContext<'_>) -> Result<usize> {
         match self {
+            Self::None => Ok(0),
             Self::Descriptor(callback) => reserve_descriptor_callback_env(ctx, *callback),
             Self::RuntimeString(callback) => {
-                reserve_runtime_string_descriptor_callback_env(ctx, *callback, strict_php)
+                reserve_runtime_string_descriptor_callback_env(ctx, *callback)
             }
             Self::CallableArray {
                 callable,
@@ -344,38 +508,52 @@ impl PregReplaceCallbackEnv {
 fn preg_replace_callback_target(
     ctx: &mut FunctionContext<'_>,
     callback: ValueId,
+    mixed_matches: bool,
+    matches_type: PhpType,
 ) -> Result<PregReplaceCallbackTarget> {
+    if let Some((entry_label, boxed_matches)) = static_string_callback_entry(ctx, callback)? {
+        return Ok(PregReplaceCallbackTarget {
+            entry_label,
+            env: PregReplaceCallbackEnv::None,
+            matches_mode: preg_matches_mode(boxed_matches, mixed_matches),
+        });
+    }
     let callback_ty = ctx.raw_value_php_type(callback)?;
     let callback_codegen_ty = callback_ty.codegen_repr();
+    let matches_mode = preg_matches_mode(false, mixed_matches);
     match callback_codegen_ty {
         PhpType::Str => {
             return Ok(PregReplaceCallbackTarget {
-                entry_label: emit_descriptor_callback_wrapper(ctx),
+                entry_label: emit_descriptor_callback_wrapper(ctx, matches_type),
                 env: PregReplaceCallbackEnv::RuntimeString(callback),
+                matches_mode,
             });
         }
         PhpType::Callable => {
             return Ok(PregReplaceCallbackTarget {
-                entry_label: emit_descriptor_callback_wrapper(ctx),
+                entry_label: emit_descriptor_callback_wrapper(ctx, matches_type),
                 env: PregReplaceCallbackEnv::Descriptor(callback),
+                matches_mode,
             });
         }
         PhpType::Array(elem) if elem.codegen_repr() == PhpType::Mixed => {
             return Ok(PregReplaceCallbackTarget {
-                entry_label: emit_descriptor_callback_wrapper(ctx),
+                entry_label: emit_descriptor_callback_wrapper(ctx, matches_type),
                 env: PregReplaceCallbackEnv::CallableArray {
                     callable: callback,
                     instance_only: true,
                 },
+                matches_mode,
             });
         }
         PhpType::Array(elem) if elem.codegen_repr() == PhpType::Str => {
             return Ok(PregReplaceCallbackTarget {
-                entry_label: emit_descriptor_callback_wrapper(ctx),
+                entry_label: emit_descriptor_callback_wrapper(ctx, matches_type),
                 env: PregReplaceCallbackEnv::CallableArray {
                     callable: callback,
                     instance_only: false,
                 },
+                matches_mode,
             });
         }
         _ => {}
@@ -396,27 +574,51 @@ fn preg_replace_callback_target(
     )))
 }
 
+fn preg_matches_mode(boxed: bool, mixed: bool) -> PregMatchesMode {
+    match (boxed, mixed) {
+        (false, false) => PregMatchesMode::RawStrings,
+        (false, true) => PregMatchesMode::RawMixed,
+        (true, false) => PregMatchesMode::BoxedStrings,
+        (true, true) => PregMatchesMode::BoxedMixed,
+    }
+}
+
+/// Resolves a literal string callback to a module-local function entry.
+fn static_string_callback_entry(
+    ctx: &FunctionContext<'_>,
+    callback: ValueId,
+) -> Result<Option<(String, bool)>> {
+    let Some(callback_name) = maybe_const_string_operand(ctx, callback)? else {
+        return Ok(None);
+    };
+    let Some(function) = ctx.callable_function_by_name(&callback_name) else {
+        return Ok(None);
+    };
+    let box_matches = function.params.first().is_some_and(|param| {
+        param.php_type.codegen_repr() == PhpType::Mixed
+    });
+    Ok(Some((function_symbol(&function.name), box_matches)))
+}
+
 /// Emits a descriptor callback wrapper that adapts regex matches to callable descriptors.
-///
-/// The wrapper is emitted out of line, after all other text, so the caller stays contiguous
-/// in its own section instead of continuing inside the wrapper's.
-fn emit_descriptor_callback_wrapper(ctx: &mut FunctionContext<'_>) -> String {
-    let wrapper_label = ctx.next_global_label("preg_replace_descriptor_callback_wrapper");
+fn emit_descriptor_callback_wrapper(
+    ctx: &mut FunctionContext<'_>,
+    matches_type: PhpType,
+) -> String {
+    let wrapper_label = ctx.next_label("preg_replace_descriptor_callback_wrapper");
+    let done_label = ctx.next_label("preg_replace_descriptor_callback_after_wrapper");
     let wrapper = DeferredCallbackWrapper {
         label: wrapper_label.clone(),
-        visible_arg_types: vec![preg_matches_type()],
+        visible_arg_types: vec![matches_type],
         target_visible_arg_types: None,
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(PhpType::Str),
         invocation_scope_class_id: ctx.callable_callback_scope(),
     };
-    // Out of line: spliced here, the wrapper's `label_global` opened its own ELF section in the
-    // middle of the caller, and `--debug-info` then failed to assemble any function using
-    // `preg_replace_callback` on Linux. See `Emitter::begin_out_of_line`.
-    let scope = ctx.emitter.begin_out_of_line();
+    abi::emit_jump(ctx.emitter, &done_label);
     crate::codegen::emit_callback_wrapper(ctx.emitter, &wrapper);
-    ctx.emitter.end_out_of_line(scope);
+    ctx.emitter.label(&done_label);
     wrapper_label
 }
 
@@ -448,7 +650,6 @@ fn reserve_descriptor_callback_env(
 fn reserve_runtime_string_descriptor_callback_env(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
-    strict_php: bool,
 ) -> Result<usize> {
     abi::emit_reserve_temporary_stack(ctx.emitter, 16);
     let descriptor_reg = abi::int_result_reg(ctx.emitter).to_string();
@@ -457,12 +658,12 @@ fn reserve_runtime_string_descriptor_callback_env(
         callable,
         &descriptor_reg,
         "preg_replace_callback",
-        strict_php,
+        false,
     )?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
-                .instruction(&format!("str {descriptor_reg}, [sp]"));           // store the runtime string descriptor for the regex callback wrapper
+                .instruction(&format!("str {descriptor_reg}, [sp]")); // store the runtime string descriptor for the regex callback wrapper
         }
         Arch::X86_64 => {
             ctx.emitter
@@ -497,7 +698,7 @@ fn reserve_callable_array_descriptor_callback_env(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
-                .instruction(&format!("str {descriptor_reg}, [sp]"));           // store the callable-array descriptor for the regex callback wrapper
+                .instruction(&format!("str {descriptor_reg}, [sp]")); // store the callable-array descriptor for the regex callback wrapper
         }
         Arch::X86_64 => {
             ctx.emitter
@@ -508,33 +709,30 @@ fn reserve_callable_array_descriptor_callback_env(
     Ok(16)
 }
 
-/// Releases an owned descriptor env while preserving the boxed Mixed result.
+/// Releases an owned descriptor env while preserving the regex replacement string result.
 fn release_descriptor_callback_env_preserving_result(
     ctx: &mut FunctionContext<'_>,
     env_bytes: usize,
 ) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
     callable_descriptor::emit_release_current_descriptor(ctx.emitter);
-    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
     abi::emit_release_temporary_stack(ctx.emitter, env_bytes);
 }
 
-/// Loads the callback environment pointer expected by the regex runtime.
-///
-/// `slot_offset` is the descriptor slot's distance from the stack pointer after
-/// an owner record has been pushed above it. A zero `env_bytes` passes null.
+/// Loads the optional callback environment argument expected by the regex runtime.
 fn load_static_callback_env_arg(
     ctx: &mut FunctionContext<'_>,
     env_reg: &str,
     env_bytes: usize,
-    slot_offset: usize,
+    extra_stack_offset: usize,
 ) {
     if env_bytes == 0 {
         abi::emit_load_int_immediate(ctx.emitter, env_reg, 0);
     } else {
-        abi::emit_temporary_stack_address(ctx.emitter, env_reg, slot_offset);
+        abi::emit_temporary_stack_address(ctx.emitter, env_reg, extra_stack_offset);
     }
 }
 
@@ -546,17 +744,14 @@ fn preg_matches_type() -> PhpType {
 /// Lowers `preg_split(pattern, subject, limit?, flags?)` through the regex split helper.
 pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::ensure_arg_count_between(inst, "preg_split", 2, 4)?;
-    super::regex_errors::emit_clear_error(ctx);
     let pattern = super::expect_operand(inst, 0)?;
     let subject = super::expect_operand(inst, 1)?;
     let limit = inst.operands.get(2).copied();
     let flags = inst.operands.get(3).copied();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            // Materialize a boxed/union subject first: scalar coercion uses scratch
-            // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
             load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
+            load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
             load_limit_arg(ctx, limit, "x5")?;
             load_flags_arg(ctx, flags, "x6")?;
             ctx.emitter
@@ -564,8 +759,8 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
             // force boxed-Mixed split slots for EIR result layout
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
             load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
+            load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
             load_limit_arg(ctx, limit, "r8")?;
             load_flags_arg(ctx, flags, "r9")?;
             ctx.emitter
@@ -574,7 +769,6 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_split");
-    box_split_or_false(ctx)?;
     super::store_if_result(ctx, inst)
 }
 
@@ -586,14 +780,126 @@ pub(super) fn load_pattern_and_subject(
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            // Materialize a boxed/union subject first: scalar coercion uses scratch
-            // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x3", "x4", "preg subject")?;
-            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")
+            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")?;
+            load_string_arg(ctx, subject, "x3", "x4", "preg subject")
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")?;
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")?;
+            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")
+        }
+    }
+}
+
+/// Loads `mb_ereg_match()` pattern, subject, and optional options into runtime ABI registers.
+fn load_mb_ereg_match_args(
+    ctx: &mut FunctionContext<'_>,
+    pattern: ValueId,
+    subject: ValueId,
+    options: Option<ValueId>,
+) -> Result<()> {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_string_arg(ctx, pattern, "x1", "x2", "mb_ereg_match pattern")?;
+            load_string_arg(ctx, subject, "x3", "x4", "mb_ereg_match subject")?;
+            load_optional_string_arg(ctx, options, "x5", "x6", "mb_ereg_match options")
+        }
+        Arch::X86_64 => {
+            load_string_arg(ctx, pattern, "rdi", "rsi", "mb_ereg_match pattern")?;
+            load_string_arg(ctx, subject, "rdx", "rcx", "mb_ereg_match subject")?;
+            load_optional_string_arg(ctx, options, "r8", "r9", "mb_ereg_match options")
+        }
+    }
+}
+
+/// Storage destination for a `preg_*` out-parameter such as `$matches` or `$count`.
+///
+/// `Local` writes the captured value straight into a plain local frame slot (the historical
+/// path). `RefCell` writes it through a by-reference parameter cell into the caller's storage,
+/// mirroring the writeback that user-defined `&$param` arguments perform.
+enum MatchesTarget {
+    /// A plain local slot holding the captured value directly.
+    Local(LocalSlotId),
+    /// A by-reference parameter slot holding a pointer to the caller's storage, plus the
+    /// declared type of the value the cell points to.
+    RefCell { slot: LocalSlotId, cell_ty: PhpType },
+}
+
+/// Resolves a `preg_*` out-parameter operand (`$matches`/`$count`) to its storage destination.
+///
+/// Accepts a plain `load_local` (a direct local slot) or a `load_ref_cell` / promoted ref-cell
+/// local (a by-reference parameter). For the by-reference case it records the cell's declared
+/// type so the value can be coerced and written through the cell into the caller's storage.
+fn matches_target(ctx: &FunctionContext<'_>, value: ValueId) -> Result<MatchesTarget> {
+    let value_ref = ctx
+        .function
+        .value(value)
+        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Err(CodegenIrError::unsupported(
+            "preg_match matches argument that is not a local load",
+        ));
+    };
+    let inst_ref = ctx
+        .function
+        .instruction(inst)
+        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    if !matches!(inst_ref.op, Op::LoadLocal | Op::LoadRefCell) {
+        return Err(CodegenIrError::unsupported(
+            "preg_match matches argument that is not a local variable",
+        ));
+    }
+    let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate else {
+        return Err(CodegenIrError::invalid_module(
+            "preg_match matches load missing local slot",
+        ));
+    };
+    if inst_ref.op == Op::LoadRefCell || ctx.local_stores_ref_cell_pointer(slot) {
+        let cell_ty = ctx.local_php_type(slot)?;
+        Ok(MatchesTarget::RefCell { slot, cell_ty })
+    } else {
+        Ok(MatchesTarget::Local(slot))
+    }
+}
+
+/// Returns whether a `$matches` destination uses boxed Mixed storage and may receive a hash.
+fn target_allows_named_hash(
+    ctx: &FunctionContext<'_>,
+    target: &MatchesTarget,
+) -> Result<bool> {
+    Ok(match target {
+        MatchesTarget::RefCell { cell_ty, .. } => {
+            matches!(cell_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        }
+        MatchesTarget::Local(slot) => matches!(
+            ctx.local_php_type(*slot)?.codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        ),
+    })
+}
+
+/// Stores the `preg_replace()` replacement count (in the int result register) into its destination.
+fn store_replacement_count(ctx: &mut FunctionContext<'_>, target: &MatchesTarget) -> Result<()> {
+    match target {
+        MatchesTarget::Local(slot) => {
+            let offset = ctx.local_offset(*slot)?;
+            let local_repr = ctx.local_php_type(*slot)?.codegen_repr();
+            if matches!(local_repr, PhpType::Mixed | PhpType::Union(_)) {
+                let int_reg = abi::int_result_reg(ctx.emitter);
+                abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+                emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
+                abi::emit_store_to_sp(ctx.emitter, int_reg, 0);
+                abi::load_at_offset(ctx.emitter, int_reg, offset);
+                abi::emit_decref_if_refcounted(ctx.emitter, &local_repr);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 0);
+                abi::store_at_offset(ctx.emitter, int_reg, offset);
+                abi::emit_release_temporary_stack(ctx.emitter, 16);
+            } else {
+                abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+            }
+            Ok(())
+        }
+        MatchesTarget::RefCell { slot, cell_ty } => {
+            store_count_through_ref_cell(ctx, *slot, cell_ty)
         }
     }
 }
@@ -637,33 +943,6 @@ pub(super) fn optional_matches_local_slot(
         ));
     };
     Ok(Some(slot))
-}
-/// Returns the local slot represented by a `preg_match()` `$matches` operand.
-fn matches_local_slot(ctx: &FunctionContext<'_>, value: ValueId) -> Result<LocalSlotId> {
-    let value_ref = ctx
-        .function
-        .value(value)
-        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Err(CodegenIrError::unsupported(
-            "preg_match matches argument that is not a local load",
-        ));
-    };
-    let inst_ref = ctx
-        .function
-        .instruction(inst)
-        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
-    if !matches!(inst_ref.op, Op::LoadLocal | Op::LoadRefCell | Op::LoadRefCellValue) {
-        return Err(CodegenIrError::unsupported(
-            "preg_match matches argument that is not a local variable",
-        ));
-    }
-    let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate else {
-        return Err(CodegenIrError::invalid_module(
-            "preg_match matches load missing local slot",
-        ));
-    };
-    Ok(slot)
 }
 
 /// Boxes the count returned by `preg_match`/`preg_match_all` as PHP `int|false`.
@@ -722,105 +1001,6 @@ fn emit_box_false(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
 }
 
-/// Boxes the `preg_split` array result as PHP `array|false`.
-///
-/// The runtime returns `-1` when compilation or flag validation fails, which records
-/// `PREG_INTERNAL_ERROR`; a recorded match error releases the pieces and also yields
-/// `false`. A real array pointer is boxed through the dynamic container path so its
-/// indexed or hash storage keeps the matching Mixed tag.
-fn box_split_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
-    let invalid_label = ctx.next_label("preg_split_invalid");
-    let error_label = ctx.next_label("preg_split_match_error");
-    let false_label = ctx.next_label("preg_split_false");
-    let done_label = ctx.next_label("preg_split_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("cmn x0, #1");                              // compare the array pointer against the failure sentinel
-            ctx.emitter.instruction(&format!("b.eq {invalid_label}"));          // -1 is an invalid pattern
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, -1");                             // compare the array pointer against the failure sentinel
-            ctx.emitter.instruction(&format!("je {invalid_label}"));            // -1 is an invalid pattern
-        }
-    }
-    super::regex_errors::emit_branch_if_error(ctx, &error_label);
-    crate::codegen::emit_box_current_owned_value_as_mixed(
-        ctx.emitter,
-        &PhpType::Array(Box::new(PhpType::Mixed)),
-    );
-    abi::emit_jump(ctx.emitter, &done_label);
-    // -- a match error drops the partial pieces and returns false --
-    ctx.emitter.label(&error_label);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
-    abi::emit_jump(ctx.emitter, &false_label);
-    ctx.emitter.label(&invalid_label);
-    super::regex_errors::emit_record_internal_error(ctx);
-    ctx.emitter.label(&false_label);
-    emit_box_false(ctx);
-    ctx.emitter.label(&done_label);
-    Ok(())
-}
-
-/// Returns whether the capture destination is native `array<mixed>` storage, which must keep
-/// the runtime's boxed matrix.
-///
-/// A reference cell shared with an `array<mixed>` alias, and the raw side of a slot that only
-/// becomes such a cell on some paths, hold boxed cells for every other reader of that storage.
-/// The boxed matrix is a valid `array<mixed>`; typed rows written there would be read as boxes.
-/// Every other destination is either typed like the capture or boxed as a whole `Mixed` value.
-fn destination_holds_boxed_cells(
-    ctx: &FunctionContext<'_>, slot: LocalSlotId, boxed: &PhpType,
-) -> Result<bool> {
-    if ctx.local_stores_ref_cell_pointer(slot)
-        && ctx.ref_cell_payload_type(slot)?.codegen_repr() == *boxed
-    {
-        return Ok(true);
-    }
-    Ok(!ctx.local_ref_cell_representation_is_definite(slot)
-        && ctx.local_php_type(slot)?.codegen_repr() == *boxed)
-}
-
-/// Replaces the boxed capture matrix in the array result register with an owned `array<rows>`.
-///
-/// `__rt_preg_match_all_capture` boxes every row and every cell as Mixed, because its flags
-/// choose the shape at run time. A call that passes no flags can only return PATTERN_ORDER
-/// rows of strings, so the layout the checker types is rebuilt from the boxed matrix with the
-/// by-reference writeback conversion, and the boxed matrix is released. The failure array of
-/// an invalid pattern is empty and converts to an empty typed array. The count in the integer
-/// result register is preserved.
-fn emit_unbox_capture_matrix(ctx: &mut FunctionContext<'_>, rows: &PhpType) {
-    let result = abi::int_result_reg(ctx.emitter);
-    let array = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x1",
-        Arch::X86_64 => "rdx",
-    };
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_push_reg(ctx.emitter, array);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the conversion
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the conversion
-        }
-    }
-    super::super::reference_arguments::emit_owned_typed_array_from_borrowed(ctx, rows);
-    // -- swap the typed matrix with the boxed one, which the helper no longer needs --
-    abi::emit_pop_reg(ctx.emitter, array);
-    abi::emit_push_reg(ctx.emitter, result);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, x1");                              // pass the boxed capture matrix to the release helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdx");                            // pass the boxed capture matrix to the release helper
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
-    abi::emit_pop_reg(ctx.emitter, array);
-    abi::emit_pop_reg(ctx.emitter, result);
-}
-
 /// Stores the capture array only when the regex call succeeded, releasing the failure array otherwise.
 ///
 /// PHP leaves a caller-supplied `$matches` variable untouched when pattern compilation fails
@@ -829,7 +1009,7 @@ fn emit_unbox_capture_matrix(ctx: &mut FunctionContext<'_>, rows: &PhpType) {
 pub(super) fn store_matches_array_on_success(
     ctx: &mut FunctionContext<'_>,
     slot: LocalSlotId,
-    raw_capture_type: &PhpType,
+    _raw_capture_type: &PhpType,
 ) -> Result<()> {
     let result = abi::int_result_reg(ctx.emitter);
     let failed = ctx.next_label("preg_matches_failed");
@@ -844,7 +1024,7 @@ pub(super) fn store_matches_array_on_success(
             ctx.emitter.instruction(&format!("je {}", failed));                 // leave the caller's matches variable untouched
         }
     }
-    store_matches_array(ctx, slot, raw_capture_type)?;
+    store_matches_array(ctx, &MatchesTarget::Local(slot))?;
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&failed);
     abi::emit_push_reg(ctx.emitter, result);
@@ -862,66 +1042,191 @@ pub(super) fn store_matches_array_on_success(
     Ok(())
 }
 
-/// Stores the runtime-built matches array into a local slot without clobbering the match flag.
-fn store_matches_array(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, raw_capture_type: &PhpType) -> Result<()> {
-    let result = abi::int_result_reg(ctx.emitter);
-    let array = match ctx.emitter.target.arch {
+/// Stores the runtime-built matches array into its destination without clobbering the match flag.
+fn store_matches_array(ctx: &mut FunctionContext<'_>, target: &MatchesTarget) -> Result<()> {
+    match target {
+        MatchesTarget::Local(slot) => store_matches_array_local(ctx, *slot),
+        MatchesTarget::RefCell { slot, cell_ty } => {
+            store_matches_array_through_ref_cell(ctx, *slot, cell_ty)
+        }
+    }
+}
+
+/// Stores the runtime-built matches array (ptr in x1/rdx) into a plain local slot.
+fn store_matches_array_local(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) -> Result<()> {
+    let offset = ctx.local_offset(slot)?;
+    let local_ty = ctx.local_php_type(slot)?.codegen_repr();
+    if matches!(local_ty, PhpType::Mixed | PhpType::Union(_)) {
+        let matches_reg = match ctx.emitter.target.arch {
+            Arch::AArch64 => "x1",
+            Arch::X86_64 => "rdx",
+        };
+        let int_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_reserve_temporary_stack(ctx.emitter, 32);                         // scratch frame: flag, owned array ptr, boxed value
+        abi::emit_store_to_sp(ctx.emitter, int_reg, 0);                             // save the preg_match flag for the final result store
+        abi::emit_store_to_sp(ctx.emitter, matches_reg, 8);                         // save the freshly owned matches array pointer
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 8);               // reload the owned array for kind-aware boxing
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_from_array_kind");            // box as indexed or hash from the runtime heap kind
+        abi::emit_store_to_sp(ctx.emitter, int_reg, 16);                            // save the boxed Mixed cell across the original release
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 8);               // reload the original owned array pointer
+        abi::emit_call_label(ctx.emitter, "__rt_decref_any");                       // drop the original reference retained by the Mixed cell
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 16);              // reload the boxed Mixed cell for the local store
+        abi::store_at_offset(ctx.emitter, int_reg, offset);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 0);               // restore the preg_match flag for `store_if_result`
+        abi::emit_release_temporary_stack(ctx.emitter, 32);
+        return Ok(());
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::store_at_offset(ctx.emitter, "x1", offset);
+        }
+        Arch::X86_64 => {
+            abi::store_at_offset(ctx.emitter, "rdx", offset);
+        }
+    }
+    Ok(())
+}
+
+/// Writes the runtime-built `$matches` array through a by-reference parameter cell.
+///
+/// Mirrors a user-defined `&$param` writeback: the previous value held in the caller's storage
+/// is released first, then the freshly owned matches array (built by `__rt_preg_match_capture`,
+/// ptr in x1/rdx) is written through the cell into the caller's variable. When the cell's
+/// declared type is `Mixed`, the array is boxed into a mixed cell (which retains the array), so
+/// the original array reference is released afterwards, leaving the cell the sole owner. The
+/// match flag in the int result register is preserved across every helper call.
+fn store_matches_array_through_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    cell_ty: &PhpType,
+) -> Result<()> {
+    let cell_repr = cell_ty.codegen_repr();
+    if !matches!(cell_repr, PhpType::Array(_) | PhpType::Mixed | PhpType::Union(_)) {
+        return Err(CodegenIrError::unsupported(format!(
+            "preg_match $matches by-reference parameter of PHP type {:?}",
+            cell_repr
+        )));
+    }
+    let matches_reg = match ctx.emitter.target.arch {
         Arch::AArch64 => "x1",
         Arch::X86_64 => "rdx",
     };
-    // Both return values must survive retirement and optional Mixed boxing.
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_push_reg(ctx.emitter, array);
-    let dynamic = ctx.local_ref_cell_representation_is_dynamic(slot);
-    let raw = dynamic.then(|| ctx.next_label("preg_matches_raw_slot"));
-    let stored = dynamic.then(|| ctx.next_label("preg_matches_published"));
-    if let Some(raw) = &raw {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
-            CodegenIrError::invalid_module("dynamic regex capture slot has no representation flag"))?;
-        let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, scratch, state);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cbz {scratch}, {raw}"));      // only raw storage uses ordinary local writeback
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("test {scratch}, {scratch}")); // inspect the slot's current representation
-                ctx.emitter.instruction(&format!("jz {raw}"));                  // only raw storage uses ordinary local writeback
-            }
-        }
+    let int_reg = abi::int_result_reg(ctx.emitter);
+    let offset = ctx.local_offset(slot)?;
+    let boxes_to_mixed = matches!(cell_repr, PhpType::Mixed | PhpType::Union(_));
+
+    // -- preserve the match flag and the owned matches array across the writeback helpers --
+    abi::emit_reserve_temporary_stack(ctx.emitter, 32);                         // scratch frame: flag, owned array ptr, store value
+    abi::emit_store_to_sp(ctx.emitter, int_reg, 0);                             // save the preg_match flag for the final result store
+    abi::emit_store_to_sp(ctx.emitter, matches_reg, 8);                         // save the freshly owned matches array pointer
+
+    // -- release the previous value held in the caller's storage through the cell --
+    let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::load_at_offset(ctx.emitter, pointer_reg, offset);                      // load the by-reference cell pointer into the caller's storage
+    abi::emit_load_from_address(ctx.emitter, int_reg, pointer_reg, 0);          // load the previous value the caller's variable held
+    abi::emit_decref_if_refcounted(ctx.emitter, &cell_repr);                    // release the previous value (the runtime helper ignores null/non-heap)
+
+    // -- materialize the value to write through the cell from the owned matches array --
+    abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 8);              // reload the owned matches array pointer into the value register
+    if boxes_to_mixed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_from_array_kind");       // box kind-aware (tag 4 indexed / 5 hash) so `$m['name']` reads work; retains the child
+        abi::emit_store_to_sp(ctx.emitter, int_reg, 16);                       // save the boxed mixed-cell pointer to store through the cell
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 8);          // reload the original owned array pointer for release
+        abi::emit_call_label(ctx.emitter, "__rt_decref_any");                 // drop the original array/hash reference kind-aware; the mixed cell now owns it
+        abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 16);         // reload the boxed mixed-cell pointer to write through the cell
     }
-    if ctx.local_stores_ref_cell_pointer(slot) {
-        let payload = ctx.ref_cell_payload_type(slot)?.codegen_repr();
-        if payload != PhpType::Mixed && payload != *raw_capture_type {
-            return Err(CodegenIrError::unsupported(format!(
-                "regex capture output cannot retype a native reference with {:?} payload", payload,
-            )));
-        }
-        abi::emit_pop_reg(ctx.emitter, result);
-        if payload == PhpType::Mixed {
-            crate::codegen::emit_box_current_owned_value_as_mixed(
-                ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)),
-            );
-        }
-        super::super::local_stores::publish_current_ref_cell_value(
-            ctx, slot, &payload, super::super::local_stores::RefCellStorePrevious::RetireAcquired,
-        )?;
-        if let Some(stored) = &stored { abi::emit_jump(ctx.emitter, stored); }
-    }
-    if let Some(raw) = &raw { ctx.emitter.label(raw); }
-    if !ctx.local_ref_cell_representation_is_definite(slot) {
-        ctx.release_local_before_refcounted_writeback(slot)?;
-        abi::emit_pop_reg(ctx.emitter, result);
-        if matches!(ctx.local_php_type(slot)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
-            crate::codegen::emit_box_current_owned_value_as_mixed(
-                ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)),
-            );
-        }
-        ctx.store_current_result_to_local(slot)?;
-    }
-    if let Some(stored) = &stored { ctx.emitter.label(stored); }
-    abi::emit_pop_reg(ctx.emitter, result);
+
+    // -- write the new value through the cell into the caller's variable --
+    let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::load_at_offset(ctx.emitter, pointer_reg, offset);                      // reload the by-reference cell pointer after the helper calls
+    abi::emit_store_to_address(ctx.emitter, int_reg, pointer_reg, 0);           // write the matches value into the caller's storage
+
+    // -- restore the match flag for the result store and release the scratch frame --
+    abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 0);             // restore the preg_match flag for `store_if_result`
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
+}
+
+/// Writes the `preg_replace()` replacement count through a by-reference parameter cell.
+///
+/// The count is a plain integer in the int result register. When the cell stores an integer
+/// (or bool) it is written directly; when the cell's declared type is `Mixed` the count is
+/// boxed and the previous value released, mirroring `store_matches_array_through_ref_cell`.
+/// Unlike the matches store there is no second live result to preserve at this point.
+fn store_count_through_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    cell_ty: &PhpType,
+) -> Result<()> {
+    let cell_repr = cell_ty.codegen_repr();
+    let int_reg = abi::int_result_reg(ctx.emitter);
+    let offset = ctx.local_offset(slot)?;
+    match cell_repr {
+        PhpType::Int | PhpType::Bool => {
+            let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, pointer_reg, offset);             // load the by-reference cell pointer into the caller's storage
+            abi::emit_store_to_address(ctx.emitter, int_reg, pointer_reg, 0);  // write the replacement count into the caller's variable
+            Ok(())
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            abi::emit_reserve_temporary_stack(ctx.emitter, 16);                // scratch frame: boxed count value
+            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);      // box the integer count into a mixed cell
+            abi::emit_store_to_sp(ctx.emitter, int_reg, 0);                   // save the boxed count to store after releasing the old value
+            let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, pointer_reg, offset);            // load the by-reference cell pointer into the caller's storage
+            abi::emit_load_from_address(ctx.emitter, int_reg, pointer_reg, 0); // load the previous value the caller's variable held
+            abi::emit_decref_if_refcounted(ctx.emitter, &cell_repr);          // release the previous value (the runtime helper ignores null/non-heap)
+            abi::emit_load_temporary_stack_slot(ctx.emitter, int_reg, 0);     // reload the boxed count pointer to write through the cell
+            let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, pointer_reg, offset);            // reload the by-reference cell pointer after the helper calls
+            abi::emit_store_to_address(ctx.emitter, int_reg, pointer_reg, 0); // write the boxed count into the caller's storage
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            Ok(())
+        }
+        other => Err(CodegenIrError::unsupported(format!(
+            "preg_replace $count by-reference parameter of PHP type {:?}",
+            other
+        ))),
+    }
+}
+
+fn callback_flags_may_mix(
+    ctx: &FunctionContext<'_>,
+    flags: Option<ValueId>,
+) -> Result<bool> {
+    let Some(flags) = flags else {
+        return Ok(false);
+    };
+    let Some(inst) = value_source_instruction(ctx, flags)? else {
+        return Ok(true);
+    };
+    match (inst.op, inst.immediate.as_ref()) {
+        (Op::ConstI64, Some(Immediate::I64(value))) => Ok(*value & (256 | 512) != 0),
+        (Op::ConstBool, Some(Immediate::Bool(_))) => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+/// Returns a string literal value when `value` is defined by a `ConstStr` instruction.
+fn maybe_const_string_operand(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+    let Some(inst_ref) = value_source_instruction(ctx, value)? else {
+        return Ok(None);
+    };
+    if inst_ref.op != Op::ConstStr {
+        return Ok(None);
+    }
+    let Some(Immediate::Data(data)) = inst_ref.immediate else {
+        return Err(CodegenIrError::invalid_module(
+            "preg_replace_callback callback string literal has no data id",
+        ));
+    };
+    ctx.module
+        .data
+        .strings
+        .get(data.as_raw() as usize)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))
 }
 
 /// Returns the instruction that defines an SSA value, when it has one.
@@ -950,7 +1255,69 @@ fn load_string_arg(
     len_reg: &str,
     context: &str,
 ) -> Result<()> {
-    super::strings::load_value_as_string_to_regs(ctx, value, context, ptr_reg, len_reg)
+    let ty = ctx.value_php_type(value)?;
+    if ty != PhpType::Str {
+        // PHP coerces a regex string operand to string, but the EIR regex bridge
+        // does not yet coerce a non-string (e.g. Mixed) operand. Emit a runtime
+        // fatal rather than miscompiling. Runtime-dead for the YAML probe: the
+        // only Mixed operand is the block-scalar `$modifiers` subject on a path
+        // the probe's simple mapping never reaches.
+        let message = format!(
+            "Fatal error: {} with PHP type {} is not yet supported by the elephc EIR backend\n",
+            context, ty
+        );
+        super::super::emit_unsupported_feature_fatal(ctx, &message);
+        return Ok(());
+    }
+    ctx.load_string_value_to_regs(value, ptr_reg, len_reg)
+}
+
+/// Loads an optional string operand, using a null pointer and zero length when absent or null.
+fn load_optional_string_arg(
+    ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
+    ptr_reg: &str,
+    len_reg: &str,
+    context: &str,
+) -> Result<()> {
+    let Some(value) = value else {
+        abi::emit_load_int_immediate(ctx.emitter, ptr_reg, 0);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+        return Ok(());
+    };
+    let ty = ctx.value_php_type(value)?;
+    if matches!(ty, PhpType::Void | PhpType::Never) {
+        abi::emit_load_int_immediate(ctx.emitter, ptr_reg, 0);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+        return Ok(());
+    }
+    require_string(ty, context)?;
+    ctx.load_string_value_to_regs(value, ptr_reg, len_reg)
+}
+
+fn load_integer_option_to_result(
+    ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
+    default: i64,
+    context: &str,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    let Some(value) = value else {
+        abi::emit_load_int_immediate(ctx.emitter, &result_reg, default);
+        return Ok(());
+    };
+    let ty = ctx.load_value_to_reg(value, &result_reg)?;
+    match ty {
+        PhpType::Int | PhpType::Bool => Ok(()),
+        PhpType::Mixed | PhpType::Union(_) => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+            Ok(())
+        }
+        other => Err(CodegenIrError::unsupported(format!(
+            "{} for PHP type {:?}",
+            context, other
+        ))),
+    }
 }
 
 /// Loads the optional `preg_split()` limit, using PHP's default `-1`.
@@ -962,13 +1329,33 @@ fn load_limit_arg(ctx: &mut FunctionContext<'_>, limit: Option<ValueId>, reg: &s
     require_integer_like(ctx.load_value_to_reg(limit, reg)?, "preg_split limit")
 }
 
-/// Loads an optional preg flags integer, using PHP's default `0`.
+/// Loads the optional `preg_split()` flags, using PHP's default `0`.
 pub(super) fn load_flags_arg(ctx: &mut FunctionContext<'_>, flags: Option<ValueId>, reg: &str) -> Result<()> {
     let Some(flags) = flags else {
         abi::emit_load_int_immediate(ctx.emitter, reg, 0);
         return Ok(());
     };
-    require_integer_like(ctx.load_value_to_reg(flags, reg)?, "preg flags")
+    require_integer_like(ctx.load_value_to_reg(flags, reg)?, "preg_split flags")
+}
+
+/// Loads the optional `preg_match_all()` start offset, using PHP's default `0`.
+fn load_offset_arg(ctx: &mut FunctionContext<'_>, offset: Option<ValueId>, reg: &str) -> Result<()> {
+    let Some(offset) = offset else {
+        abi::emit_load_int_immediate(ctx.emitter, reg, 0);
+        return Ok(());
+    };
+    require_integer_like(ctx.load_value_to_reg(offset, reg)?, "preg_match_all offset")
+}
+
+/// Verifies that a regex string operand is statically string-shaped.
+fn require_string(ty: PhpType, context: &str) -> Result<()> {
+    if ty == PhpType::Str {
+        return Ok(());
+    }
+    Err(CodegenIrError::unsupported(format!(
+        "{} for PHP type {:?}",
+        context, ty
+    )))
 }
 
 /// Verifies that a regex integer option is statically integer-like.

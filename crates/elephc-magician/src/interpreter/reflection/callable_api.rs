@@ -28,15 +28,11 @@ pub(in crate::interpreter) fn eval_reflection_method_invoke_result(
     else {
         return Ok(None);
     };
-    if is_invoke_args {
-        let (object, array) = eval_reflection_method_invoke_args_array(evaluated_args)?;
-        return with_eval_array_call_arguments(array, context, values, |arguments, context, values| {
-            eval_reflection_method_invoke_dispatch(
-                &declaring_class, &reflected_method, object, arguments, context, values,
-            )
-        }).map(Some);
-    }
-    let (object, method_args) = eval_reflection_method_invoke_args(evaluated_args)?;
+    let (object, method_args) = if is_invoke {
+        eval_reflection_method_invoke_args(evaluated_args)?
+    } else {
+        eval_reflection_method_invoke_args_array(evaluated_args, context, values)?
+    };
     eval_reflection_method_invoke_dispatch(
         &declaring_class,
         &reflected_method,
@@ -67,19 +63,14 @@ pub(in crate::interpreter) fn eval_reflection_function_invoke_result(
     else {
         return Ok(None);
     };
-    if is_invoke_args {
-        let array = eval_reflection_function_invoke_args_array(evaluated_args)?;
-        return with_eval_array_call_arguments(array, context, values, |arguments, context, values| {
-            eval_reflection_function_invoke_dispatch(&function_name, arguments, context, values)
-        }).map(Some);
-    }
-    let function_args = evaluated_args
-        .into_iter()
-        .map(eval_reflection_method_forwarded_value_arg)
-        .collect();
-    if eval_builtin_uses_owned_arguments(&function_name) {
-        return eval_builtin_callback_with_arguments(&function_name, function_args, false, context, values).map(Some);
-    }
+    let function_args = if is_invoke {
+        evaluated_args
+            .into_iter()
+            .map(eval_reflection_method_forwarded_value_arg)
+            .collect()
+    } else {
+        eval_reflection_function_invoke_args_array(evaluated_args, context, values)?
+    };
     eval_reflection_function_invoke_dispatch(&function_name, function_args, context, values)
         .map(Some)
 }
@@ -96,26 +87,7 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
         return Ok(None);
     };
     let method_key = method_name.to_ascii_lowercase();
-    let module = match &target {
-        EvalReflectionFunctionMethodTarget::Function { name, .. }
-            if context.native_function(&name.to_ascii_lowercase()).is_some_and(|function| function.is_internal()) =>
-            elephc_builtin_contract::lookup(name).map(|contract| contract.module),
-        EvalReflectionFunctionMethodTarget::Method { declaring_class: Some(class), .. } =>
-            elephc_builtin_contract::lookup_class(class).map(|contract| contract.module),
-        _ => None,
-    }.filter(|module| module.is_php());
     match method_key.as_str() {
-        "getextensionname" => {
-            eval_reflection_bind_no_args(evaluated_args)?;
-            match module {
-                Some(module) => values.string(module.registered_name()).map(Some),
-                None => values.bool_value(false).map(Some),
-            }
-        }
-        "isinternal" | "isuserdefined" => {
-            eval_reflection_bind_no_args(evaluated_args)?;
-            values.bool_value((method_key == "isinternal") == module.is_some()).map(Some)
-        }
         "getshortname" => {
             eval_reflection_bind_no_args(evaluated_args)?;
             values
@@ -146,14 +118,8 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
                 values,
             )
         }
-        "isgenerator" | "hastentativereturntype" => {
+        "isinternal" | "returnsreference" | "isgenerator" | "hastentativereturntype" => {
             eval_reflection_false_metadata_result(evaluated_args, values)
-        }
-        "returnsreference" => {
-            eval_reflection_bind_no_args(evaluated_args)?;
-            values
-                .bool_value(eval_reflection_function_method_returns_reference(&target))
-                .map(Some)
         }
         "isclosure" => {
             eval_reflection_bind_no_args(evaluated_args)?;
@@ -181,6 +147,10 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
             values
                 .bool_value(eval_reflection_function_method_return_type(&target).is_some())
                 .map(Some)
+        }
+        "isuserdefined" => {
+            eval_reflection_bind_no_args(evaluated_args)?;
+            values.bool_value(true).map(Some)
         }
         "isvariadic" => {
             eval_reflection_bind_no_args(evaluated_args)?;

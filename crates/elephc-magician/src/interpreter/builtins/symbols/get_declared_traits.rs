@@ -8,8 +8,9 @@
 //! - Array construction is shared with `get_declared_classes()`.
 
 eval_builtin! {
-    contract: "get_declared_traits",
+    name: "get_declared_traits",
     area: Symbols,
+    params: [],
     direct: Symbols,
     values: Symbols,
 }

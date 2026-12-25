@@ -9,8 +9,9 @@
 //! - The static string-array helper is shared by list-returning string builtins.
 
 eval_builtin! {
-    contract: "hash_algos",
+    name: "hash_algos",
     area: String,
+    params: [],
     direct: HashAlgos,
     values: HashAlgos,
 }

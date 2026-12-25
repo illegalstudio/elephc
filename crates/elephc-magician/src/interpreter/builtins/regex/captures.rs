@@ -7,7 +7,6 @@
 //! Key details:
 //! - Optional offset capture uses PHP's `[string, byte_offset]` representation and
 //!   unmatched captures follow `PREG_UNMATCHED_AS_NULL`.
-//! - `$offset` resolution for `preg_match()` / `preg_match_all()` lives here too.
 
 use super::super::super::*;
 
@@ -15,6 +14,19 @@ use super::super::super::*;
 pub(in crate::interpreter) fn eval_preg_capture_array(
     subject: &[u8],
     captures: Option<&Captures<'_>>,
+    offset_capture: bool,
+    unmatched_as_null: bool,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_preg_capture_array_named(subject, captures, &[], offset_capture, unmatched_as_null, values)
+}
+
+/// Builds PHP's indexed `$matches` capture array, inserting named-group keys
+/// right after their numeric index like php-src does.
+pub(in crate::interpreter) fn eval_preg_capture_array_named(
+    subject: &[u8],
+    captures: Option<&Captures<'_>>,
+    names: &[(Vec<u8>, usize)],
     offset_capture: bool,
     unmatched_as_null: bool,
     values: &mut impl RuntimeValueOps,
@@ -35,6 +47,24 @@ pub(in crate::interpreter) fn eval_preg_capture_array(
                 values,
             )?;
             result = values.array_set(result, key, value)?;
+            if let Some((name, _)) = names.iter().find(|(_, group)| *group == index) {
+                let name_key = values.string_bytes_value(name)?;
+                let named = eval_preg_capture_value(
+                    subject,
+                    captures,
+                    index,
+                    offset_capture,
+                    unmatched_as_null,
+                    values,
+                )?;
+                result = values.array_set(result, name_key, named)?;
+            }
+        }
+        // php-src appends the (*MARK:name) payload under the "MARK" key.
+        if let Some(mark) = captures.mark() {
+            let mark_key = values.string_bytes_value(b"MARK")?;
+            let mark_value = values.string_bytes_value(mark)?;
+            result = values.array_set(result, mark_key, mark_value)?;
         }
     }
     Ok(result)
@@ -97,28 +127,4 @@ pub(in crate::interpreter) fn eval_preg_capture_value(
     pair = values.array_set(pair, value_key, value)?;
     let offset_key = values.int(1)?;
     values.array_set(pair, offset_key, offset)
-}
-
-/// Reads an optional PHP `$offset` argument, defaulting to `0`.
-pub(in crate::interpreter) fn eval_preg_offset_value(
-    offset: Option<RuntimeCellHandle>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<i64, EvalStatus> {
-    offset.map_or(Ok(0), |offset| eval_int_value(offset, values))
-}
-
-/// Resolves a PHP `$offset` to a byte position, or `None` when it is past the end.
-///
-/// A negative offset counts back from the end and clamps at the subject start. An offset
-/// past the end records `PREG_INTERNAL_ERROR`, as php-src does before returning `false`.
-pub(in crate::interpreter) fn eval_preg_start_offset(offset: i64, subject_len: usize) -> Option<usize> {
-    let start = i64::try_from(subject_len).ok().and_then(|len| {
-        let start = if offset < 0 { (len + offset).max(0) } else { offset };
-        (start <= len).then_some(start)
-    });
-    let start = start.and_then(|start| usize::try_from(start).ok());
-    if start.is_none() {
-        super::engine::eval_preg_set_last_error(super::engine::EVAL_PREG_INTERNAL_ERROR);
-    }
-    start
 }

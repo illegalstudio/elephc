@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_numeric",
+    name: "is_numeric",
     area: Types,
+    params: [value],
     direct: IsNumeric,
     values: IsNumeric,
 }

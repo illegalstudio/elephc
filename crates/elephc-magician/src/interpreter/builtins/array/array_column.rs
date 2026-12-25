@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_column",
+    name: "array_column",
     area: Array,
+    params: [array, column_key],
     direct: Array,
     values: Array,
 }

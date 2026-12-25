@@ -8,8 +8,9 @@
 //! - Appends bucket objects to the brigade `_buckets` array used by eval filters.
 
 eval_builtin! {
-    contract: "stream_bucket_append",
+    name: "stream_bucket_append",
     area: Filesystem,
+    params: [brigade, bucket],
     direct: Filesystem,
     values: Filesystem,
 }

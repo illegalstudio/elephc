@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the stream buffer-setting helper.
 
 eval_builtin! {
-    contract: "stream_set_write_buffer",
+    name: "stream_set_write_buffer",
     area: Filesystem,
+    params: [stream, size],
     direct: Filesystem,
     values: Filesystem,
 }

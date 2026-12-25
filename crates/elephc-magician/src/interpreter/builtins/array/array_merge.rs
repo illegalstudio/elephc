@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_merge",
+    name: "array_merge",
     area: Array,
+    params: [],
+    variadic: arrays,
     direct: Array,
     values: Array,
 }

@@ -19,7 +19,6 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_values(
     let evaluated_args = evaluated_args
         .into_iter()
         .map(|value| EvaluatedCallArg {
-            evaluation_owner: None,
             name: None,
             value,
             ref_target: None,
@@ -73,13 +72,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let static_names = static_var_names(function.body());
     context.push_function(function.name());
-    // Named functions have global lexical scope even when a method calls them. Empty sentinels
-    // hide the caller's class and late-static scopes until this activation returns.
-    context.push_class_scope(String::new());
-    context.push_called_class_scope(String::new());
-    let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        function.name(),
-        function.name(),
+    let evaluated_args = match bind_evaluated_method_args_with_ref_mode(
         function.params(),
         function.parameter_types(),
         function.parameter_defaults(),
@@ -92,43 +85,20 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     ) {
         Ok(args) => args,
         Err(status) => {
-            context.pop_called_class_scope();
-            context.pop_class_scope();
             context.pop_function();
             return Err(status);
         }
     };
-    let BoundEvalFunctionArgs {
-        params: binding_params,
-        parameter_is_by_ref: binding_by_ref,
-        args: evaluated_args,
-        mut frame,
-    } = bound_call;
     let scope_parameter_is_by_ref =
-        method_scope_parameter_ref_flags(&binding_by_ref, &evaluated_args, by_ref_mode);
+        method_scope_parameter_ref_flags(parameter_is_by_ref, &evaluated_args, by_ref_mode);
     let mut function_scope = ElephcEvalScope::new();
-    let binding_result = bind_method_scope_args(
+    bind_method_scope_args(
         &mut function_scope,
-        &binding_params,
+        function.params(),
         &scope_parameter_is_by_ref,
         &evaluated_args,
-        context,
-        values,
     );
-    frame.bind_scope(&function_scope);
-    frame.set_sensitive_parameters(function.parameter_attributes(), function.parameter_is_variadic());
-    context.push_function_args(frame);
-    // Argument binding above used the caller's mode, which is what PHP keys call-site coercion
-    // on. The body and its return coercion run under the declaring fragment's mode.
-    let caller_strict_types = context.strict_types();
-    context.set_strict_types(function.strict_types());
-    let result = binding_result.and_then(|()| {
-        if let Some(body) = function.bytecode().cloned() {
-            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
-        } else {
-            execute_statements(function.body(), context, &mut function_scope, values)
-        }
-    });
+    let result = execute_statements(function.body(), context, &mut function_scope, values);
     let persist_result = persist_static_locals(
         context,
         function.name(),
@@ -146,7 +116,6 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
         (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            function.name(),
             function.return_type(),
             None,
             None,
@@ -155,18 +124,6 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
             values,
         ),
     };
-    context.set_strict_types(caller_strict_types);
-    let return_result = retain_static_local_return(
-        return_result,
-        &static_names,
-        &function_scope,
-        values,
-    );
-    let return_result = release_function_args(return_result, context, values);
-    context.pop_called_class_scope();
-    context.pop_class_scope();
-    let return_result = finish_activation_scope(&mut function_scope, return_result, context, values);
-    let return_result = finish_native_bound_call(return_result, &evaluated_args, context, values);
     context.pop_function();
     return_result
 }
@@ -386,25 +343,6 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
-/// Returns the name PHP gives a closure in diagnostics.
-///
-/// PHP 8.4 names a closure after where it is declared, `{closure:<file>:<line>}`; earlier
-/// profiles print `{closure}`. Eval records the declaration line but neither the enclosing
-/// function (PHP names a closure declared inside `f` as `{closure:f():<line>}`) nor the eval
-/// site it was declared in, so this uses the current eval site. That is exact for a closure
-/// declared at the top level of the eval fragment calling it.
-fn eval_closure_display_name(function: &EvalFunction, context: &ElephcEvalContext) -> String {
-    let file = context.eval_file_magic();
-    match function.source_location() {
-        Some(location)
-            if crate::eval_php_profile::eval_php_minor_version() >= 4 && !file.is_empty() =>
-        {
-            format!("{{closure:{file}:{}}}", location.start_line())
-        }
-        _ => "{closure}".to_string(),
-    }
-}
-
 /// Returns the closure function's declared by-reference parameter flags.
 fn function_ref_flags(closure: &EvalClosure) -> &[bool] {
     closure.function().parameter_is_by_ref()
@@ -428,12 +366,7 @@ fn eval_closure_with_optional_binding(
         context.push_class_scope(binding.class_scope.clone());
         context.push_called_class_scope(binding.called_class.clone());
     }
-    // Each copy of a trait method creates its own closure op_array in php-src, so the
-    // closure's default cache is keyed by the class whose code created it as well.
-    let default_site = closure.default_site();
-    let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        &eval_closure_display_name(function, context),
-        &default_site,
+    let evaluated_args = match bind_evaluated_method_args_with_ref_mode(
         function.params(),
         function.parameter_types(),
         function.parameter_defaults(),
@@ -454,50 +387,20 @@ fn eval_closure_with_optional_binding(
             return Err(status);
         }
     };
-    let BoundEvalFunctionArgs {
-        params: binding_params,
-        parameter_is_by_ref: binding_by_ref,
-        args: evaluated_args,
-        mut frame,
-    } = bound_call;
     let mut function_scope = ElephcEvalScope::new();
     bind_closure_captures(&mut function_scope, closure.captures());
-    let backtrace_class = binding
-        .as_ref()
-        .map(|binding| binding.class_scope.clone());
-    let backtrace_object = binding.as_ref().and_then(|binding| binding.this_object);
-    if let Some(object) = backtrace_object {
+    if let Some(object) = binding.and_then(|binding| binding.this_object) {
         function_scope.set("this", object, ScopeCellOwnership::Borrowed);
     }
     let scope_parameter_is_by_ref =
-        method_scope_parameter_ref_flags(&binding_by_ref, &evaluated_args, by_ref_mode);
-    let binding_result = bind_method_scope_args(
+        method_scope_parameter_ref_flags(parameter_is_by_ref, &evaluated_args, by_ref_mode);
+    bind_method_scope_args(
         &mut function_scope,
-        &binding_params,
+        function.params(),
         &scope_parameter_is_by_ref,
         &evaluated_args,
-        context,
-        values,
     );
-    frame.bind_scope(&function_scope);
-    frame.set_sensitive_parameters(function.parameter_attributes(), function.parameter_is_variadic());
-    context.push_function_args_with_backtrace(
-        frame,
-        backtrace_class,
-        backtrace_object,
-        backtrace_object.is_none(),
-    );
-    // Argument binding above used the caller's mode; the body and its return coercion run under
-    // the mode of the fragment that declared this closure.
-    let caller_strict_types = context.strict_types();
-    context.set_strict_types(function.strict_types());
-    let result = binding_result.and_then(|()| {
-        if let Some(body) = function.bytecode().cloned() {
-            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
-        } else {
-            execute_statements(function.body(), context, &mut function_scope, values)
-        }
-    });
+    let result = execute_statements(function.body(), context, &mut function_scope, values);
     let persist_result = persist_static_locals(
         context,
         function.name(),
@@ -525,7 +428,6 @@ fn eval_closure_with_optional_binding(
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
         (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &eval_closure_display_name(function, context),
             function.return_type(),
             None,
             None,
@@ -534,20 +436,10 @@ fn eval_closure_with_optional_binding(
             values,
         ),
     };
-    context.set_strict_types(caller_strict_types);
-    let return_result = retain_static_local_return(
-        return_result,
-        &static_names,
-        &function_scope,
-        values,
-    );
     if bound_class_pushed {
         context.pop_called_class_scope();
         context.pop_class_scope();
     }
-    let return_result = release_function_args(return_result, context, values);
-    let return_result = finish_activation_scope(&mut function_scope, return_result, context, values);
-    let return_result = finish_native_bound_call(return_result, &evaluated_args, context, values);
     context.pop_function();
     return_result
 }
@@ -625,8 +517,6 @@ pub(in crate::interpreter) fn persist_static_locals(
 ) -> Result<(), EvalStatus> {
     for name in names {
         if let Some(cell) = scope.visible_cell(name) {
-            if context.static_local(function_name, name) == Some(cell) { continue; }
-            let cell = values.retain(cell)?;
             if let Some(replaced) =
                 context.set_static_local(function_name.to_string(), name.clone(), cell)
             {
@@ -635,17 +525,6 @@ pub(in crate::interpreter) fn persist_static_locals(
         }
     }
     Ok(())
-}
-
-/// Retains a borrowed return before its activation releases local owners.
-pub(in crate::interpreter) fn retain_static_local_return(
-    result: Result<RuntimeCellHandle, EvalStatus>,
-    _static_names: &[String],
-    _scope: &ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let result = result?;
-    if result.is_borrowed() { values.retain(result) } else { Ok(result) }
 }
 
 /// One source-order static local declaration and its initializer expression.
@@ -697,7 +576,7 @@ fn visit_static_var_declarations(
             | EvalStmt::Foreach { body, .. }
             | EvalStmt::For { body, .. }
             | EvalStmt::While { body, .. } => visit_static_var_declarations(body, seen, visitor),
-            EvalStmt::FunctionDecl { .. } | EvalStmt::GenericDecl(_) => {}
+            EvalStmt::FunctionDecl { .. } => {}
             EvalStmt::If {
                 then_branch,
                 else_branch,
@@ -724,17 +603,13 @@ fn visit_static_var_declarations(
             }
             EvalStmt::ArrayAppendVar { .. }
             | EvalStmt::ArraySetVar { .. }
-            | EvalStmt::DimensionWrite { .. }
             | EvalStmt::Break
-            | EvalStmt::Goto(_)
-            | EvalStmt::Label(_)
             | EvalStmt::ClassDecl(_)
             | EvalStmt::Continue
             | EvalStmt::Echo(_)
             | EvalStmt::EnumDecl(_)
             | EvalStmt::Expr(_)
             | EvalStmt::Global { .. }
-            | EvalStmt::ConstDecl { .. }
             | EvalStmt::InterfaceDecl(_)
             | EvalStmt::DynamicPropertyArrayAppend { .. }
             | EvalStmt::DynamicPropertyArraySet { .. }
@@ -765,9 +640,7 @@ fn visit_static_var_declarations(
             | EvalStmt::StaticPropertyIncDec { .. }
             | EvalStmt::StaticPropertyReferenceBind { .. }
             | EvalStmt::StaticPropertySet { .. }
-            | EvalStmt::TypedVar { .. }
             | EvalStmt::StoreVar { .. }
-            | EvalStmt::IncDecVar { .. }
             | EvalStmt::Throw(_)
             | EvalStmt::TraitDecl(_)
             | EvalStmt::UnsetArrayElement { .. }
@@ -776,8 +649,7 @@ fn visit_static_var_declarations(
             | EvalStmt::UnsetDynamicStaticPropertyName { .. }
             | EvalStmt::UnsetProperty { .. }
             | EvalStmt::UnsetStaticProperty { .. }
-            | EvalStmt::UnsetVar { .. }
-            | EvalStmt::GcCollect => {}
+            | EvalStmt::UnsetVar { .. } => {}
         }
     }
 }

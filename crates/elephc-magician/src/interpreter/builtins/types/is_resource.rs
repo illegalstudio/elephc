@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_resource",
+    name: "is_resource",
     area: Types,
+    params: [value],
     direct: IsResource,
     values: IsResource,
 }
@@ -36,6 +37,5 @@ pub(in crate::interpreter) fn eval_is_resource_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let tag = values.type_tag(value)?;
-    let live = tag == EVAL_TAG_RESOURCE && (values.raw_value_word(value)? as i64) >= 0;
-    values.bool_value(live)
+    values.bool_value(tag == EVAL_TAG_RESOURCE)
 }

@@ -11,8 +11,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_write32",
+    name: "ptr_write32",
     area: RawMemory,
+    params: [pointer, value],
     direct: PtrWrite32,
     values: PtrWrite32,
 }

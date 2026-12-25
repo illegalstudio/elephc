@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the stream truncate helper.
 
 eval_builtin! {
-    contract: "ftruncate",
+    name: "ftruncate",
     area: Filesystem,
+    params: [stream, size],
     direct: Filesystem,
     values: Filesystem,
 }

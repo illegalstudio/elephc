@@ -7,9 +7,17 @@
 //! Key details:
 //! - Creates eval-local filter resources without transforming stream bytes.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "stream_filter_prepend",
+    name: "stream_filter_prepend",
     area: Filesystem,
+    params: [
+        stream,
+        filtername,
+        read_write = EvalBuiltinDefaultValue::Int(3),
+        params = EvalBuiltinDefaultValue::Null
+    ],
     direct: Filesystem,
     values: Filesystem,
 }

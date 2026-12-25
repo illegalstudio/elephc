@@ -8,8 +8,9 @@
 //! - Shared member-existence logic lives in `method_exists`.
 
 eval_builtin! {
-    contract: "property_exists",
+    name: "property_exists",
     area: Symbols,
+    params: [object_or_class, property],
     direct: Symbols,
     values: Symbols,
 }

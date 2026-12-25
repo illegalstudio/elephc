@@ -8,9 +8,12 @@
 //! - Lookup checks eval declarations before generated/AOT runtime metadata.
 //! - `Closure` is treated as a built-in class-like symbol.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "class_exists",
+    name: "class_exists",
     area: Symbols,
+    params: [r#class, autoload = EvalBuiltinDefaultValue::Bool(true)],
     direct: Symbols,
     values: Symbols,
 }

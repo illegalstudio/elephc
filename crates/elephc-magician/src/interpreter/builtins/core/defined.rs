@@ -12,8 +12,9 @@ use super::define::eval_constant_name;
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "defined",
+    name: "defined",
     area: Core,
+    params: [constant_name],
     direct: Core,
     values: Core,
 }
@@ -53,8 +54,5 @@ fn eval_defined_name(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let name = eval_constant_name(name, values)?;
-    Ok(context.has_native_global_constant(&name)
-        || context.has_native_user_constant(&name)
-        || eval_predefined_constant_value(&name).is_some()
-        || context.has_constant(&name))
+    Ok(eval_predefined_constant_value(&name).is_some() || context.has_constant(&name))
 }

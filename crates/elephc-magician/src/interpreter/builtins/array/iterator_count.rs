@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "iterator_count",
+    name: "iterator_count",
     area: Array,
+    params: [iterator],
     direct: Array,
     values: Array,
 }

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the chmod helper.
 
 eval_builtin! {
-    contract: "chmod",
+    name: "chmod",
     area: Filesystem,
+    params: [filename, permissions],
     direct: Filesystem,
     values: Filesystem,
 }

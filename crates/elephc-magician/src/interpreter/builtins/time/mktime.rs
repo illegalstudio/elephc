@@ -11,8 +11,9 @@ use super::super::*;
 use super::*;
 
 eval_builtin! {
-    contract: "mktime",
+    name: "mktime",
     area: Time,
+    params: [hour, minute, second, month, day, year],
     direct: Time,
     values: Time,
 }

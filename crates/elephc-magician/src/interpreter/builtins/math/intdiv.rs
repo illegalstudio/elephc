@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "intdiv",
+    name: "intdiv",
     area: Math,
+    params: [num1, num2],
     direct: Intdiv,
     values: Intdiv,
 }
