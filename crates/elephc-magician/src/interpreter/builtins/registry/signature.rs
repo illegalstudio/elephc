@@ -28,8 +28,6 @@ pub(in crate::interpreter) struct EvalBuiltinSignatureShape {
 /// Runtime-materializable default value for one eval builtin parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::interpreter) enum EvalBuiltinDefaultValue {
-    /// PHP accepts omission without providing a materializable default.
-    Unknown,
     /// PHP null default.
     Null,
     /// PHP boolean default.
@@ -40,15 +38,10 @@ pub(in crate::interpreter) enum EvalBuiltinDefaultValue {
     Float(f64),
     /// PHP string default represented as UTF-8 text.
     String(&'static str),
+    /// PHP string default represented as raw bytes.
+    Bytes(&'static [u8]),
     /// PHP empty indexed array default.
     EmptyArray,
-    /// PHP class constant or enum case default.
-    ClassConstant {
-        /// Fully qualified PHP class or enum name without a leading slash.
-        class: &'static str,
-        /// PHP-visible constant or case name.
-        name: &'static str,
-    },
 }
 
 /// Returns signature-shape metadata for one PHP-visible eval builtin.

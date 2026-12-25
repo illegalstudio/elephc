@@ -1,18 +1,20 @@
 //! Purpose:
-//! Implements eval iterator traversal and callback invocation for `iterator_apply`.
-//! Argument arrays keep their owners through the complete traversal.
+//! Declarative eval registry entry for `iterator_apply`.
 //!
 //! Called from:
 //! - `crate::interpreter::builtins::array`.
 //!
 //! Key details:
-//! - Callback arguments preserve PHP references until final writeback and cleanup.
+//! - Runtime behavior stays delegated to the non-mutating array hook.
+
+use super::super::spec::EvalBuiltinDefaultValue;
 
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "iterator_apply",
+    name: "iterator_apply",
     area: Array,
+    params: [iterator, callback, args = EvalBuiltinDefaultValue::Null],
     direct: Array,
     values: Array,
 }
@@ -35,17 +37,12 @@ pub(in crate::interpreter) fn eval_iterator_apply_declared_values_result(
     match evaluated_args {
         [iterator, callback] => {
             let callback = eval_callable(*callback, context, values)?;
-            callback.with_values(context, values, |callback, context, values| {
-                eval_iterator_apply_result(*iterator, callback, Vec::new(), context, values)
-            })
+            eval_iterator_apply_result(*iterator, &callback, Vec::new(), context, values)
         }
         [iterator, callback, args] => {
             let callback = eval_callable(*callback, context, values)?;
-            callback.with_values(context, values, |callback, context, values| {
-                with_iterator_apply_arguments(*args, context, values, |arguments, context, values| {
-                    eval_iterator_apply_result(*iterator, callback, arguments, context, values)
-                })
-            })
+            let callback_args = eval_iterator_apply_arg_values(*args, context, values)?;
+            eval_iterator_apply_result(*iterator, &callback, callback_args, context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -63,34 +60,33 @@ pub(in crate::interpreter) fn eval_builtin_iterator_apply(
             let iterator = eval_expr(iterator, context, scope, values)?;
             let callback = eval_expr(callback, context, scope, values)?;
             let callback = eval_callable_from_scope(callback, context, scope, values)?;
-            callback.with_values(context, values, |callback, context, values| {
-                eval_iterator_apply_result(iterator, callback, Vec::new(), context, values)
-            })
+            eval_iterator_apply_result(iterator, &callback, Vec::new(), context, values)
         }
         [iterator, callback, callback_args] => {
             let iterator = eval_expr(iterator, context, scope, values)?;
             let callback = eval_expr(callback, context, scope, values)?;
             let callback = eval_callable_from_scope(callback, context, scope, values)?;
-            callback.with_values(context, values, |callback, context, values| {
-                let callback_args = eval_expr(callback_args, context, scope, values)?;
-                with_iterator_apply_arguments(callback_args, context, values, |arguments, context, values| {
-                    eval_iterator_apply_result(iterator, callback, arguments, context, values)
-                })
-            })
+            let callback_args = eval_expr(callback_args, context, scope, values)?;
+            let callback_args = eval_iterator_apply_arg_values(callback_args, context, values)?;
+            eval_iterator_apply_result(iterator, &callback, callback_args, context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
 }
 
-/// Keeps optional iterator callback arguments owned through the complete traversal.
-fn with_iterator_apply_arguments<V: RuntimeValueOps>(
+/// Converts the optional `iterator_apply()` callback-args value into call arguments.
+pub(in crate::interpreter) fn eval_iterator_apply_arg_values(
     args: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
-    values: &mut V,
-    invoke: impl FnOnce(Vec<EvaluatedCallArg>, &mut ElephcEvalContext, &mut V) -> Result<RuntimeCellHandle, EvalStatus>,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if values.is_null(args)? { return invoke(Vec::new(), context, values); }
-    with_array_call_arguments(args, context, values, invoke)
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
+    if values.is_null(args)? {
+        return Ok(Vec::new());
+    }
+    if !values.is_array_like(args)? {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    eval_array_call_arg_values(args, context, values)
 }
 
 /// Applies a callback to each valid position of an eval-supported Traversable object.
@@ -104,18 +100,25 @@ pub(in crate::interpreter) fn eval_iterator_apply_result(
     if values.type_tag(iterator)? != EVAL_TAG_OBJECT {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let aggregate = !eval_foreach_object_is_a(iterator, "Iterator", context, values)?
-        && eval_foreach_object_is_a(iterator, "IteratorAggregate", context, values)?;
-    let count = if aggregate {
-        let iterator = eval_method_call_result(iterator, "getIterator", Vec::new(), context, values)?;
-        let result = eval_iterator_apply_iterator_object(iterator, callback, &callback_args, context, values);
-        let released = eval_release_value(context, values, iterator);
-        match (result, released) {
-            (Ok(count), Ok(())) => count,
-            (Err(status), _) | (Ok(_), Err(status)) => return Err(status),
+    let count = match eval_iterator_apply_iterator_object(
+        iterator,
+        callback,
+        &callback_args,
+        context,
+        values,
+    ) {
+        Ok(count) => count,
+        Err(EvalStatus::UnsupportedConstruct) => {
+            let iterator = values.method_call(iterator, "getiterator", Vec::new())?;
+            eval_iterator_apply_iterator_object(
+                iterator,
+                callback,
+                &callback_args,
+                context,
+                values,
+            )?
         }
-    } else {
-        eval_iterator_apply_iterator_object(iterator, callback, &callback_args, context, values)?
+        Err(err) => return Err(err),
     };
     values.int(count)
 }
@@ -128,24 +131,11 @@ pub(in crate::interpreter) fn eval_iterator_apply_iterator_object(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    let result = eval_method_call_result(
-        iterator,
-        "rewind",
-        Vec::new(),
-        context,
-        values,
-    )?;
-    eval_release_value(context, values, result)?;
+    let _ = values.method_call(iterator, "rewind", Vec::new())?;
     let mut count = 0_i64;
     loop {
-        let valid = eval_method_call_result(
-            iterator,
-            "valid",
-            Vec::new(),
-            context,
-            values,
-        )?;
-        if !truthy_owned_result(valid, context, values)? {
+        let valid = values.method_call(iterator, "valid", Vec::new())?;
+        if !values.truthy(valid)? {
             return Ok(count);
         }
         count = count.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
@@ -155,25 +145,9 @@ pub(in crate::interpreter) fn eval_iterator_apply_iterator_object(
             context,
             values,
         )?;
-        if !truthy_owned_result(result, context, values)? {
+        if !values.truthy(result)? {
             return Ok(count);
         }
-        let result = eval_method_call_result(
-            iterator,
-            "next",
-            Vec::new(),
-            context,
-            values,
-        )?;
-        eval_release_value(context, values, result)?;
+        let _ = values.method_call(iterator, "next", Vec::new())?;
     }
-}
-
-/// Consumes one owned method or callback result even when its truth conversion fails.
-fn truthy_owned_result(
-    value: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    let truth = values.truthy(value);
-    let released = eval_release_value(context, values, value);
-    truth.and_then(|truth| released.map(|()| truth))
 }

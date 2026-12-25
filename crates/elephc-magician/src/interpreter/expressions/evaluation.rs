@@ -29,8 +29,12 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::BitOr
         | EvalBinOp::BitXor
         | EvalBinOp::ShiftLeft
-        | EvalBinOp::ShiftRight => values.bitwise_dispatch(op, left, right),
-        EvalBinOp::Concat => eval_concat_result(left, right, context, values),
+        | EvalBinOp::ShiftRight => values.bitwise(op, left, right),
+        EvalBinOp::Concat => {
+            let left = eval_string_context_value(left, context, values)?;
+            let right = eval_string_context_value(right, context, values)?;
+            values.concat(left, right)
+        }
         EvalBinOp::LogicalXor => {
             let left_truthy = values.truthy(left)?;
             let right_truthy = values.truthy(right)?;
@@ -49,40 +53,6 @@ pub(in crate::interpreter) fn eval_binary_result(
     }
 }
 
-/// Concatenates borrowed operands and releases any separate cells returned by object string hooks.
-fn eval_concat_result(
-    left: RuntimeCellHandle,
-    right: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let left_string = eval_string_context_value(left, context, values)?;
-    let right_string = match eval_string_context_value(right, context, values) {
-        Ok(value) => value,
-        Err(status) => {
-            if left_string != left {
-                let _ = release_expr_result(left_string, context, values);
-            }
-            return Err(status);
-        }
-    };
-    let result = values.concat(left_string, right_string);
-    let left_released = if left_string != left {
-        release_expr_result(left_string, context, values)
-    } else { Ok(()) };
-    let right_released = if right_string != right {
-        release_expr_result(right_string, context, values)
-    } else { Ok(()) };
-    match (result, left_released.and(right_released)) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = release_expr_result(value, context, values);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
-}
-
 /// Evaluates a runtime property or method name expression and returns its PHP string bytes as UTF-8.
 pub(in crate::interpreter) fn eval_dynamic_member_name(
     expr: &EvalExpr,
@@ -90,18 +60,10 @@ pub(in crate::interpreter) fn eval_dynamic_member_name(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
-    let source = eval_owned_expr(expr, context, scope, values)?;
-    let result = (|| {
-        let value = eval_string_context_value(source, context, values)?;
-        let bytes = values.string_bytes(value);
-        let released = if value != source {
-            release_expr_result(value, context, values)
-        } else { Ok(()) };
-        let bytes = bytes.and_then(|bytes| released.map(|()| bytes))?;
-        String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
-    })();
-    let released = eval_release_value(context, values, source);
-    result.and_then(|result| released.map(|()| result))
+    let value = eval_expr(expr, context, scope, values)?;
+    let value = eval_string_context_value(value, context, values)?;
+    let bytes = values.string_bytes(value)?;
+    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Reads an array element or dispatches `ArrayAccess::offsetGet()` for objects.
@@ -120,12 +82,8 @@ pub(in crate::interpreter) fn eval_array_get_result(
         return values.array_get(array, index);
     }
     if !eval_array_access_object_matches(array, context, values)? {
-        let class_name = eval_closure_bound_object_class_name(array, context, values)?;
-        return eval_throw_error(&format!("Cannot use object of type {class_name} as array"), context, values);
+        return Err(EvalStatus::RuntimeFatal);
     }
-    if let Some(value) = super::super::runtime_ops::simplexml_properties::dimension(
-        values, array, elephc_builtin_contract::ObjectDimension::Get, vec![index],
-    )? { return Ok(value); }
     eval_method_call_result(array, "offsetGet", vec![index], context, values)
 }
 
@@ -135,9 +93,6 @@ pub(in crate::interpreter) fn eval_array_access_object_matches(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    if dynamic_object_is_a(value, "SimpleXMLElement", false, context, values)?
-        .map_or_else(|| values.object_is_a(value, "SimpleXMLElement", false), Ok)?
-    { return Ok(true); }
     dynamic_object_is_a(value, "ArrayAccess", false, context, values)?
         .map_or_else(|| values.object_is_a(value, "ArrayAccess", false), Ok)
 }
@@ -150,53 +105,15 @@ pub(super) fn eval_cast_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[expr], context, scope, values, |args, context, _, values| {
-        eval_cast_value(target, args[0], context, values)
-    })
-}
-
-/// Casts an evaluated operand through the same object adapters for both EvalIR consumers.
-pub(in crate::interpreter) fn eval_cast_value(
-    target: &EvalCastType,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
+    let value = eval_expr(expr, context, scope, values)?;
     match target {
-        EvalCastType::Array => {
-            if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Array)? { return Ok(result); }
-            values.cast_array(value)
-        }
-        EvalCastType::Int => {
-            if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Int)? { return Ok(result); }
-            match eval_object_scalar_adapter(value, "__elephc_to_int", context, values)? {
-                Some(value) => Ok(value),
-                None => values.cast_int(value),
-            }
-        }
-        EvalCastType::Float => {
-            if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Float)? { return Ok(result); }
-            match eval_object_scalar_adapter(value, "__elephc_to_float", context, values)? {
-                Some(value) => Ok(value),
-                None => values.cast_float(value),
-            }
-        }
+        EvalCastType::Int => values.cast_int(value),
+        EvalCastType::Float => values.cast_float(value),
         EvalCastType::String => {
-            let converted = eval_string_context_value(value, context, values)?;
-            let result = values.cast_string(converted);
-            if converted != value {
-                finish_synthesized_method_arguments(result, [converted], context, values)
-            } else { result }
+            let value = eval_string_context_value(value, context, values)?;
+            values.cast_string(value)
         }
-        EvalCastType::Bool => match eval_object_scalar_adapter(
-            value,
-            "__elephc_to_bool",
-            context,
-            values,
-        )? {
-            Some(value) => Ok(value),
-            None => values.cast_bool(value),
-        },
+        EvalCastType::Bool => values.cast_bool(value),
     }
 }
 
@@ -208,8 +125,6 @@ pub(super) fn eval_new_object_result(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let concrete = ensure_generic_class(class_name, Some(&args), "__construct", context, scope, values)?;
-    let class_name = concrete.as_str();
     if let Some(object) =
         eval_reflection_owner_new_object(class_name, args.clone(), context, values)?
     {
@@ -218,27 +133,10 @@ pub(super) fn eval_new_object_result(
     if let Some(class) = context.class(class_name).cloned() {
         return eval_dynamic_class_new_object(&class, args, context, scope, values);
     }
-    // `CURLFile`/`CURLStringFile` DELIBERATELY FALL THROUGH to the native-class fallback
-    // below, and that is the whole point rather than an oversight. They used to be
-    // intercepted here alongside the curl multi/share interfaces, on a "TWO DISTINCT OBJECT
-    // SPACES" argument that does not apply to them: unlike every other curl class, they are
-    // PURE PHP DATA CLASSES wrapping no native handle at all
-    // (`crate::curl_prelude`'s own comment above their declarations), so the real AOT class
-    // an `elephc_curl`-linked program already carries works correctly inside `eval()` — its
-    // properties read, its getters and setters dispatch, and
-    // `crate::interpreter::builtins::curl::multipart` consumes exactly such an object when
-    // it walks a `CURLOPT_POSTFIELDS` array. The interception existed only because that
-    // walk did not, which made a constructible `CURLFile` a value nothing could use.
     let object = values.new_object(class_name)?;
-    let result = eval_native_constructor_with_evaluated_args(
-        class_name, object, args.clone(), context, values,
-    );
-    let mut released = Ok(());
-    for arg in args {
-        let cleanup = release_expr_result(arg.value, context, values);
-        if released.is_ok() { released = cleanup; }
-    }
-    if let Err(err) = result.and(released) {
+    if let Err(err) =
+        eval_native_constructor_with_evaluated_args(class_name, object, args, context, values)
+    {
         let _ = values.release(object);
         return Err(err);
     }
@@ -320,31 +218,25 @@ pub(super) fn eval_instanceof_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[value], context, scope, values, |operands, context, scope, values| match target {
+    let value = eval_expr(value, context, scope, values)?;
+    let result = match target {
         EvalInstanceOfTarget::ClassName(class_name) => {
+            if values.type_tag(value)? != EVAL_TAG_OBJECT {
+                return values.bool_value(false);
+            }
             let target_class = eval_instanceof_static_target_name(class_name, context)?;
-            eval_instanceof_value_result(operands[0], &target_class, context, values)
+            eval_instanceof_object_result(value, &target_class, context, values)?
         }
         EvalInstanceOfTarget::Expr(target) => {
-            with_eval_operands(&[target], context, scope, values, |targets, context, _, values| {
-                let target_class = eval_instanceof_dynamic_target_name(targets[0], context, values)?;
-                eval_instanceof_value_result(operands[0], &target_class, context, values)
-            })
+            let target = eval_expr(target, context, scope, values)?;
+            let target_class = eval_instanceof_dynamic_target_name(target, context, values)?;
+            if values.type_tag(value)? == EVAL_TAG_OBJECT {
+                eval_instanceof_object_result(value, &target_class, context, values)?
+            } else {
+                false
+            }
         }
-    })
-}
-
-/// Tests borrowed operands after evaluation has acquired their normal and exceptional leases.
-fn eval_instanceof_value_result(
-    value: RuntimeCellHandle, target_class: &str,
-    context: &ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let tag = values.type_tag(value)?;
-    let result = if tag == EVAL_TAG_CALLABLE && target_class.eq_ignore_ascii_case("Closure") {
-        true
-    } else if tag == EVAL_TAG_OBJECT {
-        eval_instanceof_object_result(value, target_class, context, values)?
-    } else { false };
+    };
     values.bool_value(result)
 }
 
@@ -410,7 +302,7 @@ fn eval_instanceof_resolved_target_name(target: &str, context: &ElephcEvalContex
 }
 
 /// Tests one object cell against a resolved `instanceof` target class/interface name.
-pub(super) fn eval_instanceof_object_result(
+fn eval_instanceof_object_result(
     value: RuntimeCellHandle,
     target_class: &str,
     context: &ElephcEvalContext,
@@ -418,6 +310,60 @@ pub(super) fn eval_instanceof_object_result(
 ) -> Result<bool, EvalStatus> {
     dynamic_object_is_a(value, target_class, false, context, values)?
         .map_or_else(|| values.object_is_a(value, target_class, false), Ok)
+}
+
+/// Materializes one eval closure literal as a PHP-visible `Closure` object.
+pub(super) fn eval_closure_expr(
+    function: &EvalFunction,
+    captures: &[crate::eval_ir::EvalClosureCapture],
+    is_static: bool,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let mut bindings = Vec::with_capacity(captures.len());
+    for capture in captures {
+        bindings.push(eval_closure_capture(capture, context, scope, values)?);
+    }
+    let closure = EvalClosure::new(function.clone(), bindings, is_static);
+    let name = context.define_closure(closure);
+    eval_closure_object_expr(EvalClosureObjectTarget::Named(name), context, values)
+}
+
+/// Materializes one PHP-visible `Closure` object for an eval callable target.
+pub(super) fn eval_closure_object_expr(
+    target: EvalClosureObjectTarget,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = values.new_object("stdClass")?;
+    let identity = values.object_identity(object)?;
+    context.register_closure_object_target(identity, target);
+    Ok(object)
+}
+
+/// Evaluates one closure capture from the defining scope.
+fn eval_closure_capture(
+    capture: &crate::eval_ir::EvalClosureCapture,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalClosureCaptureBinding, EvalStatus> {
+    if capture.by_ref() {
+        let expr = EvalExpr::LoadVar(capture.name().to_string());
+        let (value, target) = eval_call_arg_value(&expr, context, scope, values)?;
+        return Ok(EvalClosureCaptureBinding::new(
+            capture.name(),
+            value,
+            target,
+        ));
+    }
+    let value = if let Some(value) = visible_scope_cell(context, scope, capture.name()) {
+        values.retain(value)?
+    } else {
+        values.null()?
+    };
+    Ok(EvalClosureCaptureBinding::new(capture.name(), value, None))
 }
 
 /// Evaluates a PHP `match` expression with strict comparison and lazy arm values.
@@ -428,25 +374,18 @@ pub(in crate::interpreter) fn eval_match_expr(
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
-    _own_result: bool,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[subject], context, scope, values, |args, context, scope, values| {
-        for arm in arms {
-            for pattern in &arm.patterns {
-                let matched = with_eval_operands(&[pattern], context, scope, values, |patterns, _, _, values| {
-                    values.compare(EvalBinOp::StrictEq, args[0], patterns[0])
-                })?;
-                let truthy = values.truthy(matched);
-                let released = values.release(matched);
-                let truthy = truthy?;
-                released?;
-                if truthy {
-                    return eval_expr(&arm.value, context, scope, values);
-                }
+    let subject = eval_expr(subject, context, scope, values)?;
+    for arm in arms {
+        for pattern in &arm.patterns {
+            let pattern = eval_expr(pattern, context, scope, values)?;
+            let matched = values.compare(EvalBinOp::StrictEq, subject, pattern)?;
+            if values.truthy(matched)? {
+                return eval_expr(&arm.value, context, scope, values);
             }
         }
-        default
-            .map(|expr| eval_expr(expr, context, scope, values))
-            .unwrap_or(Err(EvalStatus::RuntimeFatal))
-    })
+    }
+    default
+        .map(|expr| eval_expr(expr, context, scope, values))
+        .unwrap_or(Err(EvalStatus::RuntimeFatal))
 }

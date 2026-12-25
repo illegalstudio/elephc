@@ -23,11 +23,10 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method(
     method_key_len: u64,
     param_count: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_inner(ctx, method_key_ptr, method_key_len, false, param_count)
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers a generated native PHP static-method signature in an eval context.
@@ -42,17 +41,13 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method(
     method_key_len: u64,
     param_count: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_inner(ctx, method_key_ptr, method_key_len, true, param_count)
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP interface property contract in an eval context.
-///
-/// `flags` carries `NATIVE_PROPERTY_REQUIRES_GET`, `NATIVE_PROPERTY_REQUIRES_SET` and
-/// `NATIVE_PROPERTY_GET_BY_REF` (the `get` contract is declared `&get`).
 ///
 /// # Safety
 /// `ctx` must be a valid eval context handle. `property_key_ptr` must point to a
@@ -67,7 +62,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_interface_property(
     type_spec_len: u64,
     flags: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_interface_property_inner(
             ctx,
             property_key_ptr,
@@ -77,14 +72,10 @@ pub unsafe extern "C" fn __elephc_eval_register_native_interface_property(
             flags,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP abstract class property contract in an eval context.
-///
-/// `flags` carries `NATIVE_PROPERTY_REQUIRES_GET`, `NATIVE_PROPERTY_REQUIRES_SET` and
-/// `NATIVE_PROPERTY_GET_BY_REF` (the `get` contract is declared `&get`).
 ///
 /// # Safety
 /// `ctx` must be a valid eval context handle. `property_key_ptr` must point to a
@@ -99,7 +90,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_abstract_property(
     type_spec_len: u64,
     flags: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_abstract_property_inner(
             ctx,
             property_key_ptr,
@@ -109,71 +100,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_abstract_property(
             flags,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
-}
-
-/// Registers one generated native PHP instance method's explicit PHP signature shape.
-///
-/// `visible_regular_param_count` and `required_param_count` describe the SOURCE declaration, and
-/// `shape_flags` carries `NATIVE_SHAPE_FLAG_SOURCE_VARIADIC` and
-/// `NATIVE_SHAPE_FLAG_COLLECTOR_CARRIES_COUNT`. A method bridge is called directly with one
-/// argument per PHYSICAL slot, so this is what tells eval which of those slots PHP declared.
-///
-/// # Safety
-/// `ctx` must be a valid eval context handle. The method key must be readable
-/// for its declared byte length.
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_register_native_method_shape(
-    ctx: *mut ElephcEvalContext,
-    method_key_ptr: *const u8,
-    method_key_len: u64,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
-) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
-        register_native_method_shape_inner(
-            ctx,
-            method_key_ptr,
-            method_key_len,
-            false,
-            visible_regular_param_count,
-            required_param_count,
-            shape_flags,
-        )
-    })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
-}
-
-/// Registers one generated native PHP static method's explicit PHP signature shape.
-///
-/// # Safety
-/// `ctx` must be a valid eval context handle. The method key must be readable
-/// for its declared byte length.
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_register_native_static_method_shape(
-    ctx: *mut ElephcEvalContext,
-    method_key_ptr: *const u8,
-    method_key_len: u64,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
-) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
-        register_native_method_shape_inner(
-            ctx,
-            method_key_ptr,
-            method_key_len,
-            true,
-            visible_regular_param_count,
-            required_param_count,
-            shape_flags,
-        )
-    })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method parameter name in an eval context.
@@ -190,7 +117,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param(
     param_name_ptr: *const u8,
     param_name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_inner(
             ctx,
             method_key_ptr,
@@ -201,8 +128,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param(
             param_name_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method parameter name in an eval context.
@@ -219,7 +145,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param(
     param_name_ptr: *const u8,
     param_name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_inner(
             ctx,
             method_key_ptr,
@@ -230,8 +156,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param(
             param_name_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers generated native PHP method parameter flags in an eval context.
@@ -248,7 +173,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_flags(
     is_by_ref: i32,
     is_variadic: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_flags_inner(
             ctx,
             method_key_ptr,
@@ -259,8 +184,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_flags(
             is_variadic,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers generated native PHP static-method parameter flags in an eval context.
@@ -277,7 +201,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_flags
     is_by_ref: i32,
     is_variadic: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_flags_inner(
             ctx,
             method_key_ptr,
@@ -288,8 +212,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_flags
             is_variadic,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers whether generated eval may dispatch a native PHP method.
@@ -304,7 +227,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_bridge_support(
     method_key_len: u64,
     supported: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_bridge_support_inner(
             ctx,
             method_key_ptr,
@@ -313,8 +236,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_bridge_support(
             supported,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers whether generated eval may dispatch a native PHP static method.
@@ -329,7 +251,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_bridge_supp
     method_key_len: u64,
     supported: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_bridge_support_inner(
             ctx,
             method_key_ptr,
@@ -338,8 +260,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_bridge_supp
             supported,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method parameter declared type in an eval context.
@@ -356,7 +277,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_type(
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_type_inner(
             ctx,
             method_key_ptr,
@@ -367,8 +288,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_type(
             type_spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method parameter declared type.
@@ -385,7 +305,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_type(
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_type_inner(
             ctx,
             method_key_ptr,
@@ -396,8 +316,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_type(
             type_spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method declared return type in an eval context.
@@ -413,7 +332,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_return_type(
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_return_type_inner(
             ctx,
             method_key_ptr,
@@ -423,8 +342,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_return_type(
             type_spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method declared return type.
@@ -440,7 +358,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_return_type
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_return_type_inner(
             ctx,
             method_key_ptr,
@@ -450,8 +368,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_return_type
             type_spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method scalar parameter default in an eval context.
@@ -468,7 +385,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_scal
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_scalar_inner(
             ctx,
             method_key_ptr,
@@ -479,8 +396,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_scal
             default_payload,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method scalar parameter default in an eval context.
@@ -497,7 +413,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_scalar_inner(
             ctx,
             method_key_ptr,
@@ -508,8 +424,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
             default_payload,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method string parameter default in an eval context.
@@ -526,7 +441,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_stri
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_string_inner(
             ctx,
             method_key_ptr,
@@ -537,8 +452,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_stri
             default_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method string parameter default in an eval context.
@@ -555,7 +469,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_string_inner(
             ctx,
             method_key_ptr,
@@ -566,8 +480,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
             default_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method object parameter default in an eval context.
@@ -584,7 +497,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_obje
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_object_inner(
             ctx,
             method_key_ptr,
@@ -595,8 +508,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_obje
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method object parameter default in an eval context.
@@ -613,7 +525,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_object_inner(
             ctx,
             method_key_ptr,
@@ -624,8 +536,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP method array parameter default in an eval context.
@@ -642,7 +553,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_arra
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_array_inner(
             ctx,
             method_key_ptr,
@@ -653,8 +564,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_method_param_default_arra
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP static-method array parameter default in an eval context.
@@ -671,7 +581,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_method_param_default_array_inner(
             ctx,
             method_key_ptr,
@@ -682,8 +592,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_static_method_param_defau
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers a generated native PHP constructor signature in an eval context.
@@ -698,42 +607,10 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor(
     class_name_len: u64,
     param_count: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_inner(ctx, class_name_ptr, class_name_len, param_count)
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
-}
-
-/// Registers one generated native PHP constructor's explicit PHP signature shape.
-///
-/// A constructor bridge is reached exactly like a method bridge, so it needs the same explicit
-/// partition of its physical slots into PHP-declared and compiler-internal ones.
-///
-/// # Safety
-/// `ctx` must be a valid eval context handle. The class name must be readable
-/// for its declared byte length.
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_register_native_constructor_shape(
-    ctx: *mut ElephcEvalContext,
-    class_name_ptr: *const u8,
-    class_name_len: u64,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
-) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
-        register_native_constructor_shape_inner(
-            ctx,
-            class_name_ptr,
-            class_name_len,
-            visible_regular_param_count,
-            required_param_count,
-            shape_flags,
-        )
-    })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor parameter name in an eval context.
@@ -750,7 +627,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param(
     param_name_ptr: *const u8,
     param_name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_inner(
             ctx,
             class_name_ptr,
@@ -760,8 +637,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param(
             param_name_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers generated native PHP constructor parameter flags in an eval context.
@@ -778,7 +654,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_flags(
     is_by_ref: i32,
     is_variadic: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_flags_inner(
             ctx,
             class_name_ptr,
@@ -788,8 +664,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_flags(
             is_variadic,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers whether generated eval may dispatch a native PHP constructor.
@@ -804,7 +679,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_bridge_suppor
     class_name_len: u64,
     supported: i32,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_bridge_support_inner(
             ctx,
             class_name_ptr,
@@ -812,8 +687,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_bridge_suppor
             supported,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor parameter declared type.
@@ -830,7 +704,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_type(
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_type_inner(
             ctx,
             class_name_ptr,
@@ -840,8 +714,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_type(
             type_spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor scalar parameter default in an eval context.
@@ -858,7 +731,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_default_scalar_inner(
             ctx,
             class_name_ptr,
@@ -868,8 +741,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
             default_payload,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor string parameter default in an eval context.
@@ -886,7 +758,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_default_string_inner(
             ctx,
             class_name_ptr,
@@ -896,8 +768,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
             default_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor object parameter default in an eval context.
@@ -914,7 +785,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_default_object_inner(
             ctx,
             class_name_ptr,
@@ -924,8 +795,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP constructor array parameter default in an eval context.
@@ -942,7 +812,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_constructor_param_default_array_inner(
             ctx,
             class_name_ptr,
@@ -952,8 +822,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_constructor_param_default
             spec_len,
         )
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers generated native PHP parent-class metadata in an eval context.
@@ -969,7 +838,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_class_parent(
     parent_name_ptr: *const u8,
     parent_name_len: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_class_parent_inner(
             ctx,
             class_name_ptr,
@@ -978,8 +847,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_class_parent(
             parent_name_len,
         )
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP property type in an eval context.
@@ -996,7 +864,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_type(
     type_spec_ptr: *const u8,
     type_spec_len: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_property_type_inner(
             ctx,
             property_key_ptr,
@@ -1005,22 +873,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_type(
             type_spec_len,
         )
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
-}
-
-/// Registers a deferred native property-default error without evaluating it.
-///
-/// # Safety
-/// The context, property key and message buffers must be valid for their declared lengths.
-#[no_mangle]
-pub unsafe extern "C" fn __elephc_eval_register_native_property_default_error(
-    ctx: *mut ElephcEvalContext, key_ptr: *const u8, key_len: u64,
-    message_ptr: *const u8, message_len: u64,
-) -> i32 {
-    std::panic::catch_unwind(|| unsafe {
-        register_native_property_default_error_inner(ctx, key_ptr, key_len, message_ptr, message_len)
-    }).unwrap_or(0)
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP property scalar default in an eval context.
@@ -1036,7 +889,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_scalar(
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_property_default_scalar_inner(
             ctx,
             property_key_ptr,
@@ -1045,8 +898,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_scalar(
             default_payload,
         )
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP property string default in an eval context.
@@ -1062,7 +914,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_string(
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_property_default_string_inner(
             ctx,
             property_key_ptr,
@@ -1071,8 +923,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_string(
             default_len,
         )
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP property array default in an eval context.
@@ -1088,7 +939,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_array(
     spec_ptr: *const u8,
     spec_len: u64,
 ) -> i32 {
-    let outcome = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_property_default_array_inner(
             ctx,
             property_key_ptr,
@@ -1097,8 +948,7 @@ pub unsafe extern "C" fn __elephc_eval_register_native_property_default_array(
             spec_len,
         )
     })
-    .ok().and_then(Result::ok);
-    unsafe { crate::ffi::native_catalog::record_registration_outcome(ctx, outcome) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated native PHP class/member attribute in an eval context.
@@ -1112,9 +962,8 @@ pub unsafe extern "C" fn __elephc_eval_register_native_member_attribute(
     record_ptr: *const u8,
     record_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_native_member_attribute_inner(ctx, record_ptr, record_len)
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }

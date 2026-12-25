@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the file-probe helper.
 
 eval_builtin! {
-    contract: "is_writable",
+    name: "is_writable",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

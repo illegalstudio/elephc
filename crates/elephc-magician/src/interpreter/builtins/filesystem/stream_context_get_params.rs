@@ -8,8 +8,9 @@
 //! - Eval validates the context resource and mirrors the main backend's empty-params behavior.
 
 eval_builtin! {
-    contract: "stream_context_get_params",
+    name: "stream_context_get_params",
     area: Filesystem,
+    params: [context],
     direct: Filesystem,
     values: Filesystem,
 }

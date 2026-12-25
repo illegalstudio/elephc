@@ -64,34 +64,9 @@ pub(super) fn eval_reflection_aot_member_names(
     } else {
         values.reflection_property_names(runtime_class_name)?
     };
-    let mut names = eval_reflection_string_array_to_vec(names_array, values)?;
+    let names = eval_reflection_string_array_to_vec(names_array, values)?;
     values.release(names_array)?;
-    if owner_kind == EVAL_REFLECTION_OWNER_METHOD {
-        if let Some(class) = elephc_builtin_contract::lookup_class(runtime_class_name) {
-            names.retain(|name| class.method_is_php_visible(name));
-        }
-    }
     Ok(names)
-}
-
-/// Returns one AOT method's DECLARED spelling, as the generated name table records it.
-///
-/// `ReflectionMethod` resolves case-insensitively, but PHP reports the declaration rather than
-/// the caller's lookup text, and the AOT branch used to answer with the lookup text lowercased
-/// — `match` for a method written `Match` (issue #571). The generated table carries the
-/// declaration, so the match is found there and the requested name is only a fallback, for a
-/// class-like the table does not describe.
-pub(super) fn eval_reflection_aot_declared_method_name(
-    class_name: &str,
-    requested_method_name: &str,
-    values: &mut impl RuntimeValueOps,
-) -> Result<String, EvalStatus> {
-    let names =
-        eval_reflection_aot_member_names(EVAL_REFLECTION_OWNER_METHOD, class_name, values)?;
-    Ok(names
-        .into_iter()
-        .find(|name| name.eq_ignore_ascii_case(requested_method_name))
-        .unwrap_or_else(|| requested_method_name.to_ascii_lowercase()))
 }
 
 /// Returns generated AOT interface names for one reflected class-like symbol.
@@ -236,7 +211,14 @@ pub(super) fn eval_reflection_string_array_to_vec(
     array: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
-    crate::interpreter::builtins::eval_runtime_string_array_to_vec(array, values)
+    let len = values.array_len(array)?;
+    let mut result = Vec::with_capacity(len);
+    for position in 0..len {
+        let key = values.int(position as i64)?;
+        let value = values.array_get(array, key)?;
+        result.push(eval_reflection_string_arg(value, values)?);
+    }
+    Ok(result)
 }
 
 /// Returns member metadata for one ReflectionClass member-array entry.
@@ -384,9 +366,6 @@ pub(super) fn eval_reflection_class_is_cloneable(
     if class.is_abstract() || is_enum {
         return false;
     }
-    let mut ancestry = context.class_parent_names(class.name());
-    ancestry.push(class.name().to_string());
-    if ancestry.iter().any(|name| elephc_builtin_contract::lookup_class(name).is_some_and(|contract| !contract.cloneable)) { return false; }
     context
         .class_method(class.name(), "__clone")
         .map(|(_, method)| method.visibility() == EvalVisibility::Public)
@@ -456,34 +435,48 @@ pub(super) fn eval_reflection_builtin_class_is_iterable(class_name: &str) -> boo
 }
 
 /// Returns whether one reflected class-like name belongs to compiler-injected metadata.
-///
-/// Every class-like the shared catalog knows (SPL, Core interfaces and throwables, date/time,
-/// Reflection, prelude classes, ...) is a builtin. The only name outside the catalog is the
-/// compiler's own `AppendIterator` storage helper, which user code never declares.
 pub(super) fn eval_reflection_class_like_is_internal(class_name: &str) -> bool {
     let trimmed = class_name.trim_start_matches('\\');
-    elephc_builtin_contract::lookup_class(trimmed).is_some()
-        || trimmed.eq_ignore_ascii_case(UNCATALOGUED_INTERNAL_CLASS)
-}
-
-/// The one compiler helper class reflection treats as internal without a catalog entry.
-const UNCATALOGUED_INTERNAL_CLASS: &str = "__ElephcAppendIteratorArrayIterator";
-
-#[cfg(test)]
-mod internal_class_tests {
-    use super::*;
-
-    /// Verifies the internal predicate follows the catalog: catalogued builtins and the one
-    /// helper are internal, and the helper really has no catalog entry to fall back on.
-    #[test]
-    fn internal_predicate_follows_the_class_catalog() {
-        for name in ["Iterator", "\\Exception", "ReflectionClass", "Fiber", "SortDirection", "PDO"] {
-            assert!(eval_reflection_class_like_is_internal(name), "{name}");
-        }
-        assert!(eval_reflection_class_like_is_internal(UNCATALOGUED_INTERNAL_CLASS));
-        assert!(elephc_builtin_contract::lookup_class(UNCATALOGUED_INTERNAL_CLASS).is_none());
-        assert!(!eval_reflection_class_like_is_internal("EvalUserClass"));
+    if EVAL_SPL_CLASS_NAMES
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+    {
+        return true;
     }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "__elephcappenditeratorarrayiterator"
+            | "fiber"
+            | "fibererror"
+            | "generator"
+            | "internaliterator"
+            | "jsonexception"
+            | "phar"
+            | "phardata"
+            | "pharfileinfo"
+            | "php_user_filter"
+            | "reflectionattribute"
+            | "reflectionclass"
+            | "reflectionclassconstant"
+            | "reflectionenum"
+            | "reflectionenumbackedcase"
+            | "reflectionenumunitcase"
+            | "reflectionexception"
+            | "reflectionfunction"
+            | "reflectionintersectiontype"
+            | "reflectionmethod"
+            | "reflectionnamedtype"
+            | "reflectionparameter"
+            | "reflectionproperty"
+            | "reflectionuniontype"
+            | "sortdirection"
+            | "splheap"
+            | "splmaxheap"
+            | "splminheap"
+            | "splobjectstorage"
+            | "splpriorityqueue"
+            | "stdclass"
+    )
 }
 
 /// Computes PHP's `ReflectionClass::getModifiers()` bitmask for eval metadata.
@@ -576,7 +569,7 @@ pub(super) fn eval_reflection_property_modifiers(
     match set_visibility {
         Some(EvalVisibility::Private) => modifiers |= 32 | 4096,
         Some(EvalVisibility::Protected) => modifiers |= 2048,
-        None if is_readonly && visibility == EvalVisibility::Public => modifiers |= 2048,
+        _ if is_readonly && visibility == EvalVisibility::Public => modifiers |= 2048,
         _ => {}
     }
     modifiers
@@ -769,7 +762,12 @@ pub(super) fn eval_throw_reflection_exception(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    crate::interpreter::throwables::eval_throw_builtin_exception("ReflectionException", message, context, values)
+    let exception = values.new_object("ReflectionException")?;
+    let message = values.string(message)?;
+    let code = values.int(0)?;
+    values.construct_object(exception, vec![message, code])?;
+    context.set_pending_throw(exception);
+    Err(EvalStatus::UncaughtThrowable)
 }
 
 /// Creates a catchable `ValueError` and propagates it through eval throw state.
@@ -778,7 +776,12 @@ pub(super) fn eval_throw_value_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    crate::interpreter::throwables::eval_throw_builtin_exception("ValueError", message, context, values)
+    let exception = values.new_object("ValueError")?;
+    let message = values.string(message)?;
+    let code = values.int(0)?;
+    values.construct_object(exception, vec![message, code])?;
+    context.set_pending_throw(exception);
+    Err(EvalStatus::UncaughtThrowable)
 }
 
 /// Creates a catchable `TypeError` and propagates it through eval throw state.

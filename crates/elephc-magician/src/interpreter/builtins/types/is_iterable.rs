@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_iterable",
+    name: "is_iterable",
     area: Types,
+    params: [value],
     direct: IsIterable,
     values: IsIterable,
 }

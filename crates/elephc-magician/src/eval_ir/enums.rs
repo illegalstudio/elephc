@@ -10,7 +10,7 @@
 use super::*;
 
 /// Runtime enum declared by an eval fragment.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct EvalEnum {
     name: String,
     source_location: Option<EvalSourceLocation>,
@@ -22,8 +22,6 @@ pub struct EvalEnum {
     cases: Vec<EvalEnumCase>,
     constants: Vec<EvalClassConstant>,
     methods: Vec<EvalClassMethod>,
-    /// Case and constant names in declaration order, which is php-src's constant-table order.
-    member_order: Vec<String>,
 }
 
 impl PartialEq for EvalEnum {
@@ -101,33 +99,13 @@ impl EvalEnum {
             cases,
             constants,
             methods,
-            member_order: Vec::new(),
         }
-    }
-
-    /// Replaces interface and trait references with their concrete specializations.
-    pub(crate) fn with_relations(mut self, interfaces: Vec<String>, traits: Vec<String>, adaptations: Vec<EvalTraitAdaptation>) -> Self {
-        self.interfaces = interfaces;
-        self.traits = traits;
-        self.trait_adaptations = adaptations;
-        self
     }
 
     /// Returns a copy of this enum with source-location metadata attached.
     pub const fn with_source_location(mut self, source_location: EvalSourceLocation) -> Self {
         self.source_location = Some(source_location);
         self
-    }
-
-    /// Returns a copy of this enum with its case and constant names in declaration order.
-    pub fn with_member_order(mut self, member_order: Vec<String>) -> Self {
-        self.member_order = member_order;
-        self
-    }
-
-    /// Returns the case and constant names in declaration order (empty when not recorded).
-    pub fn member_order(&self) -> &[String] {
-        &self.member_order
     }
 
     /// Returns a copy of this enum with class-like attributes attached.
@@ -211,14 +189,14 @@ impl EvalEnum {
 }
 
 /// Scalar backing type for a runtime eval enum.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalEnumBackingType {
     Int,
     String,
 }
 
 /// One case declared by a runtime eval enum.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvalEnumCase {
     name: String,
     attributes: Vec<EvalAttribute>,

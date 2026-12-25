@@ -8,8 +8,9 @@
 //! - Unregisters protocols in the eval stream wrapper registry.
 
 eval_builtin! {
-    contract: "stream_wrapper_unregister",
+    name: "stream_wrapper_unregister",
     area: Filesystem,
+    params: [protocol],
     direct: Filesystem,
     values: Filesystem,
 }

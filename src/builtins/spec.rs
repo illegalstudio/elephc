@@ -18,7 +18,6 @@
 #![allow(private_interfaces)]
 
 pub use elephc_builtin_contract::{Area, DefaultSpec, TypeSpec};
-#[cfg(test)]
 pub use elephc_builtin_contract::ParamSpec;
 
 /// Context passed to a builtin's optional `check` hook during type-checking.
@@ -92,7 +91,6 @@ pub enum BuiltinContractRef {
     /// Production binding joined to the canonical shared catalog.
     Shared(elephc_builtin_contract::BuiltinId),
     /// Test-only inline contract used by focused registry probes.
-    #[cfg(test)]
     Inline(elephc_builtin_contract::BuiltinContract),
 }
 
@@ -116,7 +114,6 @@ impl std::ops::Deref for BuiltinSpec {
         match &self.contract {
             BuiltinContractRef::Shared(id) => elephc_builtin_contract::lookup_id(*id)
                 .expect("AOT builtin implementation must reference a shared contract"),
-            #[cfg(test)]
             BuiltinContractRef::Inline(contract) => contract,
         }
     }

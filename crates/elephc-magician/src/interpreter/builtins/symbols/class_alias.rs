@@ -8,9 +8,12 @@
 //! - Runtime aliases are stored in the eval context for eval declarations and
 //!   generated/AOT class-like metadata.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "class_alias",
+    name: "class_alias",
     area: Symbols,
+    params: [r#class, alias, autoload = EvalBuiltinDefaultValue::Bool(true)],
     direct: Symbols,
     values: Symbols,
 }

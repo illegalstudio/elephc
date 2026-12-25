@@ -29,39 +29,25 @@ pub(super) fn eval_reflection_class_new_instance_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let direct_new_instance = method_name.eq_ignore_ascii_case("newInstance");
-    if !direct_new_instance && !method_name.eq_ignore_ascii_case("newInstanceArgs") {
+    let constructor_args = if direct_new_instance {
+        eval_reflection_constructor_by_value_args(evaluated_args)
+    } else if method_name.eq_ignore_ascii_case("newInstanceArgs") {
+        eval_reflection_class_new_instance_args(evaluated_args, context, values)?
+    } else {
         return Ok(None);
-    }
+    };
     let Some(reflected_name) = context
         .eval_reflection_class_name(identity)
         .map(str::to_string)
     else {
         return Ok(None);
     };
-    if direct_new_instance {
-        let arguments = eval_reflection_constructor_by_value_args(evaluated_args);
-        return eval_reflection_class_instantiate(&reflected_name, arguments, context, values);
-    }
-    let array = eval_reflection_class_new_instance_args(evaluated_args)?;
-    with_eval_array_call_arguments(array, context, values, |arguments, context, values| {
-        eval_reflection_class_instantiate(&reflected_name, arguments, context, values)?
-            .ok_or(EvalStatus::RuntimeFatal)
-    }).map(Some)
-}
-
-/// Instantiates an already identified reflected class while its caller owns constructor arguments.
-fn eval_reflection_class_instantiate(
-    reflected_name: &str,
-    constructor_args: Vec<EvaluatedCallArg>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if let Some(message) =
-        eval_reflection_eval_instantiation_error_message(reflected_name, context)
+        eval_reflection_eval_instantiation_error_message(&reflected_name, context)
     {
         return eval_throw_error(&message, context, values);
     }
-    if let Some(class) = context.class(reflected_name).cloned() {
+    if let Some(class) = context.class(&reflected_name).cloned() {
         if let Some((_, constructor)) = context.class_method(class.name(), "__construct") {
             if constructor.visibility() != EvalVisibility::Public {
                 return eval_throw_reflection_exception(
@@ -93,8 +79,8 @@ fn eval_reflection_class_instantiate(
         });
     }
     let class_name = context
-        .resolve_class_name(reflected_name)
-        .unwrap_or_else(|| reflected_name.to_string());
+        .resolve_class_name(&reflected_name)
+        .unwrap_or(reflected_name);
     if let Some(error) = eval_reflection_aot_class_public_instantiation_error(&class_name, values)?
     {
         return eval_throw_reflection_instantiation_error(error, context, values);
@@ -124,7 +110,6 @@ pub(super) fn eval_reflection_constructor_by_value_args(
     evaluated_args
         .into_iter()
         .map(|arg| EvaluatedCallArg {
-            evaluation_owner: None,
             name: arg.name,
             value: arg.value,
             ref_target: None,
@@ -132,12 +117,14 @@ pub(super) fn eval_reflection_constructor_by_value_args(
         .collect()
 }
 
-/// Binds the borrowed array passed to `ReflectionClass::newInstanceArgs()`.
+/// Expands the single `ReflectionClass::newInstanceArgs()` array argument.
 pub(super) fn eval_reflection_class_new_instance_args(
     evaluated_args: Vec<EvaluatedCallArg>,
-) -> Result<RuntimeCellHandle, EvalStatus> {
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
     let args = bind_evaluated_function_args(&[String::from("args")], evaluated_args)?;
-    Ok(args[0])
+    eval_array_call_arg_values(args[0], context, values)
 }
 
 /// Runs ReflectionClass construction with only public constructor visibility.
@@ -190,15 +177,6 @@ pub(super) fn eval_reflection_class_new_instance_without_constructor_result(
     let class_name = context
         .resolve_class_name(&reflected_name)
         .unwrap_or(reflected_name);
-    if let Some(internal_name) = elephc_builtin_contract::INTERNAL_FINAL_CLASSES.iter()
-        .find(|name| class_name.trim_start_matches('\\').eq_ignore_ascii_case(name))
-    {
-        return eval_throw_reflection_exception(
-            &format!("Class {internal_name} is an internal class marked as final that cannot be instantiated without invoking its constructor"),
-            context,
-            values,
-        );
-    }
     if let Some(message) =
         eval_reflection_aot_class_without_constructor_error(&class_name, values)?
     {
@@ -208,7 +186,7 @@ pub(super) fn eval_reflection_class_new_instance_without_constructor_result(
 }
 
 /// Builds PHP's reflection instantiation error for eval non-instantiable class-likes.
-pub(in crate::interpreter) fn eval_reflection_eval_instantiation_error_message(
+pub(super) fn eval_reflection_eval_instantiation_error_message(
     reflected_name: &str,
     context: &ElephcEvalContext,
 ) -> Option<String> {
@@ -274,7 +252,6 @@ pub(super) fn eval_reflection_attribute_evaluated_args(
     args.iter()
         .map(|arg| {
             Ok(EvaluatedCallArg {
-                evaluation_owner: None,
                 name: arg.name().map(str::to_string),
                 value: eval_reflection_attribute_arg_value(arg.value(), values)?,
                 ref_target: None,
@@ -289,8 +266,7 @@ pub(super) fn eval_reflection_attribute_arg_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match arg {
-        EvalAttributeArg::String(value) => values.string_literal(value),
-        EvalAttributeArg::Bytes(value) => values.string_literal_bytes(value),
+        EvalAttributeArg::String(value) => values.string(value),
         EvalAttributeArg::Int(value) => values.int(*value),
         EvalAttributeArg::Float(bits) => values.float(f64::from_bits(*bits)),
         EvalAttributeArg::Bool(value) => values.bool_value(*value),

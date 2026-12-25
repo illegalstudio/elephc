@@ -21,27 +21,27 @@ pub(super) unsafe fn register_native_method_inner(
     method_key_len: u64,
     is_static: bool,
     param_count: u64,
-) -> Result<i32, ()> {
+) -> i32 {
     let Some(context) = ctx.as_mut() else {
-        return Err(());
+        return 0;
     };
     if context.abi_version() != ABI_VERSION {
-        return Err(());
+        return 0;
     }
     let Ok(method_key) = abi_name_to_string(method_key_ptr, method_key_len) else {
-        return Err(());
+        return 0;
     };
     let Some((class_name, method_name)) = split_method_key(&method_key) else {
-        return Err(());
+        return 0;
     };
     let Ok(param_count) = usize::try_from(param_count) else {
-        return Err(());
+        return 0;
     };
     let signature = NativeCallableSignature::new(param_count);
     if is_static {
-        Ok(i32::from(context.define_native_static_method_signature(class_name, method_name, signature)))
+        i32::from(context.define_native_static_method_signature(class_name, method_name, signature))
     } else {
-        Ok(i32::from(context.define_native_method_signature(class_name, method_name, signature)))
+        i32::from(context.define_native_method_signature(class_name, method_name, signature))
     }
 }
 
@@ -85,7 +85,6 @@ pub(super) unsafe fn register_native_interface_property_inner(
         return 0;
     };
     let property = EvalInterfaceProperty::new(property_name, requires_get, requires_set)
-        .with_get_returns_by_ref(flags & NATIVE_PROPERTY_GET_BY_REF != 0)
         .with_type(Some(property_type));
     i32::from(context.define_native_interface_property_requirement(
         interface_name,
@@ -134,53 +133,12 @@ pub(super) unsafe fn register_native_abstract_property_inner(
         return 0;
     };
     let property = EvalInterfaceProperty::new(property_name, requires_get, requires_set)
-        .with_get_returns_by_ref(flags & NATIVE_PROPERTY_GET_BY_REF != 0)
         .with_type(Some(property_type));
     i32::from(context.define_native_abstract_property_requirement(
         class_name,
         declaring_class_name,
         property,
     ))
-}
-
-/// Runs native method shape registration after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_register_native_method_shape`; invalid handles, keys, or counts fail
-/// closed as `false`.
-pub(super) unsafe fn register_native_method_shape_inner(
-    ctx: *mut ElephcEvalContext,
-    method_key_ptr: *const u8,
-    method_key_len: u64,
-    is_static: bool,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
-) -> i32 {
-    let Some(context) = ctx.as_mut() else {
-        return 0;
-    };
-    if context.abi_version() != ABI_VERSION {
-        return 0;
-    }
-    let Ok(method_key) = abi_name_to_string(method_key_ptr, method_key_len) else {
-        return 0;
-    };
-    let Some((class_name, method_name)) = split_method_key(&method_key) else {
-        return 0;
-    };
-    let Some(shape) = NativeCallableShape::from_abi(
-        visible_regular_param_count,
-        required_param_count,
-        shape_flags,
-    ) else {
-        return 0;
-    };
-    if is_static {
-        i32::from(context.define_native_static_method_shape(class_name, method_name, shape))
-    } else {
-        i32::from(context.define_native_method_shape(class_name, method_name, shape))
-    }
 }
 
 /// Runs native method parameter registration after installing a panic boundary.
@@ -434,38 +392,6 @@ pub(super) unsafe fn register_native_method_param_default_scalar_inner(
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    if default_kind == NATIVE_DEFAULT_COMPILED {
-        let Some(context) = ctx.as_mut() else {
-            return 0;
-        };
-        if context.abi_version() != ABI_VERSION || default_payload == 0 {
-            return 0;
-        }
-        let Ok(method_key) = abi_name_to_string(method_key_ptr, method_key_len) else {
-            return 0;
-        };
-        let Some((class_name, method_name)) = split_method_key(&method_key) else {
-            return 0;
-        };
-        let Ok(param_index) = usize::try_from(param_index) else {
-            return 0;
-        };
-        return i32::from(if is_static {
-            context.define_native_static_method_compiled_param_default(
-                class_name,
-                method_name,
-                param_index,
-                default_payload as usize,
-            )
-        } else {
-            context.define_native_method_compiled_param_default(
-                class_name,
-                method_name,
-                param_index,
-                default_payload as usize,
-            )
-        });
-    }
     let Some(default) = native_callable_scalar_default(default_kind, default_payload) else {
         return 0;
     };
@@ -493,7 +419,7 @@ pub(super) unsafe fn register_native_method_param_default_string_inner(
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let Ok(default) = crate::ffi::util::abi_data_bytes(default_ptr, default_len) else {
+    let Ok(default) = abi_name_to_string(default_ptr, default_len) else {
         return 0;
     };
     register_native_method_param_default_inner(
@@ -502,7 +428,7 @@ pub(super) unsafe fn register_native_method_param_default_string_inner(
         method_key_len,
         is_static,
         param_index,
-        NativeCallableDefault::from_php_bytes(default),
+        NativeCallableDefault::String(default),
     )
 }
 

@@ -14,30 +14,24 @@
 //!   "Undefined variable" error.
 //! - `check` validates that args[2] (when present) is a `Variable` expression; passing
 //!   a non-variable to the by-ref `$matches` param is a compile error.
-//! - A call that passes `$flags` or `$offset` (see `uses_extended_capture()`) fills
-//!   `$matches` with boxed Mixed cells, because `PREG_OFFSET_CAPTURE` and
-//!   `PREG_UNMATCHED_AS_NULL` produce arrays and nulls.
-//! - So does a capturing `preg_match()` whose pattern may report a `(*MARK:name)` (see
-//!   `pattern_may_report_mark()`): PHP then adds a string-keyed `MARK` entry, and only the
-//!   boxed `array<mixed>` form may hold hash storage behind an indexed static type. The
-//!   typed `array<string>` form is kept for a literal pattern without backtracking verbs.
-//! - Checker, EIR lowering and the backend all key the output representation on
-//!   `preg_match_uses_boxed_capture()`, through `capture_output_type()`, which also types
-//!   the `preg_match_all()` output.
 
-use crate::builtins::spec::BuiltinCheckCtx;
+use crate::builtins::spec::{BuiltinCheckCtx, DefaultSpec};
 use crate::errors::CompileError;
 use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
-    contract: "preg_match",
+    name: "preg_match",
+    area: System,
+    params: [pattern: Str, subject: Str, ref matches: Mixed = DefaultSpec::EmptyArray, flags: Int = crate::builtins::spec::DefaultSpec::Int(0), offset: Int = crate::builtins::spec::DefaultSpec::Int(0)],
+    returns: Int,
     check: check,
     lazy_check: true,
     semantics: crate::builtins::semantics::with_argument_lowering(
         crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::PregMatch),
         crate::builtins::semantics::BuiltinArgumentLowering::PositionalRegex,
     ),
+    summary: "Performs a regular expression match.",
 }
 
 /// Validates that `$matches`, when supplied, is a variable expression.
@@ -46,25 +40,16 @@ builtin! {
 /// effects, but deliberately skips inference of args[2] (`$matches`) because it is a
 /// write-only output parameter that is undefined before the call. Passing a non-variable
 /// (such as a literal or function call) to `$matches` is a compile-time error.
-/// The result is PHP `int|false`: `1` or `0` for a completed search, and `false` when
-/// the pattern is invalid or uses the removed `/e` modifier.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    check_capture_output_storage(cx)?;
     cx.checker.infer_type(&cx.args[0], cx.env)?;
     cx.checker.infer_type(&cx.args[1], cx.env)?;
-    if cx.args.len() >= 3
-        && !cx.argument_was_omitted(2)
-        && !matches!(cx.args[2].kind, ExprKind::Variable(_))
-    {
+    if cx.args.len() == 3 && !matches!(cx.args[2].kind, ExprKind::Variable(_)) {
         return Err(CompileError::new(
             cx.args[2].span,
             "preg_match() parameter $matches must be passed a variable",
         ));
     }
-    for index in 3..cx.args.len().min(5) {
-        cx.checker.infer_type(&cx.args[index], cx.env)?;
-    }
-    Ok(PhpType::Union(vec![PhpType::Int, PhpType::False]))
+    Ok(cx.checker.normalize_union_type(vec![PhpType::Int, PhpType::False]))
 }
 
 /// Returns true when a source-order `preg_match()` / `preg_match_all()` argument list passes
@@ -156,98 +141,4 @@ pub(crate) fn passes_parameter_from(
         ExprKind::Spread(_) => true,
         _ => index >= first_index,
     })
-}
-
-/// Rejects capture writes that would replace a frozen scalar reference with an array pointer.
-pub(super) fn check_capture_output_storage(cx: &BuiltinCheckCtx) -> Result<(), CompileError> {
-    let Some(argument) = cx.args.get(2).filter(|_| !cx.argument_was_omitted(2)) else { return Ok(()); };
-    let ExprKind::Variable(name) = &argument.kind else { return Ok(()); };
-    if cx.checker.active_ref_params.contains(name)
-        && !cx.checker.boxed_ref_aliased_locals.contains(name)
-        && cx.env.get(name).is_some_and(|ty| matches!(ty.codegen_repr(),
-            PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str))
-    {
-        return Err(CompileError::new(argument.span,
-            "regex capture output cannot retype a native reference"));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parser::ast::Expr;
-    use crate::span::Span;
-
-    /// Builds a positional string-literal argument.
-    fn literal(text: &str) -> Expr {
-        Expr::new(ExprKind::StringLiteral(text.into()), Span::dummy())
-    }
-
-    /// Builds a positional variable argument.
-    fn variable(name: &str) -> Expr {
-        Expr::new(ExprKind::Variable(name.into()), Span::dummy())
-    }
-
-    /// Builds a named argument.
-    fn named(name: &str, value: Expr) -> Expr {
-        Expr::new(ExprKind::NamedArg { name: name.into(), value: Box::new(value) }, Span::dummy())
-    }
-
-    /// Returns the `$matches` type of a `preg_match()` call with these arguments.
-    fn output(args: &[Expr]) -> PhpType {
-        capture_output_type("preg_match", args).expect("preg_match has a capture type")
-    }
-
-    /// A literal pattern without a backtracking verb keeps the typed `array<string>` capture.
-    #[test]
-    fn literal_pattern_without_verbs_keeps_the_typed_capture() {
-        let typed = PhpType::Array(Box::new(PhpType::Str));
-        assert_eq!(output(&[literal("/(a)(b)?/"), variable("s"), variable("m")]), typed);
-        assert_eq!(
-            output(&[named("subject", variable("s")), named("pattern", literal("/a/")), named("matches", variable("m"))]),
-            typed
-        );
-    }
-
-    /// A pattern that may report a mark selects the boxed `array<mixed>` capture: a literal
-    /// with any `(*` verb, and every pattern that is not a literal.
-    #[test]
-    fn pattern_that_may_report_a_mark_selects_the_boxed_capture() {
-        let boxed = PhpType::Array(Box::new(PhpType::Mixed));
-        for pattern in ["/a(*MARK:x)/", "{^(?|/a(*:1)|/b(*:2))$}", "/a(*PRUNE:p)b/", "/(*UTF8)a/"] {
-            assert_eq!(output(&[literal(pattern), variable("s"), variable("m")]), boxed, "{pattern}");
-        }
-        assert_eq!(output(&[variable("regex"), variable("s"), variable("m")]), boxed);
-        assert_eq!(
-            output(&[named("matches", variable("m")), named("subject", variable("s")), named("pattern", variable("regex"))]),
-            boxed
-        );
-        let spread = Expr::new(ExprKind::Spread(Box::new(variable("args"))), Span::dummy());
-        assert_eq!(output(&[spread]), boxed);
-    }
-
-    /// Without `$matches` nothing is captured, so a pattern that may report a mark does not
-    /// move a count-only call to the boxed helper; `$flags` and `$offset` still do.
-    #[test]
-    fn count_only_call_stays_off_the_boxed_helper() {
-        assert!(!preg_match_uses_boxed_capture(&[variable("regex"), variable("s")]));
-        assert!(!preg_match_uses_boxed_capture(&[literal("/a(*MARK:x)/"), variable("s")]));
-        assert!(preg_match_uses_boxed_capture(&[variable("regex"), variable("s"), variable("m")]));
-        assert!(preg_match_uses_boxed_capture(&[
-            literal("/a/"),
-            variable("s"),
-            variable("m"),
-            Expr::new(ExprKind::IntLiteral(0), Span::dummy()),
-        ]));
-    }
-
-    /// `preg_match_all()` does not report `MARK`, so its typed matrix does not depend on the
-    /// pattern.
-    #[test]
-    fn preg_match_all_capture_type_ignores_the_pattern() {
-        let matrix = capture_output_type("preg_match_all", &[variable("regex"), variable("s"), variable("m")])
-            .expect("preg_match_all has a capture type");
-        assert!(is_capture_matrix(&matrix));
-    }
 }

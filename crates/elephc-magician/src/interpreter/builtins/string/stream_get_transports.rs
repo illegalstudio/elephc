@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the static stream-transport list helper.
 
 eval_builtin! {
-    contract: "stream_get_transports",
+    name: "stream_get_transports",
     area: String,
+    params: [],
     direct: StreamIntrospection,
     values: StreamIntrospection,
 }

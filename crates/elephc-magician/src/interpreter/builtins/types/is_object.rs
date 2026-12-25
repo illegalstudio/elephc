@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_object",
+    name: "is_object",
     area: Types,
+    params: [value],
     direct: IsObject,
     values: IsObject,
 }

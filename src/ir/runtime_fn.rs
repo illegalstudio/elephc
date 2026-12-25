@@ -1077,6 +1077,7 @@ pub enum RuntimeFnId {
     /// Internal `__elephc_preg_free`: releases a pattern handle.
     PregFree,
     PregReplace,
+    PregReplaceCallbackArray,
     PregSplit,
     Putenv,
     Serialize,
@@ -3283,6 +3284,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::PregMatchAll
                 | RuntimeFnId::PregReplace
                 | RuntimeFnId::PregReplaceCallback
+                | RuntimeFnId::PregReplaceCallbackArray
                 | RuntimeFnId::PregSplit
                 | RuntimeFnId::PregCompile
                 | RuntimeFnId::PregMatchCompiled
@@ -4212,6 +4214,7 @@ impl RuntimeFnId {
             RuntimeFnId::IsSubclassOf => "is_subclass_of",
             RuntimeFnId::MethodExists => "method_exists",
             RuntimeFnId::PregReplaceCallback => "preg_replace_callback",
+            RuntimeFnId::PregReplaceCallbackArray => "preg_replace_callback_array",
             RuntimeFnId::PropertyExists => "property_exists",
             RuntimeFnId::TraitExists => "trait_exists",
             RuntimeFnId::ElephcPharBzip2Archive => "__elephc_phar_bzip2_archive",

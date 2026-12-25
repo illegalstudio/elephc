@@ -17,20 +17,6 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_call_array_args(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match callback {
-        EvaluatedCallable::ForeignContext { callback, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_evaluated_callable_with_call_array_args(
-                callback,
-                evaluated_args,
-                owner_context,
-                values,
-            )
-        }
-        EvaluatedCallable::NativeDescriptor { callback, .. } => {
-            eval_native_descriptor_with_call_args(*callback, evaluated_args, context, values)
-        }
         EvaluatedCallable::Named { name, .. } => {
             eval_callable_with_call_array_args(name, evaluated_args, context, values)
         }
@@ -64,14 +50,7 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_call_array_args(
             called_class,
             native_class,
             bridge_scope,
-        } => {
-            eval_reject_fiber_object_switch_during_pcntl_dispatch(
-                *object,
-                method,
-                context,
-                values,
-            )?;
-            match native_class {
+        } => match native_class {
             Some(native_class) => eval_native_method_with_evaluated_args_for_call_user_func_unchecked_bridge_scope(
                 *object,
                 native_class,
@@ -90,22 +69,14 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_call_array_args(
                 context,
                 values,
             ),
-            }
-        }
+        },
         EvaluatedCallable::StaticMethod {
             class_name,
             method,
             called_class,
             native_class,
             bridge_scope,
-        } => {
-            eval_reject_fiber_switch_during_pcntl_dispatch(
-                class_name,
-                method,
-                context,
-                values,
-            )?;
-            match native_class {
+        } => match native_class {
             Some(native_class) => {
                 eval_native_static_method_with_evaluated_args_for_call_user_func_unchecked_bridge_scope(
                     native_class,
@@ -138,7 +109,6 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_call_array_args(
                     values,
                 ),
             },
-            }
         },
     }
 }
@@ -150,17 +120,6 @@ pub(in crate::interpreter) fn eval_callable_with_values(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {
-        return eval_throw_forbidden_dynamic_scope_builtin(forbidden, context, values);
-    }
-    if let Some(parameters) = eval_opcache_parameters(name, context) {
-        return eval_opcache_call_with_evaluated_args(
-            name, parameters, &positional_args(evaluated_args), None, context, values,
-        );
-    }
-    if eval_builtin_uses_owned_arguments(name) {
-        return eval_builtin_callback_with_arguments(name, positional_args(evaluated_args), false, context, values);
-    }
     if let Some(result) = eval_builtin_with_values(name, &evaluated_args, context, values)? {
         return Ok(result);
     }
@@ -172,10 +131,7 @@ pub(in crate::interpreter) fn eval_callable_with_values(
             values,
         );
     }
-    if let Some(function) = match context.function(name).cloned() {
-        Some(function) => Some(function),
-        None => generic_function_for_call(name, &positional_args(evaluated_args.clone()), context, values)?,
-    } {
+    if let Some(function) = context.function(name).cloned() {
         return eval_dynamic_function_with_values(&function, evaluated_args, context, values);
     }
     if let Some(function) = context.native_function(name) {
@@ -194,21 +150,6 @@ pub(in crate::interpreter) fn eval_callable_with_call_array_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if let Some(forbidden) = eval_forbidden_dynamic_scope_builtin(name) {
-        return eval_throw_forbidden_dynamic_scope_builtin(forbidden, context, values);
-    }
-    if let Some(parameters) = eval_opcache_parameters(name, context) {
-        return eval_opcache_call_with_evaluated_args(
-            name, parameters, &evaluated_args, None, context, values,
-        );
-    }
-    // Check a known positional count before generic callable dispatch.
-    if evaluated_args.iter().all(|arg| arg.name.is_none()) {
-        eval_check_builtin_arity(name, evaluated_args.len(), context, values)?;
-    }
-    if eval_builtin_uses_owned_arguments(name) {
-        return eval_builtin_callback_with_arguments(name, evaluated_args, true, context, values);
-    }
     if let Some(result) =
         eval_date_procedural_alias_with_evaluated_args(name, evaluated_args.clone(), context, values)?
     {
@@ -220,7 +161,11 @@ pub(in crate::interpreter) fn eval_callable_with_call_array_args(
         return Ok(result);
     }
     if eval_php_visible_builtin_exists(name) {
-        return eval_bound_builtin_call(name, evaluated_args, context, values);
+        let evaluated_args = bind_evaluated_builtin_args(name, evaluated_args, values)?;
+        let Some(result) = eval_builtin_with_values(name, &evaluated_args, context, values)? else {
+            return Err(EvalStatus::UnsupportedConstruct);
+        };
+        return Ok(result);
     }
     if let Some(closure) = context.closure(name).cloned() {
         return eval_closure_with_evaluated_args_and_bound_scope_ref_mode(
@@ -235,10 +180,7 @@ pub(in crate::interpreter) fn eval_callable_with_call_array_args(
             values,
         );
     }
-    if let Some(function) = match context.function(name).cloned() {
-        Some(function) => Some(function),
-        None => generic_function_for_call(name, &evaluated_args, context, values)?,
-    } {
+    if let Some(function) = context.function(name).cloned() {
         return eval_dynamic_function_with_evaluated_args_and_ref_mode(
             &function,
             function.parameter_is_by_ref(),
@@ -259,14 +201,6 @@ pub(in crate::interpreter) fn eval_callable_with_call_array_args(
             values,
         )?;
         return eval_native_function_with_values(function, evaluated_args, context, values);
-    }
-    // Legacy runtime handlers without registry signatures accept positional values only.
-    if evaluated_args.iter().all(|arg| arg.name.is_none()) {
-        let positional: Vec<RuntimeCellHandle> =
-            evaluated_args.iter().map(|arg| arg.value).collect();
-        if let Some(result) = eval_builtin_with_values(name, &positional, context, values)? {
-            return Ok(result);
-        }
     }
     Err(EvalStatus::UnsupportedConstruct)
 }

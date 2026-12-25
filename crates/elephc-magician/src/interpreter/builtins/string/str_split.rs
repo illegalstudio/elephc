@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and implemented through the string-split hook.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "str_split",
+    name: "str_split",
     area: String,
+    params: [string, length = EvalBuiltinDefaultValue::Int(1)],
     direct: StrSplit,
     values: StrSplit,
 }

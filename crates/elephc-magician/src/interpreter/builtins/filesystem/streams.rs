@@ -5,10 +5,8 @@
 //! - Leaf filesystem stream builtin files that need stream-resource coercions.
 //!
 //! Key details:
-//! - Runtime resource payloads are zero-based keys into `EvalStreamResources`.
-//!   They are NOT recoverable from the PHP-visible resource id: that id comes
-//!   from the runtime's own mint-on-demand registry and is deliberately
-//!   independent of the payload. Always go through `eval_resource_payload()`.
+//! - Runtime resource payloads are zero-based while PHP-visible ids are
+//!   one-based resource handles.
 
 use super::super::super::*;
 /// Converts a runtime resource cell into eval's zero-based stream id.
@@ -16,7 +14,11 @@ pub(in crate::interpreter) fn eval_stream_resource_id(
     stream: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    eval_resource_payload(stream, values)
+    if values.type_tag(stream)? != EVAL_TAG_RESOURCE {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let display_id = eval_int_value(stream, values)?;
+    display_id.checked_sub(1).ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Converts a stream length argument into a non-negative `usize`.
@@ -76,3 +78,17 @@ pub(in crate::interpreter) fn eval_stream_string(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Converts an optional one-byte delimiter argument to a byte value.
+pub(in crate::interpreter) fn eval_optional_delimiter(
+    value: Option<RuntimeCellHandle>,
+    default: u8,
+    values: &mut impl RuntimeValueOps,
+) -> Result<u8, EvalStatus> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    if values.type_tag(value)? == EVAL_TAG_NULL {
+        return Ok(default);
+    }
+    Ok(values.string_bytes(value)?.first().copied().unwrap_or(default))
+}

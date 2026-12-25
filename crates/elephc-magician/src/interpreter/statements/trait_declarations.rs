@@ -16,12 +16,8 @@ pub(in crate::interpreter) fn execute_interface_decl_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let parents = interface.parents().iter().map(|name| ensure_generic_class(name, None, "", context, scope, values)).collect::<Result<_, _>>()?;
-    let concrete = interface.clone().with_parents(parents);
-    let interface = &concrete;
     let name = interface.name().trim_start_matches('\\');
-    if context.generic_template(name).is_some()
-        || context.has_interface(name)
+    if context.has_interface(name)
         || context.has_class(name)
         || context.has_enum(name)
         || eval_runtime_interface_exists(name, values)?
@@ -42,15 +38,19 @@ pub(in crate::interpreter) fn execute_interface_decl_stmt(
             return Err(EvalStatus::RuntimeFatal);
         }
     }
-    validate_eval_interface_list_is_unique(interface.parents(), None, context, values)?;
     validate_eval_interface_attribute_targets(interface)?;
-    validate_eval_interface_to_string(interface)?;
     validate_eval_interface_override_attributes(interface, context, values)?;
     validate_eval_declared_constants(interface.constants())?;
     validate_eval_interface_constants(interface.constants())?;
     validate_interface_constant_parent_redeclarations(interface, context, values)?;
     if context.define_interface(interface.clone()) {
-        Ok(())
+        initialize_eval_declared_constants(
+            interface.name(),
+            interface.constants(),
+            context,
+            scope,
+            values,
+        )
     } else {
         Err(EvalStatus::RuntimeFatal)
     }
@@ -63,13 +63,8 @@ pub(in crate::interpreter) fn execute_trait_decl_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let traits: Vec<String> = trait_decl.traits().iter().map(|name| ensure_generic_class(name, None, "", context, scope, values)).collect::<Result<_, _>>()?;
-    let adaptations = concrete_trait_adaptations(trait_decl.trait_adaptations(), &traits);
-    let concrete = trait_decl.clone().with_traits(traits, adaptations);
-    let trait_decl = &concrete;
     let name = trait_decl.name().trim_start_matches('\\');
-    if context.generic_template(name).is_some()
-        || context.has_trait(name)
+    if context.has_trait(name)
         || context.has_class(name)
         || context.has_interface(name)
         || context.has_enum(name)
@@ -80,41 +75,21 @@ pub(in crate::interpreter) fn execute_trait_decl_stmt(
     {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let declared = trait_decl.clone();
     let trait_decl = expand_eval_trait_traits(trait_decl, context)?;
     validate_eval_trait_attribute_targets(&trait_decl)?;
     validate_eval_declared_constants(trait_decl.constants())?;
     validate_eval_magic_methods(trait_decl.methods())?;
     if context.define_trait(trait_decl.clone()) {
-        eval_record_declaration_snapshot(trait_decl.name(), context, values)?;
-        eval_raise_trait_statement_collision_deprecations(&declared, context, values)
+        initialize_eval_declared_constants(
+            trait_decl.name(),
+            trait_decl.constants(),
+            context,
+            scope,
+            values,
+        )
     } else {
         Err(EvalStatus::RuntimeFatal)
     }
-}
-
-/// Evaluates, when execution reaches the trait statement, the defaults php-src compares while
-/// binding the traits it uses (see [`eval_trait_collision_defaults`]).
-fn eval_raise_trait_statement_collision_deprecations(
-    declared: &EvalTrait,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let defaults = eval_trait_collision_defaults(declared.properties(), declared.traits(), context);
-    for (default, origin) in &defaults {
-        // A trait initialized before this statement holds its default already evaluated.
-        if origin.as_deref().is_some_and(|origin| context.class_initialization_ran(origin)) {
-            continue;
-        }
-        let mut default_scope = ElephcEvalScope::new();
-        let value = eval_class_like_member_default(
-            declared.name(), None, default, context, &mut default_scope, values,
-        )?;
-        if !value.is_borrowed() {
-            values.release(value)?;
-        }
-    }
-    Ok(())
 }
 
 /// Expands nested eval trait uses into the trait metadata registered by eval.
@@ -131,8 +106,7 @@ pub(super) fn expand_eval_trait_traits(
     let mut imported_properties = std::collections::HashMap::new();
     let mut imported_constants = std::collections::HashMap::new();
     let mut constants = Vec::new();
-    // php-src binds trait properties after the trait's own declarations.
-    let mut properties = trait_decl.properties().to_vec();
+    let mut properties = Vec::new();
     let mut methods = Vec::new();
     for used_trait_name in trait_decl.traits() {
         let Some(used_trait_decl) = context.trait_decl(used_trait_name) else {
@@ -159,6 +133,7 @@ pub(super) fn expand_eval_trait_traits(
         )?;
     }
     constants.extend(trait_decl.constants().iter().cloned());
+    properties.extend(trait_decl.properties().iter().cloned());
     methods.extend(trait_decl.methods().iter().cloned());
     let mut expanded = EvalTrait::with_constants_traits_adaptations(
         trait_decl.name().to_string(),
@@ -271,8 +246,7 @@ pub(super) fn expand_eval_class_traits(
     let mut trait_properties = std::collections::HashMap::new();
     let mut trait_constants = std::collections::HashMap::new();
     let mut constants = Vec::new();
-    // php-src binds trait properties after the class's own declarations.
-    let mut properties = class.properties().to_vec();
+    let mut properties = Vec::new();
     let mut methods = Vec::new();
     for trait_name in class.traits() {
         let Some(trait_decl) = context.trait_decl(trait_name) else {
@@ -299,6 +273,7 @@ pub(super) fn expand_eval_class_traits(
         )?;
     }
     constants.extend(class.constants().iter().cloned());
+    properties.extend(class.properties().iter().cloned());
     methods.extend(class.methods().iter().cloned());
     let mut expanded = EvalClass::with_class_modifiers_traits_adaptations_and_constants(
         class.name().to_string(),
@@ -570,9 +545,8 @@ pub(super) fn eval_trait_abstract_properties_are_compatible(
         && existing.default() == incoming.default()
 }
 
-/// Appends trait methods unless the class provides a same-name method, which may not replace
-/// an abstract trait method made `as final`.
-pub(in crate::interpreter) fn append_eval_trait_methods(
+/// Appends trait methods unless the class provides a same-name method.
+pub(super) fn append_eval_trait_methods(
     trait_decl: &EvalTrait,
     trait_adaptations: &[EvalTraitAdaptation],
     class_method_names: &std::collections::HashSet<String>,
@@ -580,9 +554,14 @@ pub(in crate::interpreter) fn append_eval_trait_methods(
     methods: &mut Vec<EvalClassMethod>,
 ) -> Result<(), EvalStatus> {
     for method in trait_decl.methods() {
+        if trait_method_suppressed_by_insteadof(trait_decl.name(), method.name(), trait_adaptations)
+        {
+            continue;
+        }
         let key = method.name().to_ascii_lowercase();
-        let suppressed =
-            trait_method_suppressed_by_insteadof(trait_decl.name(), method.name(), trait_adaptations);
+        if class_method_names.contains(&key) {
+            continue;
+        }
         let method = method
             .clone()
             .with_trait_origin(trait_decl.name().to_string());
@@ -591,30 +570,7 @@ pub(in crate::interpreter) fn append_eval_trait_methods(
             &method,
             trait_adaptations,
         );
-        // An abstract method made `as final` stays a requirement after `insteadof`, so the
-        // method kept in its place overrides it, as in PHP.
-        if suppressed && !(method.is_abstract() && method.is_final()) {
-            continue;
-        }
-        if class_method_names.contains(&key) {
-            reject_override_of_final_abstract_import(&method)?;
-            continue;
-        }
-        if !trait_method_names.insert(key.clone()) {
-            // A compatible plain abstract redeclaration after an abstract `as final` import keeps
-            // the final one, as in PHP; any other second method of the name is a collision, an
-            // override, a kind change or an incompatible declaration.
-            let keeps_final_requirement = method.is_abstract()
-                && !method.is_final()
-                && methods.iter().any(|stored| {
-                    stored.name().eq_ignore_ascii_case(&key)
-                        && stored.is_abstract()
-                        && stored.is_final()
-                        && same_abstract_signature(stored, &method)
-                });
-            if keeps_final_requirement {
-                continue;
-            }
+        if !trait_method_names.insert(key) {
             return Err(EvalStatus::RuntimeFatal);
         }
         methods.push(method);
@@ -642,7 +598,6 @@ pub(super) fn append_eval_trait_method_aliases(
             method,
             alias: Some(alias),
             visibility,
-            is_final,
         } = adaptation
         else {
             continue;
@@ -672,12 +627,8 @@ pub(super) fn append_eval_trait_method_aliases(
         if let Some(visibility) = visibility {
             alias_method = alias_method.with_visibility_override(*visibility);
         }
-        if *is_final {
-            alias_method = alias_method.with_final_override();
-        }
         let key = alias_method.name().to_ascii_lowercase();
         if class_method_names.contains(&key) {
-            reject_override_of_final_abstract_import(&alias_method)?;
             continue;
         }
         if trait_method_names.contains(&key)
@@ -692,37 +643,6 @@ pub(super) fn append_eval_trait_method_aliases(
         methods.push(alias_method);
     }
     Ok(())
-}
-
-/// Returns whether two abstract trait methods declare one signature: the same kind (static or
-/// instance), parameter types, by-reference and variadic flags, optionality, and return type.
-fn same_abstract_signature(left: &EvalClassMethod, right: &EvalClassMethod) -> bool {
-    let optional = |method: &EvalClassMethod| {
-        method
-            .parameter_defaults()
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>()
-    };
-    left.is_static() == right.is_static()
-        && left.params().len() == right.params().len()
-        && left.parameter_types() == right.parameter_types()
-        && left.parameter_is_by_ref() == right.parameter_is_by_ref()
-        && left.parameter_is_variadic() == right.parameter_is_variadic()
-        && optional(left) == optional(right)
-        && left.return_type() == right.return_type()
-        && left.returns_by_ref() == right.returns_by_ref()
-}
-
-/// Rejects a receiver method that replaces `imported`, an adapted trait method, when the import
-/// is abstract and made final with `as final`: Zend checks the receiver's method against an
-/// abstract trait method as an override. A concrete trait method stays replaceable.
-fn reject_override_of_final_abstract_import(imported: &EvalClassMethod) -> Result<(), EvalStatus> {
-    if imported.is_abstract() && imported.is_final() {
-        Err(EvalStatus::RuntimeFatal)
-    } else {
-        Ok(())
-    }
 }
 
 /// Returns whether an `insteadof` adaptation suppresses this trait method import.
@@ -750,9 +670,7 @@ pub(super) fn trait_method_suppressed_by_insteadof(
     })
 }
 
-/// Applies the `as` adaptations without an alias (a visibility change or `as final`) to an
-/// imported trait method. `foo as final foo` names the method itself, so PHP makes it final
-/// like `foo as final`.
+/// Applies visibility-only `as` adaptations to an imported trait method.
 pub(super) fn apply_trait_visibility_adaptations(
     trait_name: &str,
     method: &EvalClassMethod,
@@ -763,33 +681,19 @@ pub(super) fn apply_trait_visibility_adaptations(
         let EvalTraitAdaptation::Alias {
             trait_name: target_trait,
             method: target_method,
-            alias,
-            visibility,
-            is_final,
+            alias: None,
+            visibility: Some(visibility),
         } = adaptation
         else {
             continue;
         };
-        let same_name_final = *is_final
-            && visibility.is_none()
-            && alias
-                .as_deref()
-                .is_some_and(|alias| alias.eq_ignore_ascii_case(target_method));
-        if alias.is_some() && !same_name_final {
-            continue;
-        }
         if trait_adaptation_target_matches(
             target_trait.as_deref(),
             target_method,
             trait_name,
             method.name(),
         ) {
-            if let Some(visibility) = visibility {
-                method = method.with_visibility_override(*visibility);
-            }
-            if *is_final {
-                method = method.with_final_override();
-            }
+            method = method.with_visibility_override(*visibility);
         }
     }
     method
@@ -861,11 +765,8 @@ pub(super) fn validate_eval_class_modifiers(
     }
     for method in class.methods() {
         validate_eval_method_attribute_targets(method.attributes())?;
-        for attributes in method.parameter_attributes() { validate_eval_core_attribute_targets(attributes, 32)?; }
         validate_eval_magic_method(method)?;
-        // A written `abstract final` is a parse error; a trait method made final `as final`
-        // may stay abstract in an abstract class.
-        if method.is_abstract() && method.is_final() && method.trait_origin().is_none() {
+        if method.is_abstract() && method.is_final() {
             return Err(EvalStatus::RuntimeFatal);
         }
         if method.is_abstract() && method.visibility() == EvalVisibility::Private {
@@ -887,45 +788,4 @@ pub(super) fn validate_eval_class_modifiers(
 /// Returns whether a class carries PHP's global `#[AllowDynamicProperties]` attribute.
 pub(super) fn eval_class_has_allow_dynamic_properties_attribute(class: &EvalClass) -> bool {
     eval_attributes_have_global_builtin_attribute(class.attributes(), "AllowDynamicProperties")
-}
-
-/// Returns the defaults php-src evaluates when it binds the traits `uses` into a class or trait
-/// declaring `own`: in `use` order, each imported property whose name is already held
-/// (declared, or imported from an earlier trait) is compared with the held one, evaluating the
-/// held default and then the imported one. A used trait's property already holds what the
-/// traits it uses contributed, so each used trait contributes a name once.
-pub(super) fn eval_trait_collision_defaults(
-    own: &[EvalClassProperty],
-    uses: &[String],
-    context: &ElephcEvalContext,
-) -> Vec<(EvalExpr, Option<String>)> {
-    let mut held: Vec<(String, Option<EvalExpr>, Option<String>)> = own
-        .iter()
-        .filter(|property| property.trait_origin().is_none())
-        .map(|property| (property.name().to_string(), property.default().cloned(), None))
-        .collect();
-    let mut defaults = Vec::new();
-    for used_name in uses {
-        let Some(used) = context.trait_decl(used_name) else { continue };
-        let mut contributed = std::collections::HashSet::new();
-        for used_property in used.properties() {
-            if !contributed.insert(used_property.name().to_string()) {
-                continue;
-            }
-            match held.iter().find(|(name, _, _)| name == used_property.name()) {
-                Some((_, held_default, held_origin)) => {
-                    if let (Some(held_default), Some(used_default)) = (held_default, used_property.default()) {
-                        defaults.push((held_default.clone(), held_origin.clone()));
-                        defaults.push((used_default.clone(), Some(used_name.clone())));
-                    }
-                }
-                None => held.push((
-                    used_property.name().to_string(),
-                    used_property.default().cloned(),
-                    Some(used_name.clone()),
-                )),
-            }
-        }
-    }
-    defaults
 }

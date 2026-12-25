@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "ob_get_contents",
+    name: "ob_get_contents",
     area: Core,
+    params: [],
     direct: Core,
     values: Core,
 }

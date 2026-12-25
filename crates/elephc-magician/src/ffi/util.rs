@@ -18,8 +18,15 @@ use crate::errors::EvalStatus;
 #[cfg(not(test))]
 use crate::interpreter::EvalOutcome;
 use crate::scope::{ScopeCellOwnership, ScopeEntry};
+#[cfg(not(test))]
+use crate::value::RuntimeCell;
 use crate::value::RuntimeCellHandle;
 use std::slice;
+
+#[cfg(not(test))]
+unsafe extern "C" {
+    fn __elephc_eval_value_release(value: *mut RuntimeCell);
+}
 
 /// Converts an ABI name byte slice into an owned Rust string.
 pub(crate) fn abi_name_to_string(name_ptr: *const u8, name_len: u64) -> Result<String, EvalStatus> {
@@ -59,30 +66,22 @@ pub(crate) fn scope_entry_abi_flags(entry: ScopeEntry) -> u32 {
     abi_flags
 }
 
-/// Releases every scope-owned cell and returns an accumulated owned destructor exception.
-pub(crate) fn release_owned_scope_cells(scope: &mut ElephcEvalScope) -> Option<RuntimeCellHandle> {
-    let cells = scope.drain_owned_cells();
-    #[cfg(not(test))]
-    {
-        crate::runtime_hooks::release::release_native_cells(cells, None)
-    }
-    #[cfg(test)]
-    {
-        let _ = cells;
-        None
+/// Releases every owned cell currently held by a scope.
+pub(crate) fn release_owned_scope_cells(scope: &mut ElephcEvalScope) {
+    for cell in scope.drain_owned_cells() {
+        release_scope_cell(cell);
     }
 }
 
-/// Releases one scope-owned cell without propagating a native exception through Rust.
-pub(crate) fn release_scope_cell(cell: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
+/// Releases one scope-owned runtime cell through the generated runtime wrapper.
+pub(crate) fn release_scope_cell(cell: RuntimeCellHandle) {
     #[cfg(not(test))]
-    {
-        crate::runtime_hooks::release::release_native_cells([cell], None)
+    unsafe {
+        __elephc_eval_value_release(cell.as_ptr());
     }
     #[cfg(test)]
     {
         let _ = cell;
-        None
     }
 }
 
@@ -114,15 +113,4 @@ pub(crate) unsafe fn write_outcome(outcome: EvalOutcome, out: *mut ElephcEvalRes
             EvalStatus::UncaughtThrowable
         }
     }
-}
-
-/// Copies a PHP data payload from the ABI without requiring symbol-name UTF-8 validity.
-///
-/// # Safety
-/// A non-null pointer must be readable for `data_len` bytes; null is accepted only for length zero.
-pub(crate) unsafe fn abi_data_bytes(data_ptr: *const u8, data_len: u64) -> Result<Vec<u8>, EvalStatus> {
-    if data_len > 0 && data_ptr.is_null() { return Err(EvalStatus::RuntimeFatal); }
-    let len = usize::try_from(data_len).map_err(|_| EvalStatus::RuntimeFatal)?;
-    if len == 0 { return Ok(Vec::new()); }
-    Ok(unsafe { slice::from_raw_parts(data_ptr, len) }.to_vec())
 }

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the temporary stream helper.
 
 eval_builtin! {
-    contract: "tmpfile",
+    name: "tmpfile",
     area: Filesystem,
+    params: [],
     direct: Filesystem,
     values: Filesystem,
 }

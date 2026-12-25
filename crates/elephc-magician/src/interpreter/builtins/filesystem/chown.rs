@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the ownership/group helper.
 
 eval_builtin! {
-    contract: "chown",
+    name: "chown",
     area: Filesystem,
+    params: [filename, user],
     direct: Filesystem,
     values: Filesystem,
 }

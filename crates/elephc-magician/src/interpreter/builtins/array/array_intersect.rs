@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_intersect",
+    name: "array_intersect",
     area: Array,
+    params: [array],
+    variadic: arrays,
     direct: Array,
     values: Array,
 }

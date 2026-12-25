@@ -10,9 +10,12 @@
 use super::super::super::*;
 use super::super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "hrtime",
+    name: "hrtime",
     area: Time,
+    params: [as_number = EvalBuiltinDefaultValue::Bool(false)],
     direct: Time,
     values: Time,
 }

@@ -21,37 +21,6 @@ pub(super) unsafe fn register_native_constructor_inner(
     class_name_ptr: *const u8,
     class_name_len: u64,
     param_count: u64,
-) -> Result<i32, ()> {
-    let Some(context) = ctx.as_mut() else {
-        return Err(());
-    };
-    if context.abi_version() != ABI_VERSION {
-        return Err(());
-    }
-    let Ok(class_name) = abi_name_to_string(class_name_ptr, class_name_len) else {
-        return Err(());
-    };
-    let Ok(param_count) = usize::try_from(param_count) else {
-        return Err(());
-    };
-    Ok(i32::from(context.define_native_constructor_signature(
-        &class_name,
-        NativeCallableSignature::new(param_count),
-    )))
-}
-
-/// Runs native constructor shape registration after installing a panic boundary.
-///
-/// # Safety
-/// Mirrors `__elephc_eval_register_native_constructor_shape`; invalid handles, names, or counts
-/// fail closed as `false`.
-pub(super) unsafe fn register_native_constructor_shape_inner(
-    ctx: *mut ElephcEvalContext,
-    class_name_ptr: *const u8,
-    class_name_len: u64,
-    visible_regular_param_count: u64,
-    required_param_count: u64,
-    shape_flags: u64,
 ) -> i32 {
     let Some(context) = ctx.as_mut() else {
         return 0;
@@ -62,14 +31,13 @@ pub(super) unsafe fn register_native_constructor_shape_inner(
     let Ok(class_name) = abi_name_to_string(class_name_ptr, class_name_len) else {
         return 0;
     };
-    let Some(shape) = NativeCallableShape::from_abi(
-        visible_regular_param_count,
-        required_param_count,
-        shape_flags,
-    ) else {
+    let Ok(param_count) = usize::try_from(param_count) else {
         return 0;
     };
-    i32::from(context.define_native_constructor_shape(&class_name, shape))
+    i32::from(context.define_native_constructor_signature(
+        &class_name,
+        NativeCallableSignature::new(param_count),
+    ))
 }
 
 /// Runs native constructor parameter registration after installing a panic boundary.
@@ -208,25 +176,6 @@ pub(super) unsafe fn register_native_constructor_param_default_scalar_inner(
     default_kind: u64,
     default_payload: u64,
 ) -> i32 {
-    if default_kind == NATIVE_DEFAULT_COMPILED {
-        let Some(context) = ctx.as_mut() else {
-            return 0;
-        };
-        if context.abi_version() != ABI_VERSION || default_payload == 0 {
-            return 0;
-        }
-        let Ok(class_name) = abi_name_to_string(class_name_ptr, class_name_len) else {
-            return 0;
-        };
-        let Ok(param_index) = usize::try_from(param_index) else {
-            return 0;
-        };
-        return i32::from(context.define_native_constructor_compiled_param_default(
-            &class_name,
-            param_index,
-            default_payload as usize,
-        ));
-    }
     let Some(default) = native_callable_scalar_default(default_kind, default_payload) else {
         return 0;
     };
@@ -252,7 +201,7 @@ pub(super) unsafe fn register_native_constructor_param_default_string_inner(
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let Ok(default) = crate::ffi::util::abi_data_bytes(default_ptr, default_len) else {
+    let Ok(default) = abi_name_to_string(default_ptr, default_len) else {
         return 0;
     };
     register_native_constructor_param_default_inner(
@@ -260,7 +209,7 @@ pub(super) unsafe fn register_native_constructor_param_default_string_inner(
         class_name_ptr,
         class_name_len,
         param_index,
-        NativeCallableDefault::from_php_bytes(default),
+        NativeCallableDefault::String(default),
     )
 }
 

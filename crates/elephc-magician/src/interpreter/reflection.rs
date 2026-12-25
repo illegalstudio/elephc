@@ -26,14 +26,10 @@ mod member_api;
 mod member_construction;
 mod member_metadata;
 mod owner_materialization;
-pub(super) mod owned_collections;
 mod parameter_construction;
-mod parameter_lazy_defaults;
 mod parameter_metadata;
 mod property_access;
-mod pgsql;
 mod property_helpers;
-mod public_mirror_writes;
 
 use super::*;
 use crate::context::{
@@ -50,7 +46,6 @@ pub(in crate::interpreter) use class_member_api::*;
 use constant_construction::*;
 use flags::*;
 use formatting::*;
-pub(in crate::interpreter) use formatting::eval_parameter_type_error_label;
 use function_construction::*;
 use function_metadata::*;
 use invocation::*;
@@ -58,20 +53,17 @@ pub(in crate::interpreter) use member_api::*;
 pub(in crate::interpreter) use member_construction::*;
 use member_metadata::*;
 use owner_materialization::*;
-pub(in crate::interpreter) use owner_materialization::eval_reflection_full_class_object_result;
 use parameter_construction::*;
-use parameter_lazy_defaults::*;
 use parameter_metadata::*;
 use property_access::*;
 use property_helpers::*;
-pub(in crate::interpreter) use public_mirror_writes::validate_reflection_public_mirror_direct_write;
 
 const EVAL_REFLECTION_CLASS_FLAG_FINAL: u64 = 1;
-pub(super) const EVAL_REFLECTION_CLASS_FLAG_ABSTRACT: u64 = 2;
+const EVAL_REFLECTION_CLASS_FLAG_ABSTRACT: u64 = 2;
 const EVAL_REFLECTION_CLASS_FLAG_INTERFACE: u64 = 4;
 const EVAL_REFLECTION_CLASS_FLAG_TRAIT: u64 = 8;
 const EVAL_REFLECTION_CLASS_FLAG_ENUM: u64 = 16;
-pub(in crate::interpreter) const EVAL_REFLECTION_CLASS_FLAG_READONLY: u64 = 32;
+const EVAL_REFLECTION_CLASS_FLAG_READONLY: u64 = 32;
 const EVAL_REFLECTION_CLASS_FLAG_INSTANTIABLE: u64 = 64;
 const EVAL_REFLECTION_CLASS_FLAG_CLONEABLE: u64 = 128;
 const EVAL_REFLECTION_CLASS_FLAG_INTERNAL: u64 = 256;
@@ -97,11 +89,7 @@ pub(in crate::interpreter) const EVAL_REFLECTION_ATTRIBUTE_TARGET_PROPERTY: u64 
 pub(in crate::interpreter) const EVAL_REFLECTION_ATTRIBUTE_TARGET_CLASS_CONSTANT: u64 = 16;
 pub(in crate::interpreter) const EVAL_REFLECTION_ATTRIBUTE_TARGET_PARAMETER: u64 = 32;
 const EVAL_REFLECTION_MEMBER_FLAG_PROMOTED: u64 = 512;
-pub(in crate::interpreter) const EVAL_REFLECTION_MEMBER_FLAG_VIRTUAL: u64 = 1024;
-pub(in crate::interpreter) const EVAL_REFLECTION_METHOD_FLAG_PROPERTY_HOOK: u64 = 32768;
-/// Generated AOT method rows set this bit for a `function &m()` declaration (or an `&get` hook);
-/// it is property-only (private(set)) in the member-flag space, so a method row cannot confuse it.
-pub(in crate::interpreter) const EVAL_REFLECTION_METHOD_FLAG_RETURNS_REFERENCE: u64 = 4096;
+const EVAL_REFLECTION_MEMBER_FLAG_VIRTUAL: u64 = 1024;
 const EVAL_REFLECTION_MEMBER_FLAG_PROTECTED_SET: u64 = 2048;
 const EVAL_REFLECTION_MEMBER_FLAG_PRIVATE_SET: u64 = 4096;
 const EVAL_REFLECTION_MEMBER_FLAG_DYNAMIC: u64 = 8192;
@@ -167,7 +155,6 @@ struct EvalReflectionMemberMetadata {
 
 /// Eval metadata needed to materialize one `ReflectionParameter` object.
 struct EvalReflectionParameterMetadata {
-    native_default_factory: Option<usize>,
     name: String,
     declaring_class_name: Option<String>,
     declaring_function: Option<EvalReflectionDeclaringFunctionMetadata>,
@@ -279,8 +266,6 @@ enum EvalReflectionFunctionMethodTarget {
         is_static: bool,
         is_closure: bool,
         is_deprecated: bool,
-        /// Whether the reflected declaration returns by reference.
-        returns_reference: bool,
         return_type_metadata: Option<EvalReflectionParameterTypeMetadata>,
     },
     Method {
@@ -297,8 +282,6 @@ enum EvalReflectionFunctionMethodTarget {
         is_final: bool,
         is_abstract: bool,
         is_deprecated: bool,
-        /// Whether the reflected declaration returns by reference.
-        returns_reference: bool,
         return_type_metadata: Option<EvalReflectionParameterTypeMetadata>,
     },
 }

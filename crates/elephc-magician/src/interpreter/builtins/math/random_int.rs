@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "random_int",
+    name: "random_int",
     area: Math,
+    params: [min, max],
     direct: RandomInt,
     values: RandomInt,
 }

@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "usort",
+    name: "usort",
     area: Array,
+    params: [array: by_ref, callback],
+    by_ref: [array],
     direct: none,
     values: ArrayMutating,
 }
@@ -69,14 +71,12 @@ pub(in crate::interpreter) fn eval_user_sort_replacement_from_scope(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
-    callback.with_values(context, values, |callback, context, values| {
-        let mut entries = eval_user_sort_entries(array, values)?;
-        eval_user_sort_entries_in_place(name, &callback, &mut entries, context, values)?;
-        if name == "usort" {
-            return eval_user_sort_reindex_result(entries, values);
-        }
-        eval_user_sort_preserve_key_result(entries, values)
-    })
+    let mut entries = eval_user_sort_entries(array, values)?;
+    eval_user_sort_entries_in_place(name, &callback, &mut entries, context, values)?;
+    if name == "usort" {
+        return eval_user_sort_reindex_result(entries, values);
+    }
+    eval_user_sort_preserve_key_result(entries, values)
 }
 
 /// Collects source keys and values from one eval array for user sorting.

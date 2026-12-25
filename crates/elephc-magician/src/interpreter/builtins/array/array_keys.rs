@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_keys",
+    name: "array_keys",
     area: Array,
+    params: [array],
     direct: ArrayKeys,
     values: ArrayKeys,
 }
@@ -37,11 +38,13 @@ pub(in crate::interpreter) fn eval_array_keys_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(array)?;
-    let mut result = super::super::collection_builder::EvalArrayBuilder::indexed(values, len)?;
+    let mut result = values.array_new(len)?;
     for position in 0..len {
-        result.index(position, |values| values.array_iter_key(array, position))?;
+        let key = values.array_iter_key(array, position)?;
+        let index = values.int(position as i64)?;
+        result = values.array_set(result, index, key)?;
     }
-    Ok(result.finish())
+    Ok(result)
 }
 /// Dispatches direct eval calls for the `array_keys` array builtin.
 pub(in crate::interpreter) fn eval_array_keys_declared_call(

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the existing byte-string hook.
 
 eval_builtin! {
-    contract: "chr",
+    name: "chr",
     area: String,
+    params: [codepoint],
     direct: Chr,
     values: Chr,
 }

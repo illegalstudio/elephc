@@ -24,60 +24,6 @@ pub(super) fn pending_class_interface_names(class: &EvalClass, context: &ElephcE
     interfaces
 }
 
-/// Rejects an interface repeated in one `implements` or `extends` list. Names are compared
-/// case-insensitively once `class_alias()` aliases are resolved: PHP compares the interfaces
-/// themselves, not their spellings.
-///
-/// As in PHP, a class may repeat an interface its `parent` (eval-declared or compiled) already
-/// implements; enums and interfaces pass no parent. The compiled counterpart is
-/// `reject_repeated_interface` in the type checker.
-pub(super) fn validate_eval_interface_list_is_unique(
-    listed: &[String],
-    parent: Option<&str>,
-    context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let canonical = |name: &str| {
-        context
-            .resolve_class_like_name(name)
-            .as_deref()
-            .unwrap_or(name)
-            .trim_start_matches('\\')
-            .to_ascii_lowercase()
-    };
-    let mut seen = std::collections::HashSet::new();
-    let repeated: Vec<String> = listed
-        .iter()
-        .map(|name| canonical(name))
-        .filter(|name| !seen.insert(name.clone()))
-        .collect();
-    if repeated.is_empty() {
-        return Ok(());
-    }
-    let inherited = match parent {
-        None => Vec::new(),
-        Some(parent) => {
-            let parent = context
-                .resolve_class_name(parent)
-                .unwrap_or_else(|| parent.trim_start_matches('\\').to_string());
-            if context.has_class(&parent) {
-                crate::interpreter::builtins::eval_class_runtime_interface_names(
-                    &parent, context, values,
-                )?
-            } else {
-                crate::interpreter::builtins::eval_runtime_class_interface_names(&parent, values)?
-            }
-        }
-    };
-    if repeated.iter().all(|name| {
-        inherited.iter().any(|known| canonical(known) == *name)
-    }) {
-        Ok(())
-    } else {
-        Err(EvalStatus::RuntimeFatal)
-    }
-}
-
 /// Adds one interface and its eval-declared parent interfaces to a pending class list.
 pub(super) fn push_pending_class_interface_tree(
     interface: &str,
@@ -122,7 +68,7 @@ pub(super) fn pending_class_aot_interface_method_requirements(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<EvalAotInterfaceMethodRequirement>, EvalStatus> {
     let mut requirements = Vec::new();
-    for interface in pending_class_runtime_interface_names(class, context, values)? {
+    for interface in pending_class_interface_names(class, context) {
         if context.has_interface(&interface) || !values.interface_exists(&interface)? {
             continue;
         }
@@ -140,35 +86,13 @@ pub(super) fn pending_class_aot_interface_property_requirements(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<(String, EvalInterfaceProperty)>, EvalStatus> {
     let mut requirements = Vec::new();
-    for interface in pending_class_runtime_interface_names(class, context, values)? {
+    for interface in pending_class_interface_names(class, context) {
         if context.has_interface(&interface) || !values.interface_exists(&interface)? {
             continue;
         }
         requirements.extend(context.native_interface_property_requirements(&interface));
     }
     Ok(requirements)
-}
-
-/// Includes interfaces inherited through a generated parent, including an eval parent chain.
-fn pending_class_runtime_interface_names(
-    class: &EvalClass,
-    context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Vec<String>, EvalStatus> {
-    let mut interfaces = pending_class_interface_names(class, context);
-    let mut seen: std::collections::HashSet<_> = interfaces
-        .iter()
-        .map(|name| name.to_ascii_lowercase())
-        .collect();
-    if let Some(parent) = pending_class_native_parent_name(class, context) {
-        let names = values.reflection_class_interface_names(&parent)?;
-        for interface in crate::interpreter::builtins::eval_owned_runtime_string_array_to_vec(
-            names, values,
-        )? {
-            push_pending_class_interface_name(&interface, &mut interfaces, &mut seen);
-        }
-    }
-    Ok(interfaces)
 }
 
 /// Returns generated/AOT method requirements for one runtime interface.
@@ -199,19 +123,14 @@ pub(super) fn eval_aot_interface_method_names(
 }
 
 /// Returns generated/AOT method names for one runtime class-like symbol.
-///
-/// `reflection_method_names` hands back an OWNED container whose every read also hands back an
-/// owned key and an owned element. Decoding therefore goes through the shared metadata decoder,
-/// which retires all three, instead of a local copy that only read them: a local copy retired
-/// neither the boxed index nor the fetched name cell, so declaring one eval class against one
-/// generated interface stranded two Mixed cells and the name payload behind them. The owned
-/// variant also retires the container when decoding fails part way through.
 pub(super) fn eval_aot_method_names(
     class_like: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let method_names = values.reflection_method_names(class_like)?;
-    crate::interpreter::builtins::eval_owned_runtime_string_array_to_vec(method_names, values)
+    let names = eval_runtime_string_array_to_vec(method_names, values)?;
+    values.release(method_names)?;
+    Ok(names)
 }
 
 /// Builds one generated/AOT abstract parent method requirement from metadata.
@@ -269,68 +188,75 @@ pub(super) fn eval_aot_interface_method_requirement(
 }
 
 /// Converts generated/AOT callable metadata into an eval interface method requirement.
-///
-/// An interface requirement describes the signature PHP declared, so it walks the signature's
-/// PHP-visible slots. The compiler-internal argument-count and collector slots a generated method
-/// bridge physically takes are not part of the contract an eval-declared implementation has to
-/// match, and including them would reject every legal implementation.
 pub(super) fn eval_native_signature_interface_method(
     method_name: &str,
     is_static: bool,
     signature: &NativeCallableSignature,
 ) -> EvalInterfaceMethod {
-    let visible = signature.visible_param_indexes();
+    let param_count = signature.param_count();
     EvalInterfaceMethod::new(
         method_name,
-        visible
-            .iter()
-            .enumerate()
-            .map(|(position, index)| {
+        (0..param_count)
+            .map(|index| {
                 signature
                     .param_names()
-                    .get(*index)
+                    .get(index)
                     .filter(|name| !name.is_empty())
                     .cloned()
-                    .unwrap_or_else(|| format!("arg{position}"))
+                    .unwrap_or_else(|| format!("arg{index}"))
             })
             .collect(),
     )
     .with_static(is_static)
     .with_parameter_types(
-        visible
-            .iter()
-            .map(|index| signature.param_type(*index).cloned())
+        (0..param_count)
+            .map(|index| signature.param_type(index).cloned())
             .collect(),
     )
     .with_parameter_defaults(
-        // Only OPTIONALITY matters to a contract check, and optionality comes from the registered
-        // required count rather than from a registered default: a declared default the eval
-        // default ABI cannot represent (an enum case, a deeply nested constant expression)
-        // registers no default at all, and reading that absence as "mandatory" would reject a
-        // legal implementation.
-        visible
-            .iter()
-            .enumerate()
-            .map(|(position, index)| {
-                let optional = position >= signature.required_param_count()
-                    || signature.param_variadic(*index);
-                optional.then(|| EvalExpr::Const(EvalConst::Null))
+        (0..param_count)
+            .map(|index| {
+                signature
+                    .param_default(index)
+                    .map(|_| EvalExpr::Const(EvalConst::Null))
             })
             .collect(),
     )
     .with_parameter_by_ref_flags(
-        visible
-            .iter()
-            .map(|index| signature.param_by_ref(*index))
+        (0..param_count)
+            .map(|index| signature.param_by_ref(index))
             .collect(),
     )
     .with_parameter_variadic_flags(
-        visible
-            .iter()
-            .map(|index| signature.param_variadic(*index))
+        (0..param_count)
+            .map(|index| signature.param_variadic(index))
             .collect(),
     )
     .with_return_type(signature.return_type().cloned())
+}
+
+/// Copies a runtime string array into Rust-owned strings for declaration validation.
+pub(super) fn eval_runtime_string_array_to_vec(
+    array: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<String>, EvalStatus> {
+    let len = values.array_len(array)?;
+    let mut result = Vec::with_capacity(len);
+    for position in 0..len {
+        let key = values.int(position as i64)?;
+        let value = values.array_get(array, key)?;
+        result.push(eval_runtime_string_value(value, values)?);
+    }
+    Ok(result)
+}
+
+/// Reads one runtime string cell as UTF-8 metadata.
+pub(super) fn eval_runtime_string_value(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    let bytes = values.string_bytes(value)?;
+    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Validates that one eval class provides methods required by one eval interface.
@@ -399,57 +325,19 @@ pub(super) fn class_has_aot_interface_method(
     class: &EvalClass,
     requirement: &EvalAotInterfaceMethodRequirement,
     context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
+) -> bool {
     if let Some((declaring_class, method)) = pending_class_method(class, &requirement.name, context)
     {
-        return Ok(class_method_satisfies_aot_interface_requirement(
+        return class_method_satisfies_aot_interface_requirement(
             &method,
             &declaring_class,
             requirement,
             Some(class),
             context,
             true,
-        ));
+        );
     }
-    let Some(parent) = pending_native_parent_implementing_interface(
-        class, &requirement.owner, context, values,
-    )? else { return Ok(false); };
-    let Some(flags) = values.reflection_method_flags(&parent, &requirement.name)? else {
-        return Ok(false);
-    };
-    Ok(flags & EVAL_REFLECTION_MEMBER_FLAG_PUBLIC != 0
-        && flags & EVAL_REFLECTION_MEMBER_FLAG_ABSTRACT == 0
-        && (flags & EVAL_REFLECTION_MEMBER_FLAG_STATIC != 0) == requirement.is_static)
-}
-
-/// Keeps inherited native property implementations without excusing an invalid eval override.
-pub(super) fn class_has_aot_interface_property(
-    class: &EvalClass, owner: &str, requirement: &EvalInterfaceProperty,
-    context: &ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    if pending_class_property_with_owner(class, requirement.name(), context).is_some() {
-        return Ok(class_has_interface_property(class, owner, requirement, context));
-    }
-    let Some(parent) = pending_native_parent_implementing_interface(class, owner, context, values)?
-        else { return Ok(false); };
-    let Some(flags) = values.reflection_property_flags(&parent, requirement.name())? else {
-        return Ok(false);
-    };
-    Ok(flags & EVAL_REFLECTION_MEMBER_FLAG_PUBLIC != 0
-        && flags & (EVAL_REFLECTION_MEMBER_FLAG_ABSTRACT | EVAL_REFLECTION_MEMBER_FLAG_STATIC) == 0)
-}
-
-/// Finds a native ancestor whose compiler-validated interface implementation can be inherited.
-fn pending_native_parent_implementing_interface(
-    class: &EvalClass, interface: &str, context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<String>, EvalStatus> {
-    let Some(parent) = pending_class_native_parent_name(class, context) else { return Ok(None); };
-    let names = values.reflection_class_interface_names(&parent)?;
-    let names = crate::interpreter::builtins::eval_owned_runtime_string_array_to_vec(names, values)?;
-    Ok(names.iter().any(|name| name.trim_start_matches('\\')
-        .eq_ignore_ascii_case(interface.trim_start_matches('\\'))).then_some(parent))
+    false
 }
 
 /// Returns whether a class or its eval parents satisfy one interface method signature.
@@ -506,15 +394,10 @@ pub(super) fn class_method_satisfies_aot_interface_requirement(
         return false;
     }
     requirement.signature.as_ref().is_none_or(|signature| {
-        let signature = if requirement.owner.eq_ignore_ascii_case("Serializable") {
-            signature.clone().with_return_type(None)
-        } else {
-            signature.clone()
-        };
         class_method_satisfies_interface_signature(
             method,
             method_owner,
-            &signature,
+            signature,
             &requirement.owner,
             pending_class,
             context,
@@ -579,15 +462,10 @@ pub(super) fn class_method_satisfies_builtin_interface_signature(
     pending_class: Option<&EvalClass>,
     context: &ElephcEvalContext,
 ) -> bool {
-    let requirement = if requirement_owner.eq_ignore_ascii_case("Serializable") {
-        requirement.clone().with_return_type(None)
-    } else {
-        requirement.clone()
-    };
     class_method_satisfies_interface_signature_with_return_mode(
         method,
         method_owner,
-        &requirement,
+        requirement,
         requirement_owner,
         pending_class,
         context,

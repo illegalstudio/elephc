@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_fill",
+    name: "array_fill",
     area: Array,
+    params: [start_index, count, value],
     direct: Array,
     values: Array,
 }

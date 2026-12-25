@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the current-working-directory helper.
 
 eval_builtin! {
-    contract: "getcwd",
+    name: "getcwd",
     area: Filesystem,
+    params: [],
     direct: Filesystem,
     values: Filesystem,
 }

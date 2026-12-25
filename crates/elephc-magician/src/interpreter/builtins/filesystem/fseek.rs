@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the stream seek helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "fseek",
+    name: "fseek",
     area: Filesystem,
+    params: [stream, offset, whence = EvalBuiltinDefaultValue::Int(0)],
     direct: Filesystem,
     values: Filesystem,
 }

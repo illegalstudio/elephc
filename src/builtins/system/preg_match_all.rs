@@ -6,45 +6,43 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::EmptyArray`).
-//! - Optional `$flags` accepts `PREG_PATTERN_ORDER`, `PREG_SET_ORDER`,
-//!   `PREG_OFFSET_CAPTURE`, and `PREG_UNMATCHED_AS_NULL`; optional `$offset` starts
-//!   the search at a byte offset.
-//! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook
-//!   can infer pattern, subject, and flags while skipping write-only `$matches`.
+//! - `check` returns `Union(Int, False)` like php-src: the match count, or `false`
+//!   on error (bad pattern, invalid offset). `lazy_check: true` skips inference of
+//!   the by-ref `$matches` out-parameter, which is undefined before the call.
 
-use crate::builtins::spec::BuiltinCheckCtx;
+use crate::builtins::spec::{BuiltinCheckCtx, DefaultSpec};
 use crate::errors::CompileError;
 use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
-    contract: "preg_match_all",
+    name: "preg_match_all",
+    area: System,
+    params: [pattern: Str, subject: Str, ref matches: Mixed = crate::builtins::spec::DefaultSpec::EmptyArray, flags: Int = crate::builtins::spec::DefaultSpec::Int(0), offset: Int = crate::builtins::spec::DefaultSpec::Int(0)],
+    returns: Mixed,
     check: check,
     lazy_check: true,
-    semantics: crate::builtins::semantics::with_argument_lowering(
-        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::PregMatchAll),
-        crate::builtins::semantics::BuiltinArgumentLowering::PositionalRegex,
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
+        crate::ir::RuntimeFnId::PregMatchAll,
     ),
+    summary: "Performs a global regular expression match and returns the number of matches.",
 }
 
-/// Validates optional `$matches` / `$flags` / `$offset` and returns the match-count type.
+/// Validates `preg_match_all()` and returns its `int|false` result type.
 ///
-/// Infers the pattern, subject, flags, and offset arguments. `$matches` is write-only and
-/// is not inferred here. Shared by-reference validation rejects non-lvalues;
-/// unsupported non-local destinations receive an explicit diagnostic instead of count-only execution.
+/// Infers the pattern, subject, flags, and offset arguments but deliberately skips
+/// inference of args[2] (`$matches`), a write-only by-ref out-parameter.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    super::preg_match::check_capture_output_storage(cx)?;
     cx.checker.infer_type(&cx.args[0], cx.env)?;
     cx.checker.infer_type(&cx.args[1], cx.env)?;
-    if let Some(matches) = cx.args.get(2) {
-        if !cx.argument_was_omitted(2) && !matches!(matches.kind, ExprKind::Variable(_)) {
-            return Err(CompileError::new(matches.span,
-                "preg_match_all(): non-local $matches destinations are not supported"));
-        }
+    if cx.args.len() >= 3 && !matches!(cx.args[2].kind, ExprKind::Variable(_)) {
+        return Err(CompileError::new(
+            cx.args[2].span,
+            "preg_match_all() parameter $matches must be passed a variable",
+        ));
     }
-    for index in 3..cx.args.len().min(5) {
-        cx.checker.infer_type(&cx.args[index], cx.env)?;
+    for arg in cx.args.iter().skip(3) {
+        cx.checker.infer_type(arg, cx.env)?;
     }
-    Ok(PhpType::Mixed)
+    Ok(cx.checker.normalize_union_type(vec![PhpType::Int, PhpType::False]))
 }

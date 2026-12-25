@@ -1,16 +1,44 @@
 //! Purpose:
-//! Joins Magician to the shared runtime builtin contract for `ob_get_level`.
+//! Eval registry entry and implementation for `ob_get_level`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::registry` inventory assembly.
+//! - `crate::interpreter::builtins::core` direct and by-value dispatch.
 //!
 //! Key details:
-//! - Behavior dispatches by `RuntimeBuiltinId` through the versioned
-//!   generated-runtime boxed-cell ABI; no Magician algorithm lives here.
+//! - Returns the output-buffer nesting depth (0 = no buffering).
+
+use super::super::super::*;
 
 eval_builtin! {
-    contract: "ob_get_level",
+    name: "ob_get_level",
     area: Core,
-    direct: none,
-    values: none,
+    params: [],
+    direct: Core,
+    values: Core,
+}
+
+/// Evaluates PHP `ob_get_level()`.
+pub(in crate::interpreter) fn eval_builtin_ob_get_level(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    _scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !args.is_empty() {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    eval_ob_get_level_result(&[], context, values)
+}
+
+/// Applies `ob_get_level()` against the shared runtime output-buffer stack.
+pub(in crate::interpreter) fn eval_ob_get_level_result(
+    evaluated_args: &[RuntimeCellHandle],
+    _context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !evaluated_args.is_empty() {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let level = values.ob_level()?;
+    values.int(level)
 }

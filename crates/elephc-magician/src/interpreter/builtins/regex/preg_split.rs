@@ -8,11 +8,18 @@
 //! - This file owns registry metadata, direct dispatch, by-value dispatch, and
 //! - result assembly for `preg_split()`.
 use super::super::super::*;
+use super::super::spec::EvalBuiltinDefaultValue;
 use super::*;
 
 eval_builtin! {
-    contract: "preg_split",
+    name: "preg_split",
     area: Regex,
+    params: [
+        pattern,
+        subject,
+        limit = EvalBuiltinDefaultValue::Int(-1),
+        flags = EvalBuiltinDefaultValue::Int(0),
+    ],
     direct: PregSplit,
     values: PregSplit,
 }
@@ -29,20 +36,20 @@ pub(in crate::interpreter) fn eval_builtin_preg_split(
         [pattern, subject] => {
             let pattern = eval_expr(pattern, context, scope, values)?;
             let subject = eval_expr(subject, context, scope, values)?;
-            eval_preg_split_result(pattern, subject, None, None, values)
+            eval_preg_split_result(pattern, subject, None, None, context, values)
         }
         [pattern, subject, limit] => {
             let pattern = eval_expr(pattern, context, scope, values)?;
             let subject = eval_expr(subject, context, scope, values)?;
             let limit = eval_expr(limit, context, scope, values)?;
-            eval_preg_split_result(pattern, subject, Some(limit), None, values)
+            eval_preg_split_result(pattern, subject, Some(limit), None, context, values)
         }
         [pattern, subject, limit, flags] => {
             let pattern = eval_expr(pattern, context, scope, values)?;
             let subject = eval_expr(subject, context, scope, values)?;
             let limit = eval_expr(limit, context, scope, values)?;
             let flags = eval_expr(flags, context, scope, values)?;
-            eval_preg_split_result(pattern, subject, Some(limit), Some(flags), values)
+            eval_preg_split_result(pattern, subject, Some(limit), Some(flags), context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -54,10 +61,13 @@ pub(in crate::interpreter) fn eval_preg_split_result(
     subject: RuntimeCellHandle,
     limit: Option<RuntimeCellHandle>,
     flags: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let Some(regex) = eval_preg_regex("preg_split", pattern, values)? else {
+        return values.bool_value(false);
+    };
+    let subject = eval_preg_subject_bytes("preg_split", "Argument #2 ($subject)", "string", subject, context, values)?;
     let limit = eval_preg_split_limit(limit, values)?;
     let flags = eval_preg_split_flags(flags, values)?;
     let no_empty = flags & EVAL_PREG_SPLIT_NO_EMPTY != 0;
@@ -66,16 +76,13 @@ pub(in crate::interpreter) fn eval_preg_split_result(
     let mut pieces = Vec::<EvalPregSplitPiece>::new();
     let mut cursor = 0;
 
-    // The limit is checked before each match runs: PHP never runs the matches past it, so
-    // their errors must not fail the call.
-    let mut matches = regex.captures_iter(&subject);
-    while !eval_preg_split_reached_limit(&pieces, limit) {
-        let Some(captures) = matches.next() else {
-            break;
-        };
+    for captures in regex.captures_iter(&subject) {
         let Some(matched) = captures.get(0) else {
             continue;
         };
+        if eval_preg_split_reached_limit(&pieces, limit) {
+            break;
+        }
         eval_preg_split_push_piece(
             &mut pieces,
             &subject[cursor..matched.start()],
@@ -87,10 +94,12 @@ pub(in crate::interpreter) fn eval_preg_split_result(
         }
         cursor = matched.end();
     }
-    if eval_preg_failed() {
+    eval_preg_split_push_piece(&mut pieces, &subject[cursor..], cursor, no_empty);
+
+    // php-src: a match-time error (e.g. malformed UTF-8 under /u) fails the call.
+    if eval_preg_last_error() != PREG_CODE_NO_ERROR {
         return values.bool_value(false);
     }
-    eval_preg_split_push_piece(&mut pieces, &subject[cursor..], cursor, no_empty);
 
     let mut result = values.array_new(pieces.len())?;
     for (index, piece) in pieces.iter().enumerate() {
@@ -104,15 +113,16 @@ pub(in crate::interpreter) fn eval_preg_split_result(
 /// Dispatches by-value `preg_split()` calls after argument binding.
 pub(in crate::interpreter) fn eval_preg_split_values_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [pattern, subject] => eval_preg_split_result(*pattern, *subject, None, None, values),
+        [pattern, subject] => eval_preg_split_result(*pattern, *subject, None, None, context, values),
         [pattern, subject, limit] => {
-            eval_preg_split_result(*pattern, *subject, Some(*limit), None, values)
+            eval_preg_split_result(*pattern, *subject, Some(*limit), None, context, values)
         }
         [pattern, subject, limit, flags] => {
-            eval_preg_split_result(*pattern, *subject, Some(*limit), Some(*flags), values)
+            eval_preg_split_result(*pattern, *subject, Some(*limit), Some(*flags), context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

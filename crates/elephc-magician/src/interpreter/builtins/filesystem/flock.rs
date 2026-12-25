@@ -7,9 +7,13 @@
 //! Key details:
 //! - Direct calls keep their source-sensitive by-reference path.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "flock",
+    name: "flock",
     area: Filesystem,
+    params: [stream, operation, would_block: by_ref = EvalBuiltinDefaultValue::Null],
+    by_ref: [would_block],
     direct: none,
     values: Filesystem,
 }

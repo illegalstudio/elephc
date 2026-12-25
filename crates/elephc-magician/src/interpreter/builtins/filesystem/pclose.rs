@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the process-pipe close helper.
 
 eval_builtin! {
-    contract: "pclose",
+    name: "pclose",
     area: Filesystem,
+    params: [handle],
     direct: Filesystem,
     values: Filesystem,
 }

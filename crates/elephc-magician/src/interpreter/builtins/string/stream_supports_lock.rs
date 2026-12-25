@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the stream boolean predicate helper.
 
 eval_builtin! {
-    contract: "stream_supports_lock",
+    name: "stream_supports_lock",
     area: String,
+    params: [stream],
     direct: StreamBoolPredicate,
     values: StreamBoolPredicate,
 }

@@ -9,8 +9,9 @@
 //!   `class_get_attributes()` lives here.
 
 eval_builtin! {
-    contract: "class_attribute_names",
+    name: "class_attribute_names",
     area: Symbols,
+    params: [class_name],
     direct: Symbols,
     values: Symbols,
 }
@@ -137,7 +138,7 @@ fn eval_class_attribute_names_result(
     for (index, attribute) in attributes.iter().enumerate() {
         let key = values.int(index as i64)?;
         let value = values.string(attribute.name())?;
-        result = crate::interpreter::reflection::owned_collections::insert_owned_element(values, result, key, value)?;
+        result = values.array_set(result, key, value)?;
     }
     Ok(result)
 }
@@ -162,7 +163,7 @@ pub(in crate::interpreter) fn eval_reflection_attribute_array_result(
         let identity = values.object_identity(reflection_attribute)?;
         context.register_eval_reflection_attribute(identity, attribute.clone(), target, repeated);
         values.release(args)?;
-        result = crate::interpreter::reflection::owned_collections::insert_owned_element(values, result, key, reflection_attribute)?;
+        result = values.array_set(result, key, reflection_attribute)?;
     }
     Ok(result)
 }
@@ -192,7 +193,7 @@ pub(in crate::interpreter) fn eval_class_attribute_args_result(
             None => values.int(index as i64)?,
         };
         let value = eval_class_attribute_arg_value(arg.value(), values)?;
-        result = crate::interpreter::reflection::owned_collections::insert_owned_element(values, result, key, value)?;
+        result = values.array_set(result, key, value)?;
     }
     Ok(result)
 }
@@ -203,8 +204,7 @@ fn eval_class_attribute_arg_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match arg {
-        EvalAttributeArg::String(value) => values.string_literal(value),
-        EvalAttributeArg::Bytes(value) => values.string_literal_bytes(value),
+        EvalAttributeArg::String(value) => values.string(value),
         EvalAttributeArg::Int(value) => values.int(*value),
         EvalAttributeArg::Float(bits) => values.float(f64::from_bits(*bits)),
         EvalAttributeArg::Bool(value) => values.bool_value(*value),
@@ -235,7 +235,7 @@ fn eval_class_attribute_array_arg_value(
             None => values.int(element.int_key().unwrap_or(index as i64))?,
         };
         let value = eval_class_attribute_arg_value(element.value(), values)?;
-        result = crate::interpreter::reflection::owned_collections::insert_owned_element(values, result, key, value)?;
+        result = values.array_set(result, key, value)?;
     }
     Ok(result)
 }

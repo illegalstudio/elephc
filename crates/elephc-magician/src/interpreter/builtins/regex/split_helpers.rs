@@ -43,12 +43,11 @@ pub(in crate::interpreter) fn eval_preg_split_flags(
         return Ok(0);
     };
     let flags = eval_int_value(flags, values)?;
-    let supported =
-        EVAL_PREG_SPLIT_NO_EMPTY | EVAL_PREG_SPLIT_DELIM_CAPTURE | EVAL_PREG_SPLIT_OFFSET_CAPTURE;
-    if flags & !supported != 0 {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    Ok(flags)
+    // Like php-src, unknown flag bits are ignored rather than rejected.
+    Ok(flags
+        & (EVAL_PREG_SPLIT_NO_EMPTY
+            | EVAL_PREG_SPLIT_DELIM_CAPTURE
+            | EVAL_PREG_SPLIT_OFFSET_CAPTURE))
 }
 
 /// Returns whether `preg_split()` should stop splitting and emit the remaining subject.

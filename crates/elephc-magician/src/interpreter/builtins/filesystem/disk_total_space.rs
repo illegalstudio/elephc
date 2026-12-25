@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the disk-space helper.
 
 eval_builtin! {
-    contract: "disk_total_space",
+    name: "disk_total_space",
     area: Filesystem,
+    params: [directory],
     direct: Filesystem,
     values: Filesystem,
 }

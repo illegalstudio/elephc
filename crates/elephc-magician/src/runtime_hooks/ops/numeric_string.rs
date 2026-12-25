@@ -55,7 +55,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Adds two boxed Mixed cells using elephc runtime numeric semantics.
-    fn add_raw(
+    fn add(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -64,7 +64,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Subtracts two boxed Mixed cells using elephc runtime numeric semantics.
-    fn sub_raw(
+    fn sub(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -73,7 +73,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Multiplies two boxed Mixed cells using elephc runtime numeric semantics.
-    fn mul_raw(
+    fn mul(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -82,7 +82,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Divides two boxed Mixed cells using elephc runtime numeric semantics.
-    fn div_raw(
+    fn div(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -91,7 +91,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Computes modulo for two boxed Mixed cells using elephc runtime integer semantics.
-    fn modulo_raw(
+    fn modulo(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -100,7 +100,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Raises two boxed Mixed cells using elephc runtime numeric exponentiation semantics.
-    fn pow_raw(
+    fn pow(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -134,12 +134,9 @@ macro_rules! impl_numeric_string_ops {
         })
     }
 
-    /// Applies PHP bitwise NOT while routing native throws through eval's catch machinery.
+    /// Applies integer bitwise NOT through the generated runtime wrapper.
     fn bit_not(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut result = core::ptr::null_mut();
-        let status = unsafe { __elephc_eval_value_bit_not_v1(value.as_ptr(), &mut result) };
-        self.handle_native_cleanup_status(status)?;
-        Self::handle(result)
+        Self::handle(unsafe { __elephc_eval_value_bit_not(value.as_ptr()) })
     }
 
     /// Concatenates two boxed Mixed cells using elephc runtime string semantics.
@@ -152,7 +149,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Compares two boxed Mixed cells through the generated runtime wrapper.
-    fn compare_raw(
+    fn compare(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
@@ -164,7 +161,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Computes a PHP numeric spaceship result through the generated runtime wrapper.
-    fn spaceship_raw(
+    fn spaceship(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -172,18 +169,11 @@ macro_rules! impl_numeric_string_ops {
         Self::handle(unsafe { __elephc_eval_value_spaceship(left.as_ptr(), right.as_ptr()) })
     }
 
-    /// Compares normalized array keys through the generated native key comparator.
-    fn regular_key_compare(
-        &mut self,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> Result<i64, EvalStatus> {
-        Ok(unsafe { __elephc_eval_value_regular_key_compare(left.as_ptr(), right.as_ptr()) })
-    }
-
     /// Emits one boxed Mixed cell to stdout through the generated runtime wrapper.
     fn echo(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus> {
-        self.protected_output(OutputAction::Echo, [value.as_ptr() as u64, 0, 0, 0, 0, 0])?;
+        unsafe {
+            __elephc_eval_value_echo(value.as_ptr());
+        }
         Ok(())
     }
 
@@ -205,7 +195,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Converts one boxed Mixed cell to PHP truthiness through the generated runtime wrapper.
-    fn truthy_raw(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+    fn truthy(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
         Ok(unsafe { __elephc_eval_value_truthy(value.as_ptr()) != 0 })
     }
 
@@ -221,19 +211,33 @@ macro_rules! impl_numeric_string_ops {
             Some(id) => (1, i64::try_from(id).map_err(|_| EvalStatus::RuntimeFatal)?),
             None => (0, 0),
         };
-        let request = self.protected_output(OutputAction::Start, [has_handler as u64,
-            id as u64, chunk_size as u64, flags as u64, name.as_ptr() as u64, name.len() as u64])?;
-        Ok(request.result != 0)
+        let started = unsafe {
+            __elephc_eval_ob_start_ex(
+                has_handler,
+                id,
+                chunk_size,
+                flags,
+                name.as_ptr(),
+                name.len() as i64,
+            )
+        };
+        Ok(started != 0)
     }
 
     /// Pops the top runtime output buffer through the composite bridge helpers.
     fn ob_get_end(&mut self, flush: bool) -> Result<Option<Vec<u8>>, EvalStatus> {
-        let request = self.protected_output(OutputAction::GetEnd, [u64::from(flush), 0, 0, 0, 0, 0])?;
-        if request.result == 0 {
+        let mut ptr = std::ptr::null();
+        let mut len = 0i64;
+        let ok = unsafe {
+            if flush {
+                __elephc_eval_ob_get_flush_pop(&mut ptr, &mut len)
+            } else {
+                __elephc_eval_ob_get_clean_pop(&mut ptr, &mut len)
+            }
+        };
+        if ok == 0 {
             return Ok(None);
         }
-        let ptr = request.bytes;
-        let len = request.length;
         if len > 0 && ptr.is_null() {
             return Err(EvalStatus::RuntimeFatal);
         }
@@ -313,17 +317,17 @@ macro_rules! impl_numeric_string_ops {
 
     /// Truncates the top runtime output buffer through the generated ob bridge.
     fn ob_clean(&mut self) -> Result<bool, EvalStatus> {
-        Ok(self.protected_output(OutputAction::Clean, [0; 6])?.result != 0)
+        Ok(unsafe { __elephc_eval_ob_clean() } != 0)
     }
 
     /// Flushes the top runtime output buffer to its parent sink through the ob bridge.
     fn ob_flush(&mut self) -> Result<bool, EvalStatus> {
-        Ok(self.protected_output(OutputAction::Flush, [0; 6])?.result != 0)
+        Ok(unsafe { __elephc_eval_ob_flush() } != 0)
     }
 
     /// Pops (and optionally flushes) the top runtime output buffer through the ob bridge.
     fn ob_end(&mut self, flush: bool) -> Result<bool, EvalStatus> {
-        Ok(self.protected_output(OutputAction::End, [u64::from(flush), 0, 0, 0, 0, 0])?.result != 0)
+        Ok(unsafe { __elephc_eval_ob_end(i64::from(flush)) } != 0)
     }
 
     /// Reads one buffer's `(used, size)` stats through the generated ob bridge.
@@ -337,12 +341,6 @@ macro_rules! impl_numeric_string_ops {
     /// Stores the (inert) implicit-flush flag through the generated ob bridge.
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus> {
         unsafe { __elephc_eval_ob_implicit_flush(i64::from(enable)) };
-        Ok(())
-    }
-
-    /// Runs the compiled runtime's `flush()` through the generated bridge.
-    fn flush(&mut self) -> Result<(), EvalStatus> {
-        unsafe { __elephc_eval_flush() };
         Ok(())
     }
 

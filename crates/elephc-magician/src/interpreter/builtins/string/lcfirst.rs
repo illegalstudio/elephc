@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and implemented through the string-case hook.
 
 eval_builtin! {
-    contract: "lcfirst",
+    name: "lcfirst",
     area: String,
+    params: [string],
     direct: StringCase,
     values: StringCase,
 }

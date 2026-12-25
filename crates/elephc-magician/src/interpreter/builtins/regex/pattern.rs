@@ -5,43 +5,76 @@
 //! - `crate::interpreter::builtins::regex` entrypoint modules.
 //!
 //! Key details:
-//! - Only eval-supported modifiers are accepted. Other preg builtins report
-//!   malformed patterns as a runtime fatal. `preg_replace_callback()` and `preg_grep()`
-//!   separate invalid patterns, which return null or false, from valid modifiers they do
-//!   not map.
-//!   Space, LF, and CR in the modifier suffix are ignored. `x` is extended mode.
+//! - All PCRE modifiers PHP 8 accepts are supported (`i m n s x A D S X U u J`,
+//!   plus ignored whitespace); `e` and unknown modifiers fail like php-src.
+//! - Pattern failures emit php-src's warning text and yield `None` so callers
+//!   can return `false`/`null` exactly where PHP does.
 
 use super::super::super::*;
 
 /// Compiles one eval PCRE-style delimited pattern into a PCRE2 regex.
+///
+/// On a malformed pattern or compilation failure this emits the php-src warning
+/// for `caller` and returns `Ok(None)`; the preg error code is set to
+/// `PREG_INTERNAL_ERROR`.
 pub(in crate::interpreter) fn eval_preg_regex(
+    caller: &str,
     pattern: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
-) -> Result<Regex, EvalStatus> {
-    // Every eval `preg_*` call starts from a clean `preg_last_error()`; a malformed or
-    // unsupported pattern is a runtime fatal here, so it records no error code.
-    eval_preg_set_last_error(0);
+) -> Result<Option<std::rc::Rc<Regex>>, EvalStatus> {
     let pattern = values.string_bytes(pattern)?;
-    let (body, modifiers) = eval_preg_pattern_parts(&pattern)?;
-    Regex::compile(&body, modifiers)
+    let (body, modifiers) = match eval_preg_pattern_parts(&pattern) {
+        Ok(parts) => parts,
+        Err(message) => {
+            values.warning(&format!("{caller}(): {message}"))?;
+            eval_preg_set_last_error(PREG_CODE_INTERNAL_ERROR);
+            return Ok(None);
+        }
+    };
+    match eval_preg_compile_cached(&body, &modifiers) {
+        Ok(regex) => Ok(Some(regex)),
+        Err(error) => {
+            values.warning(&format!(
+                "{caller}(): Compilation failed: {} at offset {}",
+                error.message, error.offset
+            ))?;
+            eval_preg_set_last_error(PREG_CODE_INTERNAL_ERROR);
+            Ok(None)
+        }
+    }
 }
 
 /// Splits a PHP delimited regex into body bytes and supported modifiers.
+///
+/// Returns php-src's warning message when the pattern is malformed.
 pub(in crate::interpreter) fn eval_preg_pattern_parts(
     pattern: &[u8],
-) -> Result<(Vec<u8>, EvalPregModifiers), EvalStatus> {
-    if pattern.len() < 2 || pattern[0].is_ascii_alphanumeric() || pattern[0].is_ascii_whitespace() {
-        return Err(EvalStatus::RuntimeFatal);
+) -> Result<(Vec<u8>, EvalPregModifiers), String> {
+    let mut start = 0;
+    while start < pattern.len() && pattern[start].is_ascii_whitespace() {
+        start += 1;
     }
-    let delimiter = pattern[0];
-    if delimiter == b'\\' {
-        return Err(EvalStatus::RuntimeFatal);
+    if start >= pattern.len() {
+        return Err("Empty regular expression".to_string());
+    }
+    let delimiter = pattern[start];
+    if delimiter.is_ascii_alphanumeric() || delimiter == b'\\' || delimiter == 0 {
+        return Err("Delimiter must not be alphanumeric, backslash, or NUL".to_string());
     }
     let closing = eval_preg_closing_delimiter(delimiter);
-    let close_index =
-        eval_preg_find_closing_delimiter(pattern, closing).ok_or(EvalStatus::RuntimeFatal)?;
-    let body = eval_preg_unescape_delimiter(&pattern[1..close_index], delimiter, closing);
-    let modifiers = eval_preg_modifiers(&pattern[close_index + 1..])?;
+    let close_index = eval_preg_find_closing_delimiter(&pattern[start..], closing).ok_or_else(|| {
+        if closing == delimiter {
+            format!("No ending delimiter '{}' found", delimiter as char)
+        } else {
+            format!("No ending matching delimiter '{}' found", closing as char)
+        }
+    })?;
+    let body = eval_preg_unescape_delimiter(
+        &pattern[start + 1..start + close_index],
+        delimiter,
+        closing,
+    );
+    let modifiers = eval_preg_modifiers(&pattern[start + close_index + 1..])?;
     Ok((body, modifiers))
 }
 
@@ -56,11 +89,16 @@ pub(in crate::interpreter) fn eval_preg_closing_delimiter(delimiter: u8) -> u8 {
     }
 }
 
-/// Finds the first unescaped closing regex delimiter.
+/// Finds the closing regex delimiter, honoring nesting for paired delimiters.
+///
+/// `pattern` starts at the opening delimiter, like php-src's scan from `p`.
 pub(in crate::interpreter) fn eval_preg_find_closing_delimiter(
     pattern: &[u8],
     closing: u8,
 ) -> Option<usize> {
+    let opening = pattern.first().copied()?;
+    let paired = opening != closing;
+    let mut brackets = 1usize;
     let mut escaped = false;
     for (index, byte) in pattern.iter().copied().enumerate().skip(1) {
         if escaped {
@@ -71,7 +109,18 @@ pub(in crate::interpreter) fn eval_preg_find_closing_delimiter(
             escaped = true;
             continue;
         }
-        if byte == closing {
+        if paired && byte == closing && brackets <= 1 {
+            return Some(index);
+        }
+        if paired && byte == closing {
+            brackets -= 1;
+            continue;
+        }
+        if paired && byte == opening {
+            brackets += 1;
+            continue;
+        }
+        if !paired && byte == closing {
             return Some(index);
         }
     }
@@ -101,118 +150,35 @@ pub(in crate::interpreter) fn eval_preg_unescape_delimiter(
     result
 }
 
-/// Distinguishes an invalid callback pattern from a modifier this runtime does not map.
-pub(in crate::interpreter) enum EvalPregCallbackPattern {
-    /// The pattern compiled and can be executed.
-    Compiled(Regex),
-    /// PHP rejects the pattern and `preg_replace_callback()` returns null.
-    Invalid,
-    /// A real PHP modifier (`A`, `D`, `S`, `X`, `J`, `n`) that eval does not implement.
-    UnsupportedModifier,
-}
-
-/// Compiles one callback pattern, keeping unmapped modifiers distinct from invalid patterns.
+/// Parses PHP regex modifiers exactly like php-src's modifier loop.
 ///
-/// Unknown modifiers, a missing delimiter, and a PCRE compile failure are
-/// `Invalid`. A modifier PHP accepts but this runtime does not implement is
-/// `UnsupportedModifier`, which the caller reports as the previous explicit error.
-pub(in crate::interpreter) fn eval_preg_callback_pattern(
-    pattern: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<EvalPregCallbackPattern, EvalStatus> {
-    eval_preg_set_last_error(0);
-    let pattern = values.string_bytes(pattern)?;
-    let compiled = compile_preg_callback_pattern(&pattern);
-    // Only an invalid pattern is PHP's internal error; an unsupported modifier is the
-    // caller's explicit runtime error and records nothing.
-    if matches!(compiled, EvalPregCallbackPattern::Invalid) {
-        eval_preg_set_last_error(EVAL_PREG_INTERNAL_ERROR);
-    }
-    Ok(compiled)
-}
-
-/// Classifies one pattern's delimiters and modifiers, then compiles a fully supported pattern.
-fn compile_preg_callback_pattern(pattern: &[u8]) -> EvalPregCallbackPattern {
-    let (body, modifiers) = match eval_preg_callback_pattern_parts(pattern) {
-        Ok(parts) => parts,
-        Err(failure) => return failure,
-    };
-    match Regex::compile(&body, modifiers) {
-        Ok(regex) => EvalPregCallbackPattern::Compiled(regex),
-        Err(_) => EvalPregCallbackPattern::Invalid,
-    }
-}
-
-/// Splits a callback pattern, or reports why it cannot be compiled here.
-fn eval_preg_callback_pattern_parts(
-    pattern: &[u8],
-) -> Result<(Vec<u8>, EvalPregModifiers), EvalPregCallbackPattern> {
-    if pattern.len() < 2
-        || pattern[0].is_ascii_alphanumeric()
-        || pattern[0].is_ascii_whitespace()
-        || pattern[0] == b'\\'
-    {
-        return Err(EvalPregCallbackPattern::Invalid);
-    }
-    let delimiter = pattern[0];
-    let closing = eval_preg_closing_delimiter(delimiter);
-    let Some(close_index) = eval_preg_find_closing_delimiter(pattern, closing) else {
-        return Err(EvalPregCallbackPattern::Invalid);
-    };
-    let body = eval_preg_unescape_delimiter(&pattern[1..close_index], delimiter, closing);
-    let modifiers = eval_preg_callback_modifiers(&pattern[close_index + 1..])?;
-    Ok((body, modifiers))
-}
-
-/// Parses callback modifiers.
-///
-/// Implemented modifiers build the flag word. Space, LF, CR, and the legacy
-/// modifiers `S` and `X` are ignored, matching the compiled path. Valid PHP
-/// modifiers this runtime does not map (`A`, `D`, `J`, and PHP 8.4 `n`) are an
-/// explicit error. Any other byte, including the removed `e`, is invalid.
-fn eval_preg_callback_modifiers(
-    modifiers: &[u8],
-) -> Result<EvalPregModifiers, EvalPregCallbackPattern> {
-    let mut parsed = EvalPregModifiers::default();
-    let mut unsupported = false;
-    for modifier in modifiers {
-        match *modifier {
-            b'i' => parsed.case_insensitive = true,
-            b'm' => parsed.multi_line = true,
-            b's' => parsed.dot_matches_new_line = true,
-            b'U' => parsed.swap_greed = true,
-            b'u' => parsed.unicode = true,
-            b'x' => parsed.extended = true,
-            b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
-            b'A' | b'D' | b'J' | b'n' => unsupported = true,
-            _ => return Err(EvalPregCallbackPattern::Invalid),
-        }
-    }
-    if unsupported {
-        return Err(EvalPregCallbackPattern::UnsupportedModifier);
-    }
-    Ok(parsed)
-}
-
-/// Parses eval-supported PHP regex modifiers.
-///
-/// Space, LF, CR, and the legacy modifiers `S` and `X` are ignored. `x`
-/// requests extended mode. Any other byte, including a valid modifier this
-/// runtime does not map, is a runtime fatal.
+/// Returns php-src's warning message for unsupported modifiers.
 pub(in crate::interpreter) fn eval_preg_modifiers(
     modifiers: &[u8],
-) -> Result<EvalPregModifiers, EvalStatus> {
+) -> Result<EvalPregModifiers, String> {
     let mut parsed = EvalPregModifiers::default();
     for modifier in modifiers {
         match *modifier {
             b'i' => parsed.case_insensitive = true,
             b'm' => parsed.multi_line = true,
+            b'n' => parsed.no_auto_capture = true,
             b's' => parsed.dot_matches_new_line = true,
+            b'x' => parsed.extended = true,
+            b'A' => parsed.anchored = true,
+            b'D' => parsed.dollar_end_only = true,
+            b'S' | b'X' => {}
             b'U' => parsed.swap_greed = true,
             b'u' => parsed.unicode = true,
-            b'x' => parsed.extended = true,
-            b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
-            _ => return Err(EvalStatus::RuntimeFatal),
+            b'J' => parsed.dup_names = true,
+            b'e' => {
+                return Err(
+                    "The /e modifier is no longer supported, use preg_replace_callback instead"
+                        .to_string(),
+                )
+            }
+            b' ' | b'\n' | b'\r' => {}
+            0 => return Err("NUL is not a valid modifier".to_string()),
+            other => return Err(format!("Unknown modifier '{}'", other as char)),
         }
     }
     Ok(parsed)

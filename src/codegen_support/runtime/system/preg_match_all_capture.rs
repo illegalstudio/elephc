@@ -1,41 +1,120 @@
 //! Purpose:
-//! Emits `__rt_preg_match_all_capture`, the PCRE2 helper that fills PHP's
-//! `preg_match_all($pattern, $subject, &$matches, $flags)` capture matrix.
+//! Emits the `__rt_preg_match_all_capture` runtime helper assembly for preg match all with a `$matches` matrix.
+//! Keeps PHP builtin semantics, libc/syscall boundaries, and target-specific ABI variants in one focused emitter.
 //!
 //! Called from:
-//! - `crate::codegen_support::runtime::system::preg_match_all::emit_preg_match_all()`
+//! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::system`.
 //!
 //! Key details:
-//! - ABI matches the count-only helper plus flags and offset: ARM64 `x1`/`x2`
-//!   pattern, `x3`/`x4` subject, `x5` flags, `x6` start offset; x86_64
-//!   `rdi`/`rsi` pattern, `rdx`/`rcx` subject, `r8` flags, `r9` start offset.
-//!   Count returns in `x0`/`rax`, the matches array in `x1`/`rdx`.
-//! - The start offset, SET_ORDER trailing-group trimming, and the private
-//!   single-match mode used by `preg_match()` live in `preg_match_all_capture_window`.
-//! - Default / `PREG_PATTERN_ORDER` fills `$matches[group][match]`.
-//!   `PREG_SET_ORDER` fills `$matches[match][group]`. `PREG_OFFSET_CAPTURE`
-//!   boxes each cell as `[value, offset]`. `PREG_UNMATCHED_AS_NULL` uses Mixed
-//!   null (offset `-1` with offset capture) instead of an empty string.
-//! - Numbered groups only, plus PHP's `MARK` entry for the single-match row of
-//!   `preg_match()`. Unsupported extra flag bits, or both order bits at
-//!   once, return count `0` and `[]`. A successful compile with zero matches
-//!   still materializes `nmatch` empty PATTERN_ORDER rows.
+//! - Builds the full php-src `preg_match_all()` capture matrix: PATTERN_ORDER groups matches per capture
+//!   group, SET_ORDER groups captures per match. OFFSET_CAPTURE stores `[string, offset]` pairs and
+//!   UNMATCHED_AS_NULL stores null for unmatched groups; both force boxed Mixed row slots.
+//! - A two-pass strategy first counts matches, then refills the matrix, mirroring `__rt_preg_match_all`.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
-use super::preg_match_all_capture_window::{self as window, CaptureWindowSlots};
-
-const PREG_PATTERN_ORDER: i64 = 1;
+/// PHP `PREG_SET_ORDER` flag bit (php_pcre.h).
 const PREG_SET_ORDER: i64 = 2;
+/// PHP `PREG_OFFSET_CAPTURE` flag bit (php_pcre.h).
 const PREG_OFFSET_CAPTURE: i64 = 256;
+/// PHP `PREG_UNMATCHED_AS_NULL` flag bit (php_pcre.h).
 const PREG_UNMATCHED_AS_NULL: i64 = 512;
-const PREG_MATCH_ALL_SUPPORTED_FLAGS: i64 = PREG_PATTERN_ORDER
-    | PREG_SET_ORDER
-    | PREG_OFFSET_CAPTURE
-    | PREG_UNMATCHED_AS_NULL
-    | window::PREG_CAPTURE_FIRST_ONLY;
+/// Internal flag bit telling the helper to skip matrix construction (count-only callers).
+const SKIP_MATRIX: i64 = 1 << 29;
 
-/// Emits `__rt_preg_match_all_capture` for the active target.
+/// Stack-slot layout shared by both architecture variants of the capture-matrix helper.
+struct CapStack {
+    regmatches_ptr: usize,
+    nmatch: usize,
+    subject_ptr: usize,
+    subject_len: usize,
+    php_flags: usize,
+    pcre2_flags: usize,
+    stripped_ptr: usize,
+    stripped_len: usize,
+    offset_arg: usize,
+    start_ptr: usize,
+    start_rel: usize,
+    remaining: usize,
+    cur_pos: usize,
+    match_count: usize,
+    outer: usize,
+    row_ptrs: usize,
+    row: usize,
+    cell: usize,
+    pair: usize,
+    i_idx: usize,
+    g_idx: usize,
+    piece_ptr: usize,
+    piece_len: usize,
+    piece_abs: usize,
+    unmatched: usize,
+    stack_size: usize,
+}
+
+impl CapStack {
+    fn new(regex_t_size: usize) -> Self {
+        let regmatches_ptr = regex_t_size;
+        let nmatch = regmatches_ptr + 8;
+        let subject_ptr = nmatch + 8;
+        let subject_len = subject_ptr + 8;
+        let php_flags = subject_len + 8;
+        let pcre2_flags = php_flags + 8;
+        let stripped_ptr = pcre2_flags + 8;
+        let stripped_len = stripped_ptr + 8;
+        let offset_arg = stripped_len + 8;
+        let start_ptr = offset_arg + 8;
+        let start_rel = start_ptr + 8;
+        let remaining = start_rel + 8;
+        let cur_pos = remaining + 8;
+        let match_count = cur_pos + 8;
+        let outer = match_count + 8;
+        let row_ptrs = outer + 8;
+        let row = row_ptrs + 8;
+        let cell = row + 8;
+        let pair = cell + 8;
+        let i_idx = pair + 8;
+        let g_idx = i_idx + 8;
+        let piece_ptr = g_idx + 8;
+        let piece_len = piece_ptr + 8;
+        let piece_abs = piece_len + 8;
+        let unmatched = piece_abs + 8;
+        let stack_size = (unmatched + 8 + 15) & !15;
+        Self {
+            regmatches_ptr,
+            nmatch,
+            subject_ptr,
+            subject_len,
+            php_flags,
+            pcre2_flags,
+            stripped_ptr,
+            stripped_len,
+            offset_arg,
+            start_ptr,
+            start_rel,
+            remaining,
+            cur_pos,
+            match_count,
+            outer,
+            row_ptrs,
+            row,
+            cell,
+            pair,
+            i_idx,
+            g_idx,
+            piece_ptr,
+            piece_len,
+            piece_abs,
+            unmatched,
+            stack_size,
+        }
+    }
+}
+
+/// __rt_preg_match_all_capture: count all matches and build the php-src `$matches` matrix.
+/// Input:  x1=pattern ptr, x2=pattern len, x3=subject ptr, x4=subject len, x5=PHP flags, x6=offset (ARM64)
+///         rdi/rsi/rdx/rcx/r8/r9 hold the same six arguments on x86_64.
+/// Output: x0/rax = match count, x1/rdx = outer matrix array pointer (0 when SKIP_MATRIX is set).
 pub(crate) fn emit_preg_match_all_capture(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_preg_match_all_capture_linux_x86_64(emitter);
@@ -44,525 +123,19 @@ pub(crate) fn emit_preg_match_all_capture(emitter: &mut Emitter) {
     emit_preg_match_all_capture_arm64(emitter);
 }
 
-/// Emits ARM64 `__rt_preg_match_all_capture`.
-fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
-    let handle_off = 0;
-    let regmatches_ptr_off = handle_off + 8;
-    let nmatch_off = regmatches_ptr_off + 8;
-    let preg_flags_off = nmatch_off + 8;
-    let regex_flags_off = preg_flags_off + 8;
-    let pattern_cstr_off = regex_flags_off + 8;
-    let subject_ptr_off = pattern_cstr_off + 8;
-    let subject_len_off = subject_ptr_off + 8;
-    let subject_cstr_off = subject_len_off + 8;
-    let current_cstr_off = subject_cstr_off + 8;
-    let match_count_off = current_cstr_off + 8;
-    let group_rows_off = match_count_off + 8;
-    let outer_off = group_rows_off + 8;
-    let group_idx_off = outer_off + 8;
-    let piece_ptr_off = group_idx_off + 8;
-    let piece_len_off = piece_ptr_off + 8;
-    let piece_offset_off = piece_len_off + 8;
-    let pair_ptr_off = piece_offset_off + 8;
-    let mixed_ptr_off = pair_ptr_off + 8;
-    let row_off = mixed_ptr_off + 8;
-    let row_limit_off = row_off + 8;
-    let start_offset_off = row_limit_off + 8;
-    let stack_size = (start_offset_off + 32 + 15) & !15;
-    let save_off = stack_size - 16;
-    let window_slots = CaptureWindowSlots {
-        handle_off,
-        regmatches_ptr_off,
-        nmatch_off,
-        preg_flags_off,
-        subject_len_off,
-        subject_cstr_off,
-        current_cstr_off,
-        start_offset_off,
-        row_limit_off,
-    };
-
-    emitter.blank();
-    emitter.comment("--- runtime: preg_match_all_capture ---");
-    emitter.label_global("__rt_preg_match_all_capture");
-
-    emitter.instruction(&format!("sub sp, sp, #{}", stack_size));               // allocate preg_match_all capture stack frame
-    emitter.instruction(&format!("str x29, [sp, #{}]", save_off));              // save frame pointer in the large capture frame
-    emitter.instruction(&format!("str x30, [sp, #{}]", save_off + 8));          // save return address in the large capture frame
-    emitter.instruction(&format!("add x29, sp, #{}", save_off));                // set new frame pointer
-
-    emitter.instruction(&format!("str x3, [sp, #{}]", subject_ptr_off));        // preserve the elephc subject pointer
-    emitter.instruction(&format!("str x4, [sp, #{}]", subject_len_off));        // preserve the elephc subject length
-    emitter.instruction(&format!("str x5, [sp, #{}]", preg_flags_off));         // preserve PHP preg_match_all flags
-    emitter.instruction(&format!("str x6, [sp, #{}]", start_offset_off));       // preserve the PHP start offset
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_rows_off));        // no group-row table until PATTERN_ORDER setup
-    emitter.instruction(&format!("str xzr, [sp, #{}]", regmatches_ptr_off));    // no offset-pair buffer until compile succeeds
-    emitter.instruction(&format!("str xzr, [sp, #{}]", match_count_off));       // match count starts at zero
-
-    emit_preg_match_all_capture_validate_flags_arm64(emitter, preg_flags_off);
-
-    emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters and return regex flags in x3
-    emitter.instruction("tbnz x3, #30, __rt_pma_cap_compile_fail");             // PHP rejects this pattern before compiling it
-    emitter.instruction(&format!("str x3, [sp, #{}]", regex_flags_off));        // save regex compilation flags
-    emitter.instruction("bl __rt_pcre_to_posix");                               // materialize PCRE pattern as a C string
-    emitter.instruction(&format!("str x0, [sp, #{}]", pattern_cstr_off));       // save null-terminated PCRE pattern
-    super::emit_prepare_regex_locale(emitter);
-    emitter.instruction(&format!("add x0, sp, #{}", handle_off));               // pass opaque-handle output storage
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", pattern_cstr_off));       // pass null-terminated PCRE pattern
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", regex_flags_off));        // pass PCRE2 POSIX compile flags from delimiter parsing
-    emitter.instruction(&format!("add x3, sp, #{}", nmatch_off));               // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
-    emitter.instruction("cbnz x0, __rt_pma_cap_compile_fail");                  // compile failure returns PHP false and []
-
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", nmatch_off));             // load match-slot count returned by the shim
-    emitter.instruction("cmp x9, #1");                                          // a compiled pattern always has a full-match slot
-    emitter.instruction("b.ge __rt_pma_cap_nmatch_ok");                         // keep the compiled slot count when it is at least 1
-    emitter.instruction("mov x9, #1");                                          // force at least the full-match row
-    emitter.instruction(&format!("str x9, [sp, #{}]", nmatch_off));             // publish the normalized slot count
-    emitter.label("__rt_pma_cap_nmatch_ok");
-    emitter.instruction("lsr x10, x9, #60");                                    // reject slot counts whose 16-byte size would overflow
-    emitter.instruction("cbnz x10, __rt_pma_cap_malloc_fail");                  // free the handle instead of allocating a wrapped size
-    emitter.instruction("lsl x0, x9, #4");                                      // allocate one 16-byte signed-64-bit pair per slot
-    emitter.bl_c("malloc");                                                     // allocate the reusable offset-pair vector
-    emitter.instruction("cbz x0, __rt_pma_cap_malloc_fail");                    // allocation failure frees the handle and returns []
-    emitter.instruction(&format!("str x0, [sp, #{}]", regmatches_ptr_off));     // save dynamic offset-pair buffer pointer
-
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // load elephc subject pointer
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", subject_len_off));        // load elephc subject length
-    emitter.instruction("bl __rt_cstr2");                                       // materialize a null-terminated subject copy
-    emitter.instruction(&format!("str x0, [sp, #{}]", subject_cstr_off));       // save subject C string
-    emitter.instruction(&format!("str x0, [sp, #{}]", current_cstr_off));       // start the search cursor at the subject beginning
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
-    emitter.instruction(&format!("str x0, [sp, #{}]", subject_len_off));        // save the complete subject length for offset matching
-    window::emit_start_offset(emitter, &window_slots);
-
-    emit_preg_match_all_capture_init_matrix_arm64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-    );
-
-    emitter.label("__rt_pma_cap_loop");
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", current_cstr_off));       // reload the current subject C-string cursor
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // pass compiled opaque handle
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one pair for every compiled capture
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass the reusable offset-pair buffer
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", current_cstr_off));       // reload the search cursor
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the original subject to preserve regex context
-    emitter.instruction("sub x9, x9, x1");                                      // compute the absolute starting offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_len_off));        // load the complete C-string subject length
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
-    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
-    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested absolute offset pair
-    emitter.instruction("cbnz x0, __rt_pma_cap_done");                          // stop when the shim reports no further match
-
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", match_count_off));        // reload the running match count
-    emitter.instruction("add x9, x9, #1");                                      // count this non-overlapping match
-    emitter.instruction(&format!("str x9, [sp, #{}]", match_count_off));        // save the updated match count
-
-    emit_preg_match_all_capture_append_match_arm64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        regmatches_ptr_off,
-        subject_ptr_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-        row_off,
-        &window_slots,
-    );
-
-    // PCRE2 derives continuation offsets/options from its retained match data.
-    emitter.instruction("b __rt_pma_cap_loop");                                 // continue searching
-
-    emitter.label("__rt_pma_cap_done");
-    emit_preg_match_all_capture_finish_pattern_order_arm64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload compiled opaque handle
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", regmatches_ptr_off));     // reload the offset-pair buffer
-    emitter.bl_c("free");                                                       // release the reusable pair vector
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", match_count_off));        // return the match count in x0
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", outer_off));              // return the matches array in x1
-    emitter.instruction("b __rt_pma_cap_ret");                                  // share the common epilogue
-
-    emitter.label("__rt_pma_cap_malloc_fail");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload the opaque handle after allocation failure
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", regmatches_ptr_off));     // reload any allocated offset-pair buffer
-    emitter.instruction("cbz x0, __rt_pma_cap_empty");                          // skip free when compile never allocated pairs
-    emitter.bl_c("free");                                                       // release the pair vector before returning []
-
-    emitter.label("__rt_pma_cap_compile_fail");
-    emitter.instruction("mov x0, #0");                                          // empty-array capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate an empty Mixed matches array
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction("mov x1, x0");                                          // return the empty array in x1
-    emitter.instruction("mov x0, #-1");                                         // failure sentinel: PHP false
-    emitter.instruction("b __rt_pma_cap_ret");                                  // return the failure result
-    emitter.label("__rt_pma_cap_empty");
-    emitter.instruction("mov x0, #0");                                          // empty-array capacity
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate an empty Mixed matches array
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction("mov x1, x0");                                          // return the empty array in x1
-    emitter.instruction("mov x0, #0");                                          // invalid flags keep the legacy zero count
-    emitter.instruction("b __rt_pma_cap_ret");                                  // skip the out-of-range offset exit
-    window::emit_bad_offset_exit(emitter, &window_slots);
-
-    emitter.label("__rt_pma_cap_ret");
-    emitter.instruction(&format!("ldr x29, [sp, #{}]", save_off));              // restore frame pointer
-    emitter.instruction(&format!("ldr x30, [sp, #{}]", save_off + 8));          // restore return address
-    emitter.instruction(&format!("add sp, sp, #{}", stack_size));               // deallocate the capture stack frame
-    emitter.instruction("ret");                                                 // return count in x0 and matches in x1
-}
-
-/// Rejects unsupported ARM64 flag combinations before compile.
-fn emit_preg_match_all_capture_validate_flags_arm64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-) {
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP preg_match_all flags
-    emitter.instruction(&format!("mov x10, #{}", PREG_PATTERN_ORDER));          // start the supported-flag mask
-    emitter.instruction(&format!("orr x10, x10, #{}", PREG_SET_ORDER));         // include SET_ORDER
-    emitter.instruction(&format!("mov x11, #{}", PREG_OFFSET_CAPTURE));         // materialize OFFSET_CAPTURE
-    emitter.instruction("orr x10, x10, x11");                                   // include OFFSET_CAPTURE
-    emitter.instruction(&format!("mov x11, #{}", PREG_UNMATCHED_AS_NULL));      // materialize UNMATCHED_AS_NULL
-    emitter.instruction("orr x10, x10, x11");                                   // include UNMATCHED_AS_NULL
-    emitter.instruction(&format!("mov x11, #{}", window::PREG_CAPTURE_FIRST_ONLY)); // materialize the private single-match bit
-    emitter.instruction("orr x10, x10, x11");                                   // include the single-match mode used by preg_match()
-    emitter.instruction("mvn x11, x10");                                        // invert the supported mask
-    emitter.instruction("tst x9, x11");                                         // any unsupported extra bit?
-    emitter.instruction("b.ne __rt_pma_cap_empty");                             // unsupported flags return count 0 and []
+/// Emits x86_64 code that stamps an indexed array as boxed-Mixed slots.
+pub(super) fn emit_stamp_mixed_x86_64(emitter: &mut Emitter, array_reg: &str) {
+    emitter.instruction(&format!("mov r10, QWORD PTR [{} - 8]", array_reg));    // load indexed-array packed kind word
     emitter.instruction(&format!(
-        "and x11, x9, #{}",
-        PREG_PATTERN_ORDER | PREG_SET_ORDER
-    ));                                                                         // isolate the order bits
-    emitter.instruction(&format!(
-        "cmp x11, #{}",
-        PREG_PATTERN_ORDER | PREG_SET_ORDER
-    ));                                                                         // both order bits together are invalid
-    emitter.instruction("b.eq __rt_pma_cap_empty");                             // conflicting order flags return count 0 and []
+        "mov r8, 0x{:x}",
+        crate::codegen_support::sentinels::x86_64_heap_kind_word(0x80ff)
+    ));                                                                         // preserve heap magic, indexed kind, and COW flag
+    emitter.instruction("and r10, r8");                                         // clear stale value_type bits
+    emitter.instruction("or r10, 0x700");                                       // stamp runtime value_type 7 = boxed Mixed
+    emitter.instruction(&format!("mov QWORD PTR [{} - 8], r10", array_reg));    // store boxed-Mixed metadata
 }
 
-/// Allocates the ARM64 SET_ORDER outer array or PATTERN_ORDER group-row table.
-fn emit_preg_match_all_capture_init_matrix_arm64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-) {
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags before choosing matrix order
-    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER grows one row per match
-    emitter.instruction("b.ne __rt_pma_cap_init_set");                          // allocate an empty SET_ORDER outer array
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // allocate one group-row pointer per compiled slot
-    emitter.instruction("lsl x0, x0, #3");                                      // group-row table is nmatch 8-byte pointers
-    emitter.bl_c("malloc");                                                     // allocate the PATTERN_ORDER group-row table
-    emitter.instruction("cbz x0, __rt_pma_cap_malloc_fail");                    // table allocation failure shares handle cleanup
-    emitter.instruction(&format!("str x0, [sp, #{}]", group_rows_off));         // save the group-row table pointer
-    emitter.instruction(&format!("str xzr, [sp, #{}]", outer_off));             // PATTERN_ORDER outer is built after the search
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start filling group row 0
-    emitter.label("__rt_pma_cap_init_po_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", nmatch_off));            // reload compiled slot count
-    emitter.instruction("cmp x12, x13");                                        // have all group rows been allocated?
-    emitter.instruction("b.ge __rt_pma_cap_init_done");                         // PATTERN_ORDER skeleton is ready
-    emitter.instruction("mov x0, #8");                                          // each group row starts with room for several matches
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate one empty group row
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction("lsl x10, x12, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("str x0, [x9, x10]");                                   // store this group row pointer
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next group index
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
-    emitter.instruction("b __rt_pma_cap_init_po_loop");                         // continue allocating group rows
-    emitter.label("__rt_pma_cap_init_set");
-    emitter.instruction("mov x0, #8");                                          // SET_ORDER outer starts with room for several matches
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate an empty SET_ORDER outer array
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // save the SET_ORDER outer array
-    emitter.label("__rt_pma_cap_init_done");
-}
-
-/// Appends one ARM64 match into the live PATTERN_ORDER or SET_ORDER matrix.
-#[allow(clippy::too_many_arguments)]
-fn emit_preg_match_all_capture_append_match_arm64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    regmatches_ptr_off: usize,
-    subject_ptr_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-    piece_ptr_off: usize,
-    piece_len_off: usize,
-    piece_offset_off: usize,
-    pair_ptr_off: usize,
-    mixed_ptr_off: usize,
-    row_off: usize,
-    window_slots: &CaptureWindowSlots,
-) {
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags before choosing the append shape
-    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER builds one row for this match
-    emitter.instruction("b.ne __rt_pma_cap_append_set");                        // build a SET_ORDER row
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start at group 0 for PATTERN_ORDER
-    emitter.label("__rt_pma_cap_append_po_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", nmatch_off));            // reload compiled slot count
-    emitter.instruction("cmp x12, x13");                                        // have all groups for this match been stored?
-    emitter.instruction("b.ge __rt_pma_cap_append_done");                       // PATTERN_ORDER append for this match is complete
-    emit_preg_match_all_capture_box_cell_arm64(
-        emitter,
-        "po",
-        preg_flags_off,
-        regmatches_ptr_off,
-        group_idx_off,
-        subject_ptr_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction("lsl x11, x10, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("ldr x0, [x9, x11]");                                   // load this group's growing row array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // load the boxed capture cell
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed cell
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table after the helper
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction("lsl x11, x10, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("str x0, [x9, x11]");                                   // store the possibly-grown group row
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed cell
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the row retained it
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the group index
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next group
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
-    emitter.instruction("b __rt_pma_cap_append_po_loop");                       // continue filling PATTERN_ORDER groups
-    emitter.label("__rt_pma_cap_append_set");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // SET_ORDER row capacity matches compiled slots
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate this match's SET_ORDER row
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", row_off));                // save the SET_ORDER row pointer
-    window::emit_set_row_limit(emitter, window_slots);
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start at group 0
-    emitter.label("__rt_pma_cap_append_set_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", window_slots.row_limit_off)); // reload the exposed group count
-    emitter.instruction("cmp x12, x13");                                        // have all groups for this match been stored?
-    emitter.instruction("b.ge __rt_pma_cap_append_set_row");                    // box the completed SET_ORDER row
-    emit_preg_match_all_capture_box_cell_arm64(
-        emitter,
-        "set",
-        preg_flags_off,
-        regmatches_ptr_off,
-        group_idx_off,
-        subject_ptr_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", row_off));                // reload the SET_ORDER row
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // load the boxed capture cell
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed cell
-    emitter.instruction(&format!("str x0, [sp, #{}]", row_off));                // save the possibly-grown SET_ORDER row
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed cell
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the row retained it
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the group index
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next group
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
-    emitter.instruction("b __rt_pma_cap_append_set_loop");                      // continue filling the SET_ORDER row
-    emitter.label("__rt_pma_cap_append_set_row");
-    window::emit_first_only_row_result(emitter, window_slots.handle_off, preg_flags_off, outer_off, row_off);
-    emitter.instruction("mov x0, #4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", row_off));                // load the SET_ORDER row for boxing
-    emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the SET_ORDER row as Mixed
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed row Mixed pointer
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", row_off));                // reload the helper-owned row array
-    emitter.instruction("bl __rt_decref_array");                                // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", outer_off));              // reload the SET_ORDER outer array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // load the boxed row
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed row
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // save the possibly-grown outer array
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed row
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the outer retained it
-    emitter.label("__rt_pma_cap_append_done");
-}
-
-/// Boxes one ARM64 capture cell, including optional offset-capture wrapping.
-#[allow(clippy::too_many_arguments)]
-fn emit_preg_match_all_capture_box_cell_arm64(
-    emitter: &mut Emitter,
-    suffix: &str,
-    preg_flags_off: usize,
-    regmatches_ptr_off: usize,
-    group_idx_off: usize,
-    subject_ptr_off: usize,
-    piece_ptr_off: usize,
-    piece_len_off: usize,
-    piece_offset_off: usize,
-    pair_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    let unmatched = format!("__rt_pma_cap_box_unmatched_{suffix}");
-    let empty = format!("__rt_pma_cap_box_empty_{suffix}");
-    let maybe_offset = format!("__rt_pma_cap_box_maybe_offset_{suffix}");
-    let done = format!("__rt_pma_cap_box_done_{suffix}");
-    emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load the offset-pair buffer
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // load the current group index
-    emitter.instruction("lsl x15, x12, #4");                                    // scale the group index by the 16-byte pair stride
-    emitter.instruction("add x14, x14, x15");                                   // compute this group's offset pair
-    emitter.instruction("ldr x15, [x14]");                                      // load signed-64-bit capture start
-    emitter.instruction("ldr x16, [x14, #8]");                                  // load signed-64-bit capture end
-    emitter.instruction("cmp x15, #0");                                         // unmatched captures report a negative start
-    emitter.instruction(&format!("b.lt {unmatched}"));                          // emit PHP's unmatched cell
-    emitter.instruction("mov x9, x15");                                         // use the shim's absolute capture offset
-    emitter.instruction(&format!("str x9, [sp, #{}]", piece_offset_off));       // save the absolute byte offset
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // reload the original elephc subject payload
-    emitter.instruction("add x1, x1, x9");                                      // capture pointer = subject + absolute offset
-    emitter.instruction("sub x2, x16, x15");                                    // capture length = rm_eo - rm_so
-    emitter.instruction(&format!("str x1, [sp, #{}]", piece_ptr_off));          // save the capture string pointer
-    emitter.instruction(&format!("str x2, [sp, #{}]", piece_len_off));          // save the capture string length
-    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_ptr_off));          // load the capture string pointer
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", piece_len_off));          // load the capture string length
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the capture string
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed string cell
-    emitter.instruction(&format!("b {maybe_offset}"));                          // wrap with an offset row when requested
-    emitter.label(&unmatched);
-    emitter.instruction("mov x9, #-1");                                         // unmatched offset-capture uses -1
-    emitter.instruction(&format!("str x9, [sp, #{}]", piece_offset_off));       // save the unmatched offset
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
-    emitter.instruction(&format!("tst x9, #{}", PREG_UNMATCHED_AS_NULL));       // should unmatched cells be Mixed null?
-    emitter.instruction(&format!("b.eq {empty}"));                              // default unmatched cell is an empty string
-    emitter.instruction("mov x0, #8");                                          // runtime value tag 8 = null
-    emitter.instruction("mov x1, #0");                                          // null payload is zero
-    emitter.instruction("mov x2, #0");                                          // null payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box Mixed null
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed null cell
-    emitter.instruction(&format!("b {maybe_offset}"));                          // wrap with an offset row when requested
-    emitter.label(&empty);
-    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
-    emitter.instruction("mov x1, #0");                                          // empty unmatched capture has a null pointer
-    emitter.instruction("mov x2, #0");                                          // empty unmatched capture has zero length
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the empty string
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed empty-string cell
-    emitter.label(&maybe_offset);
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
-    emitter.instruction(&format!("tst x9, #{}", PREG_OFFSET_CAPTURE));          // OFFSET_CAPTURE boxes [value, offset]
-    emitter.instruction(&format!("b.eq {done}"));                               // leave a bare value cell when the flag is off
-    emitter.instruction("mov x0, #2");                                          // capacity for [value, offset]
-    emitter.instruction("mov x1, #8");                                          // row stores boxed Mixed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate the offset-capture row
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", pair_ptr_off));           // save the offset-capture row pointer
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", pair_ptr_off));           // reload the row array
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", mixed_ptr_off));         // reload the boxed value cell
-    emitter.instruction("str x10, [x9, #24]");                                  // store row[0] = boxed value
-    emitter.instruction("mov x11, #1");                                         // row length after storing the value cell
-    emitter.instruction("str x11, [x9]");                                       // publish row length 1
-    emitter.instruction("mov x0, #0");                                          // runtime value tag 0 = integer
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", piece_offset_off));       // load the absolute or unmatched offset
-    emitter.instruction("mov x2, xzr");                                         // integer payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer offset
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", pair_ptr_off));           // reload the row array
-    emitter.instruction("str x0, [x9, #32]");                                   // store row[1] = boxed offset
-    emitter.instruction("mov x11, #2");                                         // row length after storing both cells
-    emitter.instruction("str x11, [x9]");                                       // publish row length 2
-    emitter.instruction("mov x0, #4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", pair_ptr_off));           // load the row array for boxing
-    emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the offset-capture row as Mixed
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed [value, offset] cell
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", pair_ptr_off));           // reload the helper-owned row array
-    emitter.instruction("bl __rt_decref_array");                                // drop helper ownership after Mixed retain
-    emitter.label(&done);
-}
-
-/// Boxes PATTERN_ORDER group rows into the ARM64 outer array after the search.
-fn emit_preg_match_all_capture_finish_pattern_order_arm64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", preg_flags_off));         // reload PHP flags
-    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER already built the outer array
-    emitter.instruction("b.ne __rt_pma_cap_finish_skip");                       // leave the SET_ORDER outer unchanged
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction("cbz x9, __rt_pma_cap_finish_skip");                    // missing table means the empty-result path
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", nmatch_off));             // outer capacity matches compiled slots
-    emitter.instruction("mov x1, #8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("bl __rt_array_new");                                   // allocate the PATTERN_ORDER outer array
-    emit_stamp_indexed_array_mixed_arm64(emitter, "x0");
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // replace the placeholder outer array
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_idx_off));         // start boxing group 0
-    emitter.label("__rt_pma_cap_finish_loop");
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction(&format!("ldr x13, [sp, #{}]", nmatch_off));            // reload compiled slot count
-    emitter.instruction("cmp x12, x13");                                        // have all group rows been boxed?
-    emitter.instruction("b.ge __rt_pma_cap_finish_free");                       // free the group-row table after boxing
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction("lsl x10, x12, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("ldr x1, [x9, x10]");                                   // load this group row array
-    emitter.instruction("mov x0, #4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction("mov x2, xzr");                                         // indexed-array payload has no high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the group row as Mixed
-    emitter.instruction(&format!("str x0, [sp, #{}]", mixed_ptr_off));          // save the boxed group-row cell
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the current group index
-    emitter.instruction("lsl x10, x12, #3");                                    // scale the group index to a pointer offset
-    emitter.instruction("ldr x0, [x9, x10]");                                   // reload the helper-owned group row
-    emitter.instruction("bl __rt_decref_array");                                // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", outer_off));              // reload the PATTERN_ORDER outer array
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", mixed_ptr_off));          // load the boxed group row
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append and retain the boxed group row
-    emitter.instruction(&format!("str x0, [sp, #{}]", outer_off));              // save the possibly-grown outer array
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", mixed_ptr_off));          // reload helper-owned boxed group row
-    emitter.instruction("bl __rt_decref_mixed");                                // drop helper ownership after the outer retained it
-    emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // reload the group index
-    emitter.instruction("add x12, x12, #1");                                    // advance to the next group
-    emitter.instruction(&format!("str x12, [sp, #{}]", group_idx_off));         // save the next group index
-    emitter.instruction("b __rt_pma_cap_finish_loop");                          // continue boxing group rows
-    emitter.label("__rt_pma_cap_finish_free");
-    emitter.instruction(&format!("ldr x0, [sp, #{}]", group_rows_off));         // reload the group-row table
-    emitter.bl_c("free");                                                       // release the PATTERN_ORDER pointer table
-    emitter.instruction(&format!("str xzr, [sp, #{}]", group_rows_off));        // forget the freed table pointer
-    emitter.label("__rt_pma_cap_finish_skip");
-}
-
+/// Emits ARM64 code that stamps an indexed array as boxed-Mixed slots.
 /// Emits ARM64 code that stamps an indexed array as boxed-Mixed slots.
 pub(super) fn emit_stamp_indexed_array_mixed_arm64(emitter: &mut Emitter, array_reg: &str) {
     emitter.instruction(&format!("ldr x10, [{array_reg}, #-8]"));               // load indexed-array packed kind word
@@ -572,512 +145,6 @@ pub(super) fn emit_stamp_indexed_array_mixed_arm64(emitter: &mut Emitter, array_
     emitter.instruction("lsl x11, x11, #8");                                    // move Mixed tag into packed kind word
     emitter.instruction("orr x10, x10, x11");                                   // combine stable metadata with Mixed tag
     emitter.instruction(&format!("str x10, [{array_reg}, #-8]"));               // store boxed-Mixed indexed-array metadata
-}
-
-/// Emits x86_64 `__rt_preg_match_all_capture`.
-fn emit_preg_match_all_capture_linux_x86_64(emitter: &mut Emitter) {
-    let handle_off = 0;
-    let regmatches_ptr_off = handle_off + 8;
-    let nmatch_off = regmatches_ptr_off + 8;
-    let preg_flags_off = nmatch_off + 8;
-    let regex_flags_off = preg_flags_off + 8;
-    let pattern_cstr_off = regex_flags_off + 8;
-    let subject_ptr_off = pattern_cstr_off + 8;
-    let subject_len_off = subject_ptr_off + 8;
-    let subject_cstr_off = subject_len_off + 8;
-    let current_cstr_off = subject_cstr_off + 8;
-    let match_count_off = current_cstr_off + 8;
-    let group_rows_off = match_count_off + 8;
-    let outer_off = group_rows_off + 8;
-    let group_idx_off = outer_off + 8;
-    let piece_ptr_off = group_idx_off + 8;
-    let piece_len_off = piece_ptr_off + 8;
-    let piece_offset_off = piece_len_off + 8;
-    let pair_ptr_off = piece_offset_off + 8;
-    let mixed_ptr_off = pair_ptr_off + 8;
-    let row_off = mixed_ptr_off + 8;
-    let row_limit_off = row_off + 8;
-    let start_offset_off = row_limit_off + 8;
-    let stack_size = (start_offset_off + 16 + 15) & !15;
-    let window_slots = CaptureWindowSlots {
-        handle_off,
-        regmatches_ptr_off,
-        nmatch_off,
-        preg_flags_off,
-        subject_len_off,
-        subject_cstr_off,
-        current_cstr_off,
-        start_offset_off,
-        row_limit_off,
-    };
-
-    emitter.blank();
-    emitter.comment("--- runtime: preg_match_all_capture ---");
-    emitter.label_global("__rt_preg_match_all_capture");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-    emitter.instruction(&format!("sub rsp, {}", stack_size));                   // reserve capture helper local storage
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", subject_ptr_off)); // preserve the elephc subject pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", subject_len_off)); // preserve the elephc subject length
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r8", preg_flags_off)); // preserve PHP preg_match_all flags
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", start_offset_off)); // preserve the PHP start offset
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_rows_off)); // no group-row table until PATTERN_ORDER setup
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", regmatches_ptr_off)); // no offset-pair buffer until compile succeeds
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_count_off)); // match count starts at zero
-    emitter.instruction("mov rax, rdi");                                        // move the pattern pointer into preg-strip input
-    emitter.instruction("mov rdx, rsi");                                        // move the pattern length into preg-strip input
-
-    emit_preg_match_all_capture_validate_flags_linux_x86_64(emitter, preg_flags_off);
-
-    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and collect regex flags
-    emitter.instruction("bt rcx, 30");                                          // did delimiter parsing reject the pattern?
-    emitter.instruction("jc __rt_pma_cap_empty_linux_x86_64");                  // PHP rejects this pattern before compiling it
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", regex_flags_off)); // save stripped regex flags
-    emitter.instruction("call __rt_pcre_to_posix");                             // materialize PCRE pattern as a C string
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_cstr_off)); // save null-terminated PCRE pattern
-    super::emit_prepare_regex_locale(emitter);
-    emitter.instruction(&format!("lea rdi, [rsp + {}]", handle_off));           // pass opaque-handle output storage
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", pattern_cstr_off)); // pass null-terminated PCRE pattern
-    emitter.instruction(&format!("mov edx, DWORD PTR [rsp + {}]", regex_flags_off)); // pass PCRE2 POSIX compile flags
-    emitter.instruction(&format!("lea rcx, [rsp + {}]", nmatch_off));           // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
-    emitter.instruction("test eax, eax");                                       // did regex compilation succeed?
-    emitter.instruction("jnz __rt_pma_cap_empty_linux_x86_64");                 // compile failure returns PHP false and []
-
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", nmatch_off));  // load match-slot count returned by the shim
-    emitter.instruction("cmp r9, 1");                                           // a compiled pattern always has a full-match slot
-    emitter.instruction("jge __rt_pma_cap_nmatch_ok_linux_x86_64");             // keep the compiled slot count when it is at least 1
-    emitter.instruction("mov r9, 1");                                           // force at least the full-match row
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", nmatch_off));  // publish the normalized slot count
-    emitter.label("__rt_pma_cap_nmatch_ok_linux_x86_64");
-    emitter.instruction("mov r10, r9");                                         // copy slot count for overflow validation
-    emitter.instruction("shr r10, 60");                                         // detect a wrapped 16-byte pair-vector size
-    emitter.instruction("jnz __rt_pma_cap_malloc_fail_linux_x86_64");           // free the handle instead of allocating a wrapped size
-    emitter.instruction("mov rdi, r9");                                         // load slot count for the pair-vector allocation
-    emitter.instruction("shl rdi, 4");                                          // allocate one 16-byte signed-64-bit pair per slot
-    emitter.bl_c("malloc");                                                     // allocate the reusable offset-pair vector
-    emitter.instruction("test rax, rax");                                       // did malloc return a pair buffer?
-    emitter.instruction("jz __rt_pma_cap_malloc_fail_linux_x86_64");            // allocation failure frees the handle and returns []
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", regmatches_ptr_off)); // save dynamic offset-pair buffer pointer
-
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload the elephc subject pointer
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", subject_len_off)); // reload the elephc subject length
-    emitter.instruction("call __rt_cstr2");                                     // materialize a null-terminated subject copy
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_cstr_off)); // save subject C string
-    emitter.instruction(                                                        // start the search cursor at the subject beginning
-        &format!("mov QWORD PTR [rsp + {}], rax", current_cstr_off)
-    );
-    emitter.instruction("mov rdi, rax");                                        // pass the subject C string to strlen
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
-    emitter.instruction(                                                        // save the complete subject length for offset matching
-        &format!("mov QWORD PTR [rsp + {}], rax", subject_len_off)
-    );
-    window::emit_start_offset(emitter, &window_slots);
-
-    emit_preg_match_all_capture_init_matrix_linux_x86_64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-    );
-
-    emitter.label("__rt_pma_cap_loop_linux_x86_64");
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_cstr_off)); // reload the current subject C-string cursor
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // pass compiled opaque handle
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one pair for every compiled capture
-    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass the reusable offset-pair buffer
-    emitter.instruction("mov r9, rsi");                                         // preserve the search cursor
-    emitter.instruction(                                                        // pass the original subject to preserve regex context
-        &format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)
-    );
-    emitter.instruction("sub r9, rsi");                                         // compute the absolute starting offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
-    emitter.instruction(                                                        // load the complete C-string subject length
-        &format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)
-    );
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
-    super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
-    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested absolute offset pair
-    emitter.instruction("test eax, eax");                                       // did the shim find another match?
-    emitter.instruction("jnz __rt_pma_cap_done_linux_x86_64");                  // stop when the shim reports no further match
-
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", match_count_off)); // reload the running match count
-    emitter.instruction("add r9, 1");                                           // count this non-overlapping match
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", match_count_off)); // save the updated match count
-
-    emit_preg_match_all_capture_append_match_linux_x86_64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        regmatches_ptr_off,
-        subject_ptr_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-        row_off,
-        &window_slots,
-    );
-
-    // PCRE2 derives continuation offsets/options from its retained match data.
-    emitter.instruction("jmp __rt_pma_cap_loop_linux_x86_64");                  // continue searching
-
-    emitter.label("__rt_pma_cap_done_linux_x86_64");
-    emit_preg_match_all_capture_finish_pattern_order_linux_x86_64(
-        emitter,
-        preg_flags_off,
-        nmatch_off,
-        group_rows_off,
-        outer_off,
-        group_idx_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload compiled opaque handle
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // reload the offset-pair buffer
-    emitter.bl_c("free");                                                       // release the reusable pair vector
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", match_count_off)); // return the match count in rax
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", outer_off));  // return the matches array in rdx
-    emitter.instruction("jmp __rt_pma_cap_ret_linux_x86_64");                   // share the common epilogue
-
-    emitter.label("__rt_pma_cap_malloc_fail_linux_x86_64");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload the opaque handle after allocation failure
-    emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // reload any allocated offset-pair buffer
-    emitter.instruction("test rdi, rdi");                                       // skip free when compile never allocated pairs
-    emitter.instruction("jz __rt_pma_cap_empty_linux_x86_64");                  // share the empty-result path
-    emitter.bl_c("free");                                                       // release the pair vector before returning []
-
-    emitter.label("__rt_pma_cap_empty_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // empty-array capacity
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate an empty Mixed matches array
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction("mov rdx, rax");                                        // return the empty array in rdx
-    emitter.instruction("mov rax, -1");                                         // failure sentinel: PHP false
-    emitter.instruction("jmp __rt_pma_cap_ret_linux_x86_64");                   // skip the out-of-range offset exit
-    window::emit_bad_offset_exit(emitter, &window_slots);
-
-    emitter.label("__rt_pma_cap_ret_linux_x86_64");
-    emitter.instruction(&format!("add rsp, {}", stack_size));                   // release capture helper local storage
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return count in rax and matches in rdx
-}
-
-/// Rejects unsupported x86_64 flag combinations before compile.
-fn emit_preg_match_all_capture_validate_flags_linux_x86_64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-) {
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP preg_match_all flags
-    emitter.instruction(&format!("mov r10, {}", PREG_MATCH_ALL_SUPPORTED_FLAGS)); // load the supported-flag mask
-    emitter.instruction("mov r11, r10");                                        // copy the supported mask
-    emitter.instruction("not r11");                                             // invert the supported mask
-    emitter.instruction("test r9, r11");                                        // any unsupported extra bit?
-    emitter.instruction("jnz __rt_pma_cap_empty_linux_x86_64");                 // unsupported flags return count 0 and []
-    emitter.instruction("mov r11, r9");                                         // copy flags before isolating order bits
-    emitter.instruction(&format!("and r11, {}", PREG_PATTERN_ORDER | PREG_SET_ORDER)); // isolate the order bits
-    emitter.instruction(&format!("cmp r11, {}", PREG_PATTERN_ORDER | PREG_SET_ORDER)); // both order bits together are invalid
-    emitter.instruction("je __rt_pma_cap_empty_linux_x86_64");                  // conflicting order flags return count 0 and []
-}
-
-/// Allocates the x86_64 SET_ORDER outer array or PATTERN_ORDER group-row table.
-fn emit_preg_match_all_capture_init_matrix_linux_x86_64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-) {
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags before choosing matrix order
-    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER grows one row per match
-    emitter.instruction("jnz __rt_pma_cap_init_set_linux_x86_64");              // allocate an empty SET_ORDER outer array
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // allocate one group-row pointer per compiled slot
-    emitter.instruction("shl rdi, 3");                                          // group-row table is nmatch 8-byte pointers
-    emitter.bl_c("malloc");                                                     // allocate the PATTERN_ORDER group-row table
-    emitter.instruction("test rax, rax");                                       // did malloc return a table?
-    emitter.instruction("jz __rt_pma_cap_malloc_fail_linux_x86_64");            // table allocation failure shares handle cleanup
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", group_rows_off)); // save the group-row table pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", outer_off));    // PATTERN_ORDER outer is built after the search
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start filling group row 0
-    emitter.label("__rt_pma_cap_init_po_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", nmatch_off));  // have all group rows been allocated?
-    emitter.instruction("jge __rt_pma_cap_init_done_linux_x86_64");             // PATTERN_ORDER skeleton is ready
-    emitter.instruction("mov edi, 8");                                          // each group row starts with room for several matches
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate one empty group row
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rax");                   // store this group row pointer
-    emitter.instruction("add r10, 1");                                          // advance to the next group index
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", group_idx_off)); // save the next group index
-    emitter.instruction("jmp __rt_pma_cap_init_po_loop_linux_x86_64");          // continue allocating group rows
-    emitter.label("__rt_pma_cap_init_set_linux_x86_64");
-    emitter.instruction("mov edi, 8");                                          // SET_ORDER outer starts with room for several matches
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate an empty SET_ORDER outer array
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // save the SET_ORDER outer array
-    emitter.label("__rt_pma_cap_init_done_linux_x86_64");
-}
-
-/// Appends one x86_64 match into the live PATTERN_ORDER or SET_ORDER matrix.
-#[allow(clippy::too_many_arguments)]
-fn emit_preg_match_all_capture_append_match_linux_x86_64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    regmatches_ptr_off: usize,
-    subject_ptr_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-    piece_ptr_off: usize,
-    piece_len_off: usize,
-    piece_offset_off: usize,
-    pair_ptr_off: usize,
-    mixed_ptr_off: usize,
-    row_off: usize,
-    window_slots: &CaptureWindowSlots,
-) {
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags before choosing the append shape
-    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER builds one row for this match
-    emitter.instruction("jnz __rt_pma_cap_append_set_linux_x86_64");            // build a SET_ORDER row
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start at group 0 for PATTERN_ORDER
-    emitter.label("__rt_pma_cap_append_po_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", nmatch_off));  // have all groups for this match been stored?
-    emitter.instruction("jge __rt_pma_cap_append_done_linux_x86_64");           // PATTERN_ORDER append for this match is complete
-    emit_preg_match_all_capture_box_cell_linux_x86_64(
-        emitter,
-        "po",
-        preg_flags_off,
-        regmatches_ptr_off,
-        group_idx_off,
-        subject_ptr_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction("mov rdi, QWORD PTR [r9 + r10 * 8]");                   // load this group's growing row array
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // load the boxed capture cell
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed cell
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table after the helper
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction("mov QWORD PTR [r9 + r10 * 8], rax");                   // store the possibly-grown group row
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed cell
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the row retained it
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the group index
-    emitter.instruction("add r9, 1");                                           // advance to the next group
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", group_idx_off)); // save the next group index
-    emitter.instruction("jmp __rt_pma_cap_append_po_loop_linux_x86_64");        // continue filling PATTERN_ORDER groups
-    emitter.label("__rt_pma_cap_append_set_linux_x86_64");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // SET_ORDER row capacity matches compiled slots
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate this match's SET_ORDER row
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", row_off));    // save the SET_ORDER row pointer
-    window::emit_set_row_limit(emitter, window_slots);
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start at group 0
-    emitter.label("__rt_pma_cap_append_set_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", window_slots.row_limit_off)); // have all exposed groups been stored?
-    emitter.instruction("jge __rt_pma_cap_append_set_row_linux_x86_64");        // box the completed SET_ORDER row
-    emit_preg_match_all_capture_box_cell_linux_x86_64(
-        emitter,
-        "set",
-        preg_flags_off,
-        regmatches_ptr_off,
-        group_idx_off,
-        subject_ptr_off,
-        piece_ptr_off,
-        piece_len_off,
-        piece_offset_off,
-        pair_ptr_off,
-        mixed_ptr_off,
-    );
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", row_off));    // reload the SET_ORDER row
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // load the boxed capture cell
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed cell
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", row_off));    // save the possibly-grown SET_ORDER row
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed cell
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the row retained it
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the group index
-    emitter.instruction("add r9, 1");                                           // advance to the next group
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", group_idx_off)); // save the next group index
-    emitter.instruction("jmp __rt_pma_cap_append_set_loop_linux_x86_64");       // continue filling the SET_ORDER row
-    emitter.label("__rt_pma_cap_append_set_row_linux_x86_64");
-    window::emit_first_only_row_result(emitter, window_slots.handle_off, preg_flags_off, outer_off, row_off);
-    emitter.instruction("mov rax, 4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", row_off));    // load the SET_ORDER row for boxing
-    emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the SET_ORDER row as Mixed
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed row Mixed pointer
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", row_off));    // reload the helper-owned row array into the x86 decref input
-    emitter.instruction("call __rt_decref_array");                              // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", outer_off));  // reload the SET_ORDER outer array
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // load the boxed row
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed row
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // save the possibly-grown outer array
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed row
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the outer retained it
-    emitter.label("__rt_pma_cap_append_done_linux_x86_64");
-}
-
-/// Boxes one x86_64 capture cell, including optional offset-capture wrapping.
-#[allow(clippy::too_many_arguments)]
-fn emit_preg_match_all_capture_box_cell_linux_x86_64(
-    emitter: &mut Emitter,
-    suffix: &str,
-    preg_flags_off: usize,
-    regmatches_ptr_off: usize,
-    group_idx_off: usize,
-    subject_ptr_off: usize,
-    piece_ptr_off: usize,
-    piece_len_off: usize,
-    piece_offset_off: usize,
-    pair_ptr_off: usize,
-    mixed_ptr_off: usize,
-) {
-    let unmatched = format!("__rt_pma_cap_box_unmatched_{suffix}_linux_x86_64");
-    let empty = format!("__rt_pma_cap_box_empty_{suffix}_linux_x86_64");
-    let maybe_offset = format!("__rt_pma_cap_box_maybe_offset_{suffix}_linux_x86_64");
-    let done = format!("__rt_pma_cap_box_done_{suffix}_linux_x86_64");
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load the offset-pair buffer
-    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", group_idx_off)); // load the current group index
-    emitter.instruction("shl r11, 4");                                          // scale the group index by the 16-byte pair stride
-    emitter.instruction("add r10, r11");                                        // compute this group's offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
-    emitter.instruction("mov rcx, QWORD PTR [r10 + 8]");                        // load signed-64-bit capture end
-    emitter.instruction("cmp r11, 0");                                          // unmatched captures report a negative start
-    emitter.instruction(&format!("jl {unmatched}"));                            // emit PHP's unmatched cell
-    emitter.instruction("mov r9, r11");                                         // use the shim's absolute capture offset
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", piece_offset_off)); // save the absolute byte offset
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload the original elephc subject payload
-    emitter.instruction("add rsi, r9");                                         // capture pointer = subject + absolute offset
-    emitter.instruction("mov rdx, rcx");                                        // copy capture end before subtracting start
-    emitter.instruction("sub rdx, r11");                                        // capture length = rm_eo - rm_so
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rsi", piece_ptr_off)); // save the capture string pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", piece_len_off)); // save the capture string length
-    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_ptr_off)); // load the capture string pointer
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", piece_len_off)); // load the capture string length
-    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the capture string
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed string cell
-    emitter.instruction(&format!("jmp {maybe_offset}"));                        // wrap with an offset row when requested
-    emitter.label(&unmatched);
-    emitter.instruction("mov r9, -1");                                          // unmatched offset-capture uses -1
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", piece_offset_off)); // save the unmatched offset
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags
-    emitter.instruction(&format!("test r9, {}", PREG_UNMATCHED_AS_NULL));       // should unmatched cells be Mixed null?
-    emitter.instruction(&format!("jz {empty}"));                                // default unmatched cell is an empty string
-    emitter.instruction("mov rax, 8");                                          // runtime value tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null payload is zero
-    emitter.instruction("xor esi, esi");                                        // null payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box Mixed null
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed null cell
-    emitter.instruction(&format!("jmp {maybe_offset}"));                        // wrap with an offset row when requested
-    emitter.label(&empty);
-    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
-    emitter.instruction("xor edi, edi");                                        // empty unmatched capture has a null pointer
-    emitter.instruction("xor esi, esi");                                        // empty unmatched capture has zero length
-    emitter.instruction("call __rt_mixed_from_value");                          // box the empty string
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed empty-string cell
-    emitter.label(&maybe_offset);
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags
-    emitter.instruction(&format!("test r9, {}", PREG_OFFSET_CAPTURE));          // OFFSET_CAPTURE boxes [value, offset]
-    emitter.instruction(&format!("jz {done}"));                                 // leave a bare value cell when the flag is off
-    emitter.instruction("mov edi, 2");                                          // capacity for [value, offset]
-    emitter.instruction("mov esi, 8");                                          // row stores boxed Mixed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate the offset-capture row
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pair_ptr_off)); // save the offset-capture row pointer
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload the row array
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload the boxed value cell
-    emitter.instruction("mov QWORD PTR [r9 + 24], r10");                        // store row[0] = boxed value
-    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish row length 1
-    emitter.instruction("xor eax, eax");                                        // runtime value tag 0 = integer
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", piece_offset_off)); // load the absolute or unmatched offset
-    emitter.instruction("xor esi, esi");                                        // integer payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer offset
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload the row array
-    emitter.instruction("mov QWORD PTR [r9 + 32], rax");                        // store row[1] = boxed offset
-    emitter.instruction("mov QWORD PTR [r9], 2");                               // publish row length 2
-    emitter.instruction("mov rax, 4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", pair_ptr_off)); // load the row array for boxing
-    emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the offset-capture row as Mixed
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed [value, offset] cell
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", pair_ptr_off)); // reload the helper-owned row array into the x86 decref input
-    emitter.instruction("call __rt_decref_array");                              // drop helper ownership after Mixed retain
-    emitter.label(&done);
-}
-
-/// Boxes PATTERN_ORDER group rows into the x86_64 outer array after the search.
-fn emit_preg_match_all_capture_finish_pattern_order_linux_x86_64(
-    emitter: &mut Emitter,
-    preg_flags_off: usize,
-    nmatch_off: usize,
-    group_rows_off: usize,
-    outer_off: usize,
-    group_idx_off: usize,
-    mixed_ptr_off: usize,
-) {
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", preg_flags_off)); // reload PHP flags
-    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER already built the outer array
-    emitter.instruction("jnz __rt_pma_cap_finish_skip_linux_x86_64");           // leave the SET_ORDER outer unchanged
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction("test r9, r9");                                         // missing table means the empty-result path
-    emitter.instruction("jz __rt_pma_cap_finish_skip_linux_x86_64");            // skip boxing when there is no table
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // outer capacity matches compiled slots
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
-    emitter.instruction("call __rt_array_new");                                 // allocate the PATTERN_ORDER outer array
-    emit_stamp_indexed_array_mixed_x86_64(emitter, "rax");
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // replace the placeholder outer array
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_idx_off)); // start boxing group 0
-    emitter.label("__rt_pma_cap_finish_loop_linux_x86_64");
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", nmatch_off));  // have all group rows been boxed?
-    emitter.instruction("jge __rt_pma_cap_finish_free_linux_x86_64");           // free the group-row table after boxing
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // load this group row array
-    emitter.instruction("mov rax, 4");                                          // runtime value tag 4 = indexed array
-    emitter.instruction("xor esi, esi");                                        // indexed-array payload has no high word
-    emitter.instruction("call __rt_mixed_from_value");                          // box the group row as Mixed
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", mixed_ptr_off)); // save the boxed group-row cell
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the current group index
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.instruction("mov rax, QWORD PTR [r10 + r9 * 8]");                   // reload the helper-owned group row into the x86 decref input
-    emitter.instruction("call __rt_decref_array");                              // drop helper ownership after Mixed retain
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", outer_off));  // reload the PATTERN_ORDER outer array
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", mixed_ptr_off)); // load the boxed group row
-    emitter.instruction("call __rt_array_push_refcounted");                     // append and retain the boxed group row
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // save the possibly-grown outer array
-    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", mixed_ptr_off)); // reload helper-owned boxed group row
-    emitter.instruction("call __rt_decref_mixed");                              // drop helper ownership after the outer retained it
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_idx_off)); // reload the group index
-    emitter.instruction("add r9, 1");                                           // advance to the next group
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", group_idx_off)); // save the next group index
-    emitter.instruction("jmp __rt_pma_cap_finish_loop_linux_x86_64");           // continue boxing group rows
-    emitter.label("__rt_pma_cap_finish_free_linux_x86_64");
-    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
-    emitter.bl_c("free");                                                       // release the PATTERN_ORDER pointer table
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", group_rows_off)); // forget the freed table pointer
-    emitter.label("__rt_pma_cap_finish_skip_linux_x86_64");
 }
 
 /// Emits x86_64 code that stamps an indexed array as boxed-Mixed slots.
@@ -1090,4 +157,1059 @@ pub(super) fn emit_stamp_indexed_array_mixed_x86_64(emitter: &mut Emitter, array
     emitter.instruction("and r10, r8");                                         // clear stale value_type bits
     emitter.instruction("or r10, 0x700");                                       // stamp runtime value_type 7 = boxed Mixed
     emitter.instruction(&format!("mov QWORD PTR [{} - 8], r10", array_reg));    // store boxed-Mixed indexed-array metadata
+}
+
+pub(super) fn emit_stamp_mixed_arm64(emitter: &mut Emitter, array_reg: &str) {
+    emitter.instruction(&format!("ldr x10, [{}, #-8]", array_reg));             // load indexed-array packed kind word
+    emitter.instruction("mov x11, #0x80ff");                                    // preserve indexed-array kind and persistent COW flag
+    emitter.instruction("and x10, x10, x11");                                   // clear stale value_type bits
+    emitter.instruction("mov x11, #7");                                         // runtime value_type 7 = boxed Mixed
+    emitter.instruction("lsl x11, x11, #8");                                    // move Mixed tag into packed kind word
+    emitter.instruction("orr x10, x10, x11");                                   // merge Mixed tag into kind word
+    emitter.instruction(&format!("str x10, [{}, #-8]", array_reg));             // store boxed-Mixed metadata
+}
+
+/// Emits an x86_64 regoff_t load from a computed regmatch slot pointer.
+fn emit_load_regoff_x86_64(emitter: &mut Emitter, dst: &str, addr: &str, extra_off: usize, regmatch_size: usize) {
+    let suffix = if extra_off == 0 {
+        String::new()
+    } else {
+        format!(" + {}", extra_off)
+    };
+    if regmatch_size == 16 {
+        emitter.instruction(&format!("mov {}, QWORD PTR [{}]{}", dst, addr, suffix)); // mov
+    } else {
+        emitter.instruction(&format!("movsxd {}, DWORD PTR [{}]{}", dst, addr, suffix)); // movsxd
+    }
+}
+
+/// Target-specific implementation of `__rt_preg_match_all_capture` for Linux x86_64.
+/// Uses the System V AMD64 ABI: pattern ptr/len in rdi/rsi, subject ptr/len in rdx/rcx,
+/// PHP flags in r8, start offset in r9. Returns the match count in rax and the outer
+/// matrix array pointer in rdx.
+fn emit_preg_match_all_capture_linux_x86_64(emitter: &mut Emitter) {
+    let regex_t_size = emitter.platform.regex_t_size();
+    let regmatch_size = emitter.platform.regmatch_t_size();
+    let re_nsub_off = emitter.platform.regex_re_nsub_offset();
+    let rm_eo_off = emitter.platform.regmatch_rm_eo_offset();
+    let st = CapStack::new(regex_t_size);
+
+    let load_rm_eo_slot0 = if regmatch_size == 16 {
+        format!("mov r11, QWORD PTR [r10 + {}]", rm_eo_off)
+    } else {
+        format!("movsxd r11, DWORD PTR [r10 + {}]", rm_eo_off)
+    };
+    let load_rm_so_slot0 = if regmatch_size == 16 {
+        "mov r14, QWORD PTR [r10]".to_string()
+    } else {
+        "movsxd r14, DWORD PTR [r10]".to_string()
+    };
+
+    emitter.blank();
+    emitter.comment("--- runtime: preg_match_all_capture ---");
+    emitter.label_global("__rt_preg_match_all_capture");
+
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving capture-matrix scratch storage
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for regex_t and spill slots
+    emitter.instruction(&format!("sub rsp, {}", st.stack_size));                // reserve aligned local storage
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", st.subject_ptr)); // preserve subject ptr
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", st.subject_len)); // preserve subject len
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r8", st.php_flags)); // preserve PHP PREG flags
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.offset_arg)); // preserve start offset
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.regmatches_ptr)); // regmatch vector starts unallocated
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.row_ptrs));  // row pointer vector starts unallocated
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.outer));     // outer matrix starts empty
+    emitter.instruction("mov rax, rdi");                                        // move pattern ptr into the delimiter-strip helper input register
+    emitter.instruction("mov rdx, rsi");                                        // move pattern len into the delimiter-strip helper input register
+    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and gather PCRE2 compile flags
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.stripped_ptr)); // preserve stripped pattern ptr
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", st.stripped_len)); // preserve stripped pattern len
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", st.pcre2_flags)); // preserve PCRE2 compile flags
+    super::emit_prepare_regex_locale(emitter);
+    emitter.instruction("lea rdi, [rsp]");                                      // pass local regex_t storage to regcomp_len
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.stripped_ptr)); // stripped pattern ptr
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.stripped_len)); // stripped pattern len
+    emitter.instruction(&format!("mov ecx, DWORD PTR [rsp + {}]", st.pcre2_flags)); // PCRE2 compile flags
+    emitter.bl_c("pcre2_regcomp_len"); // compile the length-explicit PCRE pattern
+    emitter.instruction("test eax, eax");                                       // did compilation succeed?
+    emitter.instruction("jnz __rt_ma_cap_fail_linux_x86_64");                   // compile failure maps to zero matches and an empty matrix
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", re_nsub_off)); // load regex_t.re_nsub
+    emitter.instruction("add r9, 1");                                           // include the full-match slot in the regmatch count
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.nmatch));   // save dynamic regmatch count
+    emitter.instruction("mov rdi, r9");                                         // copy nmatch before scaling to a malloc byte count
+    if regmatch_size == 16 {
+        emitter.instruction("shl rdi, 4");                                      // malloc bytes = nmatch * 16-byte regmatch_t slots
+    } else {
+        emitter.instruction("shl rdi, 3");                                      // malloc bytes = nmatch * 8-byte regmatch_t slots
+    }
+    emitter.bl_c("malloc"); // allocate the regmatch_t vector for all capture groups
+    emitter.instruction("test rax, rax");                                       // did malloc return a capture buffer?
+    emitter.instruction("jz __rt_ma_cap_cleanup_fail_linux_x86_64");            // allocation failure frees regex_t and returns empty
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.regmatches_ptr)); // save regmatch vector pointer
+
+                                                                                // -- resolve the start offset (negative offsets count from the subject end, clamped to zero) --
+
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.offset_arg)); // load requested start offset
+    emitter.instruction("test rax, rax");                                       // is the offset negative?
+    emitter.instruction("jns __rt_ma_cap_off_nonneg_linux_x86_64");             // non-negative offsets skip the from-end adjustment
+    emitter.instruction("mov r11, -9223372036854775808");                       // load PHP_INT_MIN
+
+    emitter.instruction("cmp rax, r11");                                        // php-src raises ValueError exactly for PHP_INT_MIN
+
+    emitter.instruction("je __rt_ma_cap_off_min_linux_x86_64");                 // branch to the ValueError throw path
+
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_len)); // subject length for from-end offsets
+    emitter.instruction("add rax, r10");                                        // negative offset counts from the subject end
+    emitter.instruction("test rax, rax");                                       // still negative after adjustment?
+    emitter.instruction("jns __rt_ma_cap_off_nonneg_linux_x86_64");             // keep the adjusted offset
+    emitter.instruction("xor eax, eax");                                        // clamp offsets before the subject start to zero
+    emitter.label("__rt_ma_cap_off_nonneg_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_len)); // reload subject length
+    emitter.instruction("cmp rax, r10");                                        // does the offset exceed the subject length?
+    emitter.instruction("jg __rt_ma_cap_off_overflow_linux_x86_64");            // positive overflow returns false + PREG_INTERNAL_ERROR
+
+    emitter.label("__rt_ma_cap_off_ok_linux_x86_64");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.start_rel)); // save start offset relative to subject begin
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_ptr)); // load subject base pointer
+    emitter.instruction("add r10, rax");                                        // start cursor = subject base + offset
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.start_ptr)); // save absolute start cursor
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_len)); // reload subject length
+    emitter.instruction("sub r10, rax");                                        // remaining bytes after the start offset
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.remaining)); // save remaining length
+    emitter.instruction("jmp __rt_ma_cap_off_done_linux_x86_64");               // skip the offset error paths
+
+    emitter.label("__rt_ma_cap_off_overflow_linux_x86_64");
+    emitter.instruction("mov edi, 1");                                          // PREG_INTERNAL_ERROR
+
+    emitter.instruction("call elephc_pcre2_set_last_error");                    // record the overflow for preg_last_error()
+
+    emitter.instruction("jmp __rt_ma_cap_fail_linux_x86_64");                   // positive overflow → false + empty matrix
+
+    emitter.label("__rt_ma_cap_off_min_linux_x86_64");
+    emitter.instruction(&format!("add rsp, {}", st.stack_size));                // release the frame before the ValueError throw
+
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer before throwing
+
+    crate::codegen_support::hash_crypto::emit_throw_unknown_algorithm_value_error(
+        emitter,
+        "_preg_match_all_offset_min_msg",
+        81,
+    );
+    emitter.label("__rt_ma_cap_off_done_linux_x86_64");
+
+    // -- pass 1: count matches with php-src's empty-match /g protocol --
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.match_count)); // match count = 0
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.start_ptr)); // cursor starts at the resolved start
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.cur_pos)); // save current cursor
+    emitter.label("__rt_ma_cap_count_loop_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.cur_pos));  // current cursor
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_ptr)); // subject base
+    emitter.instruction("sub r9, r10");                                         // cursor offset relative to the subject
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.subject_len)); // subject length
+    emitter.instruction("sub rdx, r9");                                         // remaining bytes from the cursor
+    emitter.instruction("lea rdi, [rsp]");                                      // regex_t storage
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction("mov ecx, 1");                                          // nmatch = 1, only the overall extent is needed
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch buffer
+    emitter.instruction("xor r9d, r9d");                                        // eflags = 0
+    emitter.bl_c("pcre2_regexec_len"); // execute at the current cursor
+    emitter.instruction("test eax, eax");                                       // match found?
+    emitter.instruction("jnz __rt_ma_cap_count_done_linux_x86_64");             // no more matches
+    emitter.label("__rt_ma_cap_count_record_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.match_count)); // reload count
+    emitter.instruction("add r9, 1");                                           // increment
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.match_count)); // save count
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch slot 0 base
+    emitter.instruction(&load_rm_so_slot0);                                     // r14 = rm_so of the full match
+    emitter.instruction(&load_rm_eo_slot0);                                     // r11 = rm_eo of the full match
+    emitter.instruction("cmp r11, r14");                                        // empty match (rm_eo == rm_so)?
+    emitter.instruction("jne __rt_ma_cap_count_nonempty_linux_x86_64");         // non-empty match advances to rm_eo
+    // -- empty match: move to the match end and retry there with NOTEMPTY_ATSTART|ANCHORED (php-src Perl /g protocol) --
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction("add r10, r11");                                        // empty-match end position = cursor + rm_eo (php-src start_offset = offsets[1])
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // cursor moves to the match end
+    emitter.instruction("mov r9, r10");                                         // retry position
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", st.subject_ptr)); // retry offset relative to the subject
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.subject_len)); // subject length
+    emitter.instruction("sub rdx, r9");                                         // remaining bytes from the retry position
+    emitter.instruction("lea rdi, [rsp]");                                      // regex_t storage
+    emitter.instruction("mov rsi, r10");                                        // retry at the match end position
+    emitter.instruction("mov ecx, 1");                                          // nmatch = 1
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch buffer
+    emitter.instruction("mov r9, 0x80000008");                                  // eflags = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART
+    emitter.bl_c("pcre2_regexec_len"); // retry anchored non-empty at the match end
+    emitter.instruction("test eax, eax");                                       // non-empty match at the same offset?
+    emitter.instruction("jz __rt_ma_cap_count_record_linux_x86_64");            // record the retry match and advance past it
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // reload the cursor (the retry call clobbered r10)
+    emitter.instruction("mov r9, r10");                                         // retry position
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", st.subject_ptr)); // retry offset relative to the subject
+    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", st.subject_len)); // already at the subject end?
+    emitter.instruction("jge __rt_ma_cap_count_done_linux_x86_64");             // empty match at the end terminates the loop
+    emitter.instruction("add r10, 1");                                          // advance one byte past the empty match
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // save advanced cursor
+    emitter.instruction("jmp __rt_ma_cap_count_loop_linux_x86_64");             // continue counting
+    emitter.label("__rt_ma_cap_count_nonempty_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // reload cursor
+    emitter.instruction("add r10, r11");                                        // advance to rm_eo
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // save advanced cursor
+    emitter.instruction("jmp __rt_ma_cap_count_loop_linux_x86_64");             // continue counting
+    emitter.label("__rt_ma_cap_count_done_linux_x86_64");
+
+    // -- skip matrix construction for count-only callers --
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", SKIP_MATRIX));                  // count-only internal bit set?
+    emitter.instruction("jnz __rt_ma_cap_build_done_linux_x86_64");             // skip the matrix build
+
+    // -- allocate the outer matrix array of boxed rows --
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.match_count)); // match count
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER or PATTERN_ORDER?
+    emitter.instruction("jnz __rt_ma_cap_outer_set_linux_x86_64");              // SET_ORDER sizes the outer array by match count
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.nmatch));  // PATTERN_ORDER sizes by capture-group count
+    emitter.instruction("jmp __rt_ma_cap_outer_alloc_linux_x86_64");            // jmp __rt_ma_cap_outer_alloc_linux_x86_64
+    emitter.label("__rt_ma_cap_outer_set_linux_x86_64");
+    emitter.instruction("mov rdi, r10");                                        // SET_ORDER outer capacity = match count
+    emitter.label("__rt_ma_cap_outer_alloc_linux_x86_64");
+    emitter.instruction("mov esi, 8");                                          // outer rows are raw nested-array pointers (value_type 4)
+    emitter.instruction("call __rt_array_new");                                 // allocate the outer matrix array
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.outer));   // save outer array pointer
+
+    // -- PATTERN_ORDER: pre-create one row array per capture group and push it into the outer array --
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // is SET_ORDER set?
+    emitter.instruction("jnz __rt_ma_cap_pass2_linux_x86_64");                  // SET_ORDER rows are created per match in pass 2
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.nmatch));  // row count = capture-group count
+    emitter.instruction("shl rdi, 3");                                          // row pointer vector bytes
+    emitter.bl_c("malloc"); // allocate the per-group row pointer vector
+    emitter.instruction("test rax, rax");                                       // did malloc succeed?
+    emitter.instruction("jz __rt_ma_cap_cleanup_fail_linux_x86_64");            // allocation failure frees everything
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row_ptrs)); // save row pointer vector
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.g_idx));     // group index = 0
+    emitter.label("__rt_ma_cap_prow_loop_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.nmatch));  // capture-group count
+    emitter.instruction("cmp r9, r10");                                         // all groups handled?
+    emitter.instruction("jge __rt_ma_cap_prow_done_linux_x86_64");              // done creating rows
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.match_count)); // row capacity = match count
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_OFFSET_CAPTURE));          // offset capture needs boxed rows?
+    emitter.instruction("jnz __rt_ma_cap_prow_boxed_linux_x86_64");             // boxed row slots
+    emitter.instruction(&format!("test r9, {}", PREG_UNMATCHED_AS_NULL));       // null capture needs boxed rows?
+    emitter.instruction("jnz __rt_ma_cap_prow_boxed_linux_x86_64");             // boxed row slots
+    emitter.instruction("mov esi, 16");                                         // plain rows store ptr/len string slots
+    emitter.instruction("jmp __rt_ma_cap_prow_alloc_linux_x86_64");             // jmp __rt_ma_cap_prow_alloc_linux_x86_64
+    emitter.label("__rt_ma_cap_prow_boxed_linux_x86_64");
+    emitter.instruction("mov esi, 8");                                          // boxed rows store Mixed cell pointers
+    emitter.label("__rt_ma_cap_prow_alloc_linux_x86_64");
+    emitter.instruction("call __rt_array_new");                                 // allocate this group's row array (element stamps come from the push helpers)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row));     // save row pointer
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.row_ptrs)); // row pointer vector base
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction("shl r9, 3");                                           // scale index to pointer slots
+    emitter.instruction("add r10, r9");                                         // address this group's row pointer slot
+    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", st.row));     // reload row pointer
+    emitter.instruction("mov QWORD PTR [r10], r11");                            // row_ptrs[g] = row
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.outer));   // outer array
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.row));     // raw row pointer
+    emitter.instruction("call __rt_array_push_refcounted");                     // retain and append the row (stamps value_type 4)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.outer));   // save possibly-grown outer array
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.row));     // reload row pointer
+    emitter.instruction("call __rt_decref_array");                              // drop the helper-owned reference after the array retained it
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction("add r9, 1");                                           // next group
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.g_idx));    // save group index
+    emitter.instruction("jmp __rt_ma_cap_prow_loop_linux_x86_64");              // continue creating rows
+    emitter.label("__rt_ma_cap_prow_done_linux_x86_64");
+
+    // -- pass 2: refill the matrix row by row --
+    emitter.label("__rt_ma_cap_pass2_linux_x86_64");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.start_ptr)); // reset cursor to the start
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.cur_pos)); // save cursor
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.subject_len)); // reload subject length
+    emitter.instruction(&format!("sub rax, QWORD PTR [rsp + {}]", st.start_rel)); // remaining = len - start offset
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.remaining)); // save remaining
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.i_idx));     // match index = 0
+    emitter.label("__rt_ma_cap_pass2_loop_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.cur_pos));  // current cursor
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.subject_ptr)); // subject base
+    emitter.instruction("sub r9, r10");                                         // cursor offset relative to the subject
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.subject_len)); // subject length
+    emitter.instruction("sub rdx, r9");                                         // remaining bytes from the cursor
+    emitter.instruction("lea rdi, [rsp]");                                      // regex_t storage
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", st.nmatch));  // request all capture slots
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch vector
+    emitter.instruction("xor r9d, r9d");                                        // eflags = 0
+    emitter.bl_c("pcre2_regexec_len"); // execute at the current cursor
+    emitter.instruction("test eax, eax");                                       // match found?
+    emitter.instruction("jnz __rt_ma_cap_pass2_done_linux_x86_64");             // no more matches
+    emitter.label("__rt_ma_cap_pass2_record_linux_x86_64");
+
+    // -- SET_ORDER: create this match's row before filling its groups --
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("jz __rt_ma_cap_srow_done_linux_x86_64");               // PATTERN_ORDER rows already exist
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.nmatch));  // row capacity = capture-group count
+    emitter.instruction(&format!("test r9, {}", PREG_OFFSET_CAPTURE));          // boxed row?
+    emitter.instruction("jnz __rt_ma_cap_srow_boxed_linux_x86_64");             // boxed row slots
+    emitter.instruction(&format!("test r9, {}", PREG_UNMATCHED_AS_NULL));       // boxed row?
+    emitter.instruction("jnz __rt_ma_cap_srow_boxed_linux_x86_64");             // boxed row slots
+    emitter.instruction("mov esi, 16");                                         // plain ptr/len string slots
+    emitter.instruction("jmp __rt_ma_cap_srow_alloc_linux_x86_64");             // jmp __rt_ma_cap_srow_alloc_linux_x86_64
+    emitter.label("__rt_ma_cap_srow_boxed_linux_x86_64");
+    emitter.instruction("mov esi, 8");                                          // boxed Mixed cell slots
+    emitter.label("__rt_ma_cap_srow_alloc_linux_x86_64");
+    emitter.instruction("call __rt_array_new");                                 // allocate this match's row (element stamps come from the push helpers)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row));     // save this match's row
+    emitter.label("__rt_ma_cap_srow_done_linux_x86_64");
+
+    // -- fill every capture group of this match into the current row --
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.g_idx));     // group index = 0
+    emitter.label("__rt_ma_cap_g_loop_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.nmatch));  // capture-group count
+    emitter.instruction("cmp r9, r10");                                         // all groups filled?
+    emitter.instruction("jge __rt_ma_cap_g_done_linux_x86_64");                 // done with this match
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("jnz __rt_ma_cap_g_row_set_linux_x86_64");              // row already current
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.row_ptrs)); // row pointer vector base
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction("shl r9, 3");                                           // scale index to pointer slots
+    emitter.instruction("add r10, r9");                                         // address this group's row pointer
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // row = row_ptrs[g]
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.row));     // save current row
+    emitter.label("__rt_ma_cap_g_row_set_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch vector base
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    if regmatch_size == 16 {
+        emitter.instruction("shl r9, 4");                                       // scale index by 16-byte regmatch_t stride
+    } else {
+        emitter.instruction("shl r9, 3");                                       // scale index by 8-byte regmatch_t stride
+    }
+    emitter.instruction("add r10, r9");                                         // r10 = &regmatch[g]
+    emit_load_regoff_x86_64(emitter, "r14", "r10", 0, regmatch_size); // r14 = rm_so
+    emit_load_regoff_x86_64(emitter, "r15", "r10", rm_eo_off, regmatch_size); // r15 = rm_eo
+    emitter.instruction("cmp r14, 0");                                          // unmatched capture groups have negative rm_so
+    emitter.instruction("jl __rt_ma_cap_unmatched_linux_x86_64");               // handle unmatched group
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction("add rax, r14");                                        // piece ptr = cursor + rm_so
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.piece_ptr)); // save piece ptr
+    emitter.instruction("mov rax, r15");                                        // rm_eo
+    emitter.instruction("sub rax, r14");                                        // piece len = rm_eo - rm_so
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.piece_len)); // save piece len
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction(&format!("sub rax, QWORD PTR [rsp + {}]", st.start_ptr)); // bytes consumed since the start
+    emitter.instruction(&format!("add rax, QWORD PTR [rsp + {}]", st.start_rel)); // plus the start offset
+    emitter.instruction("add rax, r14");                                        // absolute piece offset from the subject begin
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.piece_abs)); // save absolute offset
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.unmatched)); // matched flag = 0
+    emitter.instruction("jmp __rt_ma_cap_fill_linux_x86_64");                   // store the capture value
+    emitter.label("__rt_ma_cap_unmatched_linux_x86_64");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.start_ptr)); // empty piece points at subject start
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.piece_ptr)); // save empty piece ptr
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.piece_len)); // empty piece length
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], -1", st.piece_abs)); // unmatched offset sentinel -1
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 1", st.unmatched)); // matched flag = 1
+    emitter.label("__rt_ma_cap_fill_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_OFFSET_CAPTURE));          // offset capture requested?
+    emitter.instruction("jnz __rt_ma_cap_fill_pair_linux_x86_64");              // build a [string, offset] pair row
+    emitter.instruction(&format!("test r9, {}", PREG_UNMATCHED_AS_NULL));       // boxed row mode?
+    emitter.instruction("jnz __rt_ma_cap_fill_boxed_linux_x86_64");             // box the value as a Mixed cell
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.row));     // row array
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.piece_ptr)); // piece ptr
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.piece_len)); // piece len
+    emitter.instruction("call __rt_array_push_str");                            // append the plain string capture
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row));     // save possibly-grown row
+    emitter.instruction("jmp __rt_ma_cap_g_next_linux_x86_64");                 // next group
+    emitter.label("__rt_ma_cap_fill_boxed_linux_x86_64");
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.unmatched)); // unmatched flag
+    emitter.instruction("test rax, rax");                                       // unmatched group?
+    emitter.instruction("jnz __rt_ma_cap_fb_null_linux_x86_64");                // box null instead of empty string
+    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.piece_ptr)); // string payload ptr
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.piece_len)); // string payload len
+    emitter.instruction("jmp __rt_ma_cap_fb_box_linux_x86_64");                 // jmp __rt_ma_cap_fb_box_linux_x86_64
+    emitter.label("__rt_ma_cap_fb_null_linux_x86_64");
+    emitter.instruction("mov rax, 8");                                          // runtime value tag 8 = null
+    emitter.instruction("xor edi, edi");                                        // null has no payload
+    emitter.instruction("xor esi, esi");                                        // null has no high word
+    emitter.label("__rt_ma_cap_fb_box_linux_x86_64");
+    emitter.instruction("call __rt_mixed_from_value");                          // box the capture value as a Mixed cell
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.cell));    // save boxed cell
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.row));     // row array
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.cell));    // boxed cell
+    emitter.instruction("call __rt_array_push_refcounted");                     // append the boxed cell to the row
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row));     // save possibly-grown row
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.cell));    // reload boxed cell
+    emitter.instruction("call __rt_decref_mixed");                              // drop the helper-owned reference
+    emitter.instruction("jmp __rt_ma_cap_g_next_linux_x86_64");                 // next group
+    emitter.label("__rt_ma_cap_fill_pair_linux_x86_64");
+    emitter.instruction("mov edi, 2");                                          // pair row capacity 2
+    emitter.instruction("mov esi, 8");                                          // pair row stores boxed cells
+    emitter.instruction("call __rt_array_new");                                 // allocate the [string, offset] pair row
+    emit_stamp_mixed_x86_64(emitter, "rax"); // stamp boxed-Mixed slots
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.pair));    // save pair row pointer
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.unmatched)); // unmatched flag
+    emitter.instruction("test rax, rax");                                       // unmatched group with offset capture?
+    emitter.instruction("jnz __rt_ma_cap_fp_null_linux_x86_64");                // store null as the string half
+    emitter.instruction("mov rax, 1");                                          // runtime value tag 1 = string
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.piece_ptr)); // string payload ptr
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.piece_len)); // string payload len
+    emitter.instruction("jmp __rt_ma_cap_fp_box_linux_x86_64");                 // jmp __rt_ma_cap_fp_box_linux_x86_64
+    emitter.label("__rt_ma_cap_fp_null_linux_x86_64");
+    emitter.instruction("mov rax, 8");                                          // runtime value tag 8 = null
+    emitter.instruction("xor edi, edi");                                        // null payload
+    emitter.instruction("xor esi, esi");                                        // null high word
+    emitter.label("__rt_ma_cap_fp_box_linux_x86_64");
+    emitter.instruction("call __rt_mixed_from_value");                          // box the string-or-null half
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.cell));    // save boxed string cell
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.pair));     // reload pair row
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cell));    // reload boxed string cell
+    emitter.instruction("mov QWORD PTR [r9 + 24], r10");                        // pair[0] = boxed string
+    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish pair length 1
+    emitter.instruction("xor eax, eax");                                        // runtime value tag 0 = integer
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.piece_abs)); // absolute offset payload
+    emitter.instruction("xor esi, esi");                                        // integer high word
+    emitter.instruction("call __rt_mixed_from_value");                          // box the offset integer
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.pair));     // reload pair row
+    emitter.instruction("mov QWORD PTR [r9 + 32], rax");                        // pair[1] = boxed offset
+    emitter.instruction("mov QWORD PTR [r9], 2");                               // publish pair length 2
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.row));     // row array
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.pair));    // raw pair row pointer
+    emitter.instruction("call __rt_array_push_refcounted");                     // retain and append the pair (stamps value_type 4)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.row));     // save possibly-grown row
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.pair));    // reload pair row
+    emitter.instruction("call __rt_decref_array");                              // drop the helper-owned reference after the row retained it
+    emitter.label("__rt_ma_cap_g_next_linux_x86_64");
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.g_idx));    // reload group index
+    emitter.instruction("add r9, 1");                                           // next group
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.g_idx));    // save group index
+    emitter.instruction("jmp __rt_ma_cap_g_loop_linux_x86_64");                 // continue filling groups
+    emitter.label("__rt_ma_cap_g_done_linux_x86_64");
+
+    // -- SET_ORDER: box this match's row and push it into the outer array --
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.php_flags)); // reload PHP flags
+    emitter.instruction(&format!("test r9, {}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("jz __rt_ma_cap_advance_linux_x86_64");                 // PATTERN_ORDER rows live in the outer array already
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.outer));   // outer array
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", st.row));     // raw row pointer
+    emitter.instruction("call __rt_array_push_refcounted");                     // retain and append the row (stamps value_type 4)
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.outer));   // save possibly-grown outer array
+    emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", st.row));     // reload row pointer
+    emitter.instruction("call __rt_decref_array");                              // drop the helper-owned reference after the array retained it
+    emitter.label("__rt_ma_cap_advance_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch slot 0 base
+    emitter.instruction(&load_rm_so_slot0);                                     // r14 = rm_so of the full match
+    emitter.instruction(&load_rm_eo_slot0);                                     // r11 = rm_eo of the full match
+    emitter.instruction("cmp r11, r14");                                        // empty match (rm_eo == rm_so)?
+    emitter.instruction("jne __rt_ma_cap_pass2_nonempty_linux_x86_64");         // non-empty match advances to rm_eo
+    // -- empty match: move to the match end and retry there with NOTEMPTY_ATSTART|ANCHORED (php-src Perl /g protocol) --
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // current cursor
+    emitter.instruction("add r10, r11");                                        // empty-match end position = cursor + rm_eo
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // cursor moves to the match end
+    emitter.instruction("mov r9, r10");                                         // retry position
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", st.subject_ptr)); // retry offset relative to the subject
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.subject_len)); // subject length
+    emitter.instruction("sub rdx, r9");                                         // remaining bytes from the retry position
+    emitter.instruction("lea rdi, [rsp]");                                      // regex_t storage
+    emitter.instruction("mov rsi, r10");                                        // retry at the match end position
+    emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", st.nmatch));  // request all capture slots
+    emitter.instruction(&format!("mov r8, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // regmatch vector
+    emitter.instruction("mov r9, 0x80000008");                                  // eflags = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART
+    emitter.bl_c("pcre2_regexec_len"); // retry anchored non-empty at the match end
+    emitter.instruction("test eax, eax");                                       // non-empty match at the same offset?
+    emitter.instruction("jz __rt_ma_cap_pass2_record_linux_x86_64");            // record the retry match and advance past it
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // reload the cursor (the retry call clobbered r10)
+    emitter.instruction("mov r9, r10");                                         // retry position
+    emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", st.subject_ptr)); // retry offset relative to the subject
+    emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", st.subject_len)); // already at the subject end?
+    emitter.instruction("jge __rt_ma_cap_pass2_done_linux_x86_64");             // empty match at the end terminates the loop
+    emitter.instruction("add r10, 1");                                          // advance one byte past the empty match
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // save advanced cursor
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.i_idx));    // reload match index
+    emitter.instruction("add r9, 1");                                           // next match
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.i_idx));    // save match index
+    emitter.instruction("jmp __rt_ma_cap_pass2_loop_linux_x86_64");             // continue pass 2
+    emitter.label("__rt_ma_cap_pass2_nonempty_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.cur_pos)); // reload cursor
+    emitter.instruction("add r10, r11");                                        // advance to rm_eo
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r10", st.cur_pos)); // save advanced cursor
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", st.i_idx));    // reload match index
+    emitter.instruction("add r9, 1");                                           // next match
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", st.i_idx));    // save match index
+    emitter.instruction("jmp __rt_ma_cap_pass2_loop_linux_x86_64");             // continue pass 2
+    emitter.label("__rt_ma_cap_pass2_done_linux_x86_64");
+
+    emitter.label("__rt_ma_cap_build_done_linux_x86_64");
+    emitter.instruction("lea rdi, [rsp]");                                      // reload compiled regex_t storage
+    emitter.bl_c("pcre2_regfree"); // release compiled PCRE2 regex resources
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // reload regmatch vector
+    emitter.instruction("test rdi, rdi");                                       // was a regmatch vector allocated?
+    emitter.instruction("jz __rt_ma_cap_regmatches_freed_linux_x86_64");        // skip free when absent
+    emitter.bl_c("free"); // release the regmatch_t vector
+    emitter.label("__rt_ma_cap_regmatches_freed_linux_x86_64");
+    emitter.instruction("jmp __rt_ma_cap_box_count_linux_x86_64");              // box the match count; the trampoline reloads the matrix into rdx
+
+    emitter.label("__rt_ma_cap_box_count_linux_x86_64");
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.match_count)); // int payload = match count
+
+    emitter.instruction("xor eax, eax");                                        // tag 0 = int
+
+    emitter.instruction("xor esi, esi");                                        // no high payload word
+
+    emitter.instruction("call __rt_mixed_from_value");                          // box the count as a Mixed cell
+
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.outer));   // return the outer matrix array
+    emitter.instruction("jmp __rt_ma_cap_ret_linux_x86_64");                    // share the common epilogue
+
+    emitter.label("__rt_ma_cap_box_false_linux_x86_64");
+    emitter.instruction("mov eax, 3");                                          // tag 3 = bool
+
+    emitter.instruction("xor edi, edi");                                        // false payload
+
+    emitter.instruction("xor esi, esi");                                        // no high payload word
+
+    emitter.instruction("call __rt_mixed_from_value");                          // box false as a Mixed cell
+
+    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", st.outer));   // return the matrix array
+
+    emitter.instruction("jmp __rt_ma_cap_ret_linux_x86_64");                    // share the common epilogue
+
+
+    emitter.label("__rt_ma_cap_cleanup_fail_linux_x86_64");
+    emitter.instruction("lea rdi, [rsp]");                                      // reload compiled regex_t storage
+    emitter.bl_c("pcre2_regfree"); // release compiled PCRE2 regex resources before the empty result
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", st.regmatches_ptr)); // reload regmatch vector
+    emitter.instruction("test rdi, rdi");                                       // was a regmatch vector allocated?
+    emitter.instruction("jz __rt_ma_cap_cf_regmatches_freed_linux_x86_64");     // skip free when absent
+    emitter.bl_c("free"); // release the regmatch_t vector
+    emitter.label("__rt_ma_cap_cf_regmatches_freed_linux_x86_64");
+    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", st.row_ptrs)); // reload row pointer vector
+    emitter.instruction("test r10, r10");                                       // was a row vector allocated?
+    emitter.instruction("jz __rt_ma_cap_fail_linux_x86_64");                    // skip free when absent
+    emitter.instruction("mov rdi, r10");                                        // row pointer vector
+    emitter.bl_c("free"); // release the row pointer vector
+    emitter.label("__rt_ma_cap_fail_linux_x86_64");
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", st.match_count)); // zero matches on failure
+    emitter.instruction("mov edi, 0");                                          // empty array capacity
+    emitter.instruction("mov esi, 16");                                         // plain string slots for the empty fallback
+    emitter.instruction("call __rt_array_new");                                 // allocate the empty matrix
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", st.outer));   // save empty outer array
+    emitter.instruction("jmp __rt_ma_cap_box_false_linux_x86_64");              // failure → boxed false + empty matrix
+
+    emitter.label("__rt_ma_cap_ret_linux_x86_64");
+    emitter.instruction(&format!("add rsp, {}", st.stack_size));                // release local scratch storage
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return count in rax and matrix pointer in rdx
+}
+/// ARM64 implementation of `__rt_preg_match_all_capture`.
+/// Uses the AArch64 calling convention: pattern ptr/len in x1/x2, subject ptr/len in x3/x4,
+/// PHP flags in x5, start offset in x6. Returns the match count in x0 and the outer matrix
+/// array pointer in x1.
+fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
+    let regex_t_size = emitter.platform.regex_t_size();
+    let regmatch_size = emitter.platform.regmatch_t_size();
+    let re_nsub_off = emitter.platform.regex_re_nsub_offset();
+    let rm_eo_off = emitter.platform.regmatch_rm_eo_offset();
+    let st = CapStack::new(regex_t_size);
+    let save_off = st.stack_size - 16;
+
+    emitter.blank();
+    emitter.comment("--- runtime: preg_match_all_capture ---");
+    emitter.label_global("__rt_preg_match_all_capture");
+
+    emitter.instruction(&format!("sub sp, sp, #{}", st.stack_size));            // allocate the capture-matrix stack frame
+    emitter.instruction(&format!("stp x29, x30, [sp, #{}]", save_off));         // save frame pointer and return address
+    emitter.instruction(&format!("add x29, sp, #{}", save_off));                // set new frame pointer
+    emitter.instruction(&format!("str x3, [sp, #{}]", st.subject_ptr));         // preserve subject ptr
+    emitter.instruction(&format!("str x4, [sp, #{}]", st.subject_len));         // preserve subject len
+    emitter.instruction(&format!("str x5, [sp, #{}]", st.php_flags));           // preserve PHP PREG flags
+    emitter.instruction(&format!("str x6, [sp, #{}]", st.offset_arg));          // preserve start offset
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.regmatches_ptr));     // regmatch vector starts unallocated
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.row_ptrs));           // row pointer vector starts unallocated
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.outer));              // outer matrix starts empty
+    emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters: x1=stripped ptr, x2=len, x3=PCRE2 flags
+    emitter.instruction(&format!("str x1, [sp, #{}]", st.stripped_ptr));        // preserve stripped pattern ptr
+    emitter.instruction(&format!("str x2, [sp, #{}]", st.stripped_len));        // preserve stripped pattern len
+    emitter.instruction(&format!("str x3, [sp, #{}]", st.pcre2_flags));         // preserve PCRE2 compile flags
+    super::emit_prepare_regex_locale(emitter);
+    emitter.instruction("mov x0, sp");                                          // regex_t at sp
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.stripped_ptr));        // stripped pattern ptr
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.stripped_len));        // stripped pattern len
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", st.pcre2_flags));         // PCRE2 compile flags
+    emitter.bl_c("pcre2_regcomp_len"); // compile regex through PCRE2
+    emitter.instruction("cbnz x0, __rt_ma_cap_fail_arm64");                     // compile failure maps to zero matches and an empty matrix
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", re_nsub_off));            // load regex_t.re_nsub
+    emitter.instruction("add x9, x9, #1");                                      // include the full-match slot in the regmatch count
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.nmatch));              // save dynamic regmatch count
+    emitter.instruction("mov x0, x9");                                          // copy nmatch before scaling to a malloc byte count
+    if regmatch_size == 16 {
+        emitter.instruction("lsl x0, x0, #4");                                  // malloc bytes = nmatch * 16-byte regmatch_t slots
+    } else {
+        emitter.instruction("lsl x0, x0, #3");                                  // malloc bytes = nmatch * 8-byte regmatch_t slots
+    }
+    emitter.bl_c("malloc"); // allocate the regmatch_t vector for all capture groups
+    emitter.instruction("cbz x0, __rt_ma_cap_cleanup_fail_arm64");              // allocation failure frees regex_t and returns empty
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.regmatches_ptr));      // save regmatch vector pointer
+
+                                                                                // -- resolve the start offset (negative offsets count from the subject end, clamped to zero) --
+
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.offset_arg));          // load requested start offset
+    emitter.instruction("cmp x9, #0");                                          // is the offset negative?
+    emitter.instruction("b.ge __rt_ma_cap_off_nonneg_arm64");                   // non-negative offsets skip the from-end adjustment
+    emitter.instruction("mov x10, #-9223372036854775808");                      // load PHP_INT_MIN
+
+    emitter.instruction("cmp x9, x10");                                         // php-src raises ValueError exactly for PHP_INT_MIN
+
+    emitter.instruction("b.eq __rt_ma_cap_off_min_arm64");                      // branch to the ValueError throw path
+
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_len));        // subject length for from-end offsets
+    emitter.instruction("add x9, x9, x10");                                     // negative offset counts from the subject end
+    emitter.instruction("cmp x9, #0");                                          // still negative after adjustment?
+    emitter.instruction("b.ge __rt_ma_cap_off_nonneg_arm64");                   // keep the adjusted offset
+    emitter.instruction("mov x9, #0");                                          // clamp offsets before the subject start to zero
+    emitter.label("__rt_ma_cap_off_nonneg_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_len));        // reload subject length
+    emitter.instruction("cmp x9, x10");                                         // does the offset exceed the subject length?
+    emitter.instruction("b.gt __rt_ma_cap_off_overflow_arm64");                 // positive overflow returns false + PREG_INTERNAL_ERROR
+
+    emitter.label("__rt_ma_cap_off_ok_arm64");
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.start_rel));           // save start offset relative to subject begin
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_ptr));        // load subject base pointer
+    emitter.instruction("add x10, x10, x9");                                    // start cursor = subject base + offset
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.start_ptr));          // save absolute start cursor
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_len));        // reload subject length
+    emitter.instruction("sub x10, x10, x9");                                    // remaining bytes after the start offset
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.remaining));          // save remaining length
+    emitter.instruction("b __rt_ma_cap_off_done_arm64");                        // skip the offset error paths
+
+    emitter.label("__rt_ma_cap_off_overflow_arm64");
+    emitter.instruction("mov x0, #1");                                          // PREG_INTERNAL_ERROR
+
+    emitter.instruction("bl elephc_pcre2_set_last_error");                      // record the overflow for preg_last_error()
+
+    emitter.instruction("b __rt_ma_cap_fail_arm64");                            // positive overflow → false + empty matrix
+
+    emitter.label("__rt_ma_cap_off_min_arm64");
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address before throwing
+
+    emitter.instruction(&format!("add sp, sp, #{}", st.stack_size));            // release the frame before the ValueError throw
+
+    crate::codegen_support::hash_crypto::emit_throw_unknown_algorithm_value_error(
+        emitter,
+        "_preg_match_all_offset_min_msg",
+        81,
+    );
+    emitter.label("__rt_ma_cap_off_done_arm64");
+
+    // -- pass 1: count non-overlapping matches --
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.match_count));        // match count = 0
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.start_ptr));           // cursor starts at the resolved start
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.cur_pos));             // save current cursor
+    emitter.label("__rt_ma_cap_count_loop_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_ptr));        // subject base
+    emitter.instruction("sub x9, x9, x10");                                     // cursor offset relative to the subject
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.subject_len));         // subject length
+    emitter.instruction("sub x2, x2, x9");                                      // remaining bytes from the cursor
+    emitter.instruction("mov x0, sp");                                          // regex_t storage
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction("mov x3, #1");                                          // nmatch = 1, only the overall extent is needed
+    emitter.instruction(&format!("ldr x4, [sp, #{}]", st.regmatches_ptr));      // regmatch buffer
+    emitter.instruction("mov x5, #0");                                          // eflags = 0
+    emitter.bl_c("pcre2_regexec_len"); // execute at the current cursor
+    emitter.instruction("cbnz x0, __rt_ma_cap_count_done_arm64");               // no more matches
+    emitter.label("__rt_ma_cap_count_record_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.match_count));         // reload count
+    emitter.instruction("add x9, x9, #1");                                      // increment
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.match_count));         // save count
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.regmatches_ptr));     // regmatch slot 0 base
+    emitter.instruction(&emitter.platform.regoff_load_instr("x14", "x10", 0));  // x14 = rm_so of the full match
+    emitter.instruction(&emitter.platform.regoff_load_instr("x11", "x10", rm_eo_off)); // x11 = rm_eo of the full match
+    emitter.instruction("cmp x11, x14");                                        // empty match (rm_eo == rm_so)?
+    emitter.instruction("b.ne __rt_ma_cap_count_nonempty_arm64");               // non-empty match advances to rm_eo
+    // -- empty match: move to the match end and retry there with NOTEMPTY_ATSTART|ANCHORED (php-src Perl /g protocol) --
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // current cursor
+    emitter.instruction("add x10, x10, x11");                                   // empty-match end position = cursor + rm_eo
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // cursor moves to the match end
+    emitter.instruction(&format!("ldr x7, [sp, #{}]", st.subject_ptr));         // subject base
+    emitter.instruction("sub x9, x10, x7");                                     // retry offset relative to the subject
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.subject_len));         // subject length
+    emitter.instruction("sub x2, x2, x9");                                      // remaining bytes from the retry position
+    emitter.instruction("mov x0, sp");                                          // regex_t storage
+    emitter.instruction("mov x1, x10");                                         // retry at the match end position
+    emitter.instruction("mov x3, #1");                                          // nmatch = 1
+    emitter.instruction(&format!("ldr x4, [sp, #{}]", st.regmatches_ptr));      // regmatch buffer
+    emitter.instruction("mov x5, #0x80000008");                                 // eflags = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART
+    emitter.bl_c("pcre2_regexec_len"); // retry anchored non-empty at the match end
+    emitter.instruction("cbz x0, __rt_ma_cap_count_record_arm64");              // record the retry match and advance past it
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload the cursor (the retry call clobbered x10)
+    emitter.instruction(&format!("ldr x7, [sp, #{}]", st.subject_ptr));         // reload the subject base (the retry call clobbered x7)
+    emitter.instruction("sub x9, x10, x7");                                     // retry offset relative to the subject
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_len));        // subject length
+    emitter.instruction("cmp x9, x10");                                         // already at the subject end?
+    emitter.instruction("b.ge __rt_ma_cap_count_done_arm64");                   // empty match at the end terminates the loop
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload cursor
+    emitter.instruction("add x10, x10, #1");                                    // advance one byte past the empty match
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // save advanced cursor
+    emitter.instruction("b __rt_ma_cap_count_loop_arm64");                      // continue counting
+    emitter.label("__rt_ma_cap_count_nonempty_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload cursor
+    emitter.instruction("add x10, x10, x11");                                   // advance to rm_eo
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // save advanced cursor
+    emitter.instruction("b __rt_ma_cap_count_loop_arm64");                      // continue counting
+    emitter.label("__rt_ma_cap_count_done_arm64");
+
+    // -- skip matrix construction for count-only callers --
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction("mov x10, #1");                                         // materialize the internal count-only bit
+    emitter.instruction("lsl x10, x10, #29");                                   // SKIP_MATRIX = 1 << 29
+    emitter.instruction("tst x9, x10");                                         // count-only internal bit set?
+    emitter.instruction("b.ne __rt_ma_cap_build_done_arm64");                   // skip the matrix build
+
+    // -- allocate the outer matrix array of boxed rows --
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.match_count));        // match count
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER or PATTERN_ORDER?
+    emitter.instruction("b.ne __rt_ma_cap_outer_set_arm64");                    // SET_ORDER sizes the outer array by match count
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.nmatch));              // PATTERN_ORDER sizes by capture-group count
+    emitter.instruction("b __rt_ma_cap_outer_alloc_arm64");                     // b __rt_ma_cap_outer_alloc_arm64
+    emitter.label("__rt_ma_cap_outer_set_arm64");
+    emitter.instruction("mov x0, x10");                                         // SET_ORDER outer capacity = match count
+    emitter.label("__rt_ma_cap_outer_alloc_arm64");
+    emitter.instruction("mov x1, #8");                                          // outer rows are raw nested-array pointers (value_type 4)
+    emitter.instruction("bl __rt_array_new");                                   // allocate the outer matrix array
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.outer));               // save outer array pointer
+
+    // -- PATTERN_ORDER: pre-create one row array per capture group and push it into the outer array --
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // is SET_ORDER set?
+    emitter.instruction("b.ne __rt_ma_cap_pass2_arm64");                        // SET_ORDER rows are created per match in pass 2
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.nmatch));              // row count = capture-group count
+    emitter.instruction("lsl x0, x0, #3");                                      // row pointer vector bytes
+    emitter.bl_c("malloc"); // allocate the per-group row pointer vector
+    emitter.instruction("cbz x0, __rt_ma_cap_cleanup_fail_arm64");              // allocation failure frees everything
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row_ptrs));            // save row pointer vector
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.g_idx));              // group index = 0
+    emitter.label("__rt_ma_cap_prow_loop_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.nmatch));             // capture-group count
+    emitter.instruction("cmp x9, x10");                                         // all groups handled?
+    emitter.instruction("b.ge __rt_ma_cap_prow_done_arm64");                    // done creating rows
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.match_count));         // row capacity = match count
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_OFFSET_CAPTURE));          // offset capture needs boxed rows?
+    emitter.instruction("b.ne __rt_ma_cap_prow_boxed_arm64");                   // boxed row slots
+    emitter.instruction(&format!("tst x9, #{}", PREG_UNMATCHED_AS_NULL));       // null capture needs boxed rows?
+    emitter.instruction("b.ne __rt_ma_cap_prow_boxed_arm64");                   // boxed row slots
+    emitter.instruction("mov x1, #16");                                         // plain rows store ptr/len string slots
+    emitter.instruction("b __rt_ma_cap_prow_alloc_arm64");                      // b __rt_ma_cap_prow_alloc_arm64
+    emitter.label("__rt_ma_cap_prow_boxed_arm64");
+    emitter.instruction("mov x1, #8");                                          // boxed rows store Mixed cell pointers
+    emitter.label("__rt_ma_cap_prow_alloc_arm64");
+    emitter.instruction("bl __rt_array_new");                                   // allocate this group's row array (element stamps come from the push helpers)
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row));                 // save row pointer
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.row_ptrs));           // row pointer vector base
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction("lsl x9, x9, #3");                                      // scale index to pointer slots
+    emitter.instruction("add x10, x10, x9");                                    // address this group's row pointer slot
+    emitter.instruction(&format!("ldr x11, [sp, #{}]", st.row));                // reload row pointer
+    emitter.instruction("str x11, [x10]");                                      // row_ptrs[g] = row
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.outer));               // outer array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.row));                 // raw row pointer
+    emitter.instruction("bl __rt_array_push_refcounted");                       // retain and append the row (stamps value_type 4)
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.outer));               // save possibly-grown outer array
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.row));                 // reload row pointer
+    emitter.instruction("bl __rt_decref_array");                                // drop the helper-owned reference after the array retained it
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction("add x9, x9, #1");                                      // next group
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.g_idx));               // save group index
+    emitter.instruction("b __rt_ma_cap_prow_loop_arm64");                       // continue creating rows
+    emitter.label("__rt_ma_cap_prow_done_arm64");
+
+    // -- pass 2: refill the matrix row by row --
+    emitter.label("__rt_ma_cap_pass2_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.start_ptr));           // reset cursor to the start
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.cur_pos));             // save cursor
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.subject_len));         // reload subject length
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.start_rel));          // start offset
+    emitter.instruction("sub x9, x9, x10");                                     // remaining = len - start offset
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.remaining));           // save remaining
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.i_idx));              // match index = 0
+    emitter.label("__rt_ma_cap_pass2_loop_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_ptr));        // subject base
+    emitter.instruction("sub x9, x9, x10");                                     // cursor offset relative to the subject
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.subject_len));         // subject length
+    emitter.instruction("sub x2, x2, x9");                                      // remaining bytes from the cursor
+    emitter.instruction("mov x0, sp");                                          // regex_t storage
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", st.nmatch));              // request all capture slots
+    emitter.instruction(&format!("ldr x4, [sp, #{}]", st.regmatches_ptr));      // regmatch vector
+    emitter.instruction("mov x5, #0");                                          // eflags = 0
+    emitter.bl_c("pcre2_regexec_len"); // execute at the current cursor
+    emitter.instruction("cbnz x0, __rt_ma_cap_pass2_done_arm64");               // no more matches
+    emitter.label("__rt_ma_cap_pass2_record_arm64");
+
+    // -- SET_ORDER: create this match's row before filling its groups --
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("b.eq __rt_ma_cap_srow_done_arm64");                    // PATTERN_ORDER rows already exist
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.nmatch));              // row capacity = capture-group count
+    emitter.instruction(&format!("tst x9, #{}", PREG_OFFSET_CAPTURE));          // boxed row?
+    emitter.instruction("b.ne __rt_ma_cap_srow_boxed_arm64");                   // boxed row slots
+    emitter.instruction(&format!("tst x9, #{}", PREG_UNMATCHED_AS_NULL));       // boxed row?
+    emitter.instruction("b.ne __rt_ma_cap_srow_boxed_arm64");                   // boxed row slots
+    emitter.instruction("mov x1, #16");                                         // plain ptr/len string slots
+    emitter.instruction("b __rt_ma_cap_srow_alloc_arm64");                      // b __rt_ma_cap_srow_alloc_arm64
+    emitter.label("__rt_ma_cap_srow_boxed_arm64");
+    emitter.instruction("mov x1, #8");                                          // boxed Mixed cell slots
+    emitter.label("__rt_ma_cap_srow_alloc_arm64");
+    emitter.instruction("bl __rt_array_new");                                   // allocate this match's row (element stamps come from the push helpers)
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row));                 // save this match's row
+    emitter.label("__rt_ma_cap_srow_done_arm64");
+
+    // -- fill every capture group of this match into the current row --
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.g_idx));              // group index = 0
+    emitter.label("__rt_ma_cap_g_loop_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.nmatch));             // capture-group count
+    emitter.instruction("cmp x9, x10");                                         // all groups filled?
+    emitter.instruction("b.ge __rt_ma_cap_g_done_arm64");                       // done with this match
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("b.ne __rt_ma_cap_g_row_set_arm64");                    // row already current
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.row_ptrs));           // row pointer vector base
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction("lsl x9, x9, #3");                                      // scale index to pointer slots
+    emitter.instruction("add x10, x10, x9");                                    // address this group's row pointer
+    emitter.instruction("ldr x10, [x10]");                                      // row = row_ptrs[g]
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.row));                // save current row
+    emitter.label("__rt_ma_cap_g_row_set_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.regmatches_ptr));     // regmatch vector base
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    if regmatch_size == 16 {
+        emitter.instruction("lsl x9, x9, #4");                                  // scale index by 16-byte regmatch_t stride
+    } else {
+        emitter.instruction("lsl x9, x9, #3");                                  // scale index by 8-byte regmatch_t stride
+    }
+    emitter.instruction("add x10, x10, x9");                                    // x10 = &regmatch[g]
+    emitter.instruction(&emitter.platform.regoff_load_instr("x14", "x10", 0));  // x14 = rm_so
+    emitter.instruction(&emitter.platform.regoff_load_instr("x15", "x10", rm_eo_off)); // x15 = rm_eo
+    emitter.instruction("cmp x14, #0");                                         // unmatched capture groups have negative rm_so
+    emitter.instruction("b.ge __rt_ma_cap_matched_arm64");                      // handle matched group
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.start_ptr));           // empty piece points at subject start
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.piece_ptr));           // save empty piece ptr
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.piece_len));          // empty piece length
+    emitter.instruction("mov x9, #-1");                                         // unmatched offset sentinel -1
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.piece_abs));           // save absolute offset
+    emitter.instruction("mov x9, #1");                                          // unmatched flag
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.unmatched));           // save unmatched flag
+    emitter.instruction("b __rt_ma_cap_fill_arm64");                            // store the capture value
+    emitter.label("__rt_ma_cap_matched_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction("add x9, x9, x14");                                     // piece ptr = cursor + rm_so
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.piece_ptr));           // save piece ptr
+    emitter.instruction("sub x9, x15, x14");                                    // piece len = rm_eo - rm_so
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.piece_len));           // save piece len
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.cur_pos));             // current cursor
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.start_ptr));          // resolved start cursor
+    emitter.instruction("sub x9, x9, x10");                                     // bytes consumed since the start
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.start_rel));          // start offset relative to subject
+    emitter.instruction("add x9, x9, x10");                                     // plus the start offset
+    emitter.instruction("add x9, x9, x14");                                     // absolute piece offset from the subject begin
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.piece_abs));           // save absolute offset
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.unmatched));          // matched flag = 0
+    emitter.label("__rt_ma_cap_fill_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_OFFSET_CAPTURE));          // offset capture requested?
+    emitter.instruction("b.ne __rt_ma_cap_fill_pair_arm64");                    // build a [string, offset] pair row
+    emitter.instruction(&format!("tst x9, #{}", PREG_UNMATCHED_AS_NULL));       // boxed row mode?
+    emitter.instruction("b.ne __rt_ma_cap_fill_boxed_arm64");                   // box the value as a Mixed cell
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.row));                 // row array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.piece_ptr));           // piece ptr
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.piece_len));           // piece len
+    emitter.instruction("bl __rt_array_push_str");                              // append the plain string capture
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row));                 // save possibly-grown row
+    emitter.instruction("b __rt_ma_cap_g_next_arm64");                          // next group
+    emitter.label("__rt_ma_cap_fill_boxed_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.unmatched));           // unmatched flag
+    emitter.instruction("cbnz x9, __rt_ma_cap_fb_null_arm64");                  // box null instead of empty string
+    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.piece_ptr));           // string payload ptr
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.piece_len));           // string payload len
+    emitter.instruction("b __rt_ma_cap_fb_box_arm64");                          // b __rt_ma_cap_fb_box_arm64
+    emitter.label("__rt_ma_cap_fb_null_arm64");
+    emitter.instruction("mov x0, #8");                                          // runtime value tag 8 = null
+    emitter.instruction("mov x1, #0");                                          // null has no payload
+    emitter.instruction("mov x2, #0");                                          // null has no high word
+    emitter.label("__rt_ma_cap_fb_box_arm64");
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the capture value as a Mixed cell
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.cell));                // save boxed cell
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.row));                 // row array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.cell));                // boxed cell
+    emitter.instruction("bl __rt_array_push_refcounted");                       // append the boxed cell to the row
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row));                 // save possibly-grown row
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.cell));                // reload boxed cell
+    emitter.instruction("bl __rt_decref_mixed");                                // drop the helper-owned reference
+    emitter.instruction("b __rt_ma_cap_g_next_arm64");                          // next group
+    emitter.label("__rt_ma_cap_fill_pair_arm64");
+    emitter.instruction("mov x0, #2");                                          // pair row capacity 2
+    emitter.instruction("mov x1, #8");                                          // pair row stores boxed cells
+    emitter.instruction("bl __rt_array_new");                                   // allocate the [string, offset] pair row
+    emit_stamp_mixed_arm64(emitter, "x0"); // stamp boxed-Mixed slots
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.pair));                // save pair row pointer
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.unmatched));           // unmatched flag
+    emitter.instruction("cbnz x9, __rt_ma_cap_fp_null_arm64");                  // store null as the string half
+    emitter.instruction("mov x0, #1");                                          // runtime value tag 1 = string
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.piece_ptr));           // string payload ptr
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.piece_len));           // string payload len
+    emitter.instruction("b __rt_ma_cap_fp_box_arm64");                          // box the string piece as Mixed
+    emitter.label("__rt_ma_cap_fp_null_arm64");
+    emitter.instruction("mov x0, #8");                                          // runtime value tag 8 = null
+    emitter.instruction("mov x1, #0");                                          // null payload
+    emitter.instruction("mov x2, #0");                                          // null high word
+    emitter.label("__rt_ma_cap_fp_box_arm64");
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the string-or-null half
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.cell));                // save boxed string cell
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.pair));                // reload pair row
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cell));               // reload boxed string cell
+    emitter.instruction("str x10, [x9, #24]");                                  // pair[0] = boxed string
+    emitter.instruction("mov x10, #1");                                         // publish pair length 1
+    emitter.instruction("str x10, [x9]");                                       // store pair length
+    emitter.instruction("mov x0, #0");                                          // runtime value tag 0 = integer
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.piece_abs));           // absolute offset payload
+    emitter.instruction("mov x2, #0");                                          // integer high word
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the offset integer
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.pair));                // reload pair row
+    emitter.instruction("str x0, [x9, #32]");                                   // pair[1] = boxed offset
+    emitter.instruction("mov x10, #2");                                         // publish pair length 2
+    emitter.instruction("str x10, [x9]");                                       // store pair length
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.row));                 // row array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.pair));                // raw pair row pointer
+    emitter.instruction("bl __rt_array_push_refcounted");                       // retain and append the pair (stamps value_type 4)
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.row));                 // save possibly-grown row
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.pair));                // reload pair row
+    emitter.instruction("bl __rt_decref_array");                                // drop the helper-owned reference after the row retained it
+    emitter.label("__rt_ma_cap_g_next_arm64");
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.g_idx));               // reload group index
+    emitter.instruction("add x9, x9, #1");                                      // next group
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.g_idx));               // save group index
+    emitter.instruction("b __rt_ma_cap_g_loop_arm64");                          // continue filling groups
+    emitter.label("__rt_ma_cap_g_done_arm64");
+
+    // -- SET_ORDER: box this match's row and push it into the outer array --
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.php_flags));           // reload PHP flags
+    emitter.instruction(&format!("tst x9, #{}", PREG_SET_ORDER));               // SET_ORDER?
+    emitter.instruction("b.eq __rt_ma_cap_advance_arm64");                      // PATTERN_ORDER rows live in the outer array already
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.outer));               // outer array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.row));                 // raw row pointer
+    emitter.instruction("bl __rt_array_push_refcounted");                       // retain and append the row (stamps value_type 4)
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.outer));               // save possibly-grown outer array
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.row));                 // reload row pointer
+    emitter.instruction("bl __rt_decref_array");                                // drop the helper-owned reference after the array retained it
+    emitter.label("__rt_ma_cap_advance_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.regmatches_ptr));     // regmatch slot 0 base
+    emitter.instruction(&emitter.platform.regoff_load_instr("x14", "x10", 0));  // x14 = rm_so of the full match
+    emitter.instruction(&emitter.platform.regoff_load_instr("x11", "x10", rm_eo_off)); // x11 = rm_eo of the full match
+    emitter.instruction("cmp x11, x14");                                        // empty match (rm_eo == rm_so)?
+    emitter.instruction("b.ne __rt_ma_cap_pass2_nonempty_arm64");               // non-empty match advances to rm_eo
+    // -- empty match: move to the match end and retry there with NOTEMPTY_ATSTART|ANCHORED (php-src Perl /g protocol) --
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // current cursor
+    emitter.instruction("add x10, x10, x11");                                   // empty-match end position = cursor + rm_eo
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // cursor moves to the match end
+    emitter.instruction(&format!("ldr x7, [sp, #{}]", st.subject_ptr));         // subject base
+    emitter.instruction("sub x9, x10, x7");                                     // retry offset relative to the subject
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", st.subject_len));         // subject length
+    emitter.instruction("sub x2, x2, x9");                                      // remaining bytes from the retry position
+    emitter.instruction("mov x0, sp");                                          // regex_t storage
+    emitter.instruction("mov x1, x10");                                         // retry at the match end position
+    emitter.instruction(&format!("ldr x3, [sp, #{}]", st.nmatch));              // request all capture slots
+    emitter.instruction(&format!("ldr x4, [sp, #{}]", st.regmatches_ptr));      // regmatch vector
+    emitter.instruction("mov x5, #0x80000008");                                 // eflags = PCRE2_ANCHORED | PCRE2_NOTEMPTY_ATSTART
+    emitter.bl_c("pcre2_regexec_len"); // retry anchored non-empty at the match end
+    emitter.instruction("cbz x0, __rt_ma_cap_pass2_record_arm64");              // record the retry match and advance past it
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload the cursor (the retry call clobbered x10)
+    emitter.instruction(&format!("ldr x7, [sp, #{}]", st.subject_ptr));         // reload the subject base (the retry call clobbered x7)
+    emitter.instruction("sub x9, x10, x7");                                     // retry offset relative to the subject
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.subject_len));        // subject length
+    emitter.instruction("cmp x9, x10");                                         // already at the subject end?
+    emitter.instruction("b.ge __rt_ma_cap_pass2_done_arm64");                   // empty match at the end terminates the loop
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload cursor
+    emitter.instruction("add x10, x10, #1");                                    // advance one byte past the empty match
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // save advanced cursor
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.i_idx));               // reload match index
+    emitter.instruction("add x9, x9, #1");                                      // next match
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.i_idx));               // save match index
+    emitter.instruction("b __rt_ma_cap_pass2_loop_arm64");                      // continue pass 2
+    emitter.label("__rt_ma_cap_pass2_nonempty_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.cur_pos));            // reload cursor
+    emitter.instruction("add x10, x10, x11");                                   // advance to rm_eo
+    emitter.instruction(&format!("str x10, [sp, #{}]", st.cur_pos));            // save advanced cursor
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", st.i_idx));               // reload match index
+    emitter.instruction("add x9, x9, #1");                                      // next match
+    emitter.instruction(&format!("str x9, [sp, #{}]", st.i_idx));               // save match index
+    emitter.instruction("b __rt_ma_cap_pass2_loop_arm64");                      // continue pass 2
+    emitter.label("__rt_ma_cap_pass2_done_arm64");
+
+    emitter.label("__rt_ma_cap_build_done_arm64");
+    emitter.instruction("mov x0, sp");                                          // reload compiled regex_t storage
+    emitter.bl_c("pcre2_regfree"); // release compiled PCRE2 regex resources
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.regmatches_ptr));      // reload regmatch vector
+    emitter.instruction("cbz x0, __rt_ma_cap_regmatches_freed_arm64");          // skip free when absent
+    emitter.instruction("bl free");                                             // release the regmatch_t vector
+    emitter.label("__rt_ma_cap_regmatches_freed_arm64");
+    emitter.instruction("b __rt_ma_cap_box_count_arm64");                       // box the match count; the trampoline reloads the matrix into x1
+
+    emitter.label("__rt_ma_cap_box_count_arm64");
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.match_count));         // int payload = match count
+
+    emitter.instruction("mov x0, #0");                                          // tag 0 = int
+
+    emitter.instruction("mov x2, xzr");                                         // no high payload word
+
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the count as a Mixed cell
+
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.outer));               // return the outer matrix array
+    emitter.instruction("b __rt_ma_cap_ret_arm64");                             // share the common epilogue
+
+    emitter.label("__rt_ma_cap_box_false_arm64");
+    emitter.instruction("mov x0, #3");                                          // tag 3 = bool
+
+    emitter.instruction("mov x1, #0");                                          // false payload
+
+    emitter.instruction("mov x2, xzr");                                         // no high payload word
+
+    emitter.instruction("bl __rt_mixed_from_value");                            // box false as a Mixed cell
+
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", st.outer));               // return the matrix array
+
+    emitter.instruction("b __rt_ma_cap_ret_arm64");                             // share the common epilogue
+
+
+    emitter.label("__rt_ma_cap_cleanup_fail_arm64");
+    emitter.instruction("mov x0, sp");                                          // reload compiled regex_t storage
+    emitter.bl_c("pcre2_regfree"); // release compiled PCRE2 regex resources before the empty result
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", st.regmatches_ptr));      // reload regmatch vector
+    emitter.instruction("cbz x0, __rt_ma_cap_cf_regmatches_freed_arm64");       // skip free when absent
+    emitter.instruction("bl free");                                             // release the regmatch_t vector
+    emitter.label("__rt_ma_cap_cf_regmatches_freed_arm64");
+    emitter.instruction(&format!("ldr x10, [sp, #{}]", st.row_ptrs));           // reload row pointer vector
+    emitter.instruction("cbz x10, __rt_ma_cap_fail_arm64");                     // skip free when absent
+    emitter.instruction("mov x0, x10");                                         // row pointer vector
+    emitter.instruction("bl free");                                             // release the row pointer vector
+    emitter.label("__rt_ma_cap_fail_arm64");
+    emitter.instruction(&format!("str xzr, [sp, #{}]", st.match_count));        // zero matches on failure
+    emitter.instruction("mov x0, #0");                                          // empty array capacity
+    emitter.instruction("mov x1, #16");                                         // plain string slots for the empty fallback
+    emitter.instruction("bl __rt_array_new");                                   // allocate the empty matrix
+    emitter.instruction(&format!("str x0, [sp, #{}]", st.outer));               // save empty outer array
+    emitter.instruction("b __rt_ma_cap_box_false_arm64");                       // failure → boxed false + empty matrix
+
+    emitter.label("__rt_ma_cap_ret_arm64");
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{}", st.stack_size));            // deallocate stack frame
+    emitter.instruction("ret");                                                 // return count in x0 and matrix pointer in x1
 }

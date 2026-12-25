@@ -13,8 +13,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_write_string",
+    name: "ptr_write_string",
     area: RawMemory,
+    params: [pointer, string],
     direct: PtrWriteString,
     values: PtrWriteString,
 }

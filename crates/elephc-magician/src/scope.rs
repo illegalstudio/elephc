@@ -11,7 +11,7 @@
 //! - Scope entries store runtime-cell handles only; the eval bridge does not
 //!   introduce a second PHP value representation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::context::EvalReferenceTarget;
 use crate::value::RuntimeCellHandle;
@@ -141,10 +141,6 @@ impl ScopeEntry {
 /// Materialized activation scope passed opaquely across the eval ABI.
 pub struct ElephcEvalScope {
     entries: HashMap<String, ScopeEntry>,
-    local_types: HashMap<String, crate::eval_ir::EvalParameterType>,
-    native_storage_types: HashMap<String, crate::eval_ir::EvalParameterType>,
-    native_detached_names: HashSet<String>,
-    aot_visible_names: HashSet<String>,
     global_aliases: HashMap<String, String>,
     reference_targets: HashMap<String, EvalReferenceTarget>,
     generation: u64,
@@ -155,62 +151,10 @@ impl ElephcEvalScope {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
-            local_types: HashMap::new(),
-            native_storage_types: HashMap::new(),
-            native_detached_names: HashSet::new(),
-            aot_visible_names: HashSet::new(),
             global_aliases: HashMap::new(),
             reference_targets: HashMap::new(),
             generation: 0,
         }
-    }
-
-    /// Pins the contract of one explicitly typed local.
-    pub(crate) fn declare_local_type(&mut self, name: String, declared: crate::eval_ir::EvalParameterType) {
-        self.local_types.insert(name, declared);
-    }
-
-    /// Returns the contract of an explicitly typed local.
-    pub(crate) fn local_type(&self, name: &str) -> Option<&crate::eval_ir::EvalParameterType> {
-        self.local_types.get(name)
-    }
-
-    /// Removes a tentative declaration whose initializer could not enter shared storage.
-    pub(crate) fn clear_local_type(&mut self, name: &str) {
-        self.local_types.remove(name);
-    }
-
-    /// Refreshes a native reference contract, which ends when eval unsets the imported name.
-    pub(crate) fn set_native_storage_type(&mut self, name: String, ty: Option<crate::eval_ir::EvalParameterType>) {
-        self.native_storage_types.remove(&name);
-        if let Some(ty) = ty { self.native_storage_types.insert(name, ty); }
-    }
-
-    /// Remembers name detachment independently of a later present-value scope entry.
-    pub(crate) fn native_name_detached(&self, name: &str) -> bool {
-        self.native_detached_names.contains(name)
-    }
-
-    /// Starts a fresh native snapshot after the previous detachment has been reloaded.
-    pub(crate) fn clear_native_name_detachment(&mut self, name: &str) {
-        self.native_detached_names.remove(name);
-    }
-
-    /// Collects explicit contracts from every visible name sharing this PHP reference group.
-    pub(crate) fn local_type_contracts(&self, name: &str) -> Vec<crate::eval_ir::EvalParameterType> {
-        let mut types = self.local_type(name).cloned().into_iter().collect::<Vec<_>>();
-        if let Some(ty) = self.native_storage_types.get(name).filter(|ty| !types.contains(ty)) {
-            types.push(ty.clone());
-        }
-        if let Some(entry) = self.entry(name).filter(|entry| entry.flags().is_visible() && entry.flags().by_ref) {
-            for (alias, alias_entry) in &self.entries {
-                if alias_entry.flags().is_visible() && alias_entry.flags().by_ref && alias_entry.cell() == entry.cell() {
-                    if let Some(ty) = self.local_type(alias).filter(|ty| !types.contains(ty)) { types.push(ty.clone()); }
-                    if let Some(ty) = self.native_storage_types.get(alias).filter(|ty| !types.contains(ty)) { types.push(ty.clone()); }
-                }
-            }
-        }
-        types
     }
 
     /// Returns the current scope generation counter.
@@ -231,24 +175,6 @@ impl ElephcEvalScope {
             ScopeEntry::present(cell, ownership, self.generation),
         );
         owned_cell_except(previous, cell)
-    }
-
-    /// Replaces the prior scope lease with a native borrow or a newly transferred owner.
-    pub fn set_from_aot(
-        &mut self,
-        name: impl Into<String>,
-        cell: RuntimeCellHandle,
-        ownership: ScopeCellOwnership,
-    ) -> Option<RuntimeCellHandle> {
-        let name = name.into();
-        self.aot_visible_names.insert(name.clone());
-        let previous = self.entries.get(&name).copied().filter(|entry| {
-            entry.flags().is_visible() && entry.flags().ownership == ScopeCellOwnership::Owned
-        }).map(ScopeEntry::cell);
-        self.set(name, cell, ownership);
-        // Native reload acquired its own lease. Republishing that same address must
-        // retire the former scope owner instead of losing it when the flags change.
-        previous
     }
 
     /// Stores a variable while preserving existing PHP reference aliases.
@@ -286,29 +212,6 @@ impl ElephcEvalScope {
                 ScopeCellOwnership::Borrowed
             };
             *entry = ScopeEntry::reference(cell, next_ownership, self.generation);
-        }
-        replaced
-    }
-
-    /// Consumes a new owner and returns displaced leases, including same-cell assignments.
-    pub(crate) fn set_owned_respecting_references(
-        &mut self,
-        name: impl Into<String>,
-        cell: RuntimeCellHandle,
-    ) -> Vec<RuntimeCellHandle> {
-        let name = name.into();
-        let same_owner = self.entries.get(&name).is_some_and(|entry| {
-            entry.flags().is_visible() && entry.cell() == cell
-                && (entry.flags().ownership == ScopeCellOwnership::Owned
-                    || (entry.flags().by_ref && self.entries.values().any(|alias| {
-                        alias.flags().is_visible() && alias.flags().by_ref
-                            && alias.flags().ownership == ScopeCellOwnership::Owned
-                            && alias.cell() == cell
-                    })))
-        });
-        let mut replaced = self.set_respecting_references(name, cell, ScopeCellOwnership::Owned);
-        if same_owner {
-            replaced.push(cell);
         }
         replaced
     }
@@ -366,8 +269,6 @@ impl ElephcEvalScope {
     pub fn unset(&mut self, name: impl Into<String>) -> Option<RuntimeCellHandle> {
         self.bump_generation();
         let name = name.into();
-        self.native_storage_types.remove(&name);
-        if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
         self.reference_targets.remove(&name);
         let previous = self
             .entries
@@ -381,8 +282,6 @@ impl ElephcEvalScope {
         name: impl Into<String>,
     ) -> Option<RuntimeCellHandle> {
         let name = name.into();
-        self.native_storage_types.remove(&name);
-        if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
         let Some(entry) = self.entries.get(&name).copied() else {
             return self.unset(name);
         };
@@ -420,22 +319,6 @@ impl ElephcEvalScope {
         }
     }
 
-    /// Marks a mutated reference and its local aliases dirty without transferring their ownership.
-    pub fn mark_reference_changed(&mut self, name: &str) {
-        let Some(cell) = self.visible_cell(name) else { return; };
-        self.bump_generation();
-        for (entry_name, entry) in &mut self.entries {
-            let flags = entry.flags();
-            if flags.is_visible() && entry.cell() == cell && (entry_name == name || flags.by_ref) {
-                *entry = if flags.by_ref {
-                    ScopeEntry::reference(cell, flags.ownership, self.generation)
-                } else {
-                    ScopeEntry::present(cell, flags.ownership, self.generation)
-                };
-            }
-        }
-    }
-
     /// Returns the entry for a named variable, including unset markers.
     pub fn entry(&self, name: &str) -> Option<ScopeEntry> {
         self.entries.get(name).copied()
@@ -446,41 +329,11 @@ impl ElephcEvalScope {
         self.entry(name)
             .filter(|entry| entry.flags().is_visible())
             .map(ScopeEntry::cell)
-            .map(RuntimeCellHandle::borrowed)
-    }
-
-    /// Returns visible cells whose names are synchronized back to generated AOT storage.
-    pub fn aot_visible_cells(&self) -> Vec<RuntimeCellHandle> {
-        self.aot_visible_names
-            .iter()
-            .filter_map(|name| self.visible_cell(name))
-            .collect()
     }
 
     /// Returns true when the scope contains a visible value for the named variable.
     pub fn contains_visible(&self, name: &str) -> bool {
         self.visible_cell(name).is_some()
-    }
-
-    /// Borrows scope entries without allocating or changing their ownership and reference flags.
-    pub(crate) fn entries_iter(&self) -> impl Iterator<Item = (&str, ScopeEntry)> {
-        self.entries.iter().map(|(name, entry)| (name.as_str(), *entry))
-    }
-
-    /// Returns visible scope entries in stable variable-name order.
-    pub(crate) fn visible_entries(&self) -> Vec<(String, RuntimeCellHandle)> {
-        let mut entries = self
-            .entries
-            .iter()
-            .filter_map(|(name, entry)| {
-                entry
-                    .flags()
-                    .is_visible()
-                    .then_some((name.clone(), entry.cell()))
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        entries
     }
 
     /// Marks a variable name as an alias to the eval context's global scope.
@@ -521,11 +374,6 @@ impl ElephcEvalScope {
             .collect()
     }
 
-    /// Marks one imported native snapshot clean without changing other pending writes.
-    pub fn mark_name_clean(&mut self, name: &str) {
-        if let Some(entry) = self.entries.get_mut(name) { entry.mark_clean(); }
-    }
-
     /// Clears dirty flags after native code reloads or invalidates affected locals.
     pub fn mark_all_clean(&mut self) {
         for entry in self.entries.values_mut() {
@@ -533,19 +381,8 @@ impl ElephcEvalScope {
         }
     }
 
-    /// Borrows the exact native owner slots retired by scope cleanup, without allocating.
-    /// The callback must perform only collector bookkeeping and cannot mutate scope storage.
-    pub(crate) fn visit_owned_cell_slots(&self, mut visit: impl FnMut(*const *mut crate::value::RuntimeCell)) {
-        for entry in self.entries.values() {
-            if entry.flags.is_visible() && entry.flags.ownership == ScopeCellOwnership::Owned {
-                visit(entry.cell.owner_slot());
-            }
-        }
-    }
-
     /// Removes every entry and returns runtime cells owned by the scope.
     pub fn drain_owned_cells(&mut self) -> Vec<RuntimeCellHandle> {
-        self.aot_visible_names.clear();
         self.reference_targets.clear();
         self.entries
             .drain()

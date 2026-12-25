@@ -31,7 +31,7 @@ pub(in crate::interpreter) fn eval_write_direct_ref_target(
                     .map(|entry| entry.flags().ownership)
                     .unwrap_or(ScopeCellOwnership::Owned)
             });
-            for replaced in set_scope_cell(context, scope, name.clone(), value, ownership, values)? {
+            for replaced in set_scope_cell(context, scope, name.clone(), value, ownership)? {
                 values.release(replaced)?;
             }
             Ok(())

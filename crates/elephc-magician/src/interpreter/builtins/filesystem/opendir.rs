@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the directory resource open helper.
 
 eval_builtin! {
-    contract: "opendir",
+    name: "opendir",
     area: Filesystem,
+    params: [directory],
     direct: Filesystem,
     values: Filesystem,
 }

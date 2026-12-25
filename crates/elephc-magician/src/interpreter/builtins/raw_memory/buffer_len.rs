@@ -5,15 +5,17 @@
 //! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Resolves the handle through the eval buffer registry, so a freed buffer or a stale
-//!   alias dies with the compiled-code use-after-free fatal instead of reading freed memory.
+//! - Reads the logical element count from an AOT-shaped buffer header.
+
+use std::ptr;
 
 use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "buffer_len",
+    name: "buffer_len",
     area: RawMemory,
+    params: [buffer],
     direct: BufferLen,
     values: BufferLen,
 }
@@ -43,11 +45,12 @@ pub(in crate::interpreter) fn eval_buffer_len_values_result(
     eval_buffer_len_result(*buffer, values)
 }
 
-/// Answers the logical element count of a live eval buffer.
+/// Reads the logical element count from an AOT-shaped buffer header.
 fn eval_buffer_len_result(
     buffer: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let length = super::buffer_registry::eval_buffer_resolve(buffer, values)?.length;
+    let header = super::ptr::eval_non_null_pointer(buffer, values)?.cast::<usize>();
+    let length = unsafe { ptr::read(header) };
     values.int(i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?)
 }

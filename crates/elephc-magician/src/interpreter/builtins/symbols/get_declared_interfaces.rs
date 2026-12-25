@@ -8,8 +8,9 @@
 //! - Array construction is shared with `get_declared_classes()`.
 
 eval_builtin! {
-    contract: "get_declared_interfaces",
+    name: "get_declared_interfaces",
     area: Symbols,
+    params: [],
     direct: Symbols,
     values: Symbols,
 }

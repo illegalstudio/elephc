@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the stream read helper.
 
 eval_builtin! {
-    contract: "fread",
+    name: "fread",
     area: Filesystem,
+    params: [stream, length],
     direct: Filesystem,
     values: Filesystem,
 }

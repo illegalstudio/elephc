@@ -11,26 +11,6 @@
 macro_rules! impl_fake_construction_raw_ops {
     () => {
 
-    /// Retains the opaque value in a stable foreign root without changing fake PHP identity.
-    fn pin_native_reference_argument_owner(
-        &mut self, value: RuntimeCellHandle, pin: *mut std::ffi::c_void, cell: u64, staging: *mut std::ffi::c_void,
-    ) -> Result<bool, EvalStatus> {
-        if !self.native_argument_pins { return Ok(false); }
-        let value = self.retain(value)?;
-        unsafe { *pin.cast::<[u64; 6]>() = [0, 0, value.as_ptr() as u64, 0x105, cell, staging as u64]; }
-        self.native_argument_pin_events.push((true, value));
-        Ok(true)
-    }
-
-    /// Unlinks the fake root before ordinary eval cleanup consumes its transferred owner.
-    fn take_native_reference_argument_owner(&mut self, pin: *mut std::ffi::c_void) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        let words = unsafe { std::mem::replace(&mut *pin.cast::<[u64; 6]>(), [0; 6]) };
-        if words[2] == 0 { return Ok(None); }
-        let value = RuntimeCellHandle::from_raw(words[2] as *mut RuntimeCell);
-        self.native_argument_pin_events.push((false, value));
-        Ok(Some(value))
-    }
-
     /// Creates one fake object for eval `new` unit tests.
     fn new_object(&mut self, _class_name: &str) -> Result<RuntimeCellHandle, EvalStatus> {
         self.runtime_new_object(_class_name)
@@ -86,21 +66,6 @@ macro_rules! impl_fake_construction_raw_ops {
     fn array_len(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus> {
         self.runtime_array_len(array)
     }
-    /// Uses fake storage history for automatic keys instead of recreating interpreter key scans.
-    fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus> {
-        self.runtime_array_next_index(array)
-    }
-    /// Preserves fake storage history after rebuilding an unset array.
-    fn array_copy_index_history(&mut self, source: RuntimeCellHandle, destination: RuntimeCellHandle) -> Result<(), EvalStatus> {
-        let mut source = source;
-        while let Some(current) = self.references.get(&(source.as_ptr() as usize)) { source = *current; }
-        let next = match self.get(source) {
-            FakeValue::Array(elements) if !elements.is_empty() => elements.len() as i64,
-            _ => *self.array_next_indices.get(&(source.as_ptr() as usize)).unwrap_or(&i64::MIN),
-        };
-        self.array_next_indices.insert(destination.as_ptr() as usize, next);
-        Ok(())
-    }
     /// Returns whether a fake runtime cell is an indexed or associative array.
     fn is_array_like(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
         self.runtime_is_array_like(value)
@@ -116,19 +81,17 @@ macro_rules! impl_fake_construction_raw_ops {
     /// Creates a fake invoker-only by-reference marker.
     fn invoker_ref_cell(
         &mut self,
-        slot: *mut *mut crate::value::RuntimeCell,
+        slot: *mut RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.runtime_invoker_marker(slot as usize)
+        Ok(self.alloc(FakeValue::InvokerRefCell(slot as usize)))
     }
     /// Creates a fake invoker-only raw by-reference marker.
     fn invoker_raw_ref_cell(
         &mut self,
         slot: *mut std::ffi::c_void,
-        source_tag: u64,
+        _source_tag: u64,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let marker = self.runtime_invoker_marker(slot as usize)?;
-        self.invoker_marker_source_tags.insert(marker.as_ptr() as usize, source_tag);
-        Ok(marker)
+        Ok(self.alloc(FakeValue::InvokerRefCell(slot as usize)))
     }
     /// Extracts one fake low payload word for raw by-reference staging.
     fn raw_value_word(&mut self, value: RuntimeCellHandle) -> Result<u64, EvalStatus> {
@@ -136,15 +99,6 @@ macro_rules! impl_fake_construction_raw_ops {
             FakeValue::Bool(value) => u64::from(value),
             FakeValue::Float(value) => value.to_bits(),
             FakeValue::Int(value) => value as u64,
-            // A tag-9 cell stores eval's resource key verbatim, exactly as
-            // `__elephc_eval_value_resource` boxes it. Falling through to the
-            // catch-all zero here would make every stream lookup resolve resource 0.
-            // The key is NOT the PHP resource id: it carries
-            // `crate::stream_resources::EVAL_RESOURCE_PAYLOAD_BASE` and is only a
-            // lookup key into `EvalStreamResources`. What a display path reports is
-            // `FakeOps::fake_resource_id`, the fake mirror of the runtime registry.
-            FakeValue::Resource(value) => value as u64,
-            FakeValue::InvokerRefCell(slot) => slot as u64,
             FakeValue::String(_) | FakeValue::Bytes(_) => value.as_ptr() as u64,
             FakeValue::Array(_)
             | FakeValue::Assoc(_)
@@ -158,8 +112,6 @@ macro_rules! impl_fake_construction_raw_ops {
         Ok(match self.get(value) {
             FakeValue::String(value) => value.len() as u64,
             FakeValue::Bytes(value) => value.len() as u64,
-            FakeValue::InvokerRefCell(_) => self.invoker_marker_source_tags
-                .get(&(value.as_ptr() as usize)).copied().unwrap_or(EVAL_TAG_MIXED),
             _ => 0,
         })
     }

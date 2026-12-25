@@ -16,9 +16,6 @@ impl FakeOps {
     }
     /// Returns the fake runtime tag corresponding to a test value.
     pub(super) fn runtime_type_tag(&mut self, value: RuntimeCellHandle) -> Result<u64, EvalStatus> {
-        if self.native_callable_cells.contains(&(value.as_ptr() as usize)) {
-            return Ok(EVAL_TAG_CALLABLE);
-        }
         Ok(match self.get(value) {
             FakeValue::Int(_) => EVAL_TAG_INT,
             FakeValue::String(_) | FakeValue::Bytes(_) => EVAL_TAG_STRING,
@@ -49,19 +46,6 @@ impl FakeOps {
     }
     /// Creates a fake resource cell.
     pub(super) fn runtime_resource(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        Ok(self.alloc(FakeValue::Resource(value)))
-    }
-    /// Creates a fake inert hash-context cell that consumes no PHP resource id.
-    ///
-    /// Models resource kind 5. The cell is still `FakeValue::Resource` because the tag
-    /// stays 9 in the real runtime and `eval_resource_payload` reads the key back out
-    /// of it; marking the payload inert FIRST is what makes `alloc` skip id binding,
-    /// mirroring `__rt_mixed_from_value` skipping `__rt_resource_id_of` for kind 5.
-    pub(super) fn runtime_hash_context(
-        &mut self,
-        value: i64,
-    ) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.mark_resource_inert(value);
         Ok(self.alloc(FakeValue::Resource(value)))
     }
     /// Creates a fake float cell.

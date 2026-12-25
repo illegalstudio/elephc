@@ -1,16 +1,41 @@
 //! Purpose:
-//! Joins Magician to the shared runtime builtin contract for `boolval`.
+//! Eval registry entry and implementation for `boolval`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::registry` inventory assembly.
+//! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Behavior dispatches by `RuntimeBuiltinId` through the versioned
-//!   generated-runtime boxed-cell ABI; no Magician algorithm lives here.
+//! - Cast behavior is implemented here; shared scalar coercions still flow
+//!   through `RuntimeValueOps`.
+
+use super::super::super::*;
 
 eval_builtin! {
-    contract: "boolval",
+    name: "boolval",
     area: Types,
-    direct: none,
-    values: none,
+    params: [value],
+    direct: Boolval,
+    values: Boolval,
+}
+
+/// Evaluates PHP `boolval()` over one eval expression.
+pub(in crate::interpreter) fn eval_builtin_boolval(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let [value] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let value = eval_expr(value, context, scope, values)?;
+    eval_boolval_result(value, values)
+}
+
+/// Applies PHP `boolval()` to one already evaluated value.
+pub(in crate::interpreter) fn eval_boolval_result(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    values.cast_bool(value)
 }

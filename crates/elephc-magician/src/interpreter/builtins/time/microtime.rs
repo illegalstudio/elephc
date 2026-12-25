@@ -9,9 +9,12 @@
 
 use super::super::super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "microtime",
+    name: "microtime",
     area: Time,
+    params: [as_float = EvalBuiltinDefaultValue::Bool(false)],
     direct: Time,
     values: Time,
 }

@@ -57,7 +57,8 @@ pub(in crate::interpreter) fn eval_reflection_class_get_reflection_constants_res
         return Ok(None);
     };
     let names = eval_reflection_constant_names(&reflected_name, context, values)?;
-    let mut result = values.object_array_new(names.len())?;
+    let mut result = values.array_new(names.len())?;
+    let mut index = 0;
     for name in &names {
         if !eval_reflection_constant_matches_filter(reflected_name.as_str(), name, filter, context, values)?
         {
@@ -65,7 +66,9 @@ pub(in crate::interpreter) fn eval_reflection_class_get_reflection_constants_res
         }
         let object =
             eval_reflection_class_constant_object_result(&reflected_name, name, context, values)?;
-        result = crate::interpreter::reflection::owned_collections::push_owned_object(values, result, object)?;
+        let key = values.int(index)?;
+        result = values.array_set(result, key, object)?;
+        index += 1;
     }
     Ok(Some(result))
 }
@@ -189,11 +192,7 @@ pub(in crate::interpreter) fn eval_reflection_class_get_member_result(
                 context,
                 values,
             )? {
-                let member_name = eval_reflection_aot_declared_method_name(
-                    &reflected_name,
-                    &requested_name,
-                    values,
-                )?;
+                let member_name = requested_name.to_ascii_lowercase();
                 return eval_reflection_member_object_result(
                     EVAL_REFLECTION_OWNER_METHOD,
                     &member_name,
@@ -306,53 +305,35 @@ pub(super) fn eval_reflection_constant_names(
     }
 }
 
-/// Returns an eval constant value for Reflection without visibility checks, after php-src's
-/// first evaluation of it: an enum case object or the class constant's value. A silent
-/// evaluation can return an unstored value the caller owns (see `eval_class_constant_value`).
+/// Returns a materialized eval constant value for Reflection without visibility checks.
 pub(super) fn eval_reflection_eval_constant_value(
     reflected_name: &str,
     constant_name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if eval_is_enum_case(reflected_name, constant_name, context) {
-        return eval_enum_case_object(reflected_name, constant_name, context, values);
+    context: &ElephcEvalContext,
+) -> Option<RuntimeCellHandle> {
+    if let Some(case) = context.enum_case(reflected_name, constant_name) {
+        return Some(case);
     }
-    let Some((declaring_class, constant)) = context.class_constant(reflected_name, constant_name) else {
-        return Ok(None);
-    };
-    eval_class_constant_value(&declaring_class, constant.name(), context, values)
+    let (declaring_class, constant) = context.class_constant(reflected_name, constant_name)?;
+    context.class_constant_cell(&declaring_class, constant.name())
 }
 
-/// Returns an eval or AOT constant value for Reflection without visibility checks, evaluating
-/// an eval class constant first as php-src's `getConstant[s]()` and `__toString()` do.
+/// Returns a materialized eval or AOT constant value for Reflection without visibility checks.
 pub(super) fn eval_reflection_constant_value(
     reflected_name: &str,
     constant_name: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if eval_reflection_class_like_exists(reflected_name, context) {
-        return eval_reflection_eval_constant_value(reflected_name, constant_name, context, values);
+        return Ok(eval_reflection_eval_constant_value(
+            reflected_name,
+            constant_name,
+            context,
+        ));
     }
     let runtime_class_name = reflected_name.trim_start_matches('\\');
     values.reflection_constant_value(runtime_class_name, constant_name)
-}
-
-/// Returns a constant value for a `ReflectionClassConstant` being built, which php-src does
-/// without evaluating the constant (see `eval_class_constant_preview`). The flag tells whether
-/// the caller owns the value.
-pub(super) fn eval_reflection_constant_preview_value(
-    reflected_name: &str,
-    constant_name: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<(RuntimeCellHandle, bool)>, EvalStatus> {
-    if eval_reflection_class_like_exists(reflected_name, context) {
-        return eval_class_constant_preview(reflected_name, constant_name, context, values);
-    }
-    let runtime_class_name = reflected_name.trim_start_matches('\\');
-    Ok(values.reflection_constant_value(runtime_class_name, constant_name)?.map(|value| (value, false)))
 }
 
 /// Builds one eval-backed `ReflectionClassConstant` object for a visible constant name.
@@ -365,8 +346,8 @@ pub(super) fn eval_reflection_class_constant_object_result(
     let (declaring_class_name, attributes, visibility, is_final, is_enum_case) =
         eval_reflection_class_constant_metadata(reflected_name, constant_name, context, values)?
             .ok_or(EvalStatus::RuntimeFatal)?;
-    let (constant_value, _owned) =
-        eval_reflection_constant_preview_value(reflected_name, constant_name, context, values)?
+    let constant_value =
+        eval_reflection_constant_value(reflected_name, constant_name, context, values)?
             .ok_or(EvalStatus::RuntimeFatal)?;
     let mut flags = eval_reflection_member_flags(visibility, false, is_final, false, false);
     if is_enum_case {

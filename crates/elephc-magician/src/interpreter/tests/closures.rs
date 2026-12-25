@@ -11,26 +11,6 @@
 use super::super::*;
 use super::support::*;
 
-/// Accepts eval closure objects through Closure, callable, and object parameter declarations.
-#[test]
-fn execute_program_accepts_closure_parameter_types() {
-    let program = parse_fragment(br#"
-class ClosureHolder {
-    public function __construct(public Closure $callback) {}
-}
-function accepts_closure(Closure $callback) { return $callback(); }
-function accepts_callable(callable $callback) { return $callback(); }
-function accepts_object(object $callback) { return $callback(); }
-$callback = function() { return 7; };
-$holder = new ClosureHolder($callback);
-echo accepts_closure($holder->callback), accepts_callable($callback), accepts_object($callback);
-"#).expect("parse typed closure fixture");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    execute_program(&program, &mut scope, &mut values).expect("bind eval closure parameter types");
-    assert_eq!(values.output, "777");
-}
-
 /// Verifies eval closure literals dispatch through direct variable calls and call_user_func_array.
 #[test]
 fn execute_program_dispatches_eval_closure_literal() {
@@ -46,23 +26,6 @@ echo call_user_func_array($fn, ["right" => 6, "left" => 5]);"#,
     execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
 
     assert_eq!(values.output, "5:11");
-}
-
-/// Calls a closure and a string callable directly from their expressions.
-#[test]
-fn execute_program_calls_immediate_eval_callable_expressions() {
-    let program = parse_fragment(
-        br#"function eval_callable_length($value) { return strlen($value); }
-echo (function($value) { return $value + 1; })(41); echo ":";
-echo ('eval_callable_length')('elephc');"#,
-    )
-    .expect("parse immediate callable expressions");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    execute_program(&program, &mut scope, &mut values).expect("execute immediate callable expressions");
-
-    assert_eq!(values.output, "42:6");
 }
 
 /// Verifies by-value eval closure captures snapshot the defining value for each invocation.
@@ -89,7 +52,7 @@ echo $x;"#,
 
 /// Verifies by-reference eval closure captures write back before a failing body escapes.
 #[test]
-fn execute_program_closure_by_ref_capture_writes_back_before_throw() {
+fn execute_program_closure_by_ref_capture_writes_back_before_fatal() {
     let program = parse_fragment(
         br#"$x = 1;
 $fn = function() use (&$x) { $x = 9; missing_eval_closure_function(); };
@@ -99,14 +62,11 @@ $fn();"#,
     let mut scope = ElephcEvalScope::new();
     let mut values = FakeOps::default();
 
-    let mut context = ElephcEvalContext::new();
-    let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
-        .expect_err("closure should throw");
+    let err = execute_program(&program, &mut scope, &mut values).expect_err("closure should fail");
     let x = scope.visible_cell("x").expect("scope should contain x");
 
-    assert_eq!(err, EvalStatus::UncaughtThrowable);
+    assert_eq!(err, EvalStatus::UnsupportedConstruct);
     assert_eq!(values.get(x), FakeValue::Int(9));
-    values.release(context.take_pending_throw().expect("undefined function Error")).unwrap();
 }
 
 /// Verifies eval closure by-reference parameters mutate the caller variable.

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the binary path operation helper.
 
 eval_builtin! {
-    contract: "copy",
+    name: "copy",
     area: Filesystem,
+    params: [from, to],
     direct: Filesystem,
     values: Filesystem,
 }

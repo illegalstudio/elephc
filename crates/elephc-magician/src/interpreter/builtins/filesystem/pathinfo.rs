@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the pathinfo helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "pathinfo",
+    name: "pathinfo",
     area: Filesystem,
+    params: [path, flags = EvalBuiltinDefaultValue::Int(15)],
     direct: Filesystem,
     values: Filesystem,
 }

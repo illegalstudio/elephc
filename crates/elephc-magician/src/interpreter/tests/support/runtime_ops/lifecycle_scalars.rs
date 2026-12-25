@@ -15,20 +15,12 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus> {
         self.runtime_object_identity(object)
     }
-    /// Returns the fake object handle as the PHP object handle: the fake runtime
-    /// mints one small stable integer per object, which is the same shape PHP's
-    /// handles have, so identity-comparison tests behave identically.
-    fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus> {
-        self.runtime_object_identity(object)
-    }
-    /// Returns fake object identity only when the last explicit cell owner is released.
+    /// Returns fake object identity for releases that target object cells.
     fn final_object_identity_for_release(
         &mut self,
         value: RuntimeCellHandle,
     ) -> Result<Option<u64>, EvalStatus> {
-        if self.cell_owners.get(&(value.as_ptr() as usize)) == Some(&1)
-            && self.runtime_type_tag(value)? == EVAL_TAG_OBJECT
-        {
+        if self.runtime_type_tag(value)? == EVAL_TAG_OBJECT {
             self.runtime_object_identity(value).map(Some)
         } else {
             Ok(None)
@@ -38,91 +30,9 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
     fn release(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus> {
         self.runtime_release(value)
     }
-    /// Reports no collectible nodes in the stable fake heap.
-    fn gc_collect_cycles(&mut self) -> Result<i64, EvalStatus> {
-        Ok(0)
-    }
-    /// Disables fake automatic cycle collection.
-    fn gc_disable(&mut self) -> Result<(), EvalStatus> {
-        self.gc_disabled = true;
-        Ok(())
-    }
-    /// Enables fake automatic cycle collection.
-    fn gc_enable(&mut self) -> Result<(), EvalStatus> {
-        self.gc_disabled = false;
-        Ok(())
-    }
-    /// Reports the fake automatic collection flag.
-    fn gc_enabled(&mut self) -> Result<bool, EvalStatus> {
-        Ok(!self.gc_disabled)
-    }
-    /// Reports zero bytes because the fake heap has no allocator caches.
-    fn gc_mem_caches(&mut self) -> Result<i64, EvalStatus> {
-        Ok(0)
-    }
-    /// Reads one fake GC status counter using the generated-runtime selector numbers.
-    fn gc_status_metric(&mut self, metric: u64) -> Result<i64, EvalStatus> {
-        Ok(match metric {
-            7 => self.gc_runs,
-            8 => self.gc_collected,
-            _ => 0,
-        })
-    }
-    /// Returns deterministic fake GC timing values for schema and dispatch assertions.
-    fn gc_status_time(&mut self, metric: u64) -> Result<f64, EvalStatus> {
-        Ok(match metric {
-            10 => 0.25,
-            11 => 0.125,
-            12 => 0.0625,
-            13 => 0.03125,
-            _ => 0.0,
-        })
-    }
     /// Returns the same fake handle because fake cells do not refcount.
     fn retain(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
         self.runtime_retain(value)
-    }
-    /// Models runtime-owned references without borrowing a test scope address.
-    fn supports_persistent_references(&self) -> bool { true }
-    /// Recognizes a fake reference independently from its current concrete PHP value.
-    fn is_reference(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
-        Ok(self.references.contains_key(&(value.as_ptr() as usize)))
-    }
-    /// Counts physical owners from activation leases and live container storage.
-    fn reference_is_shared(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
-        Ok(self.references.contains_key(&(value.as_ptr() as usize)) && self.reference_owner_count(value) > 1)
-    }
-    /// Creates a stable fake reference holding one detached value.
-    fn reference_new(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        let value = self.copy_value(value)?;
-        let reference = self.alloc(FakeValue::Null);
-        self.references.insert(reference.as_ptr() as usize, value);
-        self.transfer_reference_value_owner(value);
-        Ok(reference)
-    }
-    /// Replaces the fake current value and returns its previous owner for explicit release.
-    fn reference_replace(&mut self, reference: RuntimeCellHandle, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        let value = self.copy_value(value)?;
-        let Some(previous) = self.references.insert(reference.as_ptr() as usize, value) else {
-            self.release(value)?;
-            return Err(EvalStatus::RuntimeFatal);
-        };
-        self.transfer_reference_value_owner(value);
-        *self.cell_owners.entry(previous.as_ptr() as usize).or_default() += 1;
-        Ok(previous)
-    }
-    /// Copies scalar and array values while preserving fake object and resource identity.
-    fn copy_value(&mut self, mut value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        while let Some(child) = self.references.get(&(value.as_ptr() as usize)) { value = *child; }
-        match self.get(value) {
-            FakeValue::Object(_) | FakeValue::Resource(_) => self.retain(value),
-            data => {
-                let history = self.array_next_indices.get(&(value.as_ptr() as usize)).copied();
-                let copied = self.alloc(data);
-                if let Some(next) = history { self.array_next_indices.insert(copied.as_ptr() as usize, next); }
-                Ok(copied)
-            }
-        }
     }
     /// Records fake PHP warnings without writing to stderr.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus> {
@@ -143,10 +53,6 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
     /// Creates a fake resource cell.
     fn resource(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
         self.runtime_resource(value)
-    }
-    /// Creates a fake inert hash-context cell, consuming no fake PHP resource id.
-    fn hash_context(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.runtime_hash_context(value)
     }
     /// Creates a fake float cell.
     fn float(&mut self, value: f64) -> Result<RuntimeCellHandle, EvalStatus> {
@@ -173,7 +79,7 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
         self.runtime_cast_string(value)
     }
     /// Casts a fake runtime cell to a fake boolean cell.
-    fn cast_bool_raw(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
+    fn cast_bool(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
         self.runtime_cast_bool(value)
     }
 

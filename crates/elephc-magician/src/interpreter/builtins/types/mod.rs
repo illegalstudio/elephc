@@ -10,13 +10,11 @@
 //!   PHP-visible direct/by-value wrappers.
 
 mod boolval;
-mod doubleval;
 mod floatval;
 mod gettype;
 mod intval;
 mod is_array;
 mod is_bool;
-mod is_countable;
 mod is_double;
 mod is_finite;
 mod is_float;
@@ -36,10 +34,12 @@ mod is_string;
 mod settype;
 mod strval;
 
+pub(in crate::interpreter) use boolval::*;
+pub(in crate::interpreter) use floatval::*;
 pub(in crate::interpreter) use gettype::*;
 pub(in crate::interpreter) use intval::*;
+pub(in crate::interpreter) use is_array::*;
 pub(in crate::interpreter) use is_bool::*;
-pub(in crate::interpreter) use is_countable::*;
 pub(in crate::interpreter) use is_double::*;
 pub(in crate::interpreter) use is_finite::*;
 pub(in crate::interpreter) use is_float::*;
@@ -49,6 +49,7 @@ pub(in crate::interpreter) use is_integer::*;
 pub(in crate::interpreter) use is_iterable::*;
 pub(in crate::interpreter) use is_long::*;
 pub(in crate::interpreter) use is_nan::*;
+pub(in crate::interpreter) use is_null::*;
 pub(in crate::interpreter) use is_numeric::*;
 pub(in crate::interpreter) use is_object::*;
 pub(in crate::interpreter) use is_real::*;

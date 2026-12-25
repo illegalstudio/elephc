@@ -10,26 +10,26 @@
 
 use super::*;
 
-/// Resolves first-class functions case-insensitively while retaining source names for errors.
+/// Resolves a first-class function callable name with PHP namespace fallback rules.
 pub(in crate::interpreter) fn eval_function_callable_expr(
     name: &str,
     fallback_name: Option<&str>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let lookup_name = call_lookup_name(name.trim_start_matches('\\'));
-    if eval_function_probe_exists(context, &lookup_name) || generic_function_is_callable(&lookup_name, context) {
+    if eval_function_probe_exists(context, name) {
         return eval_closure_object_expr(
-            EvalClosureObjectTarget::Named(lookup_name.into_owned()),
+            EvalClosureObjectTarget::Named(name.trim_start_matches('\\').to_ascii_lowercase()),
             context,
             values,
         );
     }
     if let Some(fallback_name) = fallback_name {
-        let fallback_lookup_name = call_lookup_name(fallback_name.trim_start_matches('\\'));
-        if eval_function_probe_exists(context, &fallback_lookup_name) || generic_function_is_callable(&fallback_lookup_name, context) {
+        if eval_function_probe_exists(context, fallback_name) {
             return eval_closure_object_expr(
-                EvalClosureObjectTarget::Named(fallback_lookup_name.into_owned()),
+                EvalClosureObjectTarget::Named(
+                    fallback_name.trim_start_matches('\\').to_ascii_lowercase(),
+                ),
                 context,
                 values,
             );
@@ -49,25 +49,13 @@ pub(in crate::interpreter) fn eval_invokable_callable_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[object], context, scope, values, |args, context, _, values| {
-        let object = args[0].borrowed();
-        if values.type_tag(object)? == EVAL_TAG_CALLABLE {
-            if let Some(signature) = values.native_callable_signature(object)? {
-                return eval_closure_object_expr(
-                    EvalClosureObjectTarget::NativeDescriptor {
-                        callback: object,
-                        display_name: signature.display_name,
-                    },
-                    context,
-                    values,
-                );
-            }
-        }
-        eval_invokable_object_precheck(object, context, values)?;
-        eval_closure_object_expr(
-            EvalClosureObjectTarget::InvokableObject { object }, context, values,
-        )
-    })
+    let object = eval_expr(object, context, scope, values)?;
+    eval_invokable_object_precheck(object, context, values)?;
+    eval_closure_object_expr(
+        EvalClosureObjectTarget::InvokableObject { object },
+        context,
+        values,
+    )
 }
 
 /// Materializes an object method first-class callable and records captured AOT bridge scope.
@@ -78,11 +66,10 @@ pub(in crate::interpreter) fn eval_method_callable_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[object], context, scope, values, |args, context, scope, values| {
-        let method = eval_dynamic_member_name(method, context, scope, values)?;
-        let target = eval_method_callable_target(args[0].borrowed(), method, context, values)?;
-        eval_closure_object_expr(target, context, values)
-    })
+    let object = eval_expr(object, context, scope, values)?;
+    let method = eval_dynamic_member_name(method, context, scope, values)?;
+    let target = eval_method_callable_target(object, method, context, values)?;
+    eval_closure_object_expr(target, context, values)
 }
 
 /// Validates and builds the retained target for an object method first-class callable.

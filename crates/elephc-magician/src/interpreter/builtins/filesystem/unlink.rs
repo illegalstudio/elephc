@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the unlink helper.
 
 eval_builtin! {
-    contract: "unlink",
+    name: "unlink",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

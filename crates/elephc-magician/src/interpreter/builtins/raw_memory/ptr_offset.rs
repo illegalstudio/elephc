@@ -11,8 +11,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_offset",
+    name: "ptr_offset",
     area: RawMemory,
+    params: [pointer, offset],
     direct: PtrOffset,
     values: PtrOffset,
 }

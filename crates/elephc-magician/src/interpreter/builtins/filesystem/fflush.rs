@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the unary stream helper.
 
 eval_builtin! {
-    contract: "fflush",
+    name: "fflush",
     area: Filesystem,
+    params: [stream],
     direct: Filesystem,
     values: Filesystem,
 }

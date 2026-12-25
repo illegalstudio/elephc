@@ -38,15 +38,6 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
         let evaluated_args = positional_evaluated_arg_values(evaluated_args)?;
         return values.method_call(object, method_name, evaluated_args);
     };
-    eval_reject_fiber_object_switch_during_pcntl_dispatch(
-        object,
-        method_name,
-        context,
-        values,
-    )?;
-    if let Some(result) = eval_reflection_evaluating_getter_result(object, identity, method_name, context, values)? {
-        return Ok(result);
-    }
     if let Some(target) = context.closure_object_target(identity).cloned() {
         if let Some(result) =
             eval_closure_object_method_result(target, method_name, evaluated_args.clone(), context, values)?
@@ -58,15 +49,6 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
         if method_name.eq_ignore_ascii_case("newInstance") {
             if !evaluated_args.is_empty() {
                 return Err(EvalStatus::RuntimeFatal);
-            }
-            if let Some(flags) = elephc_builtin_contract::core_attribute_flags(attribute_metadata.attribute().name()) {
-                let name = attribute_metadata.attribute().name();
-                if (flags as u64) & attribute_metadata.target() == 0 {
-                    return eval_throw_error(&format!("Attribute \"{name}\" cannot target this declaration"), context, values);
-                }
-                if flags & elephc_builtin_contract::CORE_ATTRIBUTE_IS_REPEATABLE == 0 && attribute_metadata.is_repeated() {
-                    return eval_throw_error(&format!("Attribute \"{name}\" must not be repeated"), context, values);
-                }
             }
             return eval_reflection_attribute_new_instance_result(
                 attribute_metadata.attribute(),
@@ -344,11 +326,6 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
     )? {
         return Ok(result);
     }
-    if let Some(result) = eval_reflection_property_default_error_result(
-        identity, method_name, evaluated_args.clone(), context, values,
-    )? {
-        return Ok(result);
-    }
     if let Some(result) = eval_reflection_property_is_initialized_result(
         identity,
         method_name,
@@ -520,10 +497,10 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
     if let Some((class_name, method)) =
         eval_dynamic_method_for_call(&called_class_name, method_name, context)
     {
+        if method.is_abstract() {
+            return Err(EvalStatus::RuntimeFatal);
+        }
         if validate_eval_member_access(&class_name, method.visibility(), context).is_ok() {
-            if method.is_abstract() {
-                return eval_throw_abstract_method_call_error(&class_name, method.name(), context, values);
-            }
             if method.is_static() {
                 return eval_dynamic_static_method_with_values(
                     &class_name,
@@ -631,30 +608,6 @@ pub(super) fn eval_closure_object_method_result(
     }
     let (bound_this, call_args) = eval_closure_call_split_args(evaluated_args)?;
     match target {
-        EvalClosureObjectTarget::ForeignContext { target, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_closure_object_method_result(
-                *target,
-                "call",
-                std::iter::once(EvaluatedCallArg {
-                    evaluation_owner: None,
-                    name: None,
-                    value: bound_this,
-                    ref_target: None,
-                })
-                .chain(call_args)
-                .collect(),
-                owner_context,
-                values,
-            )
-        }
-        EvalClosureObjectTarget::NativeDescriptor { .. } => eval_closure_call_warning_null(
-            "Cannot rebind scope of closure created from function",
-            values,
-        )
-        .map(Some),
         EvalClosureObjectTarget::Named(name) => {
             if context.closure(&name).is_some() {
                 let callable = EvaluatedCallable::BoundClosure {
@@ -750,20 +703,6 @@ pub(super) fn eval_closure_object_invoke_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let callable = match target {
-        EvalClosureObjectTarget::ForeignContext { target, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            return eval_closure_object_invoke_result(
-                *target,
-                evaluated_args,
-                owner_context,
-                values,
-            );
-        }
-        EvalClosureObjectTarget::NativeDescriptor { callback, display_name } => {
-            EvaluatedCallable::NativeDescriptor { callback, display_name }
-        }
         EvalClosureObjectTarget::Named(name) => EvaluatedCallable::Named {
             display_name: name.clone(),
             name,

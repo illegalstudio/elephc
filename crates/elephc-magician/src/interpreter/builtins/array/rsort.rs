@@ -10,8 +10,10 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "rsort",
+    name: "rsort",
     area: Array,
+    params: [array: by_ref],
+    by_ref: [array],
     direct: none,
     values: ArrayMutating,
 }

@@ -1,0 +1,16 @@
+[package]
+name = "elephc-pcre2"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "PCRE2 POSIX-wrapper compatibility shim (pcre2_regcomp/regexec/regfree) over the PCRE2 8-bit API, linked into compiled PHP programs that use preg_* helpers"
+publish = false
+
+# Built as a C-callable staticlib (linked into compiled PHP programs whose
+# emitted assembly calls the PCRE2 POSIX-wrapper symbols) and an rlib (so the
+# shim is unit-testable via `cargo test -p elephc-pcre2`). The final binary
+# links libpcre2-8 alongside this archive.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]

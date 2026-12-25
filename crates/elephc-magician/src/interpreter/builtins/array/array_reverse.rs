@@ -7,11 +7,14 @@
 //! Key details:
 //! - Runtime behavior stays delegated to the array-reverse hook.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_reverse",
+    name: "array_reverse",
     area: Array,
+    params: [array, preserve_keys = EvalBuiltinDefaultValue::Bool(false)],
     direct: ArrayReverse,
     values: ArrayReverse,
 }

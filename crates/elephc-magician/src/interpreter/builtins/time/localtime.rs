@@ -9,9 +9,15 @@
 
 use super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "localtime",
+    name: "localtime",
     area: Time,
+    params: [
+        timestamp = EvalBuiltinDefaultValue::Null,
+        associative = EvalBuiltinDefaultValue::Bool(false),
+    ],
     direct: Time,
     values: Time,
 }

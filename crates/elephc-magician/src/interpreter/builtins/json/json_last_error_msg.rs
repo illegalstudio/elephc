@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "json_last_error_msg",
+    name: "json_last_error_msg",
     area: Json,
+    params: [],
     direct: JsonLastErrorMsg,
     values: JsonLastErrorMsg,
 }

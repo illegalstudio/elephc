@@ -11,8 +11,9 @@ use super::super::*;
 use super::*;
 
 eval_builtin! {
-    contract: "checkdate",
+    name: "checkdate",
     area: Time,
+    params: [month, day, year],
     direct: Time,
     values: Time,
 }

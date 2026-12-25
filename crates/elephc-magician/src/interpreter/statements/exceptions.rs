@@ -10,69 +10,30 @@
 use super::*;
 
 /// Executes an eval `try` body and handles supported `catch` clauses.
-///
-/// `resume_at` is the label a jump from outside lands on inside the body; the body then starts
-/// there instead of at its first statement.
 pub(in crate::interpreter) fn execute_try_stmt(
     body: &[EvalStmt],
     catches: &[EvalCatch],
     finally_body: &[EvalStmt],
-    mut resume_at: Option<String>,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let control = loop {
-        let body_result = match resume_at.take() {
-            Some(label) => execute_statements_from_label(body, label, context, scope, values),
-            None => execute_statements(body, context, scope, values),
-        };
-        let control = match body_result {
-            Ok(EvalControl::Throw(thrown)) => {
-                execute_matching_catch(thrown, catches, context, scope, values)
-            }
-            Err(EvalStatus::UncaughtThrowable) => {
-                let Some(thrown) = context.take_pending_throw() else {
-                    return Err(EvalStatus::UncaughtThrowable);
-                };
-                execute_matching_catch(thrown, catches, context, scope, values)
-            }
-            Ok(control) => Ok(control),
-            Err(status) => Err(status),
-        };
-        // Native calls and nested eval report throws through the context, including from a
-        // catch. Transfer that pending owner into control flow before finally runs or replaces
-        // the throw.
-        let control = match control {
-            Ok(control) => control,
-            Err(EvalStatus::UncaughtThrowable) => context
-                .take_pending_throw()
-                .map(EvalControl::Throw)
-                .ok_or(EvalStatus::UncaughtThrowable)?,
-            Err(status) => return Err(status),
-        };
-        match control {
-            // A `catch` jumping back to a label in its own `try` body stays inside the
-            // statement, so `finally` must not run yet: PHP runs it only when control leaves.
-            EvalControl::Goto(label) if crate::eval_ir::sequence_holds_jump_label(body, &label) => {
-                resume_at = Some(label);
-            }
-            control => break control,
+    let control = match execute_statements(body, context, scope, values) {
+        Ok(EvalControl::Throw(thrown)) => {
+            execute_matching_catch(thrown, catches, context, scope, values)?
         }
+        Err(EvalStatus::UncaughtThrowable) => {
+            let Some(thrown) = context.take_pending_throw() else {
+                return Err(EvalStatus::UncaughtThrowable);
+            };
+            execute_matching_catch(thrown, catches, context, scope, values)?
+        }
+        Ok(control) => control,
+        Err(status) => return Err(status),
     };
     if finally_body.is_empty() {
         return Ok(control);
     }
-    // A storage read must survive a finally block that replaces or unsets its source binding.
-    let control = match control {
-        EvalControl::Return(value) if value.is_borrowed() => {
-            EvalControl::Return(values.retain(value)?)
-        }
-        EvalControl::Throw(value) if value.is_borrowed() => {
-            EvalControl::Throw(values.retain(value)?)
-        }
-        control => control,
-    };
     match execute_statements(finally_body, context, scope, values) {
         Ok(EvalControl::None) => Ok(control),
         Ok(finally_control) => {
@@ -96,8 +57,7 @@ pub(in crate::interpreter) fn release_overridden_control(
         EvalControl::None
         | EvalControl::ReturnVoid
         | EvalControl::Break
-        | EvalControl::Continue
-        | EvalControl::Goto(_) => Ok(()),
+        | EvalControl::Continue => Ok(()),
     }
 }
 
@@ -120,12 +80,12 @@ pub(in crate::interpreter) fn execute_matching_catch(
         return Ok(EvalControl::Throw(thrown));
     };
     if let Some(var_name) = &catch.var_name {
-        for replaced in set_owned_scope_cell(
+        for replaced in set_scope_cell(
             context,
             scope,
             var_name.clone(),
             thrown,
-            values,
+            ScopeCellOwnership::Owned,
         )? {
             values.release(replaced)?;
         }
@@ -144,8 +104,9 @@ pub(in crate::interpreter) fn catch_types_match_thrown(
 ) -> Result<bool, EvalStatus> {
     for class_name in class_names {
         let class_name = class_name.trim_start_matches('\\');
-        // Throwable uses the same interface matcher as other catch types. Native
-        // control-flow objects, including coroutine cancellation, are not Throwables.
+        if class_name.eq_ignore_ascii_case("Throwable") {
+            return Ok(true);
+        }
         if let Some(matched) = dynamic_object_is_a(thrown, class_name, false, context, values)? {
             if matched {
                 return Ok(true);

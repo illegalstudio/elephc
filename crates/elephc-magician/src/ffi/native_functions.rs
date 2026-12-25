@@ -16,9 +16,7 @@ use super::native_methods::{
 };
 use super::util::abi_name_to_string;
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
-use crate::context::{
-    NativeCallableDefault, NativeCallableShape, NativeFunction, NativeFunctionInvoker,
-};
+use crate::context::{NativeCallableDefault, NativeFunction, NativeFunctionInvoker};
 use std::ffi::c_void;
 
 mod public_abi;
@@ -26,4 +24,3 @@ mod registration;
 
 pub use public_abi::*;
 use registration::*;
-pub(in crate::ffi) use registration::register_native_function_param_default_inner;

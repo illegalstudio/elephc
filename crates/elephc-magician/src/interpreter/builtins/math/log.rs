@@ -9,9 +9,12 @@
 //!   preserve source-order argument evaluation.
 
 use super::super::super::*;
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "log",
+    name: "log",
     area: Math,
+    params: [num, base = EvalBuiltinDefaultValue::Float(std::f64::consts::E)],
     direct: Log,
     values: Log,
 }

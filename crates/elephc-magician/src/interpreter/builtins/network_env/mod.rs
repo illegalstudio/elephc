@@ -13,13 +13,10 @@
 use super::super::*;
 
 mod exec;
-mod extension_loaded;
-mod get_loaded_extensions;
 mod getenv;
 mod gethostbyaddr;
 mod gethostbyname;
 mod gethostname;
-mod getmypid;
 mod getprotobyname;
 mod getprotobynumber;
 mod getservbyname;
@@ -28,27 +25,18 @@ mod inet_ntop;
 mod inet_pton;
 mod ip2long;
 mod long2ip;
-mod opcache_direct;
-mod opcache_file_functions;
-mod opcache_get_configuration;
-mod opcache_get_status;
-mod opcache_reset;
 mod passthru;
 mod php_uname;
-mod phpinfo;
 mod phpversion;
 mod putenv;
 mod shell_exec;
 mod system;
 
 pub(in crate::interpreter) use exec::*;
-pub(in crate::interpreter) use extension_loaded::*;
-pub(in crate::interpreter) use get_loaded_extensions::*;
 pub(in crate::interpreter) use getenv::*;
 pub(in crate::interpreter) use gethostbyaddr::*;
 pub(in crate::interpreter) use gethostbyname::*;
 pub(in crate::interpreter) use gethostname::*;
-pub(in crate::interpreter) use getmypid::*;
 pub(in crate::interpreter) use getprotobyname::*;
 pub(in crate::interpreter) use getprotobynumber::*;
 pub(in crate::interpreter) use getservbyname::*;
@@ -57,14 +45,8 @@ pub(in crate::interpreter) use inet_ntop::*;
 pub(in crate::interpreter) use inet_pton::*;
 pub(in crate::interpreter) use ip2long::*;
 pub(in crate::interpreter) use long2ip::*;
-pub(in crate::interpreter) use opcache_direct::*;
-pub(in crate::interpreter) use opcache_file_functions::*;
-pub(in crate::interpreter) use opcache_get_configuration::*;
-pub(in crate::interpreter) use opcache_get_status::*;
-pub(in crate::interpreter) use opcache_reset::*;
 pub(in crate::interpreter) use passthru::*;
 pub(in crate::interpreter) use php_uname::*;
-pub(in crate::interpreter) use phpinfo::*;
 pub(in crate::interpreter) use phpversion::*;
 pub(in crate::interpreter) use putenv::*;
 pub(in crate::interpreter) use shell_exec::*;
@@ -83,15 +65,10 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
         "shell_exec" => eval_builtin_shell_exec(args, context, scope, values),
         "system" => eval_builtin_system(args, context, scope, values),
         "passthru" => eval_builtin_passthru(args, context, scope, values),
-        "extension_loaded" => eval_builtin_extension_loaded(args, context, scope, values),
-        "get_loaded_extensions" => {
-            eval_builtin_get_loaded_extensions(args, context, scope, values)
-        }
         "getenv" => eval_builtin_getenv(args, context, scope, values),
         "gethostbyaddr" => eval_builtin_gethostbyaddr(args, context, scope, values),
         "gethostbyname" => eval_builtin_gethostbyname(args, context, scope, values),
         "gethostname" => eval_builtin_gethostname(args, values),
-        "getmypid" => eval_builtin_getmypid(args, values),
         "getprotobyname" => eval_builtin_getprotobyname(args, context, scope, values),
         "getprotobynumber" => eval_builtin_getprotobynumber(args, context, scope, values),
         "getservbyname" => eval_builtin_getservbyname(args, context, scope, values),
@@ -101,8 +78,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
         "ip2long" => eval_builtin_ip2long(args, context, scope, values),
         "long2ip" => eval_builtin_long2ip(args, context, scope, values),
         "php_uname" => eval_builtin_php_uname(args, context, scope, values),
-        "phpversion" => eval_builtin_phpversion(args, context, scope, values),
-        "phpinfo" => eval_builtin_phpinfo(args, context, scope, values),
+        "phpversion" => eval_builtin_phpversion(args, values),
         "putenv" => eval_builtin_putenv(args, context, scope, values),
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -112,7 +88,6 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
 pub(in crate::interpreter) fn eval_network_env_values_result(
     name: &str,
     evaluated_args: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
@@ -139,12 +114,6 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             }
             eval_gethostname_result(values)
         }
-        "getmypid" => {
-            if !evaluated_args.is_empty() {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            eval_getmypid_result(values)
-        }
         "getprotobyname" => {
             let [protocol] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
@@ -169,26 +138,12 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             };
             eval_getservbyport_result(*port, *protocol, values)
         }
-        "extension_loaded" => {
-            let [extension] = evaluated_args else {
+        "getenv" => {
+            let [name] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            eval_extension_loaded_result(*extension, context, values)
+            eval_getenv_result(*name, values)
         }
-        "get_loaded_extensions" => {
-            let zend_extensions = match evaluated_args {
-                [] => false,
-                [flag] => values.truthy(*flag)?,
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            eval_get_loaded_extensions_result(zend_extensions, context, values)
-        }
-        "getenv" => match evaluated_args {
-            [] => eval_getenv_all_result(values),
-            [name] => eval_getenv_name_result(*name, values),
-            [name, _local_only] => eval_getenv_name_result(*name, values),
-            _ => Err(EvalStatus::RuntimeFatal),
-        },
         "exec" => {
             let [command] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
@@ -231,20 +186,17 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             };
             eval_ip2long_result(*value, values)
         }
-        "phpversion" => match evaluated_args {
-            [] => eval_phpversion_result(values),
-            [extension] => eval_phpversion_extension_result(*extension, context, values),
-            _ => Err(EvalStatus::RuntimeFatal),
-        },
-        "phpinfo" => match evaluated_args {
-            [] | [_] => eval_phpinfo_result(values),
-            _ => Err(EvalStatus::RuntimeFatal),
-        },
+        "phpversion" => {
+            if !evaluated_args.is_empty() {
+                return Err(EvalStatus::RuntimeFatal);
+            }
+            eval_phpversion_result(values)
+        }
         "putenv" => {
             let [assignment] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            eval_putenv_result(*assignment, context, values)
+            eval_putenv_result(*assignment, values)
         }
         "long2ip" => {
             let [value] = evaluated_args else {

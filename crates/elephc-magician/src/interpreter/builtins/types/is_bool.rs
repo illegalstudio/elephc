@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_bool",
+    name: "is_bool",
     area: Types,
+    params: [value],
     direct: IsBool,
     values: IsBool,
 }

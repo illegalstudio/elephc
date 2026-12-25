@@ -9,9 +9,12 @@
 
 use super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "php_uname",
+    name: "php_uname",
     area: NetworkEnv,
+    params: [mode = EvalBuiltinDefaultValue::String("a")],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

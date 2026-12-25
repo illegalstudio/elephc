@@ -8,7 +8,6 @@
 //! - Direct expression dispatch and already-evaluated argument dispatch stay
 //!   split so each dispatcher remains focused.
 
-mod alias;
 mod arity;
 mod direct;
 mod values;

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the unary stream helper.
 
 eval_builtin! {
-    contract: "stream_get_meta_data",
+    name: "stream_get_meta_data",
     area: Filesystem,
+    params: [stream],
     direct: Filesystem,
     values: Filesystem,
 }

@@ -11,8 +11,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_sizeof",
+    name: "ptr_sizeof",
     area: RawMemory,
+    params: [r#type],
     direct: PtrSizeof,
     values: PtrSizeof,
 }

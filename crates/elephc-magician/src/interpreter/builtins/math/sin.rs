@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "sin",
+    name: "sin",
     area: Math,
+    params: [num],
     direct: Sin,
     values: Sin,
 }

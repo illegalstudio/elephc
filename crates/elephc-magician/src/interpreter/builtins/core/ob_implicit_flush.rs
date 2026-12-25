@@ -10,9 +10,12 @@
 
 use super::super::super::*;
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "ob_implicit_flush",
+    name: "ob_implicit_flush",
     area: Core,
+    params: [enable = EvalBuiltinDefaultValue::Bool(true)],
     direct: Core,
     values: Core,
 }

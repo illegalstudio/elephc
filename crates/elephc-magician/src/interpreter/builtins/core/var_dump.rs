@@ -15,8 +15,10 @@ use super::print_r::{
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "var_dump",
+    name: "var_dump",
     area: Core,
+    params: [value],
+    variadic: values,
     direct: Core,
     values: Core,
 }
@@ -31,8 +33,11 @@ pub(in crate::interpreter) fn eval_builtin_var_dump(
     if args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let arguments = args.iter().cloned().map(EvalCallArg::positional).collect::<Vec<_>>();
-    eval_builtin_call("var_dump", &arguments, context, scope, values)
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_var_dump_result(&evaluated_args, context, values)
 }
 
 /// Emits already materialized values using PHP-style `var_dump()` debug formatting.
@@ -60,10 +65,7 @@ pub(in crate::interpreter) fn eval_var_dump_result(
         )?;
     }
     let output = values.string_bytes_value(&output)?;
-    let result = values.echo(output);
-    let cleanup = eval_release_value(context, values, output);
-    result?;
-    cleanup?;
+    values.echo(output)?;
     values.null()
 }
 
@@ -113,41 +115,12 @@ fn eval_var_dump_append_value(
             Ok(())
         }
         EVAL_TAG_RESOURCE => {
-            eval_var_dump_append_resource(value, context, values, depth, is_reference, output)
+            eval_var_dump_append_prefix(depth, is_reference, output);
+            output.extend_from_slice(b"resource(0) of type (stream)\n");
+            Ok(())
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
-}
-
-/// Appends one `var_dump()` resource line carrying its PHP resource id and type name.
-///
-/// The id is the runtime registry's, reached through the same `(int)` coercion
-/// `get_resource_id()` uses, NOT the eval-local payload: those are different
-/// numbers by construction (see `crate::stream_resources`). This line used to be
-/// the constant `resource(0) of type (stream)`, so every eval `var_dump()` of a
-/// stream printed the same wrong number regardless of how many were open.
-///
-/// The type name is likewise computed rather than baked in: PHP 8.5.6 renames a CLOSED
-/// resource to `Unknown`, and `eval_resource_type_name` reads that state from whichever
-/// of the two close representations applies (see
-/// `crate::interpreter::builtins::scalars::eval_resource_is_closed`).
-fn eval_var_dump_append_resource(
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-    depth: usize,
-    is_reference: bool,
-    output: &mut Vec<u8>,
-) -> Result<(), EvalStatus> {
-    let type_name = eval_resource_type_name(value, context, values)?;
-    let id = values.cast_int(value)?;
-    eval_var_dump_append_prefix(depth, is_reference, output);
-    output.extend_from_slice(b"resource(");
-    output.extend_from_slice(&values.string_bytes(id)?);
-    output.extend_from_slice(b") of type (");
-    output.extend_from_slice(type_name.as_bytes());
-    output.extend_from_slice(b")\n");
-    Ok(())
 }
 
 /// Appends one integer-like or float-like `var_dump()` scalar line.
@@ -227,10 +200,19 @@ fn eval_var_dump_append_array(
     output.extend_from_slice(len.to_string().as_bytes());
     output.extend_from_slice(b") {\n");
     for position in 0..len {
-        super::native_debug::with_entry(value, position, context, values, |key, element, context, values| {
-            eval_var_dump_append_array_key(key, values, depth + 1, output)?;
-            eval_var_dump_append_value(element, context, values, depth + 1, false, arrays_seen, objects_seen, output)
-        })?;
+        let key = values.array_iter_key(value, position)?;
+        let element = values.array_get(value, key)?;
+        eval_var_dump_append_array_key(key, values, depth + 1, output)?;
+        eval_var_dump_append_value(
+            element,
+            context,
+            values,
+            depth + 1,
+            false,
+            arrays_seen,
+            objects_seen,
+            output,
+        )?;
     }
     eval_var_dump_append_indent(depth, output);
     output.extend_from_slice(b"}\n");
@@ -251,9 +233,6 @@ fn eval_var_dump_append_object(
 ) -> Result<(), EvalStatus> {
     let identity = eval_debug_object_identity(value, values);
     let object_key = identity.unwrap_or(value.as_ptr() as usize as u64) as usize;
-    if runtime_ops::simplexml_properties::is_native(values, value, "")? {
-        return eval_var_dump_append_native_object(value, identity, object_key, context, values, depth, is_reference, arrays_seen, objects_seen, output);
-    }
     if objects_seen.contains(&object_key) {
         eval_var_dump_append_prefix(depth, is_reference, output);
         output.extend_from_slice(b"*RECURSION*\n");
@@ -290,47 +269,6 @@ fn eval_var_dump_append_object(
     Ok(())
 }
 
-/// Renders native debug properties while sharing recursion and streaming with AOT hooks.
-fn eval_var_dump_append_native_object(
-    value: RuntimeCellHandle,
-    identity: Option<u64>,
-    object_key: usize,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-    depth: usize,
-    is_reference: bool,
-    arrays_seen: &mut Vec<usize>,
-    objects_seen: &mut Vec<usize>,
-    output: &mut Vec<u8>,
-) -> Result<(), EvalStatus> {
-    if objects_seen.contains(&object_key) || values.debug_guard_find(value)? {
-        eval_var_dump_append_prefix(depth, is_reference, output);
-        output.extend_from_slice(b"*RECURSION*\n");
-        return Ok(());
-    }
-    let class_name = eval_debug_object_class_name(value, identity, context, values)?;
-    objects_seen.push(object_key);
-    let result = super::native_debug::with_guard(value, context, values, |context, values| {
-        eval_var_dump_append_prefix(depth, is_reference, output);
-        super::native_debug::flush(output, context, values)?;
-        super::native_debug::with_projection(value, context, values, |hash, context, values| {
-            let len = values.array_len(hash)?;
-            output.extend_from_slice(format!("object({class_name})#{object_key} ({len}) {{\n").as_bytes());
-            for position in 0..len {
-                super::native_debug::with_entry(hash, position, context, values, |key, element, context, values| {
-                    eval_var_dump_append_array_key(key, values, depth + 1, output)?;
-                    eval_var_dump_append_value(element, context, values, depth + 1, false, arrays_seen, objects_seen, output)
-                })?;
-            }
-            eval_var_dump_append_indent(depth, output);
-            output.extend_from_slice(b"}\n");
-            Ok(())
-        })
-    });
-    objects_seen.pop();
-    result
-}
-
 /// Appends one array key line for an indexed or associative `var_dump()` entry.
 fn eval_var_dump_append_array_key(
     key: RuntimeCellHandle,
@@ -359,12 +297,6 @@ fn eval_var_dump_append_object_key(
     output: &mut Vec<u8>,
 ) {
     eval_var_dump_append_indent(depth, output);
-    if let Some(numeric_key) = property.numeric_key {
-        output.extend_from_slice(b"[");
-        output.extend_from_slice(numeric_key.to_string().as_bytes());
-        output.extend_from_slice(b"]=>\n");
-        return;
-    }
     output.extend_from_slice(b"[\"");
     output.extend_from_slice(property.name.as_bytes());
     output.extend_from_slice(b"\"");

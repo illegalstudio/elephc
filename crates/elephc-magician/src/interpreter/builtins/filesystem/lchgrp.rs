@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the ownership/group helper.
 
 eval_builtin! {
-    contract: "lchgrp",
+    name: "lchgrp",
     area: Filesystem,
+    params: [filename, group],
     direct: Filesystem,
     values: Filesystem,
 }

@@ -123,7 +123,7 @@ return true;"#,
 
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
 
-    assert_eq!(values.output, "T:int:N:B:2:stringBintB:never:n:B:p:Q");
+    assert_eq!(values.output, "T:int:N:B:2:intBstringB:never:n:B:p:Q");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
@@ -146,7 +146,7 @@ return true;"#,
 
     assert_eq!(
         values.output,
-        "Function [ <user> function eval_reflect_string ] {||  - Parameters [3] {|    Parameter #0 [ <required> string $name ]|    Parameter #1 [ <optional> int $count = 3 ]|    Parameter #2 [ <optional> &...$items ]|  }|  - Return [ ?string ]|}|"
+        "Function [ <user> function eval_reflect_string ] {|  - Parameters [3] {|    Parameter #0 [ <required> string $name ]|    Parameter #1 [ <optional> int $count = 3 ]|    Parameter #2 [ <optional> &...$items ]|  }|  - Return [ ?string ]|}|"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
@@ -269,29 +269,6 @@ return true;"#,
 
     assert_eq!(values.output, "C:A:U:s:C:S:1:0:1:4:7:9");
     assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Keeps closure parameter attributes aligned with plain and variadic parameters.
-#[test]
-fn execute_program_reflection_preserves_eval_closure_parameter_attributes() {
-    let program = parse_fragment(
-        br#"$fn = function($plain, #[Marker('normal')] $marked, #[Marker('tail')] #[Extra] ...$rest) {};
-$params = (new ReflectionFunction($fn))->getParameters();
-echo count($params[0]->getAttributes()); echo ":";
-$marked = $params[1]->getAttributes();
-echo $marked[0]->getName(); echo ":";
-echo $marked[0]->getArguments()[0]; echo ":";
-$rest = $params[2]->getAttributes();
-echo $rest[0]->getArguments()[0]; echo ":";
-echo $rest[1]->getName();"#,
-    )
-    .expect("parse eval closure with parameter attributes");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    execute_program(&program, &mut scope, &mut values).expect("reflect eval closure parameter attributes");
-
-    assert_eq!(values.output, "0:Marker:normal:tail:Extra");
 }
 
 /// Verifies ReflectionFunction reports eval source file and line metadata.

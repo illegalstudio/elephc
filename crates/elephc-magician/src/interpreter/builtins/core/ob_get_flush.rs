@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "ob_get_flush",
+    name: "ob_get_flush",
     area: Core,
+    params: [],
     direct: Core,
     values: Core,
 }

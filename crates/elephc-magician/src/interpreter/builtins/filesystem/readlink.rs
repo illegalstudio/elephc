@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the symbolic-link target helper.
 
 eval_builtin! {
-    contract: "readlink",
+    name: "readlink",
     area: Filesystem,
+    params: [path],
     direct: Filesystem,
     values: Filesystem,
 }

@@ -86,23 +86,6 @@ return function_exists("array_map");"#,
     assert_eq!(values.output, "2:6:X:Y:v:L-1:R-N:13:24:7:Q-9:8:");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
-/// Verifies an internal function's callback binds arguments in PHP's engine-frame coercive
-/// mode even when the eval fragment declared strict types.
-#[test]
-fn execute_program_internal_callback_binding_stays_weak_under_strict_eval() {
-    let program = parse_fragment(
-        br#"declare(strict_types=1);
-$mapped = array_map(function (int $value): int { return $value; }, ["7"]);
-return $mapped[0];"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(values.get(result), FakeValue::Int(7));
-}
 /// Verifies eval `array_reduce()` folds values through a string callback.
 #[test]
 fn execute_program_dispatches_array_reduce_builtin() {
@@ -495,52 +478,6 @@ return function_exists("asort") && function_exists("arsort") && function_exists(
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
-/// Verifies eval key sorting applies PHP's `$flags` through every call shape.
-///
-/// The modes have to change the ANSWER, not just be accepted: `img2` sorts before `img10`
-/// only under `SORT_NATURAL`, `9` before `100` only under `SORT_STRING`, and `A`/`a` compare
-/// equal under `SORT_FLAG_CASE` so a stable sort leaves them in insertion order.
-///
-/// The `call_user_func_array` line covers the dynamic binder, which now has a second
-/// parameter name to bind. Its receiver is passed by value, so PHP warns and the array is
-/// left exactly as it was.
-#[test]
-fn execute_program_applies_key_sort_flags() {
-    let program = parse_fragment(
-        br#"$a = ["img12" => 1, "img10" => 1, "img2" => 1, "IMG1" => 1];
-echo ksort($a, SORT_NATURAL) . ":";
-foreach ($a as $key => $value) { echo $key . ";"; }
-echo ":";
-$b = [10 => 1, 9 => 1, 100 => 1];
-echo krsort($b, SORT_STRING) . ":";
-foreach ($b as $key => $value) { echo $key . ";"; }
-echo ":";
-$c = ["b" => 1, "A" => 1, "a" => 1, "B" => 1];
-echo ksort(flags: SORT_STRING | SORT_FLAG_CASE, array: $c) . ":";
-foreach ($c as $key => $value) { echo $key . ";"; }
-echo ":";
-$d = ["x10" => 1, "x9" => 1];
-echo call_user_func_array("ksort", ["array" => $d, "flags" => SORT_NATURAL]) . ":";
-foreach ($d as $key => $value) { echo $key . ";"; }
-echo ":";
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "1:IMG1;img2;img10;img12;:1:9;100;10;:1:A;a;b;B;:1:x10;x9;:"
-    );
-    assert_eq!(
-        values.warnings,
-        vec!["ksort(): Argument #1 ($array) must be passed by reference, value given"]
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
 /// Verifies eval natural sort builtins preserve keys and use natural string order.
 #[test]
 fn execute_program_dispatches_natural_sort_builtins() {
@@ -669,107 +606,6 @@ return function_exists("usort") && function_exists("uasort") && function_exists(
     assert_eq!(
         values.warnings,
         vec!["usort(): Argument #1 ($array) must be passed by reference, value given"]
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies eval internal array pointer builtins read and move the cursor like PHP.
-#[test]
-fn execute_program_dispatches_array_pointer_builtins() {
-    let program = parse_fragment(
-        br#"$a = [1, 2, 3];
-echo key($a) . ":" . current($a) . ":";
-echo next($a) . ":" . key($a) . ":";
-echo prev($a) . ":" . key($a) . ":";
-echo prev($a) . ":";
-echo (key($a) === null ? "NULL" : "K") . ":";
-echo (current($a) === false ? "FALSE" : "C") . ":";
-echo next($a) . ":";
-echo (key($a) === null ? "NULL" : "K") . ":";
-echo reset($a) . ":" . key($a) . ":";
-echo end($a) . ":" . key($a) . ":";
-echo next($a) . ":";
-echo (key($a) === null ? "NULL" : "K") . ":";
-echo prev($a) . ":";
-echo (key($a) === null ? "NULL" : "K") . ":";
-return function_exists("key") && function_exists("current") && function_exists("next")
-    && function_exists("prev") && function_exists("reset") && function_exists("end");"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(values.output, "0:1:2:1:1:0::NULL:FALSE::NULL:1:0:3:2::NULL::NULL:");
-    assert!(values.warnings.is_empty());
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-/// Verifies eval internal array pointers survive foreach and follow assoc key order.
-#[test]
-fn execute_program_array_pointer_builtins_track_assoc_empty_and_replaced_arrays() {
-    let program = parse_fragment(
-        br#"$b = ["x" => 1, "y" => 2];
-echo key($b) . ":" . current($b) . ":";
-echo next($b) . ":" . key($b) . ":";
-foreach ($b as $k => $v) { echo $k . $v; }
-echo ":" . key($b) . ":";
-echo current(array: $b) . ":" . key(array: $b) . ":";
-echo (next(array: $b) === false ? "FALSE" : "N") . ":" . (key($b) === null ? "NULL" : "K") . ":";
-$e = [];
-echo (key($e) === null ? "NULL" : "K") . ":";
-echo (current($e) === false ? "FALSE" : "C") . ":";
-echo (reset($e) === false ? "FALSE" : "R") . ":";
-echo (end($e) === false ? "FALSE" : "E") . ":";
-echo (next($e) === false ? "FALSE" : "N") . ":";
-echo (prev($e) === false ? "FALSE" : "P") . ":";
-$c = [1, 2, 3];
-next($c);
-$c = [4, 5, 6];
-echo key($c) . ":" . current($c) . ":";
-return function_exists("reset");"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "x:1:2:y:x1y2:y:2:y:FALSE:NULL:NULL:FALSE:FALSE:FALSE:FALSE:FALSE:0:4:"
-    );
-    assert!(values.warnings.is_empty());
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-/// Verifies eval internal array pointer movers warn and skip writeback on by-value calls.
-#[test]
-fn execute_program_array_pointer_builtins_warn_on_by_value_calls() {
-    let program = parse_fragment(
-        br#"$d = [1, 2, 3];
-next($d);
-echo call_user_func("next", $d) . ":" . key($d) . ":";
-echo call_user_func("key", $d) . ":" . call_user_func("current", $d) . ":";
-echo call_user_func_array("reset", [$d]) . ":" . key($d) . ":";
-echo call_user_func("end", $d) . ":" . key($d) . ":";
-$f = "next";
-echo $f($d) . ":" . key($d) . ":";
-return function_exists("prev");"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(values.output, "3:1:1:2:1:1:3:1:3:2:");
-    assert_eq!(
-        values.warnings,
-        vec![
-            "next(): Argument #1 ($array) must be passed by reference, value given",
-            "reset(): Argument #1 ($array) must be passed by reference, value given",
-            "end(): Argument #1 ($array) must be passed by reference, value given",
-        ]
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

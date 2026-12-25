@@ -19,7 +19,7 @@ use super::*;
 mod timezone_identifier_table;
 
 const EVAL_TZ_VERSION: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shared/tz/version.data"));
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../elephc-tz/data/version.data"));
 const EVAL_DATETIMEZONE_ALL: i64 = 2047;
 const EVAL_DATETIMEZONE_PER_COUNTRY: i64 = 4096;
 const EVAL_DATETIMEZONE_PER_COUNTRY_ERROR: &str = concat!(
@@ -36,18 +36,11 @@ pub(in crate::interpreter) fn eval_date_procedural_alias_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let Some(name) = eval_date_alias_key(name) else {
+    if eval_date_alias_key(name).is_none() {
         return Ok(None);
-    };
-    with_eval_call_arguments(args, context, scope, values, |arguments, context, _, values| {
-        if eval_date_alias_should_fall_back_to_builtin(&name, &arguments) {
-            // Named mktime/gmmktime calls keep their already evaluated operands at fallback.
-            eval_bound_builtin_call(&name, arguments, context, values)
-        } else {
-            eval_date_procedural_alias_with_evaluated_args(&name, arguments, context, values)?
-                .ok_or(EvalStatus::UnsupportedConstruct)
-        }
-    }).map(Some)
+    }
+    let evaluated_args = eval_call_arg_values(args, context, scope, values)?;
+    eval_date_procedural_alias_with_evaluated_args(name, evaluated_args, context, values)
 }
 
 /// Attempts to execute one procedural date/time alias from positional runtime values.
@@ -61,7 +54,6 @@ pub(in crate::interpreter) fn eval_date_procedural_alias_with_values(
         .iter()
         .copied()
         .map(|value| EvaluatedCallArg {
-            evaluation_owner: None,
             name: None,
             value,
             ref_target: None,

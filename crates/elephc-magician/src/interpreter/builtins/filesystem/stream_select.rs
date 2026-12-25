@@ -9,9 +9,19 @@
 //! - `stream_select()` rewrites read/write/except arrays through by-reference
 //!   targets after validating resource handles.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "stream_select",
+    name: "stream_select",
     area: Filesystem,
+    params: [
+        read: by_ref,
+        write: by_ref,
+        except: by_ref,
+        seconds,
+        microseconds = EvalBuiltinDefaultValue::Int(0)
+    ],
+    by_ref: [read, write, except],
     direct: none,
     values: Filesystem,
 }
@@ -29,10 +39,12 @@ pub(in crate::interpreter) fn eval_stream_select_declared_call(
     if !(4..=5).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let args = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&args, context, scope, values, |arguments, context, _, values| {
-        eval_stream_select_declared_values_result(arguments, context, values)
-    })
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    for arg in args {
+        evaluated_args.push(eval_expr(arg, context, scope, values)?);
+    }
+    eval_stream_select_by_value_ref_warnings(evaluated_args.len(), values)?;
+    eval_stream_select_result(&evaluated_args, context, values)
 }
 
 /// Evaluates `stream_select()` from already evaluated by-value arguments.
@@ -52,29 +64,28 @@ pub(in crate::interpreter) fn eval_builtin_stream_select_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
-        let (bound, _) = bind_evaluated_ref_builtin_args(
-            &["read", "write", "except", "seconds", "microseconds"],
-            &evaluated_args,
-            false,
-        )?;
-        let read = required_evaluated_ref_arg(&bound, 0)?;
-        let write = required_evaluated_ref_arg(&bound, 1)?;
-        let except = required_evaluated_ref_arg(&bound, 2)?;
-        let seconds = required_evaluated_ref_arg(&bound, 3)?;
-        let targets = vec![
-            read.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-            write.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-            except.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-        ];
-        let mut selected_args = vec![read.value, write.value, except.value, seconds.value];
-        if let Some(microseconds) = optional_evaluated_ref_arg(&bound, 4) {
-            selected_args.push(microseconds.value);
-        }
-        let result = eval_stream_select_result(&selected_args, context, values)?;
-        eval_write_stream_select_empty_arrays(&targets, context, values)?;
-        Ok(result)
-    })
+    let evaluated_args = eval_call_arg_values(args, context, scope, values)?;
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["read", "write", "except", "seconds", "microseconds"],
+        &evaluated_args,
+        false,
+    )?;
+    let read = required_evaluated_ref_arg(&bound, 0)?;
+    let write = required_evaluated_ref_arg(&bound, 1)?;
+    let except = required_evaluated_ref_arg(&bound, 2)?;
+    let seconds = required_evaluated_ref_arg(&bound, 3)?;
+    let targets = vec![
+        read.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
+        write.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
+        except.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
+    ];
+    let mut selected_args = vec![read.value, write.value, except.value, seconds.value];
+    if let Some(microseconds) = optional_evaluated_ref_arg(&bound, 4) {
+        selected_args.push(microseconds.value);
+    }
+    let result = eval_stream_select_result(&selected_args, context, values)?;
+    eval_write_stream_select_empty_arrays(&targets, context, values)?;
+    Ok(result)
 }
 
 /// Evaluates materialized `stream_select(...)` arguments.
@@ -155,7 +166,8 @@ fn eval_stream_select_cast_value(
     if values.type_tag(value)? != EVAL_TAG_RESOURCE {
         return Ok(());
     }
-    let Ok(id) = eval_resource_payload(value, values) else {
+    let display_id = eval_int_value(value, values)?;
+    let Some(id) = display_id.checked_sub(1) else {
         return Ok(());
     };
     let Some(result) =

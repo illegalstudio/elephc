@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_scalar",
+    name: "is_scalar",
     area: Types,
+    params: [value],
     direct: IsScalar,
     values: IsScalar,
 }

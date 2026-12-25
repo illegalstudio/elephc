@@ -1,16 +1,42 @@
 //! Purpose:
-//! Joins Magician to the shared runtime builtin contract for `fmod`.
+//! Eval registry entry and implementation for `fmod`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::registry` inventory assembly.
+//! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Behavior dispatches by `RuntimeBuiltinId` through the versioned
-//!   generated-runtime boxed-cell ABI; no Magician algorithm lives here.
+//! - Runtime numeric coercion and PHP edge cases stay delegated to `RuntimeValueOps`.
+
+use super::super::super::*;
 
 eval_builtin! {
-    contract: "fmod",
+    name: "fmod",
     area: Math,
-    direct: none,
-    values: none,
+    params: [num1, num2],
+    direct: Fmod,
+    values: Fmod,
+}
+
+/// Evaluates PHP `fmod()` over two eval expressions.
+pub(in crate::interpreter) fn eval_builtin_fmod(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let [left, right] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let left = eval_expr(left, context, scope, values)?;
+    let right = eval_expr(right, context, scope, values)?;
+    eval_fmod_result(left, right, values)
+}
+
+/// Applies PHP `fmod()` to two already evaluated values.
+pub(in crate::interpreter) fn eval_fmod_result(
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    values.fmod(left, right)
 }

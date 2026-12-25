@@ -340,6 +340,20 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_pcre2",
+        env_var: "ELEPHC_PCRE2_LIB_DIR",
+        crate_name: "elephc-pcre2",
+        flag_name: "pcre2",
+        // PCRE2 POSIX-wrapper compatibility shim over libpcre2-8: no link-time
+        // side effects, so a plain `-l elephc_pcre2` is sufficient.
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["pcre"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_phar",
         env_var: "ELEPHC_PHAR_LIB_DIR",
         crate_name: "elephc-phar",

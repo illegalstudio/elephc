@@ -26,29 +26,6 @@ return call_user_func_array("dyn", [4, 5]);"#,
 
     assert_eq!(values.get(result), FakeValue::Int(9));
 }
-
-/// Verifies a missing required parameter raises a catchable `ArgumentCountError`.
-#[test]
-fn execute_program_call_user_func_array_missing_required_parameter_is_catchable() {
-    let program = parse_fragment(
-        br#"function dyn($value, $missing) { return $value; }
-try { call_user_func_array("dyn", [1]); }
-catch (ArgumentCountError $error) { return get_class($error); }
-return "missed";"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values)
-        .expect("catch missing required parameter");
-
-    assert_eq!(
-        values.get(result),
-        FakeValue::String("ArgumentCountError".to_string())
-    );
-}
-
 /// Verifies `call_user_func_array` string keys bind eval-declared parameters by name.
 #[test]
 fn execute_program_call_user_func_array_binds_declared_named_args() {
@@ -91,45 +68,21 @@ fn execute_context_function_call_array_binds_declared_named_args() {
 
     assert_eq!(values.get(result), FakeValue::Int(12));
 }
-/// Ordering errors are catchable and use the call-array message without an unpacking suffix.
+/// Verifies `call_user_func_array` rejects positional values after named keys.
 #[test]
 fn execute_program_call_user_func_array_rejects_positional_after_named_arg() {
     let program = parse_fragment(
         br#"function dyn($x, $y) { return $x + $y; }
-try { call_user_func_array("dyn", ["y" => 2, 1]); }
-catch (Error $error) { return get_class($error) . ":" . $error->getMessage(); }
-return "missed";"#,
+return call_user_func_array("dyn", ["y" => 2, 1]);"#,
     )
     .expect("parse eval fragment");
     let mut scope = ElephcEvalScope::new();
     let mut values = FakeOps::default();
 
-    let result = execute_program(&program, &mut scope, &mut values).expect("catch argument ordering error");
+    let result = execute_program(&program, &mut scope, &mut values);
 
-    assert_eq!(values.get(result), FakeValue::String(
-        "Error:Cannot use positional argument after named argument".to_string(),
-    ));
+    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
 }
-
-/// Context-level call arrays retain the same catchable error and shorter ordering message.
-#[test]
-fn execute_context_function_call_array_rejects_positional_after_named_arg() {
-    let program = parse_fragment(br#"function dyn($x, $y) { return $x + $y; }
-return ["y" => 2, 1];"#).expect("parse context call-array fragment");
-    let mut context = ElephcEvalContext::new();
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    let args = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
-        .expect("create context call array");
-    let result = execute_context_function_call_array(&mut context, "dyn", args, &mut values);
-    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
-    let error = context.take_pending_throw().expect("pending argument ordering Error");
-    let message = values.property_get(error, "message").expect("ordering message");
-    assert_eq!(values.get(message), FakeValue::String(
-        "Cannot use positional argument after named argument".to_string(),
-    ));
-}
-
 /// Verifies `call_user_func_array` inside eval can dispatch a supported builtin.
 #[test]
 fn execute_program_call_user_func_array_dispatches_builtin() {
@@ -205,8 +158,7 @@ fn execute_program_call_user_func_array_releases_literal_callback_after_arg_arra
 
     let result = execute_program(&program, &mut scope, &mut values);
 
-    // The undefined constant throws PHP's `Error`.
-    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
     assert!(
         values
             .releases

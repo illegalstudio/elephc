@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the process umask helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "umask",
+    name: "umask",
     area: Filesystem,
+    params: [mask = EvalBuiltinDefaultValue::Null],
     direct: Filesystem,
     values: Filesystem,
 }

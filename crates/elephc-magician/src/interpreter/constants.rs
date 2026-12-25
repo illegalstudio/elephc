@@ -11,23 +11,6 @@
 
 use std::sync::atomic::AtomicU64;
 
-/// `parse_url()` component selector for the scheme.
-pub(super) const EVAL_PHP_URL_SCHEME: i64 = 0;
-/// `parse_url()` component selector for the host.
-pub(super) const EVAL_PHP_URL_HOST: i64 = 1;
-/// `parse_url()` component selector for the port.
-pub(super) const EVAL_PHP_URL_PORT: i64 = 2;
-/// `parse_url()` component selector for the user name.
-pub(super) const EVAL_PHP_URL_USER: i64 = 3;
-/// `parse_url()` component selector for the password.
-pub(super) const EVAL_PHP_URL_PASS: i64 = 4;
-/// `parse_url()` component selector for the path.
-pub(super) const EVAL_PHP_URL_PATH: i64 = 5;
-/// `parse_url()` component selector for the query.
-pub(super) const EVAL_PHP_URL_QUERY: i64 = 6;
-/// `parse_url()` component selector for the fragment.
-pub(super) const EVAL_PHP_URL_FRAGMENT: i64 = 7;
-
 /// Hash algorithm names supported by eval `hash_algos()`, matching native runtime order.
 pub(super) const EVAL_HASH_ALGOS: &[&str] = &[
     "md2",
@@ -89,6 +72,7 @@ pub(super) const EVAL_STREAM_FILTERS: &[&str] = &[
     "string.toupper",
     "string.tolower",
     "string.rot13",
+    "string.strip_tags",
     "convert.base64-encode",
     "convert.base64-decode",
     "convert.quoted-printable-encode",
@@ -101,18 +85,73 @@ pub(super) const EVAL_STREAM_FILTERS: &[&str] = &[
     "bzip2.decompress",
 ];
 
-/// Class-like names the shared catalog attributes to `ext/spl`, as eval `spl_classes()` reports
-/// them and as reflection treats them (compiler-injected, not eval-declared).
-pub(super) fn eval_spl_class_names() -> &'static [&'static str] {
-    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        elephc_builtin_contract::classes()
-            .iter()
-            .filter(|class| class.module == elephc_builtin_contract::PhpModule::Spl && !class.internal)
-            .map(|class| class.name)
-            .collect()
-    })
-}
+/// SPL/core type names reported by eval `spl_classes()`.
+///
+/// Mirrors `src/codegen/builtins/spl/mod.rs::SPL_CLASS_NAMES` so dynamic eval
+/// exposes the same static registry snapshot as native code.
+pub(super) const EVAL_SPL_CLASS_NAMES: &[&str] = &[
+    "AppendIterator",
+    "ArrayAccess",
+    "ArrayIterator",
+    "ArrayObject",
+    "BadFunctionCallException",
+    "BadMethodCallException",
+    "CachingIterator",
+    "CallbackFilterIterator",
+    "Countable",
+    "DomainException",
+    "DirectoryIterator",
+    "EmptyIterator",
+    "Error",
+    "Exception",
+    "FilterIterator",
+    "FilesystemIterator",
+    "GlobIterator",
+    "InfiniteIterator",
+    "InvalidArgumentException",
+    "Iterator",
+    "IteratorAggregate",
+    "IteratorIterator",
+    "JsonSerializable",
+    "LengthException",
+    "LimitIterator",
+    "LogicException",
+    "MultipleIterator",
+    "NoRewindIterator",
+    "OuterIterator",
+    "OutOfBoundsException",
+    "OutOfRangeException",
+    "OverflowException",
+    "ParentIterator",
+    "RangeException",
+    "RecursiveArrayIterator",
+    "RecursiveCachingIterator",
+    "RecursiveCallbackFilterIterator",
+    "RecursiveDirectoryIterator",
+    "RecursiveFilterIterator",
+    "RecursiveIterator",
+    "RecursiveIteratorIterator",
+    "RecursiveRegexIterator",
+    "RegexIterator",
+    "RuntimeException",
+    "SeekableIterator",
+    "SplDoublyLinkedList",
+    "SplFixedArray",
+    "SplFileInfo",
+    "SplFileObject",
+    "SplObserver",
+    "SplQueue",
+    "SplStack",
+    "SplSubject",
+    "SplTempFileObject",
+    "Stringable",
+    "Throwable",
+    "Traversable",
+    "TypeError",
+    "UnderflowException",
+    "UnexpectedValueException",
+    "ValueError",
+];
 
 /// Full English month names used by eval `date()`.
 pub(super) const EVAL_MONTH_NAMES: &[&str; 12] = &[
@@ -150,31 +189,8 @@ pub(super) const EVAL_WEEKDAY_NAMES: &[&str; 7] = &[
 pub(super) const EVAL_WEEKDAY_SHORT_NAMES: &[&str; 7] =
     &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// `PHP_MAJOR_VERSION` — invariant across every profile elephc supports, so unlike
-/// `PHP_VERSION` / `PHP_VERSION_ID` / `PHP_MINOR_VERSION` it needs no lookup through
-/// [`crate::eval_php_profile`]: 8.2 through 8.5 all report `8`.
-pub(super) const EVAL_PHP_MAJOR_VERSION: i64 = 8;
-
-/// `PHP_RELEASE_VERSION` — always `0`, and therefore invariant across profiles: elephc
-/// targets a language profile, not an upstream patch release, so there is no engine build
-/// whose patch component could differ. Reference PHP 8.5.6 reports `6`.
-pub(super) const EVAL_PHP_RELEASE_VERSION: i64 = 0;
-
-/// `PHP_EXTRA_VERSION` — the empty string, exactly as reference PHP reports for a release
-/// build (verified on 8.5.6), and invariant across profiles for the same reason
-/// [`EVAL_PHP_RELEASE_VERSION`] is.
-pub(super) const EVAL_PHP_EXTRA_VERSION: &str = "";
-
-/// `PHP_SAPI` reported from inside `eval()`.
-///
-/// KEEP IN SYNC with `crate::web_prelude::sapi_name()` in the compiler. Unlike the version
-/// surface — which the compiler forwards through
-/// [`crate::eval_php_profile::set_eval_php_version_id`] — nothing forwards `--web`, so this
-/// stays the CLI default, the same choice `opcache_reset` makes with `is_web_sapi = false`.
-/// DOCUMENTED DIVERGENCE: inside a `--web` binary, native `PHP_SAPI` is `cli-server` while
-/// `eval('echo PHP_SAPI;')` reports `cli`. Closing it would take the same one-call bridge the
-/// version surface uses.
-pub(super) const EVAL_PHP_SAPI: &str = "cli";
+/// Root package manifest used to mirror native `phpversion()` in the eval crate.
+pub(super) const EVAL_ROOT_CARGO_TOML: &str = include_str!("../../../../Cargo.toml");
 
 pub(super) const DEFINE_ALREADY_DEFINED_WARNING: &str =
     "Warning: define(): Constant already defined\n";
@@ -187,26 +203,19 @@ pub(super) const EVAL_PATHINFO_BASENAME: i64 = 2;
 pub(super) const EVAL_PATHINFO_EXTENSION: i64 = 4;
 pub(super) const EVAL_PATHINFO_FILENAME: i64 = 8;
 pub(super) const EVAL_PATHINFO_ALL: i64 = 15;
-// `fnmatch(3)` flag values follow the platform Magician is linked into, exactly like the
-// compiler's per-target table in `codegen_support::prescan`: Apple libc spells NOESCAPE 1 /
-// PATHNAME 2, glibc the other way round. The catalog marks both `TargetDependent`.
-pub(super) const EVAL_FNM_NOESCAPE: i64 =
-    if cfg!(any(target_os = "macos", target_os = "ios")) { 1 } else { 2 };
-pub(super) const EVAL_FNM_PATHNAME: i64 =
-    if cfg!(any(target_os = "macos", target_os = "ios")) { 2 } else { 1 };
+pub(super) const EVAL_FNM_NOESCAPE: i64 = 1;
+pub(super) const EVAL_FNM_PATHNAME: i64 = 2;
 pub(super) const EVAL_FNM_PERIOD: i64 = 4;
 pub(super) const EVAL_FNM_CASEFOLD: i64 = 16;
+pub(super) const EVAL_LOCK_SH: i64 = 1;
+pub(super) const EVAL_LOCK_EX: i64 = 2;
+pub(super) const EVAL_LOCK_UN: i64 = 3;
+pub(super) const EVAL_LOCK_NB: i64 = 4;
 pub(super) const EVAL_ARRAY_FILTER_USE_VALUE: i64 = 0;
 pub(super) const EVAL_ARRAY_FILTER_USE_BOTH: i64 = 1;
 pub(super) const EVAL_ARRAY_FILTER_USE_KEY: i64 = 2;
 pub(super) const EVAL_COUNT_NORMAL: i64 = 0;
 pub(super) const EVAL_COUNT_RECURSIVE: i64 = 1;
-/// `round()` breaks exact `.5` ties toward zero.
-pub(super) const EVAL_PHP_ROUND_HALF_DOWN: i64 = 2;
-/// `round()` breaks exact `.5` ties toward the nearest even digit.
-pub(super) const EVAL_PHP_ROUND_HALF_EVEN: i64 = 3;
-/// `round()` breaks exact `.5` ties toward the nearest odd digit.
-pub(super) const EVAL_PHP_ROUND_HALF_ODD: i64 = 4;
 pub(super) const EVAL_PREG_SPLIT_NO_EMPTY: i64 = 1;
 pub(super) const EVAL_PREG_SPLIT_DELIM_CAPTURE: i64 = 2;
 pub(super) const EVAL_PREG_SPLIT_OFFSET_CAPTURE: i64 = 4;
@@ -214,13 +223,25 @@ pub(super) const EVAL_PREG_PATTERN_ORDER: i64 = 1;
 pub(super) const EVAL_PREG_SET_ORDER: i64 = 2;
 pub(super) const EVAL_PREG_OFFSET_CAPTURE: i64 = 256;
 pub(super) const EVAL_PREG_UNMATCHED_AS_NULL: i64 = 512;
+pub(super) const EVAL_PREG_GREP_INVERT: i64 = 1;
+pub(super) const EVAL_PREG_NO_ERROR: i64 = 0;
+pub(super) const EVAL_PREG_INTERNAL_ERROR: i64 = 1;
+pub(super) const EVAL_PREG_BACKTRACK_LIMIT_ERROR: i64 = 2;
+pub(super) const EVAL_PREG_RECURSION_LIMIT_ERROR: i64 = 3;
+pub(super) const EVAL_PREG_BAD_UTF8_ERROR: i64 = 4;
+pub(super) const EVAL_PREG_BAD_UTF8_OFFSET_ERROR: i64 = 5;
+pub(super) const EVAL_PREG_JIT_STACKLIMIT_ERROR: i64 = 6;
+pub(super) const EVAL_JSON_ERROR_NONE: i64 = 0;
 pub(super) const EVAL_JSON_ERROR_DEPTH: i64 = 1;
+pub(super) const EVAL_JSON_ERROR_STATE_MISMATCH: i64 = 2;
 pub(super) const EVAL_JSON_ERROR_CTRL_CHAR: i64 = 3;
 pub(super) const EVAL_JSON_ERROR_SYNTAX: i64 = 4;
 pub(super) const EVAL_JSON_ERROR_UTF8: i64 = 5;
+pub(super) const EVAL_JSON_ERROR_RECURSION: i64 = 6;
 pub(super) const EVAL_JSON_ERROR_INF_OR_NAN: i64 = 7;
+pub(super) const EVAL_JSON_ERROR_UNSUPPORTED_TYPE: i64 = 8;
+pub(super) const EVAL_JSON_ERROR_INVALID_PROPERTY_NAME: i64 = 9;
 pub(super) const EVAL_JSON_ERROR_UTF16: i64 = 10;
-pub(super) const EVAL_JSON_ERROR_NON_BACKED_ENUM: i64 = 11;
 pub(super) const EVAL_JSON_HEX_TAG: i64 = 1;
 pub(super) const EVAL_JSON_HEX_AMP: i64 = 2;
 pub(super) const EVAL_JSON_HEX_APOS: i64 = 4;
@@ -233,7 +254,6 @@ pub(super) const EVAL_JSON_PRETTY_PRINT: i64 = 128;
 pub(super) const EVAL_JSON_UNESCAPED_UNICODE: i64 = 256;
 pub(super) const EVAL_JSON_PARTIAL_OUTPUT_ON_ERROR: i64 = 512;
 pub(super) const EVAL_JSON_PRESERVE_ZERO_FRACTION: i64 = 1024;
-pub(super) const EVAL_JSON_UNESCAPED_LINE_TERMINATORS: i64 = 2048;
 pub(super) const EVAL_JSON_INVALID_UTF8_IGNORE: i64 = 1_048_576;
 pub(super) const EVAL_JSON_INVALID_UTF8_SUBSTITUTE: i64 = 2_097_152;
 pub(super) const EVAL_JSON_THROW_ON_ERROR: i64 = 4_194_304;

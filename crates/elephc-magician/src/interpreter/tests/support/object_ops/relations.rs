@@ -14,14 +14,9 @@ pub(super) fn fake_runtime_exception_like_class(class_name: &str) -> bool {
         "Exception",
         "JsonException",
         "ReflectionException",
-        "RuntimeException",
         "Error",
-        "ArithmeticError",
-        "DivisionByZeroError",
-        "FiberError",
         "ValueError",
         "TypeError",
-        "ArgumentCountError",
     ]
     .iter()
     .any(|known| class_name.eq_ignore_ascii_case(known))
@@ -67,25 +62,9 @@ pub(super) fn fake_runtime_object_is_a(class_name: &str, target_class: &str, exc
             .any(|known| class_name.eq_ignore_ascii_case(known));
     }
     if target_class.eq_ignore_ascii_case("Error") {
-        return [
-            "Error",
-            "ArithmeticError",
-            "DivisionByZeroError",
-            "FiberError",
-            "ValueError",
-            "TypeError",
-            "ArgumentCountError",
-        ]
+        return ["Error", "ValueError", "TypeError"]
             .iter()
             .any(|known| class_name.eq_ignore_ascii_case(known));
-    }
-    if target_class.eq_ignore_ascii_case("ArithmeticError") {
-        return ["ArithmeticError", "DivisionByZeroError"]
-            .iter()
-            .any(|known| class_name.eq_ignore_ascii_case(known));
-    }
-    if target_class.eq_ignore_ascii_case("TypeError") {
-        return class_name.eq_ignore_ascii_case("ArgumentCountError");
     }
     false
 }

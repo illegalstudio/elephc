@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "is_long",
+    name: "is_long",
     area: Types,
+    params: [value],
     direct: IsLong,
     values: IsLong,
 }

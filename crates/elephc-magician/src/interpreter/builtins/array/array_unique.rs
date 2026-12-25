@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "array_unique",
+    name: "array_unique",
     area: Array,
+    params: [array],
     direct: ArrayUnique,
     values: ArrayUnique,
 }

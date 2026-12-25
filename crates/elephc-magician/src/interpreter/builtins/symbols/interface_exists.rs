@@ -7,9 +7,12 @@
 //! Key details:
 //! - Lookup checks eval interface declarations before generated/AOT runtime metadata.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "interface_exists",
+    name: "interface_exists",
     area: Symbols,
+    params: [interface, autoload = EvalBuiltinDefaultValue::Bool(true)],
     direct: Symbols,
     values: Symbols,
 }

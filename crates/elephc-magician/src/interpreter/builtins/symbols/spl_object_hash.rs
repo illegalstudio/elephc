@@ -8,8 +8,9 @@
 //! - Object identity semantics are shared with `spl_object_id()`.
 
 eval_builtin! {
-    contract: "spl_object_hash",
+    name: "spl_object_hash",
     area: Symbols,
+    params: [object],
     direct: Symbols,
     values: Symbols,
 }

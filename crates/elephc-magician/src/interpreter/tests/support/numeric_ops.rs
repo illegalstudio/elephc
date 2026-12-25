@@ -109,17 +109,14 @@ impl FakeOps {
         let right = self.fake_numeric(&self.get(right));
         self.float(left % right)
     }
-    /// Adds fake numeric cells, promoting overflowing integers to floats like PHP.
+    /// Adds fake numeric cells for interpreter tests.
     pub(super) fn runtime_add(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match (self.get(left), self.get(right)) {
-            (FakeValue::Int(left), FakeValue::Int(right)) => match left.checked_add(right) {
-                Some(sum) => self.int(sum),
-                None => self.float(left as f64 + right as f64),
-            },
+            (FakeValue::Int(left), FakeValue::Int(right)) => self.int(left + right),
             (left, right) => self.float(self.fake_numeric(&left) + self.fake_numeric(&right)),
         }
     }
@@ -254,17 +251,10 @@ impl FakeOps {
             EvalBinOp::LooseNotEq => !self.loose_eq(left, right),
             EvalBinOp::StrictEq => self.strict_eq(left, right),
             EvalBinOp::StrictNotEq => !self.strict_eq(left, right),
-            EvalBinOp::Lt | EvalBinOp::LtEq | EvalBinOp::Gt | EvalBinOp::GtEq => {
-                let (ordering, unordered) = self.php_ordering(left, right);
-                !unordered
-                    && match op {
-                        EvalBinOp::Lt => ordering.is_lt(),
-                        EvalBinOp::LtEq => ordering.is_le(),
-                        EvalBinOp::Gt => ordering.is_gt(),
-                        EvalBinOp::GtEq => ordering.is_ge(),
-                        _ => unreachable!("relational arm filters the opcode"),
-                    }
-            }
+            EvalBinOp::Lt => self.numeric(left)? < self.numeric(right)?,
+            EvalBinOp::LtEq => self.numeric(left)? <= self.numeric(right)?,
+            EvalBinOp::Gt => self.numeric(left)? > self.numeric(right)?,
+            EvalBinOp::GtEq => self.numeric(left)? >= self.numeric(right)?,
             EvalBinOp::Add
             | EvalBinOp::Sub
             | EvalBinOp::Mul
@@ -292,50 +282,15 @@ impl FakeOps {
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let (ordering, _unordered) = self.php_ordering(left, right);
-        let value = match ordering {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Greater => 1,
+        let left = self.numeric(left)?;
+        let right = self.numeric(right)?;
+        let value = if left < right {
+            -1
+        } else if left > right {
+            1
+        } else {
+            0
         };
         self.int(value)
-    }
-
-    /// Compares fake integer and string array keys using PHP regular-sort rules.
-    pub(super) fn runtime_regular_key_compare(
-        &self,
-        left: RuntimeCellHandle,
-        right: RuntimeCellHandle,
-    ) -> Result<i64, EvalStatus> {
-        let left = self.key(left)?;
-        let right = self.key(right)?;
-        let order = match (&left, &right) {
-            (FakeKey::Int(left), FakeKey::Int(right)) => left.cmp(right),
-            (FakeKey::String(left), FakeKey::String(right)) => {
-                match (std::str::from_utf8(left).ok().and_then(|value| value.parse::<f64>().ok()), std::str::from_utf8(right).ok().and_then(|value| value.parse::<f64>().ok())) {
-                    (Some(left), Some(right)) => left
-                        .partial_cmp(&right)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                    _ => left.cmp(right),
-                }
-            }
-            (FakeKey::Int(left), FakeKey::String(right)) => match std::str::from_utf8(right).ok().and_then(|value| value.parse::<f64>().ok()) {
-                Some(right) => (*left as f64)
-                    .partial_cmp(&right)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                None => left.to_string().as_bytes().cmp(right),
-            },
-            (FakeKey::String(left), FakeKey::Int(right)) => match std::str::from_utf8(left).ok().and_then(|value| value.parse::<f64>().ok()) {
-                Some(left) => left
-                    .partial_cmp(&(*right as f64))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                None => left.as_slice().cmp(right.to_string().as_bytes()),
-            },
-        };
-        Ok(match order {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Greater => 1,
-        })
     }
 }

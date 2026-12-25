@@ -7,9 +7,12 @@
 //! Key details:
 //! - Class-like existence semantics are shared with `trait_exists()`.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "enum_exists",
+    name: "enum_exists",
     area: Symbols,
+    params: [r#enum, autoload = EvalBuiltinDefaultValue::Bool(true)],
     direct: Symbols,
     values: Symbols,
 }

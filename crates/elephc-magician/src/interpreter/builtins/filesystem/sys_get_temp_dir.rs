@@ -8,8 +8,9 @@
 //! - Returns the same temporary directory literal as the native static builtin.
 
 eval_builtin! {
-    contract: "sys_get_temp_dir",
+    name: "sys_get_temp_dir",
     area: Filesystem,
+    params: [],
     direct: Filesystem,
     values: Filesystem,
 }

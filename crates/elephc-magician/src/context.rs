@@ -16,20 +16,13 @@ mod classes_aliases;
 mod classlike_objects;
 mod closure_metadata;
 mod core;
-mod deprecation_notices;
-pub(crate) use deprecation_notices::EvalReflectedParameterDefault;
 mod functions;
-mod generics;
 mod global_registry;
-mod local_types;
-mod native_catalog;
 mod native_defaults;
 mod native_function;
 mod native_metadata;
 mod native_signatures;
 mod normalization;
-mod override_lookups;
-pub(crate) mod pcntl_runtime;
 mod reference_metadata;
 mod reflection_registry;
 mod runtime_state;
@@ -53,16 +46,10 @@ use crate::value::{RuntimeCell, RuntimeCellHandle};
 pub use alias_metadata::*;
 pub use closure_metadata::*;
 pub use core::*;
-pub use functions::{EvalNativeGlobalConstant, EvalNativeUserConstant};
 pub(crate) use global_registry::*;
-pub(crate) use reflection_registry::{
-    forget_released_reflection_identity, untrack_reflection_identities_for_context,
-};
-use native_catalog::SharedNative;
 pub use native_defaults::*;
 pub use native_function::*;
 use normalization::*;
-use local_types::EvalLocalReferenceTypes;
 pub use reference_metadata::*;
 
 #[cfg(not(test))]

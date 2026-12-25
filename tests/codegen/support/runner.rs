@@ -242,6 +242,10 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         package: "elephc-ffi",
         php_extensions: &["ffi"],
     },
+    TestBridgeStaticlib {
+        lib_name: "elephc_pcre2",
+        package: "elephc-pcre2",
+    },
 ];
 
 /// Default timeout for executing one compiled codegen fixture binary.

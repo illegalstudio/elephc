@@ -10,8 +10,9 @@
 use super::*;
 
 eval_builtin! {
-    contract: "gethostbyaddr",
+    name: "gethostbyaddr",
     area: NetworkEnv,
+    params: [ip],
     direct: NetworkEnv,
     values: NetworkEnv,
 }

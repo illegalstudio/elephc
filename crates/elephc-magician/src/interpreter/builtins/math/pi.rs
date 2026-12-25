@@ -10,8 +10,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "pi",
+    name: "pi",
     area: Math,
+    params: [],
     direct: Pi,
     values: Pi,
 }

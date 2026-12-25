@@ -7,9 +7,17 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the stream-opening helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "fopen",
+    name: "fopen",
     area: Filesystem,
+    params: [
+        filename,
+        mode,
+        use_include_path = EvalBuiltinDefaultValue::Bool(false),
+        context = EvalBuiltinDefaultValue::Null
+    ],
     direct: Filesystem,
     values: Filesystem,
 }

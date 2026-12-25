@@ -6,12 +6,11 @@
 //!
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the file-lines helper.
-//! - The parameter list mirrors PHP's `file(string $filename, int $flags = 0)` and must stay
-//!   shape-identical to the static registry declaration, which the builtin parity gate asserts.
 
 eval_builtin! {
-    contract: "file",
+    name: "file",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }
@@ -36,47 +35,28 @@ pub(in crate::interpreter) fn eval_file_declared_values_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [filename] => eval_file_result(*filename, 0, context, values),
-        [filename, flags] => {
-            let flags = eval_int_value(*flags, values)?;
-            eval_file_result(*filename, flags, context, values)
-        }
+        [filename] => eval_file_result(*filename, context, values),
         _ => Err(EvalStatus::RuntimeFatal),
     }
 }
 
-/// Evaluates PHP `file($filename, $flags)` over its eval expressions.
+/// Evaluates PHP `file($filename)` over one eval expression.
 pub(in crate::interpreter) fn eval_builtin_file(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [filename] => {
-            let filename = eval_expr(filename, context, scope, values)?;
-            eval_file_result(filename, 0, context, values)
-        }
-        [filename, flags] => {
-            let filename = eval_expr(filename, context, scope, values)?;
-            let flags = eval_expr(flags, context, scope, values)?;
-            let flags = eval_int_value(flags, values)?;
-            eval_file_result(filename, flags, context, values)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
-    }
+    let [filename] = args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    let filename = eval_expr(filename, context, scope, values)?;
+    eval_file_result(filename, context, values)
 }
-
-/// PHP's `FILE_IGNORE_NEW_LINES`: drop each line's trailing `\n`, and a `\r` before it.
-const EVAL_FILE_IGNORE_NEW_LINES: i64 = 2;
-
-/// PHP's `FILE_SKIP_EMPTY_LINES`: drop lines that are empty after the newline handling above.
-const EVAL_FILE_SKIP_EMPTY_LINES: i64 = 4;
 
 /// Reads one local file or supported wrapper and returns indexed line byte strings.
 pub(in crate::interpreter) fn eval_file_result(
     filename: RuntimeCellHandle,
-    flags: i64,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
@@ -84,7 +64,7 @@ pub(in crate::interpreter) fn eval_file_result(
     if let Some(result) = eval_user_wrapper_file_get_contents_result(&path, context, values)? {
         if values.type_tag(result)? == EVAL_TAG_STRING {
             let bytes = values.string_bytes(result)?;
-            return eval_file_lines_array(&bytes, flags, values);
+            return eval_file_lines_array(&bytes, values);
         }
         values.warning("Warning: file_get_contents(): Failed to open stream\n")?;
         return values.array_new(0);
@@ -96,51 +76,28 @@ pub(in crate::interpreter) fn eval_file_result(
             return values.array_new(0);
         }
     };
-    eval_file_lines_array(&bytes, flags, values)
+    eval_file_lines_array(&bytes, values)
 }
 
-/// Splits file payload bytes into runtime array entries, honoring PHP's `file()` flags.
-///
-/// Trailing newlines are preserved unless `FILE_IGNORE_NEW_LINES` is set, and `FILE_SKIP_EMPTY_LINES`
-/// is applied AFTER that trimming — which is why it alone keeps a bare `"\n"` line, exactly like
-/// php-src. Result keys are always renumbered from zero over the lines that survive.
+/// Splits file payload bytes into runtime array entries, preserving trailing newlines.
 fn eval_file_lines_array(
     bytes: &[u8],
-    flags: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let ignore_new_lines = flags & EVAL_FILE_IGNORE_NEW_LINES != 0;
-    let skip_empty_lines = flags & EVAL_FILE_SKIP_EMPTY_LINES != 0;
     let mut result = values.array_new(0)?;
     let mut line_start = 0;
     let mut line_index = 0;
-    let push = |line: &[u8],
-                    result: RuntimeCellHandle,
-                    line_index: &mut usize,
-                    values: &mut _|
-     -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut line = line;
-        if ignore_new_lines {
-            if let Some(trimmed) = line.strip_suffix(b"\n") {
-                line = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-            }
-        }
-        if skip_empty_lines && line.is_empty() {
-            return Ok(result);
-        }
-        let result = super::scandir::eval_array_set_indexed_bytes(result, *line_index, line, values)?;
-        *line_index += 1;
-        Ok(result)
-    };
     for (index, byte) in bytes.iter().enumerate() {
         if *byte != b'\n' {
             continue;
         }
-        result = push(&bytes[line_start..=index], result, &mut line_index, values)?;
+        result =
+            super::scandir::eval_array_set_indexed_bytes(result, line_index, &bytes[line_start..=index], values)?;
         line_start = index + 1;
+        line_index += 1;
     }
     if line_start < bytes.len() {
-        result = push(&bytes[line_start..], result, &mut line_index, values)?;
+        result = super::scandir::eval_array_set_indexed_bytes(result, line_index, &bytes[line_start..], values)?;
     }
     Ok(result)
 }

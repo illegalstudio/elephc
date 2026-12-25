@@ -12,8 +12,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr",
+    name: "ptr",
     area: RawMemory,
+    params: [value],
     direct: Ptr,
     values: Ptr,
 }

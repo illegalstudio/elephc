@@ -55,11 +55,6 @@ impl ElephcEvalContext {
             if let Some(method) = class.method(method_name) {
                 return Some((class.name().to_string(), method.clone()));
             }
-            if let Some((base, _)) = method_name.split_once('<') {
-                if let Some(method) = class.method(base).filter(|method| method.generic_template().is_some()) {
-                    return Some((class.name().to_string(), method.renamed(method_name)));
-                }
-            }
             current_name = class.parent()?.to_string();
         }
     }
@@ -432,9 +427,6 @@ impl ElephcEvalContext {
         let mut seen = HashSet::new();
         for class in self.class_chain(class_name).into_iter().rev() {
             for method in class.methods() {
-                if class.properties().iter().any(|property| property.matches_hook_method(method.name())) {
-                    continue;
-                }
                 push_unique_method_name(method.name(), &mut names, &mut seen);
             }
             if let Some(enum_decl) = self.enum_decl(class.name()) {

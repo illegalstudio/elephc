@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the stat-array helper.
 
 eval_builtin! {
-    contract: "lstat",
+    name: "lstat",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

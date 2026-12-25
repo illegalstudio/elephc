@@ -7,9 +7,12 @@
 //! Key details:
 //! - Eval mirrors the main backend's conservative no-op autoload behavior.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "spl_autoload",
+    name: "spl_autoload",
     area: Symbols,
+    params: [class, file_extensions = EvalBuiltinDefaultValue::Null],
     direct: Symbols,
     values: Symbols,
 }

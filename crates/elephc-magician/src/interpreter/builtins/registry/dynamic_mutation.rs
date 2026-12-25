@@ -32,9 +32,6 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
             eval_dynamic_array_push_unshift_call(name, evaluated_args, context, values)?
         }
         "array_splice" => eval_dynamic_array_splice_call(evaluated_args, context, values)?,
-        "end" | "next" | "prev" | "reset" => {
-            eval_dynamic_array_pointer_call(name, evaluated_args, context, values)?
-        }
         "arsort" | "asort" | "krsort" | "ksort" | "natcasesort" | "natsort" | "rsort"
         | "shuffle" | "sort" => {
             eval_dynamic_array_sort_call(name, evaluated_args, context, values)?
@@ -62,84 +59,9 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
         "stream_socket_recvfrom" => {
             eval_dynamic_stream_socket_recvfrom_call(evaluated_args, context, values)?
         }
-        #[cfg(feature = "curl")]
-        "curl_multi_exec" => eval_dynamic_curl_multi_exec_call(evaluated_args, context, values)?,
-        #[cfg(feature = "curl")]
-        "curl_multi_info_read" => {
-            eval_dynamic_curl_multi_info_read_call(evaluated_args, context, values)?
-        }
-        _ if name.starts_with("pcntl_") && eval_php_visible_builtin_exists(name) => {
-            Some(eval_pcntl_evaluated_call(
-                name,
-                evaluated_args,
-                context,
-                values,
-            )?)
-        }
-        // `xml_parse_into_struct()` writes `$values` / `$index` back through the captured
-        // targets; the whole surface routes here so `$f(...)`, first-class callables and
-        // `call_user_func_array()` with `&$refs` keep them (the by-value dispatcher has none).
-        _ if eval_xml_builtin_name(name) => {
-            Some(eval_xml_evaluated_call(name, evaluated_args, context, values)?)
-        }
-        _ if eval_tidy_builtin_name(name) => {
-            Some(eval_tidy_evaluated_call(name, evaluated_args, context, values)?)
-        }
-        _ if eval_filter_builtin_name(name) => {
-            Some(eval_filter_evaluated_call(name, evaluated_args, context, values)?)
-        }
-        // `ftp_alloc()` writes `$response` back through the captured target, so the whole
-        // surface routes here for `$f(...)` and `call_user_func_array()` with `&$refs`.
-        _ if eval_ftp_builtin_name(name) => {
-            Some(eval_ftp_evaluated_call(name, evaluated_args, context, values)?)
-        }
         _ => return Ok(None),
     };
     Ok(result)
-}
-
-/// Evaluates a dynamic `curl_multi_exec()` call when `$still_running` is a writable lvalue.
-///
-/// `Ok(None)` when it is not, which hands the call back to the ordinary by-value dispatcher
-/// and its warning — the same fall-through contract every other arm in this file uses.
-#[cfg(feature = "curl")]
-fn eval_dynamic_curl_multi_exec_call(
-    evaluated_args: &[EvaluatedCallArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let (bound, _) =
-        bind_evaluated_ref_builtin_args(&["multi_handle", "still_running"], evaluated_args, false)?;
-    let multi_handle = required_evaluated_ref_arg(&bound, 0)?;
-    let Some(still_running) = optional_evaluated_ref_arg(&bound, 1) else {
-        return Ok(None);
-    };
-    let Some(target) = still_running.ref_target.clone() else {
-        return Ok(None);
-    };
-    eval_curl_multi_exec_with_target(multi_handle.value, &target, context, values).map(Some)
-}
-
-/// Evaluates a dynamic `curl_multi_info_read()` call when `$queued_messages` is writable.
-#[cfg(feature = "curl")]
-fn eval_dynamic_curl_multi_info_read_call(
-    evaluated_args: &[EvaluatedCallArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let (bound, _) = bind_evaluated_ref_builtin_args(
-        &["multi_handle", "queued_messages"],
-        evaluated_args,
-        false,
-    )?;
-    let multi_handle = required_evaluated_ref_arg(&bound, 0)?;
-    let Some(queued) = optional_evaluated_ref_arg(&bound, 1) else {
-        return Ok(None);
-    };
-    let Some(target) = queued.ref_target.clone() else {
-        return Ok(None);
-    };
-    eval_curl_multi_info_read_with_target(multi_handle.value, &target, context, values).map(Some)
 }
 
 /// Evaluates a dynamic `settype()` call when the first argument is writable.
@@ -253,23 +175,6 @@ fn eval_dynamic_array_splice_call(
     Ok(Some(removed))
 }
 
-/// Evaluates a dynamic internal array pointer call against a writable array.
-fn eval_dynamic_array_pointer_call(
-    name: &str,
-    evaluated_args: &[EvaluatedCallArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let (bound, _) = bind_evaluated_ref_builtin_args(&["array"], evaluated_args, false)?;
-    let array = required_evaluated_ref_arg(&bound, 0)?;
-    if array.ref_target.is_none() {
-        return Ok(None);
-    }
-    let (cursor, result) = eval_array_pointer_move(name, array.value, context, values)?;
-    context.set_array_cursor(array.value, cursor);
-    Ok(Some(result))
-}
-
 /// Evaluates a dynamic standard array sort call against a writable array.
 fn eval_dynamic_array_sort_call(
     name: &str,
@@ -277,21 +182,12 @@ fn eval_dynamic_array_sort_call(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let params: &[&str] = if matches!(name, "ksort" | "krsort") {
-        &["array", "flags"]
-    } else {
-        &["array"]
-    };
-    let (bound, _) = bind_evaluated_ref_builtin_args(params, evaluated_args, false)?;
+    let (bound, _) = bind_evaluated_ref_builtin_args(&["array"], evaluated_args, false)?;
     let array = required_evaluated_ref_arg(&bound, 0)?;
-    let flags = match optional_evaluated_ref_arg(&bound, 1) {
-        Some(flags) => eval_int_value(flags.value, values)?,
-        None => 0,
-    };
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement = eval_array_sort_replacement(name, array.value, flags, values)?;
+    let replacement = eval_array_sort_replacement(name, array.value, values)?;
     let result = values.bool_value(true)?;
     eval_write_direct_ref_target(target, replacement, context, values, None)?;
     Ok(Some(result))
@@ -331,22 +227,16 @@ fn eval_dynamic_preg_match_call(
     )?;
     let pattern = required_evaluated_ref_arg(&bound, 0)?;
     let subject = required_evaluated_ref_arg(&bound, 1)?;
-    let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
-    let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
-    // Named `flags:` / `offset:` may skip `$matches`; the positional by-value fallback cannot
-    // place them, so the count-only form is answered here.
     let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
-        eval_preg_match_flags(flags, context, values)?;
-        let offset = eval_preg_offset_value(offset, values)?;
-        return eval_preg_match_result(pattern.value, subject.value, offset, values).map(Some);
+        return Ok(None);
     };
     let Some(target) = matches.ref_target.as_ref() else {
         return Ok(None);
     };
-    let flags = eval_preg_match_flags(flags, context, values)?;
-    let offset = eval_preg_offset_value(offset, values)?;
+    let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
+    let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
     let (result, matches_array) =
-        eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
+        eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, context, values)?;
     eval_write_preg_matches_target(target, matches_array, context, values)?;
     Ok(Some(result))
 }
@@ -364,22 +254,17 @@ fn eval_dynamic_preg_match_all_call(
     )?;
     let pattern = required_evaluated_ref_arg(&bound, 0)?;
     let subject = required_evaluated_ref_arg(&bound, 1)?;
-    let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
-    let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
-    // Named `flags:` / `offset:` may skip `$matches`; the positional by-value fallback would
-    // see a defaulted `$matches` and warn, so the count-only form is answered here.
     let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
-        eval_preg_match_all_require_supported_flags(flags, context, values)?;
-        let offset = eval_preg_offset_value(offset, values)?;
-        return eval_preg_match_all_result(pattern.value, subject.value, offset, values).map(Some);
+        return Ok(None);
     };
     let Some(target) = matches.ref_target.as_ref() else {
         return Ok(None);
     };
-    let flags = eval_preg_match_all_require_supported_flags(flags, context, values)?;
-    let offset = eval_preg_offset_value(offset, values)?;
-    let (result, matches_array) =
-        eval_preg_match_all_capture_result(pattern.value, subject.value, flags, offset, values)?;
+    let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
+    let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
+    let (result, matches_array) = eval_preg_match_all_capture_result(
+        pattern.value, subject.value, flags, offset, context, values,
+    )?;
     eval_write_preg_matches_target(target, matches_array, context, values)?;
     Ok(Some(result))
 }

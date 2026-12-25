@@ -7,9 +7,12 @@
 //! Key details:
 //! - Shared class-relation logic lives in `class_implements`.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "class_uses",
+    name: "class_uses",
     area: Symbols,
+    params: [object_or_class, autoload = EvalBuiltinDefaultValue::Bool(true)],
     direct: Symbols,
     values: Symbols,
 }

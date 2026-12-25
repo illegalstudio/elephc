@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the local glob helper.
 
 eval_builtin! {
-    contract: "glob",
+    name: "glob",
     area: Filesystem,
+    params: [pattern],
     direct: Filesystem,
     values: Filesystem,
 }

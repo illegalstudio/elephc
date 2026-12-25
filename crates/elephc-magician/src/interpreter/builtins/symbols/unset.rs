@@ -8,8 +8,10 @@
 //! - Direct calls stay source-sensitive so writable operands can be removed.
 
 eval_builtin! {
-    contract: "unset",
+    name: "unset",
     area: Symbols,
+    params: [var],
+    variadic: vars,
     direct: Symbols,
     values: Symbols,
 }
@@ -48,8 +50,8 @@ pub(in crate::interpreter) fn eval_builtin_unset(
     for arg in args {
         match arg {
             EvalExpr::LoadVar(name) => {
-                if let Some(replaced) = unset_scope_cell(context, scope, name.clone()) {
-                    eval_release_value(context, values, replaced)?;
+                if let Some(replaced) = unset_scope_cell(scope, name.clone()) {
+                    values.release(replaced)?;
                 }
             }
             EvalExpr::PropertyGet { object, property } => {
@@ -64,7 +66,6 @@ pub(in crate::interpreter) fn eval_builtin_unset(
             _ => return Err(EvalStatus::RuntimeFatal),
         }
     }
-    values.collect_cycles()?;
     values.null()
 }
 

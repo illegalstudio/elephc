@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and implemented through the substring hook.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "substr",
+    name: "substr",
     area: String,
+    params: [string, offset, length = EvalBuiltinDefaultValue::Null],
     direct: Substr,
     values: Substr,
 }

@@ -7,9 +7,12 @@
 //! Key details:
 //! - Runtime dispatch is declared here and delegated through the path helper.
 
+use super::super::spec::EvalBuiltinDefaultValue;
+
 eval_builtin! {
-    contract: "basename",
+    name: "basename",
     area: Filesystem,
+    params: [path, suffix = EvalBuiltinDefaultValue::String("")],
     direct: Filesystem,
     values: Filesystem,
 }

@@ -8,8 +8,9 @@
 //! - Returns persisted context options or an empty associative array.
 
 eval_builtin! {
-    contract: "stream_context_get_options",
+    name: "stream_context_get_options",
     area: Filesystem,
+    params: [context],
     direct: Filesystem,
     values: Filesystem,
 }

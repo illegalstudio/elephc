@@ -8,23 +8,6 @@
 //! - Generated code only passes this value opaquely; Rust owns every internal collection.
 
 use super::*;
-use crate::errors::EvalStatus;
-
-/// One installed eval user error handler and its accepted level mask.
-#[derive(Clone, Copy)]
-pub(crate) struct EvalErrorHandlerState {
-    pub(crate) callback: RuntimeCellHandle,
-    pub(crate) levels: i64,
-}
-
-/// One PHP handler retained by Magician for a process signal.
-#[derive(Clone, Copy)]
-pub enum EvalPcntlSignalHandler {
-    /// Native `SIG_DFL` or `SIG_IGN` disposition value.
-    Disposition(i64),
-    /// Runtime callable cell retained while the handler remains registered.
-    Callable(RuntimeCellHandle),
-}
 
 /// Process-level eval context passed opaquely across the C ABI.
 ///
@@ -33,86 +16,45 @@ pub enum EvalPcntlSignalHandler {
 /// grow dynamic registries without exposing them to generated assembly.
 pub struct ElephcEvalContext {
     pub(super) abi_version: u32,
-    pub(super) abi_owner_count: usize,
-    pub(super) teardown_active: bool,
-    pub(super) native_catalog_generation: u64,
-    pub(super) native_catalog_ready: bool,
-    pub(super) native_catalog_registration_failed: bool,
-    /// Numeric evals admitted without catalog registration in this activation.
-    pub(super) native_catalog_deferrals: u16,
-    /// Sticky fallback after one fragment can retain or invoke indirect scope state.
-    pub(super) scope_sync_requires_full: bool,
     pub(super) classes: HashMap<String, EvalClass>,
     pub(super) class_aliases: HashMap<String, EvalClassAlias>,
-    pub(super) declared_class_names: SharedNative<Vec<String>>,
+    pub(super) declared_class_names: Vec<String>,
     pub(super) interfaces: HashMap<String, EvalInterface>,
-    pub(super) declared_interface_names: SharedNative<Vec<String>>,
+    pub(super) declared_interface_names: Vec<String>,
     pub(super) traits: HashMap<String, EvalTrait>,
-    pub(super) declared_trait_names: SharedNative<Vec<String>>,
+    pub(super) declared_trait_names: Vec<String>,
     pub(super) enums: HashMap<String, EvalEnum>,
     pub(super) declared_enum_names: Vec<String>,
     pub(super) enum_cases: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) enum_case_values: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) constants: HashMap<String, RuntimeCellHandle>,
-    /// Original spelling of each eval-defined constant, keyed by its folded lookup key.
-    pub(super) constant_names: HashMap<String, String>,
-    pub(super) native_global_constants: SharedNative<HashMap<String, EvalNativeGlobalConstant>>,
-    pub(super) native_user_constants: SharedNative<HashMap<String, EvalNativeUserConstant>>,
-    pub(super) generic_templates: HashMap<String, crate::eval_ir::EvalGenericTemplate>,
-    pub(super) generic_specializations: HashSet<String>,
-    pub(super) generic_methods: HashMap<String, crate::eval_ir::EvalClassMethod>,
-    pub(super) local_reference_types: HashMap<usize, EvalLocalReferenceTypes>,
-    pub(super) local_reference_retirements: crate::ffi::array_references::ArrayReferenceRetirements,
     pub(super) functions: HashMap<String, EvalFunction>,
     pub(super) closures: HashMap<String, EvalClosure>,
     pub(super) closure_objects: HashMap<u64, EvalClosureObjectTarget>,
     pub(super) next_closure_id: usize,
-    pub(super) native_functions: SharedNative<HashMap<String, NativeFunction>>,
-    pub(super) native_methods: SharedNative<HashMap<(String, String), NativeCallableSignature>>,
-    pub(super) native_static_methods: SharedNative<HashMap<(String, String), NativeCallableSignature>>,
-    pub(super) native_constructors: SharedNative<HashMap<String, NativeCallableSignature>>,
-    pub(super) native_class_parents: SharedNative<HashMap<String, String>>,
-    pub(super) native_class_attributes: SharedNative<HashMap<String, Vec<EvalAttribute>>>,
-    pub(super) native_method_attributes: SharedNative<HashMap<(String, String), Vec<EvalAttribute>>>,
-    pub(super) native_constant_attributes: SharedNative<HashMap<(String, String), Vec<EvalAttribute>>>,
-    pub(super) native_interface_properties: SharedNative<HashMap<String, Vec<(String, EvalInterfaceProperty)>>>,
-    pub(super) native_abstract_properties: SharedNative<HashMap<String, Vec<(String, EvalInterfaceProperty)>>>,
-    pub(super) native_property_types: SharedNative<HashMap<(String, String), EvalParameterType>>,
-    pub(super) native_property_defaults: SharedNative<HashMap<(String, String), NativeCallableDefault>>,
-    pub(super) native_property_default_errors: SharedNative<HashMap<(String, String), String>>,
-    pub(super) native_class_default_errors: SharedNative<HashMap<String, String>>,
-    pub(super) native_property_attributes: SharedNative<HashMap<(String, String), Vec<EvalAttribute>>>,
+    pub(super) native_functions: HashMap<String, NativeFunction>,
+    pub(super) native_methods: HashMap<(String, String), NativeCallableSignature>,
+    pub(super) native_static_methods: HashMap<(String, String), NativeCallableSignature>,
+    pub(super) native_constructors: HashMap<String, NativeCallableSignature>,
+    pub(super) native_class_parents: HashMap<String, String>,
+    pub(super) native_class_attributes: HashMap<String, Vec<EvalAttribute>>,
+    pub(super) native_method_attributes: HashMap<(String, String), Vec<EvalAttribute>>,
+    pub(super) native_constant_attributes: HashMap<(String, String), Vec<EvalAttribute>>,
+    pub(super) native_interface_properties: HashMap<String, Vec<(String, EvalInterfaceProperty)>>,
+    pub(super) native_abstract_properties: HashMap<String, Vec<(String, EvalInterfaceProperty)>>,
+    pub(super) native_property_types: HashMap<(String, String), EvalParameterType>,
+    pub(super) native_property_defaults: HashMap<(String, String), NativeCallableDefault>,
+    pub(super) native_property_attributes: HashMap<(String, String), Vec<EvalAttribute>>,
     pub(super) static_locals: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) static_properties: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) static_property_aliases: HashMap<(String, String), EvalReferenceTarget>,
     pub(super) class_constants: HashMap<(String, String), RuntimeCellHandle>,
-    /// Instance property defaults each eval class evaluated when it was initialized, by
-    /// (class, property storage name); a new object copies them.
-    pub(super) instance_defaults: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) included_files: HashSet<String>,
-    pub(super) included_file_order: Vec<String>,
-    pub(super) included_main_file: Option<String>,
-    /// `declare(strict_types=...)` for the eval fragment currently executing.
-    pub(super) strict_types: bool,
-    pub(super) error_reporting: i64,
-    pub(super) error_handler: Option<EvalErrorHandlerState>,
-    pub(super) error_handler_stack: Vec<Option<EvalErrorHandlerState>>,
-    pub(super) exception_handler: Option<RuntimeCellHandle>,
-    pub(super) exception_handler_stack: Vec<Option<RuntimeCellHandle>>,
     pub(super) dynamic_objects: HashMap<u64, String>,
     pub(super) dynamic_destructing_objects: HashSet<u64>,
     pub(super) dynamic_destructed_objects: HashSet<u64>,
-    pub(super) clone_reinitialized_properties: HashMap<u64, HashSet<String>>,
     pub(super) dynamic_property_aliases: HashMap<(u64, String), EvalReferenceTarget>,
-    pub(super) array_element_aliases: HashMap<usize, EvalArrayReferenceAliases>,
-    pub(super) array_reference_retirements: crate::ffi::array_references::ArrayReferenceRetirements,
-    pub(super) array_cursors: HashMap<usize, EvalArrayCursor>,
-    pub(super) pcntl_foreign_callables: HashMap<
-        usize,
-        (RuntimeCellHandle, pcntl_runtime::EvalPcntlContextLease),
-    >,
-    /// Sticky capability: foreign callable metadata has entered this context.
-    pub(super) may_have_foreign_pcntl_callables: bool,
+    pub(super) array_element_aliases: HashMap<(usize, EvalArrayReferenceKey), EvalReferenceTarget>,
     pub(super) dynamic_initialized_properties: HashSet<(u64, String)>,
     pub(super) eval_reflection_attributes: HashMap<u64, EvalReflectionAttributeMetadata>,
     pub(super) eval_reflection_classes: HashMap<u64, String>,
@@ -126,8 +68,6 @@ pub struct ElephcEvalContext {
     pub(super) eval_object_callables: HashMap<usize, EvalObjectCallableMetadata>,
     pub(super) global_scope: Option<*mut ElephcEvalScope>,
     pub(super) function_stack: Vec<String>,
-    pub(super) function_args_stack: Vec<EvalBacktraceFrame>,
-    pub(super) eval_backtrace_boundaries: Vec<(usize, EvalBacktraceFrame)>,
     pub(super) class_stack: Vec<String>,
     pub(super) called_class_stack: Vec<String>,
     pub(super) magic_stack: Vec<EvalMagicScope>,
@@ -142,13 +82,6 @@ pub struct ElephcEvalContext {
     pub(super) call_dir: String,
     pub(super) call_line: i64,
     pub(super) file_magic_override: Option<String>,
-    /// Deprecation notices captured during eager constant-expression evaluation.
-    pub(super) deprecation_notices: super::deprecation_notices::EvalDeprecationNotices,
-    /// Class lookups made by the override checks of the class being bound early, if any.
-    /// The checks only hold a shared context, hence the cell. A record left open by a panic is
-    /// replaced by the next bind, so the cell is safe to carry across `catch_unwind`.
-    pub(super) override_lookups:
-        std::panic::AssertUnwindSafe<std::cell::RefCell<Option<super::override_lookups::EvalOverrideLookups>>>,
 }
 
 impl ElephcEvalContext {
@@ -156,76 +89,45 @@ impl ElephcEvalContext {
     pub fn new() -> Self {
         Self {
             abi_version: ABI_VERSION,
-            abi_owner_count: 1,
-            teardown_active: false,
-            native_catalog_generation: 0,
-            native_catalog_ready: false,
-            native_catalog_registration_failed: false,
-            native_catalog_deferrals: 0,
-            scope_sync_requires_full: false,
             classes: HashMap::new(),
             class_aliases: HashMap::new(),
-            declared_class_names: SharedNative::default(),
+            declared_class_names: Vec::new(),
             interfaces: HashMap::new(),
-            declared_interface_names: SharedNative::default(),
+            declared_interface_names: Vec::new(),
             traits: HashMap::new(),
-            declared_trait_names: SharedNative::default(),
+            declared_trait_names: Vec::new(),
             enums: HashMap::new(),
             declared_enum_names: Vec::new(),
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
-            constant_names: HashMap::new(),
-            native_global_constants: SharedNative::default(),
-            native_user_constants: SharedNative::default(),
-            generic_templates: HashMap::new(),
-            generic_specializations: HashSet::new(),
-            generic_methods: HashMap::new(),
-            local_reference_types: HashMap::new(),
-            local_reference_retirements: Default::default(),
             functions: HashMap::new(),
             closures: HashMap::new(),
             closure_objects: HashMap::new(),
             next_closure_id: 0,
-            native_functions: SharedNative::default(),
-            native_methods: SharedNative::default(),
-            native_static_methods: SharedNative::default(),
-            native_constructors: SharedNative::default(),
-            native_class_parents: SharedNative::default(),
-            native_class_attributes: SharedNative::default(),
-            native_method_attributes: SharedNative::default(),
-            native_constant_attributes: SharedNative::default(),
-            native_interface_properties: SharedNative::default(),
-            native_abstract_properties: SharedNative::default(),
-            native_property_types: SharedNative::default(),
-            native_property_defaults: SharedNative::default(),
-            native_property_default_errors: SharedNative::default(),
-            native_class_default_errors: SharedNative::default(),
-            native_property_attributes: SharedNative::default(),
+            native_functions: HashMap::new(),
+            native_methods: HashMap::new(),
+            native_static_methods: HashMap::new(),
+            native_constructors: HashMap::new(),
+            native_class_parents: HashMap::new(),
+            native_class_attributes: HashMap::new(),
+            native_method_attributes: HashMap::new(),
+            native_constant_attributes: HashMap::new(),
+            native_interface_properties: HashMap::new(),
+            native_abstract_properties: HashMap::new(),
+            native_property_types: HashMap::new(),
+            native_property_defaults: HashMap::new(),
+            native_property_attributes: HashMap::new(),
             static_locals: HashMap::new(),
             static_properties: HashMap::new(),
             static_property_aliases: HashMap::new(),
             class_constants: HashMap::new(),
-            instance_defaults: HashMap::new(),
             included_files: HashSet::new(),
-            included_file_order: Vec::new(),
-            included_main_file: None,
-            strict_types: false,
-            error_reporting: crate::eval_php_profile::eval_all_error_mask(),
-            error_handler: None,
-            error_handler_stack: Vec::new(),
-            exception_handler: None,
-            exception_handler_stack: Vec::new(),
             dynamic_objects: HashMap::new(),
             dynamic_destructing_objects: HashSet::new(),
             dynamic_destructed_objects: HashSet::new(),
-            clone_reinitialized_properties: HashMap::new(),
             dynamic_property_aliases: HashMap::new(),
             array_element_aliases: HashMap::new(),
-            array_reference_retirements: Default::default(),
-            array_cursors: HashMap::new(),
-            pcntl_foreign_callables: HashMap::new(),
-            may_have_foreign_pcntl_callables: false,
             dynamic_initialized_properties: HashSet::new(),
             eval_reflection_attributes: HashMap::new(),
             eval_reflection_classes: HashMap::new(),
@@ -239,8 +141,6 @@ impl ElephcEvalContext {
             eval_object_callables: HashMap::new(),
             global_scope: None,
             function_stack: Vec::new(),
-            function_args_stack: Vec::new(),
-            eval_backtrace_boundaries: Vec::new(),
             class_stack: Vec::new(),
             called_class_stack: Vec::new(),
             magic_stack: Vec::new(),
@@ -255,8 +155,6 @@ impl ElephcEvalContext {
             call_dir: String::new(),
             call_line: 0,
             file_magic_override: None,
-            deprecation_notices: Default::default(),
-            override_lookups: Default::default(),
         }
     }
 
@@ -265,76 +163,45 @@ impl ElephcEvalContext {
     pub fn for_abi_version(abi_version: u32) -> Self {
         Self {
             abi_version,
-            abi_owner_count: 1,
-            teardown_active: false,
-            native_catalog_generation: 0,
-            native_catalog_ready: false,
-            native_catalog_registration_failed: false,
-            native_catalog_deferrals: 0,
-            scope_sync_requires_full: false,
             classes: HashMap::new(),
             class_aliases: HashMap::new(),
-            declared_class_names: SharedNative::default(),
+            declared_class_names: Vec::new(),
             interfaces: HashMap::new(),
-            declared_interface_names: SharedNative::default(),
+            declared_interface_names: Vec::new(),
             traits: HashMap::new(),
-            declared_trait_names: SharedNative::default(),
+            declared_trait_names: Vec::new(),
             enums: HashMap::new(),
             declared_enum_names: Vec::new(),
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
-            constant_names: HashMap::new(),
-            native_global_constants: SharedNative::default(),
-            native_user_constants: SharedNative::default(),
-            generic_templates: HashMap::new(),
-            generic_specializations: HashSet::new(),
-            generic_methods: HashMap::new(),
-            local_reference_types: HashMap::new(),
-            local_reference_retirements: Default::default(),
             functions: HashMap::new(),
             closures: HashMap::new(),
             closure_objects: HashMap::new(),
             next_closure_id: 0,
-            native_functions: SharedNative::default(),
-            native_methods: SharedNative::default(),
-            native_static_methods: SharedNative::default(),
-            native_constructors: SharedNative::default(),
-            native_class_parents: SharedNative::default(),
-            native_class_attributes: SharedNative::default(),
-            native_method_attributes: SharedNative::default(),
-            native_constant_attributes: SharedNative::default(),
-            native_interface_properties: SharedNative::default(),
-            native_abstract_properties: SharedNative::default(),
-            native_property_types: SharedNative::default(),
-            native_property_defaults: SharedNative::default(),
-            native_property_default_errors: SharedNative::default(),
-            native_class_default_errors: SharedNative::default(),
-            native_property_attributes: SharedNative::default(),
+            native_functions: HashMap::new(),
+            native_methods: HashMap::new(),
+            native_static_methods: HashMap::new(),
+            native_constructors: HashMap::new(),
+            native_class_parents: HashMap::new(),
+            native_class_attributes: HashMap::new(),
+            native_method_attributes: HashMap::new(),
+            native_constant_attributes: HashMap::new(),
+            native_interface_properties: HashMap::new(),
+            native_abstract_properties: HashMap::new(),
+            native_property_types: HashMap::new(),
+            native_property_defaults: HashMap::new(),
+            native_property_attributes: HashMap::new(),
             static_locals: HashMap::new(),
             static_properties: HashMap::new(),
             static_property_aliases: HashMap::new(),
             class_constants: HashMap::new(),
-            instance_defaults: HashMap::new(),
             included_files: HashSet::new(),
-            included_file_order: Vec::new(),
-            included_main_file: None,
-            strict_types: false,
-            error_reporting: crate::eval_php_profile::eval_all_error_mask(),
-            error_handler: None,
-            error_handler_stack: Vec::new(),
-            exception_handler: None,
-            exception_handler_stack: Vec::new(),
             dynamic_objects: HashMap::new(),
             dynamic_destructing_objects: HashSet::new(),
             dynamic_destructed_objects: HashSet::new(),
-            clone_reinitialized_properties: HashMap::new(),
             dynamic_property_aliases: HashMap::new(),
             array_element_aliases: HashMap::new(),
-            array_reference_retirements: Default::default(),
-            array_cursors: HashMap::new(),
-            pcntl_foreign_callables: HashMap::new(),
-            may_have_foreign_pcntl_callables: false,
             dynamic_initialized_properties: HashSet::new(),
             eval_reflection_attributes: HashMap::new(),
             eval_reflection_classes: HashMap::new(),
@@ -348,8 +215,6 @@ impl ElephcEvalContext {
             eval_object_callables: HashMap::new(),
             global_scope: None,
             function_stack: Vec::new(),
-            function_args_stack: Vec::new(),
-            eval_backtrace_boundaries: Vec::new(),
             class_stack: Vec::new(),
             called_class_stack: Vec::new(),
             magic_stack: Vec::new(),
@@ -364,46 +229,11 @@ impl ElephcEvalContext {
             call_dir: String::new(),
             call_line: 0,
             file_magic_override: None,
-            deprecation_notices: Default::default(),
-            override_lookups: Default::default(),
         }
     }
 
     /// Returns the ABI version this context was created for.
     pub const fn abi_version(&self) -> u32 {
         self.abi_version
-    }
-
-    /// Adds one opaque ABI owner that can keep this heap context alive past its frame.
-    pub(crate) fn retain_abi_owner(&mut self) -> Result<(), EvalStatus> {
-        self.abi_owner_count = self
-            .abi_owner_count
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        Ok(())
-    }
-
-    /// Reports whether a deferred context acquired a new opaque ABI callback owner.
-    pub(crate) fn has_abi_owners(&self) -> bool {
-        self.abi_owner_count != 0
-    }
-
-    /// Drops one opaque ABI owner and reports whether the heap context can be destroyed.
-    pub(crate) fn release_abi_owner(&mut self) -> bool {
-        if self.abi_owner_count == 0 {
-            return false;
-        }
-        self.abi_owner_count -= 1;
-        self.abi_owner_count == 0
-    }
-
-    /// Returns the strict-types mode of the eval fragment currently executing.
-    pub(crate) fn strict_types(&self) -> bool {
-        self.strict_types
-    }
-
-    /// Sets the strict-types mode for the eval fragment currently executing.
-    pub(crate) fn set_strict_types(&mut self, strict_types: bool) {
-        self.strict_types = strict_types;
     }
 }

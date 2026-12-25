@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "deg2rad",
+    name: "deg2rad",
     area: Math,
+    params: [num],
     direct: Deg2rad,
     values: Deg2rad,
 }

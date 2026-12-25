@@ -44,8 +44,8 @@ pub(super) fn eval_closure_from_callable(
     let mut args = bind_evaluated_function_args(&[String::from("callback")], evaluated_args)?;
     let callback = args.pop().ok_or(EvalStatus::RuntimeFatal)?;
     let callable = match lexical_scope {
-        Some(scope) => eval_callable_from_scope(callback.borrowed(), context, scope, values),
-        None => eval_callable(callback.borrowed(), context, values),
+        Some(scope) => eval_callable_from_scope(callback, context, scope, values),
+        None => eval_callable(callback, context, values),
     };
     let callable = match callable {
         Ok(callable) => callable,
@@ -58,23 +58,9 @@ pub(super) fn eval_closure_from_callable(
         }
         Err(status) => return Err(status),
     };
-    let callable = callable.into_callable_transferring_receiver();
-    let valid = eval_validate_closure_from_callable_callback(&callable, context, values);
-    let mut target = eval_closure_object_target_from_callable(callable);
-    let receiver = target.receiver_mut().copied();
-    let result = valid.and_then(|()| eval_closure_object_from_target(target, context, values));
-    let cleanup = match receiver {
-        Some(receiver) => release_expr_result(receiver, context, values),
-        None => Ok(()),
-    };
-    match (result, cleanup) {
-        (Err(status), _) => Err(status),
-        (Ok(object), Err(status)) => {
-            let _ = eval_release_value(context, values, object);
-            Err(status)
-        }
-        (Ok(object), Ok(())) => Ok(object),
-    }
+    eval_validate_closure_from_callable_callback(&callable, context, values)?;
+    let target = eval_closure_object_target_from_callable(callable);
+    eval_closure_object_from_target(target, context, values)
 }
 
 /// Converts a normalized callable target into the storage used by eval Closure objects.
@@ -82,15 +68,6 @@ pub(super) fn eval_closure_object_target_from_callable(
     callable: EvaluatedCallable,
 ) -> EvalClosureObjectTarget {
     match callable {
-        EvaluatedCallable::ForeignContext { callback, owner } => {
-            EvalClosureObjectTarget::ForeignContext {
-                target: Box::new(eval_closure_object_target_from_callable(*callback)),
-                owner,
-            }
-        }
-        EvaluatedCallable::NativeDescriptor { callback, display_name } => {
-            EvalClosureObjectTarget::NativeDescriptor { callback, display_name }
-        }
         EvaluatedCallable::Named { name, .. } => EvalClosureObjectTarget::Named(name),
         EvaluatedCallable::BoundClosure {
             name,
@@ -139,7 +116,10 @@ pub(super) fn eval_closure_object_from_target(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_closure_object_expr(target, context, values)
+    let object = values.new_object("stdClass")?;
+    let identity = values.object_identity(object)?;
+    context.register_closure_object_target(identity, target);
+    Ok(object)
 }
 
 /// Materializes `Closure::bind()` from a closure object and a persistent receiver.
@@ -269,23 +249,6 @@ pub(super) fn eval_closure_target_arg(
         .ok_or(EvalStatus::RuntimeFatal)
 }
 
-/// Rebinds `$this` on an eval `Closure` object for the generated `Closure::bind` runtime.
-///
-/// The generated code knows the closure only as a callback-adapter descriptor, so it hands the
-/// boxed `Closure` object back here. The scope stays the closure's own: the runtime has no
-/// class-scope operand to forward yet, which is the same limit its native `$this`-only rebinding
-/// has. The receiver is an OWNED boxed object the bound closure takes over.
-pub(in crate::interpreter) fn eval_closure_bind_this_for_ffi(
-    closure: RuntimeCellHandle,
-    new_this: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let target = eval_closure_target_arg(closure, context, values)?;
-    let bound_this = eval_closure_bind_receiver_arg(new_this, values)?;
-    eval_closure_bind_target(target, bound_this, None, false, context, values)
-}
-
 /// Converts the `newThis` binding argument to an optional object receiver.
 pub(super) fn eval_closure_bind_receiver_arg(
     new_this: RuntimeCellHandle,
@@ -355,24 +318,6 @@ pub(super) fn eval_closure_bind_target(
         );
     };
     match target {
-        EvalClosureObjectTarget::ForeignContext { target, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            let object = eval_closure_bind_target(
-                *target,
-                Some(bound_this),
-                bound_scope,
-                rebinds_function_scope,
-                owner_context,
-                values,
-            )?;
-            register_foreign_closure_result(object, owner, owner_context, context, values)
-        }
-        EvalClosureObjectTarget::NativeDescriptor { .. } => eval_closure_call_warning_null(
-            "Cannot bind an instance to a closure created from a function",
-            values,
-        ),
         EvalClosureObjectTarget::Named(name) | EvalClosureObjectTarget::BoundNamed { name, .. } => {
             let Some(closure) = context.closure(&name) else {
                 if eval_function_probe_exists(context, &name) {
@@ -474,32 +419,6 @@ pub(super) fn eval_closure_unbind_target(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match target {
-        EvalClosureObjectTarget::ForeignContext { target, owner } => {
-            let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            let object = eval_closure_unbind_target(
-                *target,
-                bound_scope,
-                rebinds_function_scope,
-                owner_context,
-                values,
-            )?;
-            register_foreign_closure_result(object, owner, owner_context, context, values)
-        }
-        EvalClosureObjectTarget::NativeDescriptor { callback, display_name } => {
-            if rebinds_function_scope {
-                return eval_closure_call_warning_null(
-                    "Cannot rebind scope of closure created from function",
-                    values,
-                );
-            }
-            eval_closure_object_from_target(
-                EvalClosureObjectTarget::NativeDescriptor { callback, display_name },
-                context,
-                values,
-            )
-        }
         EvalClosureObjectTarget::Named(name) | EvalClosureObjectTarget::BoundNamed { name, .. } => {
             if rebinds_function_scope
                 && context.closure(&name).is_none()
@@ -529,26 +448,4 @@ pub(super) fn eval_closure_unbind_target(
             values,
         ),
     }
-}
-
-/// Mirrors one owner-context closure result into the caller while retaining its owner lease.
-fn register_foreign_closure_result(
-    object: RuntimeCellHandle,
-    owner: crate::context::pcntl_runtime::EvalPcntlContextLease,
-    owner_context: &ElephcEvalContext,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let identity = values.object_identity(object)?;
-    let Some(target) = owner_context.closure_object_target(identity).cloned() else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    context.register_closure_object_target(
-        identity,
-        EvalClosureObjectTarget::ForeignContext {
-            target: Box::new(target),
-            owner,
-        },
-    );
-    Ok(object)
 }

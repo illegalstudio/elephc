@@ -260,22 +260,22 @@ fn execute_program_dispatches_file_stream_csv_builtins() {
     let scan = format!("elephc_magician_stream_scan_{pid}.txt");
     let source = format!(
         r#"$h = fopen("{file}", "w+");
-echo fputcsv($h, ["a", "b,c", "d\"e"], ",", "\"", "\\") > 0 ? "put" : "bad"; echo ":";
+echo fputcsv($h, ["a", "b,c", "d\"e"]) > 0 ? "put" : "bad"; echo ":";
 rewind($h);
-$row = fgetcsv($h, null, ",", "\"", "\\");
+$row = fgetcsv($h);
 echo $row[0] === "a" && $row[1] === "b,c" && $row[2] === "d\"e" ? "get" : "bad"; echo ":";
-echo fgetcsv($h, escape: "") === false ? "eof" : "bad"; echo ":";
+echo fgetcsv($h) === false ? "eof" : "bad"; echo ":";
 fclose($h);
 $semi = fopen("{semi}", "w+");
-echo fputcsv($semi, ["x;y", "z"], ";", "\"", "") > 0 ? "putsemi" : "bad"; echo ":";
+echo fputcsv($semi, ["x;y", "z"], ";") > 0 ? "putsemi" : "bad"; echo ":";
 rewind($semi);
-$semi_row = fgetcsv($semi, null, ";", "\"", "");
+$semi_row = fgetcsv($semi, null, ";");
 echo $semi_row[0] === "x;y" && $semi_row[1] === "z" ? "getsemi" : "bad"; echo ":";
 fclose($semi);
 $call = fopen("{call}", "w+");
-echo call_user_func_array("fputcsv", ["stream" => $call, "fields" => ["m", "n"], "escape" => ""]) > 0 ? "callput" : "bad"; echo ":";
+echo call_user_func_array("fputcsv", ["stream" => $call, "fields" => ["m", "n"]]) > 0 ? "callput" : "bad"; echo ":";
 rewind($call);
-$call_row = call_user_func("fgetcsv", $call, null, ",", "\"", "");
+$call_row = call_user_func("fgetcsv", $call);
 echo $call_row[0] === "m" && $call_row[1] === "n" ? "callget" : "bad"; echo ":";
 fclose($call);
 file_put_contents("{scan}", "42 alpha\n7 beta\n");
@@ -304,195 +304,6 @@ return true;"#
     assert_eq!(
         values.output,
         "put:get:eof:putsemi:getsemi:callput:callget:scan:callscan:cleanup:111"
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies `get_resource_id()` numbers eval streams 5, 6, 7 like PHP 8.5.6 does.
-///
-/// This is the unit-level guard for the eval payload namespace, and it runs the REAL
-/// `EvalStreamResources` allocator against the fake mirror of the runtime resource-id
-/// registry, so it fails if either half drifts. Without the namespace base the eval
-/// payloads are 0, 1 and 2, which the registry answers as the standard streams'
-/// fixed ids, and this program prints `1,2,3`.
-///
-/// `var_dump()` is asserted alongside because it read a hard-coded `resource(0)` for
-/// as long as nothing checked it.
-#[test]
-fn execute_program_numbers_eval_stream_resources_like_php() {
-    let program = parse_fragment(
-        br#"$a = fopen("php://memory", "r");
-$b = fopen("php://memory", "r");
-$c = fopen("php://memory", "r");
-echo get_resource_id($a) . "," . get_resource_id($b) . "," . get_resource_id($c) . ":";
-var_dump($a);
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "5,6,7:resource(5) of type (stream)\n"
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies a closed eval stream burns its id instead of releasing it for reuse.
-///
-/// php-src draws `zend_resource` handles from a monotonically increasing list index,
-/// so the stream opened after an `fclose()` takes the NEXT id: PHP 8.5.6 prints `5,7`
-/// for the equivalent program, never `5,6`.
-#[test]
-fn execute_program_does_not_recycle_a_closed_eval_stream_id() {
-    let program = parse_fragment(
-        br#"$a = fopen("php://memory", "r");
-$b = fopen("php://memory", "r");
-fclose($b);
-$c = fopen("php://memory", "r");
-echo get_resource_id($a) . "," . get_resource_id($c);
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(values.output, "5,7");
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies a CLOSED eval-created stream renames its type to `Unknown`, in both
-/// `var_dump()` and `get_resource_type()`.
-///
-/// Captured from PHP 8.5.6 running the equivalent program with `php -d xdebug.mode=off`.
-/// An eval-created resource carries NO close sentinel — its payload is the key of
-/// `EvalStreamResources` and negating it would break every builtin that later resolves
-/// the handle — so the close state is read from the tables through
-/// `EvalStreamResources::is_live`. `fclose()` removes the entry and `take_next_id()`
-/// never reuses a payload, which is what makes "in no table" mean "closed".
-///
-/// The id must stay 5: php-src leaves `zend_resource.handle` alone on close, and only the
-/// NAME changes.
-#[test]
-fn execute_program_renames_a_closed_eval_stream_to_unknown() {
-    let program = parse_fragment(
-        br#"$a = fopen("php://memory", "r");
-var_dump($a);
-echo get_resource_type($a) . ":";
-fclose($a);
-var_dump($a);
-echo get_resource_type($a) . ":" . get_resource_id($a);
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "resource(5) of type (stream)\nstream:resource(5) of type (Unknown)\nUnknown:5"
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies a HOST resource closed by the compiled program renames to `Unknown` too.
-///
-/// This is the OTHER close representation: a host `fclose`/`pclose`/`closedir` stamps the
-/// `-id` sentinel into the Mixed box, so the cell arrives inside `eval()` carrying a
-/// NEGATIVE payload rather than a missing table entry. `FakeValue::Resource(-5)` models
-/// exactly that box.
-///
-/// The payload must be read as `as i64`, not through `i64::try_from`: the sentinel for id
-/// 5 is `0xFFFF_FFFF_FFFF_FFFB` and `try_from` rejects it outright. The id stays 5, again
-/// because php-src does not disturb the handle on close.
-#[test]
-fn execute_program_renames_a_closed_host_resource_to_unknown() {
-    let program = parse_fragment(
-        br#"var_dump($handle);
-echo get_resource_type($handle) . ":" . get_resource_id($handle);
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    let handle = values.alloc(FakeValue::Resource(-5));
-    scope.set("handle".to_string(), handle, ScopeCellOwnership::Borrowed);
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "resource(5) of type (Unknown)\nUnknown:5"
-    );
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies an OPEN host resource still reports `stream`, so the closed test above cannot
-/// pass by renaming everything.
-///
-/// A host payload is a plain file descriptor with no sentinel and no `EvalStreamResources`
-/// entry, so it must fall through both close checks. This is the negative control for
-/// `execute_program_renames_a_closed_host_resource_to_unknown`: without it, a predicate
-/// that answered "closed" for every host payload would look correct.
-#[test]
-fn execute_program_keeps_an_open_host_resource_named_stream() {
-    let program = parse_fragment(
-        br#"var_dump($handle);
-echo get_resource_type($handle);
-return true;"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    let handle = values.alloc(FakeValue::Resource(6));
-    scope.set("handle".to_string(), handle, ScopeCellOwnership::Borrowed);
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(values.output, "resource(5) of type (stream)\nstream");
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
-/// Verifies eval `str_getcsv()` shares php-src's parser, ValueErrors, and `$escape` deprecation.
-#[test]
-fn execute_program_dispatches_str_getcsv_like_php() {
-    let source = br#"function show($row) { foreach ($row as $field) { echo "[", $field === null ? "null" : $field, "]"; } echo "|"; }
-show(str_getcsv('"x""y",z', ",", "\"", "\\"));
-show(str_getcsv('  "s" ,t', ",", "\"", "\\"));
-show(str_getcsv('ab"cd",e', ",", "\"", "\\"));
-show(str_getcsv('"a\"b",c', ",", "\"", "\\"));
-show(str_getcsv('"a\"b",c', ",", "\"", ""));
-show(str_getcsv("a;'b;c'", ";", "'", ""));
-show(str_getcsv("", ",", "\"", ""));
-show(str_getcsv("a,b"));
-show(call_user_func("str_getcsv", "p|q", "|", "\"", ""));
-try { str_getcsv("a", ",,", "\"", ""); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
-try { str_getcsv("a", ",", "", ""); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
-try { str_getcsv("a", ",", "\"", "ab"); } catch (ValueError $e) { echo $e->getMessage(), "|"; }
-return true;"#;
-    let program = parse_fragment(source).expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    assert_eq!(
-        values.output,
-        "[x\"y][z]|[s ][t]|[ab\"cd\"][e]|[a\\\"b][c]|[a\\b\"][c]|[a][b;c]|[null]|[a][b]|[p][q]|\
-         str_getcsv(): Argument #2 ($separator) must be a single character|\
-         str_getcsv(): Argument #3 ($enclosure) must be a single character|\
-         str_getcsv(): Argument #4 ($escape) must be empty or a single character|"
-    );
-    assert_eq!(
-        values.warnings,
-        ["Deprecated: str_getcsv(): the $escape parameter must be provided as its default value will change in  on line 0\n"]
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

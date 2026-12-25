@@ -11,8 +11,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_write16",
+    name: "ptr_write16",
     area: RawMemory,
+    params: [pointer, value],
     direct: PtrWrite16,
     values: PtrWrite16,
 }

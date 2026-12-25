@@ -184,7 +184,6 @@ impl ElephcEvalContext {
                 normalize_enum_case_name(case_name),
             ))
             .copied()
-            .map(RuntimeCellHandle::borrowed)
     }
 
     /// Stores a materialized singleton case object and returns any replaced distinct cell.
@@ -215,7 +214,6 @@ impl ElephcEvalContext {
                 normalize_enum_case_name(case_name),
             ))
             .copied()
-            .map(RuntimeCellHandle::borrowed)
     }
 
     /// Stores a materialized backing value and returns any replaced distinct cell.
@@ -237,7 +235,6 @@ impl ElephcEvalContext {
 
     /// Records that one runtime object handle was created for an eval-declared class.
     pub fn register_dynamic_object(&mut self, identity: u64, class_name: &str) {
-        self.clear_eval_reflection_identity(identity);
         let class_name = self
             .resolve_class_name(class_name)
             .unwrap_or_else(|| class_name.to_string());
@@ -252,7 +249,6 @@ impl ElephcEvalContext {
 
     /// Removes one dynamic object identity and all per-object eval metadata.
     pub fn forget_dynamic_object(&mut self, identity: u64) {
-        self.clear_eval_reflection_identity(identity);
         self.dynamic_objects.remove(&identity);
         self.closure_objects.remove(&identity);
         self.dynamic_destructing_objects.remove(&identity);
@@ -334,16 +330,6 @@ impl ElephcEvalContext {
         self.dynamic_destructing_objects.remove(&identity);
     }
 
-    /// Suppresses destructor execution for a receiver whose construction did not complete.
-    pub fn suppress_dynamic_object_destructor(&mut self, identity: u64) {
-        self.dynamic_destructed_objects.insert(identity);
-    }
-
-    /// Reports an executed or suppressed destructor, including failed construction receivers.
-    pub fn dynamic_object_destructor_is_finished(&self, identity: u64) -> bool {
-        self.dynamic_destructed_objects.contains(&identity)
-    }
-
     /// Returns whether one dynamic object identity was registered with a class-like name.
     pub fn dynamic_object_is_class(&self, identity: u64, class_name: &str) -> bool {
         let class_name = normalize_class_name(class_name);
@@ -419,15 +405,8 @@ impl ElephcEvalContext {
         key: EvalArrayReferenceKey,
         target: EvalReferenceTarget,
     ) -> Option<EvalReferenceTarget> {
-        self.prune_retired_array_aliases();
-        let address = array.as_ptr() as usize;
-        let aliases = self.array_element_aliases.entry(address).or_insert_with(|| {
-            let lifetime = crate::ffi::array_references::register_array_reference_cell(
-                address, &self.array_reference_retirements,
-            );
-            EvalArrayReferenceAliases { targets: HashMap::new(), lifetime }
-        });
-        aliases.targets.insert(key, target)
+        self.array_element_aliases
+            .insert((array.as_ptr() as usize, key), target)
     }
 
     /// Returns the persistent reference target bound to one runtime array element slot.
@@ -437,73 +416,7 @@ impl ElephcEvalContext {
         key: &EvalArrayReferenceKey,
     ) -> Option<&EvalReferenceTarget> {
         self.array_element_aliases
-            .get(&(array.as_ptr() as usize))
-            .filter(|alias| alias.lifetime.is_live())
-            .and_then(|alias| alias.targets.get(key))
-    }
-
-    /// Removes one detached reference target while preserving other keys and cursor metadata.
-    pub(crate) fn remove_array_element_alias(
-        &mut self, array: RuntimeCellHandle, key: &EvalArrayReferenceKey,
-    ) -> Option<EvalReferenceTarget> {
-        self.prune_retired_array_aliases();
-        self.array_element_aliases.get_mut(&(array.as_ptr() as usize))
-            .filter(|aliases| aliases.lifetime.is_live())
-            .and_then(|aliases| aliases.targets.remove(key))
-    }
-
-    /// Copies element references into a fresh COW array, omitting an explicitly removed key.
-    pub(crate) fn clone_array_element_aliases(
-        &mut self,
-        source: RuntimeCellHandle,
-        destination: RuntimeCellHandle,
-        removed: Option<&EvalArrayReferenceKey>,
-    ) {
-        self.prune_retired_array_aliases();
-        let targets = self.array_element_aliases.get(&(source.as_ptr() as usize))
-            .filter(|aliases| aliases.lifetime.is_live())
-            .map(|aliases| aliases.targets.iter()
-                .filter(|(key, _)| Some(*key) != removed)
-                .map(|(key, target)| (key.clone(), target.clone()))
-                .collect::<HashMap<_, _>>())
-            .unwrap_or_default();
-        let destination = destination.as_ptr() as usize;
-        self.array_element_aliases.remove(&destination);
-        if !targets.is_empty() {
-            let lifetime = crate::ffi::array_references::register_array_reference_cell(
-                destination, &self.array_reference_retirements,
-            );
-            self.array_element_aliases.insert(destination, EvalArrayReferenceAliases { targets, lifetime });
-        }
-    }
-
-    /// Removes alias and cursor metadata when an array box is retired or reused.
-    pub(crate) fn clear_array_metadata(&mut self, array: RuntimeCellHandle) {
-        let identity = array.as_ptr() as usize;
-        self.array_element_aliases.remove(&identity);
-        self.array_cursors.remove(&identity);
-    }
-
-    /// Copies array references and cursor state to an independently owned array box.
-    pub(crate) fn copy_array_metadata(&mut self, source: RuntimeCellHandle, target: RuntimeCellHandle) {
-        let source_id = source.as_ptr() as usize;
-        let target_id = target.as_ptr() as usize;
-        if source_id == target_id { return; }
-        let cursor = self.array_cursors.get(&source_id).copied();
-        self.clone_array_element_aliases(source, target, None);
-        self.array_cursors.remove(&target_id);
-        if let Some(cursor) = cursor {
-            self.array_cursors.insert(target_id, cursor);
-        }
-    }
-
-    /// Drops only retired allocation records, preserving any newer allocation at the same address.
-    fn prune_retired_array_aliases(&mut self) {
-        for address in self.array_reference_retirements.take() {
-            if self.array_element_aliases.get(&address).is_some_and(|aliases| !aliases.lifetime.is_live()) {
-                self.array_element_aliases.remove(&address);
-            }
-        }
+            .get(&(array.as_ptr() as usize, key.clone()))
     }
 
     /// Marks one eval object storage slot as initialized.

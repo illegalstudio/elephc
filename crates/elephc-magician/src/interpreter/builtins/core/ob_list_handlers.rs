@@ -11,8 +11,9 @@
 use super::super::super::*;
 
 eval_builtin! {
-    contract: "ob_list_handlers",
+    name: "ob_list_handlers",
     area: Core,
+    params: [],
     direct: Core,
     values: Core,
 }

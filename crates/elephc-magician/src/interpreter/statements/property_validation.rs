@@ -19,26 +19,14 @@ pub(in crate::interpreter) fn property_hook_set_method(property_name: &str) -> S
     format!("__propset_{property_name}")
 }
 
-/// Allows authorized first initialization or one permitted clone rewrite of readonly storage.
+/// Rejects writes to readonly eval-declared properties outside their declaring constructor.
 pub(super) fn validate_eval_readonly_property_write(
     declaring_class: &str,
     property: &EvalClassProperty,
-    clone_target: Option<(u64, &str)>,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     if !property.is_readonly() {
         return Ok(());
-    }
-    if let Some((identity, storage_property)) = clone_target {
-        if context.clone_initialization_is_active(identity) {
-            // First initialization consumes the same one-shot lease as an overwrite.
-            return context.consume_clone_reinitialization(identity, storage_property)
-                .then_some(())
-                .ok_or(EvalStatus::RuntimeFatal);
-        }
-        if !context.dynamic_property_is_initialized(identity, storage_property) {
-            return Ok(());
-        }
     }
     current_eval_method_is_declaring_constructor(declaring_class, context)
         .then_some(())
@@ -79,13 +67,7 @@ pub(super) fn eval_dynamic_property_for_access(
             }
         }
     }
-    let (declaring_class, property) = context.class_property(object_class_name, property_name)?;
-    if property.visibility() == EvalVisibility::Private
-        && !same_eval_class_name(&declaring_class, object_class_name)
-    {
-        return None;
-    }
-    Some((declaring_class, property))
+    context.class_property(object_class_name, property_name)
 }
 
 /// Returns the physical storage name for an eval object property slot.
@@ -140,11 +122,6 @@ pub(super) fn eval_throw_property_write_access_error<T>(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<T, EvalStatus> {
-    if property.is_readonly() && property.write_visibility() == EvalVisibility::Protected {
-        return eval_throw_readonly_initialization_access_error(
-            declaring_class, property.name(), property.write_visibility(), context, values,
-        );
-    }
     if let Some(set_visibility) = property.set_visibility() {
         return eval_throw_error(
             &format!(

@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the include-path resolution helper.
 
 eval_builtin! {
-    contract: "stream_resolve_include_path",
+    name: "stream_resolve_include_path",
     area: Filesystem,
+    params: [filename],
     direct: Filesystem,
     values: Filesystem,
 }

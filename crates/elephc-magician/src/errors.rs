@@ -17,11 +17,6 @@ pub enum EvalStatus {
     UncaughtThrowable,
     UnsupportedConstruct,
     AbiMismatch,
-    EscapingPcntlCallable,
-    UserFatal,
-    /// `exit()`/`die()` ran in a host whose requests end on exit (a `--web` handler): the host
-    /// unwinds the request instead of the interpreter ending the process.
-    Exit,
 }
 
 impl EvalStatus {
@@ -34,19 +29,12 @@ impl EvalStatus {
             Self::UncaughtThrowable => 3,
             Self::UnsupportedConstruct => 4,
             Self::AbiMismatch => 5,
-            Self::EscapingPcntlCallable => 6,
-            Self::UserFatal => 7,
-            Self::Exit => 8,
         }
     }
 }
 
 /// Parse failures detected before lowering a runtime eval fragment.
-///
-/// Serializable because a STORED parse failure is part of a cached script: the segment
-/// that failed to parse is replayed from the file cache exactly as it would be from memory,
-/// raising at its own position rather than at load time.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalParseError {
     PhpOpenTag,
     InvalidUtf8,
@@ -58,9 +46,6 @@ pub enum EvalParseError {
     UnterminatedComment,
     ExpectedVariable,
     ExpectedSemicolon,
-    /// A `goto` PHP refuses when it compiles the fragment: an undefined or duplicate label, a
-    /// jump into a loop or a `switch`, or a jump into or out of a `finally` block.
-    InvalidJump,
 }
 
 impl EvalParseError {
@@ -76,8 +61,7 @@ impl EvalParseError {
             | Self::UnterminatedString
             | Self::UnterminatedComment
             | Self::ExpectedVariable
-            | Self::ExpectedSemicolon
-            | Self::InvalidJump => EvalStatus::ParseError,
+            | Self::ExpectedSemicolon => EvalStatus::ParseError,
         }
     }
 }
@@ -97,25 +81,5 @@ mod tests {
             EvalParseError::UnexpectedToken.status(),
             EvalStatus::ParseError
         );
-    }
-
-    /// Pins the ABI code used for the dedicated eval-to-AOT PCNTL escape diagnostic.
-    #[test]
-    fn escaping_pcntl_callable_status_code_is_stable() {
-        assert_eq!(EvalStatus::EscapingPcntlCallable.code(), 6);
-    }
-
-    /// The request-ending exit status keeps its own code, distinct from every other status.
-    #[test]
-    fn exit_status_code_is_stable_and_distinct() {
-        assert_eq!(EvalStatus::Exit.code(), 8);
-        assert_ne!(EvalStatus::Exit.code(), EvalStatus::UserFatal.code());
-    }
-
-    /// User errors must not collide with the previously published PCNTL escape status.
-    #[test]
-    fn user_fatal_status_is_distinct_from_pcntl_escape() {
-        assert_eq!(EvalStatus::UserFatal.code(), 7);
-        assert_ne!(EvalStatus::UserFatal.code(), EvalStatus::EscapingPcntlCallable.code());
     }
 }

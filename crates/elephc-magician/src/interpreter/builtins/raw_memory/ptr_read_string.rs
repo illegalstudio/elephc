@@ -13,8 +13,9 @@ use super::super::super::*;
 
 
 eval_builtin! {
-    contract: "ptr_read_string",
+    name: "ptr_read_string",
     area: RawMemory,
+    params: [pointer, length],
     direct: PtrReadString,
     values: PtrReadString,
 }

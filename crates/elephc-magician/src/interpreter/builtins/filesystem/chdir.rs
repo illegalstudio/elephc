@@ -8,8 +8,9 @@
 //! - Runtime dispatch is declared here and delegated through the unary path operation helper.
 
 eval_builtin! {
-    contract: "chdir",
+    name: "chdir",
     area: Filesystem,
+    params: [directory],
     direct: Filesystem,
     values: Filesystem,
 }
