@@ -851,6 +851,7 @@ fn set_fixture_linked_extensions(libraries: &[String]) {
             if !extensions.iter().any(|existing| existing == extension) {
                 extensions.push(extension.to_string());
             }
+        true, // emit_source_markers
         }
     }
     elephc::codegen::set_linked_extensions(extensions);

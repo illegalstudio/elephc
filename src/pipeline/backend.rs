@@ -290,6 +290,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         regalloc_linear,
         web,
         web_isolation,
+        emit_source_map,
     ) {
         Ok(output) => output,
         Err(err) => {
