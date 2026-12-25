@@ -212,6 +212,29 @@ fn test_error_forward_static_call_refuses_func_args_callbacks() {
     );
 }
 
+/// Verifies a literal `func_*()` callback of `call_user_func*()` written with a named argument
+/// is refused as the dynamic call php-src makes of it (its direct-call compilation refuses named
+/// arguments), while the positional literal forms stay direct calls.
+#[test]
+fn test_error_named_call_user_func_refuses_func_args_callbacks() {
+    expect_error(
+        r#"<?php function u() { return call_user_func_array(callback: 'func_get_args', args: []); }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php function u() { return call_user_func_array(args: [], callback: 'func_get_args'); }"#,
+        "Cannot call func_get_args() dynamically",
+    );
+    expect_error(
+        r#"<?php function w() { return call_user_func(callback: 'func_num_args'); }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+    expect_error(
+        r#"<?php function w() { return call_user_func(callback: 'func_num_args', extra: 1); }"#,
+        "Cannot call func_num_args() dynamically",
+    );
+}
+
 /// Verifies a `func_*()` callback whose argument count PHP's signature refuses is reported
 /// with php-src's `ArgumentCountError` message, which it throws before the dynamic-call check.
 #[test]

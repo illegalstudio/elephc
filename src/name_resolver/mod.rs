@@ -141,7 +141,8 @@ pub(crate) fn is_additional_global_symbol(name: &Name, symbol: &str) -> bool {
 
 /// Rewrites string literal arguments for functions that invoke callable names.
 /// For functions like `array_map` or `usort`, resolves string callback names to their canonical
-/// fully-qualified form using the current namespace and imports. `function_exists()` is excluded
+/// fully-qualified form using the current namespace and imports, whether the callback is passed
+/// positionally or as a named `callback:` argument. `function_exists()` is excluded
 /// because PHP treats its argument as a literal introspection name rather than a callable lookup.
 fn rewrite_callback_literal_args(
     function_name: &str,
@@ -158,21 +159,41 @@ fn rewrite_callback_literal_args(
         _ => &[],
     };
 
+    // A named `callback:` is the same parameter wherever it is written. Only the builtins whose
+    // positional callback slot above is their `callback` parameter take the named form.
+    let named_callback = matches!(
+        function_name,
+        "call_user_func" | "call_user_func_array" | "forward_static_call"
+            | "forward_static_call_array" | "array_map" | "usort" | "uksort" | "uasort"
+    );
+    let resolve = |raw_name: &str, span| {
+        let resolved = names::resolve_function_name(
+            &parse_callback_name(raw_name),
+            current_namespace,
+            imports,
+            symbols,
+        );
+        Expr::new(ExprKind::StringLiteral(resolved), span)
+    };
     args.iter()
         .enumerate()
-        .map(|(idx, arg)| {
-            if callback_positions.contains(&idx) {
-                if let ExprKind::StringLiteral(raw_name) = &arg.kind {
-                    let resolved = names::resolve_function_name(
-                        &parse_callback_name(raw_name),
-                        current_namespace,
-                        imports,
-                        symbols,
-                    );
-                    return Expr::new(ExprKind::StringLiteral(resolved), arg.span);
+        .map(|(idx, arg)| match &arg.kind {
+            ExprKind::StringLiteral(raw_name) if callback_positions.contains(&idx) => {
+                resolve(raw_name, arg.span)
+            }
+            ExprKind::NamedArg { name, value } if named_callback && name == "callback" => {
+                match &value.kind {
+                    ExprKind::StringLiteral(raw_name) => Expr::new(
+                        ExprKind::NamedArg {
+                            name: name.clone(),
+                            value: Box::new(resolve(raw_name, value.span)),
+                        },
+                        arg.span,
+                    ),
+                    _ => arg.clone(),
                 }
             }
-            arg.clone()
+            _ => arg.clone(),
         })
         .collect()
 }
