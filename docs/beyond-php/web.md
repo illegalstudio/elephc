@@ -65,6 +65,8 @@ The produced binary accepts these arguments at runtime:
 | `--response-write-timeout N` | No | `30` | Seconds an isolated response may remain blocked by client backpressure; `0` means unlimited. Available only in `pool` and `request`. |
 | `--gzip` | No | off | Compress responses when the client sends `Accept-Encoding: gzip`. |
 | `--apm` | No | off | Count every request per route (status class, wall time, latency histogram) for [`elephc monitor --apm`](apm.md). Needs a binary built with `--with-apm` or `--with-monitoring`; any other binary refuses it with exit code 2. |
+| `--background-start-timeout N` | No | `30` | Seconds for every [background worker](web-background.md) to be ready before the server gives up; `0` means unlimited. |
+| `--background-stop-timeout N` | No | `25` | Seconds a background worker gets to stop, after the HTTP workers, before it is killed; `0` means unlimited. |
 | `--help`, `--version` | No | — | Print usage / version and exit 0. |
 
 Mode-specific runtime flags are rejected by binaries that cannot implement
@@ -423,6 +425,11 @@ worker so the master reconstructs a clean worker/broker pair.
 - **Slow-connection bound** — HTTP/1.1 keep-alive is enabled, but a connection that
   does not send the next request's headers within 30 s is closed. Isolated modes
   additionally bound body reads and stalled response writes by default.
+
+## Background workers
+
+A server can also run PHP work that is not a request, and share its results with every worker.
+See [Background Workers and Snapshots](web-background.md).
 
 ## Sessions
 

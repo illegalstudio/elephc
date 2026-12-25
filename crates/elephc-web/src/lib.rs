@@ -13,6 +13,7 @@
 //! - Every handler-owning process executes PHP serially, so request/response
 //!   data lives in process statics without cross-thread mutation.
 
+mod background;
 mod files_tree;
 mod forwarded;
 mod handler_broker;
@@ -25,10 +26,23 @@ mod probe_route;
 mod request_state;
 mod server;
 mod session;
+mod snapshot;
 mod trans_sid;
 mod uploads;
 mod worker;
 mod process;
+
+// Re-exported so the runtime-contract prelude can link against the background-worker and
+// snapshot symbols.
+pub use background::{
+    elephc_web_background_ready, elephc_web_background_register, elephc_web_background_running,
+    elephc_web_background_wait,
+};
+pub use snapshot::{
+    elephc_web_snapshot_len, elephc_web_snapshot_load, elephc_web_snapshot_ptr,
+    elephc_web_snapshot_publish, elephc_web_snapshot_release, elephc_web_snapshot_stage,
+    elephc_web_snapshot_version,
+};
 
 pub use process::{elephc_web_application_popen, elephc_web_application_system};
 
@@ -121,6 +135,10 @@ pub use session::{
 pub extern "C" fn elephc_web_version() -> i32 {
     1
 }
+
+// Snapshot buffers charge through symbols of the compiled runtime, absent from this test binary.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
 
 #[cfg(test)]
 mod tests {

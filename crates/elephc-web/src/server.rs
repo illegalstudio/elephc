@@ -9,16 +9,19 @@
 //! - fork() happens BEFORE any tokio runtime is created (tokio does not survive
 //!   fork); pool/request workers prestart a threadless handler broker, while
 //!   worker isolation retains the original in-process serving path.
+//! - Background workers start before anything is bound and stop after the last HTTP worker.
 //! - --listen host:port or unix:/path is required; a Unix listener is bound
 //!   once here, before the fork loop, and inherited by every worker.
 
 mod args;
 
 use std::ffi::c_char;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use args::{parse_args, ParsedArgs, ServerArgs};
+use crate::background::{StartFailure, Supervisor};
 use crate::handler_broker::BrokerMode;
 use crate::isolated_worker;
 use crate::listener::{self, ListenAddr, ListenSource, SharedTcp};
@@ -356,6 +359,23 @@ fn run_server(
         eprintln!("elephc-web: failed to install atfork handlers: {error}");
         return 1;
     }
+    // Background workers come first: nothing is bound, so no client connects before they are
+    // ready, and they inherit no listening socket.
+    let mut background = Supervisor::start();
+    if let Err(failure) = background.wait_until_ready(args.background_start_timeout(), &SHUTDOWN) {
+        background.stop(args.background_stop_timeout());
+        return match failure {
+            StartFailure::Interrupted => 0,
+            StartFailure::TimedOut(names) => {
+                eprintln!(
+                    "elephc-web: background workers not ready in time: {} (see \
+                     --background-start-timeout)",
+                    names.join(", ")
+                );
+                1
+            }
+        };
+    }
     // Bind the shared TCP socket before forking on Apple targets. On Linux
     // install_shared is a no-op and workers keep their per-process
     // SO_REUSEPORT sockets. A Unix listener must always be bound once before
@@ -369,6 +389,7 @@ fn run_server(
             Ok(shared) => (None, shared),
             Err(error) => {
                 eprintln!("elephc-web: failed to bind {addr}: {error}");
+                background.stop(args.background_stop_timeout());
                 return 1;
             }
         },
@@ -379,9 +400,23 @@ fn run_server(
                     "elephc-web: failed to bind unix:{}: {error}",
                     path.display()
                 );
+                background.stop(args.background_stop_timeout());
                 return 1;
             }
         },
+    };
+    // A background worker restarted from here on inherits the master's listener, which would
+    // keep the address in use after the master closed it.
+    let close_listener = || {
+        #[cfg(target_vendor = "apple")]
+        if let Some(shared) = shared_tcp.as_deref() {
+            shared.close_in_worker();
+        }
+        if let Some(listener) = &master_unix {
+            // SAFETY: only this new process's copy closes. It leaves through `exit`, so the
+            // listener's destructor never closes the number again.
+            unsafe { libc::close(listener.as_raw_fd()) };
+        }
     };
     // Fork workers BEFORE creating any tokio runtime. Track each worker's spawn
     // time so a crash-on-startup loop (e.g. a failed bind) can be detected.
@@ -433,12 +468,16 @@ fn run_server(
             if pid != 0 {
                 break pid;
             }
+            background.start_due(&close_listener);
             std::thread::sleep(Duration::from_millis(10));
         };
         if SHUTDOWN.load(Ordering::SeqCst) {
             break;
         }
         if pid > 0 {
+            if background.note_exit(pid, status) {
+                continue;
+            }
             let Some((spawned_at, worker_index)) =
                 remove_tracked_worker(&mut children, pid)
             else {
@@ -555,6 +594,10 @@ fn run_server(
     if let ListenAddr::Unix(path) = &args.listen {
         listener::remove_unix_socket(path);
     }
+    // No request runs any more, so nothing depends on the background workers. Close the
+    // listener first: a client must not wait in its queue while they finish.
+    drop(master_unix);
+    background.stop(args.background_stop_timeout());
     exit_code
 }
 

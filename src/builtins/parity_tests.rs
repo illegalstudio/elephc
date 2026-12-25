@@ -164,6 +164,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ),
         ("web_prelude(wrap)", vec![crate::web_prelude::web_wrap_stmt()]),
         ("web_application", crate::web_prelude::application::declarations()),
+        ("web_runtime_contract", crate::web_prelude::runtime_contract::declarations()),
     ];
     // The mysqli prelude is a second bridge surface built as Rust AST like the others; the
     // gate must cover its `__elephc_*` internal-alias discipline too. The shared `elephc_pdo`
@@ -254,6 +255,10 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
                 // The built-prelude printer deliberately does not model that parsed construct.
                 format!("{}\n{}", crate::web_prelude::application::CONTRACT_SOURCE,
                     crate::web_prelude::application::ADAPTER_SOURCE.replacen("<?php", "", 1))
+            } else if name == "web_runtime_contract" {
+                // Its functions sit next to namespace blocks, which the printer cannot render.
+                // The PHP reference is proven equal to the built declarations.
+                crate::web_prelude::runtime_contract::reference_source()
             } else {
                 crate::synthetic_class::print::print_program(&program)
             };
