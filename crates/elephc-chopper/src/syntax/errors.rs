@@ -34,6 +34,8 @@ pub enum CompileErrorKind {
     ExpectedVariable,
     /// The runtime profile refuses the construct or declaration form.
     UnsupportedRuntimeConstruct,
+    /// A container whose elements are stored differently from what a declaration promises.
+    StorageMismatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -90,6 +92,11 @@ impl CompileError {
     /// Preserves the expected variable category for runtime diagnostics.
     pub fn expected_variable(span: Span, message: &str) -> Self {
         Self { kind: CompileErrorKind::ExpectedVariable, ..Self::new(span, message) }
+    }
+
+    /// Creates the error for a container stored differently from its declared form.
+    pub fn storage_mismatch(span: Span, message: &str) -> Self {
+        Self { kind: CompileErrorKind::StorageMismatch, ..Self::new(span, message) }
     }
 
     /// Sets the file name and returns self for chaining.

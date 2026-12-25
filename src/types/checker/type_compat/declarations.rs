@@ -647,7 +647,7 @@ impl Checker {
         if crate::types::binds_packed_argument_to_hash(expected_ty, actual_ty)
             && crate::types::packed_argument_hash_storage(expected_ty, actual_ty).is_none()
         {
-            return Err(CompileError::new(
+            return Err(CompileError::storage_mismatch(
                 span,
                 &format!(
                     "{} expects {}, got {}; the element storage differs",

@@ -519,12 +519,18 @@ fn refine_static_property_assignment_type(
         let Some(current) = current else {
             return;
         };
-        let Some(refined_ty) = super::properties::refined_untyped_property_assignment_type(
-            checker, &current, val_ty, false, true,
-        ) else {
-            return;
-        };
-        refined_ty
+        let is_internal =
+            checker.classes.get(declaring_class).is_some_and(|class_info| class_info.is_internal);
+        if !is_internal && super::properties::boxed_write_widens_scalar_slot(&current, val_ty) {
+            PhpType::Mixed
+        } else {
+            let Some(refined_ty) = super::properties::refined_untyped_property_assignment_type(
+                checker, &current, val_ty, false, true,
+            ) else {
+                return;
+            };
+            refined_ty
+        }
     };
     // A tagged-scalar element is stored boxed, as the instance slot update does.
     let refined_ty = crate::types::box_tagged_scalar_array_elements(refined_ty);

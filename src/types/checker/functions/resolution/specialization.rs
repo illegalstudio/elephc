@@ -373,7 +373,11 @@ impl Checker {
                     // rather than a single (wrong) type. A no-op for an already-`Mixed`
                     // or patched parameter (so e.g. `Generator::send`'s value stays
                     // `Mixed`).
-                    let widened = Self::union_param_type(&param_types[seen_idx].1, &actual_ty);
+                    let widened = self
+                        .join_object_param_types(&param_types[seen_idx].1, &actual_ty)
+                        .unwrap_or_else(|| {
+                            Self::union_param_type(&param_types[seen_idx].1, &actual_ty)
+                        });
                     if param_types[seen_idx].1 != widened {
                         param_types[seen_idx].1 = widened;
                         changed = true;

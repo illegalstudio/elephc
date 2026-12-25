@@ -1,5 +1,6 @@
 //! Purpose:
-//! Unifies the inferred return types of untyped instance methods across an override family.
+//! Unifies the inferred return types of untyped methods across an override family, instance and
+//! late-bound static alike.
 //! A caller typed as the ancestor reads the ancestor's return representation, so an untyped
 //! member whose inferred result travels in another shape than a relative's is boxed as `mixed`.
 //!
@@ -15,7 +16,7 @@
 //! - Objects share one pointer representation, so object returns of different classes agree.
 
 use crate::parser::ast::Visibility;
-use crate::types::PhpType;
+use crate::types::{ClassInfo, FunctionSig, PhpType};
 
 use super::Checker;
 
@@ -23,11 +24,13 @@ impl Checker {
     /// Returns `effective` widened to `mixed` when this untyped method's inferred return travels
     /// in another shape than an override relative's.
     ///
-    /// `class_name` implements `method_key`; `declared` says whether it carries a return hint.
+    /// `class_name` implements `method_key`; `declared` says whether it carries a return hint
+    /// and `is_static` which of the class's method tables holds it.
     pub(super) fn unify_untyped_override_return(
         &self,
         class_name: &str,
         method_key: &str,
+        is_static: bool,
         declared: bool,
         effective: PhpType,
     ) -> PhpType {
@@ -37,11 +40,11 @@ impl Checker {
         if declared || matches!(method_key, "__construct" | "__destruct" | "__clone") {
             return effective;
         }
-        let family = self.override_family_impls(class_name, method_key);
+        let family = self.override_family_impls(class_name, method_key, is_static);
         let disagrees = family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
             self.classes
                 .get(owner)
-                .and_then(|info| info.methods.get(method_key))
+                .and_then(|info| family_methods(info, is_static).get(method_key))
                 .is_some_and(|sig| {
                     !sig.by_ref_return && return_shapes_disagree(&sig.return_type, &effective)
                 })
@@ -57,18 +60,28 @@ impl Checker {
     ///
     /// Members the pass never infers, such as an abstract untyped declaration, still carry the
     /// syntactic guess their callers would read, so the whole family moves together.
-    pub(super) fn widen_untyped_override_family(&mut self, class_name: &str, method_key: &str) {
-        let root = self.override_family_root(class_name, method_key);
+    pub(super) fn widen_untyped_override_family(
+        &mut self,
+        class_name: &str,
+        method_key: &str,
+        is_static: bool,
+    ) {
+        let root = self.override_family_root(class_name, method_key, is_static);
         let members: Vec<String> = self
             .classes
             .iter()
             .filter(|(name, info)| {
-                info.methods.contains_key(method_key) && self.class_descends_from(name, &root)
+                family_methods(info, is_static).contains_key(method_key)
+                    && self.class_descends_from(name, &root)
             })
             .map(|(name, _)| name.clone())
             .collect();
         for name in members {
-            if let Some(sig) = self.classes.get_mut(&name).and_then(|info| info.methods.get_mut(method_key)) {
+            let sig = self.classes.get_mut(&name).and_then(|info| {
+                let methods = if is_static { &mut info.static_methods } else { &mut info.methods };
+                methods.get_mut(method_key)
+            });
+            if let Some(sig) = sig {
                 if !sig.declared_return && !sig.by_ref_return {
                     sig.return_type = PhpType::Mixed;
                 }
@@ -77,12 +90,17 @@ impl Checker {
     }
 
     /// Returns the topmost ancestor of `class_name` that exposes `method_key` to subclasses.
-    fn override_family_root(&self, class_name: &str, method_key: &str) -> String {
+    fn override_family_root(&self, class_name: &str, method_key: &str, is_static: bool) -> String {
         let mut root = class_name.to_string();
         while let Some(parent) = self.classes.get(&root).and_then(|info| info.parent.clone()) {
             let Some(parent_info) = self.classes.get(&parent) else { break };
-            if !parent_info.methods.contains_key(method_key)
-                || matches!(parent_info.method_visibilities.get(method_key), Some(Visibility::Private))
+            let visibilities = if is_static {
+                &parent_info.static_method_visibilities
+            } else {
+                &parent_info.method_visibilities
+            };
+            if !family_methods(parent_info, is_static).contains_key(method_key)
+                || matches!(visibilities.get(method_key), Some(Visibility::Private))
             {
                 break;
             }
@@ -95,15 +113,26 @@ impl Checker {
     ///
     /// The family is rooted at the topmost ancestor that exposes the method to subclasses (a
     /// private ancestor method is not overridden) and spans every class descending from it.
-    fn override_family_impls(&self, class_name: &str, method_key: &str) -> Vec<String> {
-        let root = self.override_family_root(class_name, method_key);
+    fn override_family_impls(
+        &self,
+        class_name: &str,
+        method_key: &str,
+        is_static: bool,
+    ) -> Vec<String> {
+        let root = self.override_family_root(class_name, method_key, is_static);
         let mut impls = Vec::new();
         for (name, info) in &self.classes {
-            if !info.methods.contains_key(method_key) || !self.class_descends_from(name, &root) {
+            if !family_methods(info, is_static).contains_key(method_key)
+                || !self.class_descends_from(name, &root)
+            {
                 continue;
             }
-            let owner = info
-                .method_impl_classes
+            let impl_classes = if is_static {
+                &info.static_method_impl_classes
+            } else {
+                &info.method_impl_classes
+            };
+            let owner = impl_classes
                 .get(method_key)
                 .cloned()
                 .unwrap_or_else(|| name.clone());
@@ -130,6 +159,14 @@ impl Checker {
         }
         false
     }
+}
+
+/// Returns the instance or static method table of a class.
+fn family_methods(
+    info: &ClassInfo,
+    is_static: bool,
+) -> &std::collections::HashMap<String, FunctionSig> {
+    if is_static { &info.static_methods } else { &info.methods }
 }
 
 /// Returns true when two return types travel in different physical representations.
