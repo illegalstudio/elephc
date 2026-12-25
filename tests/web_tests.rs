@@ -29,6 +29,9 @@ mod apm;
 #[path = "web/application.rs"]
 mod application;
 
+#[path = "web/background.rs"]
+mod background;
+
 #[path = "web/exit.rs"]
 mod exit;
 

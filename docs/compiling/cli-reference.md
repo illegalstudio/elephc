@@ -609,6 +609,8 @@ runtime arguments (not elephc compiler flags):
 | `--max-handler-requests N` | No | `1000` | Replace a persistent handler after N requests (`0` = never); `pool` only. |
 | `--body-read-timeout N` | No | `30` | Request-body receive deadline in seconds (`0` = unlimited). Enforced in every isolation mode. |
 | `--response-write-timeout N` | No | `30` | Client-backpressure deadline in seconds (`0` = unlimited); `pool`/`request` only. |
+| `--background-start-timeout N` | No | `30` | Seconds for every [background worker](../beyond-php/web-background.md) to be ready (`0` = unlimited). Past it, the server exits before it binds its address. |
+| `--background-stop-timeout N` | No | `25` | Seconds each background worker gets to stop before it is killed (`0` = unlimited). They stop after the HTTP workers. |
 | `--gzip` | No | off | Compress responses when the client sends `Accept-Encoding: gzip`. |
 | `--access-log` | No | off | Log one line per request to stderr. |
 | `--help` (`-h`), `--version` (`-V`) | No | — | Print usage / version and exit. |

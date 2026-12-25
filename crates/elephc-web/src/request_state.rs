@@ -246,6 +246,13 @@ pub extern "C" fn elephc_web_exit_begin(_status: i64) -> i64 {
 /// The process serving the current request, recorded when the request starts; 0 before any.
 static mut REQUEST_PID: libc::pid_t = 0;
 
+/// Marks a process forked from the master that never serves a request (a background worker):
+/// its `exit()` ends the process, as in a child the handler forked.
+pub(crate) fn serve_no_request() {
+    // SAFETY: single-threaded process; reached only through a raw pointer. No process is -1.
+    unsafe { core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), -1) };
+}
+
 /// Returns 1 while an `exit()` is unwinding the request, 0 otherwise; the throw helper's
 /// target selection reads it on every throw of a `--web` binary.
 #[no_mangle]

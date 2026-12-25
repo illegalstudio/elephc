@@ -10,6 +10,7 @@
 //! - Flags unavailable to that model fail with exit code 2 instead of being ignored.
 
 use std::ffi::{c_char, CStr};
+use std::time::Duration;
 
 use crate::forwarded::TrustedProxies;
 use crate::handler_broker::BrokerMode;
@@ -40,6 +41,11 @@ Options:
   --access-log           Log one line per request to stderr
   --max-execution-time N Kill and respawn a worker when its handler runs > N seconds; 0 = no limit
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
+  --background-start-timeout N
+                         Max seconds for background workers to be ready; 0 = unlimited (default: 30)
+  --background-stop-timeout N
+                         Seconds a background worker gets to stop before it is killed;
+                         0 = unlimited (default: 25)
   --apm                  Count every request per route (status, latency) for
                          `elephc monitor --apm`; needs a --with-monitoring build
   --help                 Show this help and exit
@@ -72,6 +78,11 @@ Options:
   --access-log           Log one line per request to stderr
   --max-execution-time N Kill only the timed-out handler process; 0 = no limit
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
+  --background-start-timeout N
+                         Max seconds for background workers to be ready; 0 = unlimited (default: 30)
+  --background-stop-timeout N
+                         Seconds a background worker gets to stop before it is killed;
+                         0 = unlimited (default: 25)
   --apm                  Count every request per route (status, latency) for
                          `elephc monitor --apm`; needs a --with-monitoring build
   --help                 Show this help and exit
@@ -83,6 +94,11 @@ const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
 const DEFAULT_BODY_READ_SECS: u64 = 30;
 /// Default deadline for response writes stalled by client backpressure, in seconds.
 const DEFAULT_RESPONSE_WRITE_SECS: u64 = 30;
+
+/// Default deadline for every background worker to call `ready()`, in seconds.
+const DEFAULT_BACKGROUND_START_SECS: u64 = 30;
+/// Default delay between the stop request and SIGKILL for background workers, in seconds.
+const DEFAULT_BACKGROUND_STOP_SECS: u64 = 25;
 
 /// Parsed server configuration from the binary's own argv.
 pub(super) struct ServerArgs {
@@ -112,9 +128,28 @@ pub(super) struct ServerArgs {
     gzip: bool,
     /// Count every request per route for `elephc monitor --apm`.
     pub(super) apm: bool,
+    /// Deadline for background workers to be ready, in seconds; `0` means unlimited.
+    background_start_secs: u64,
+    /// Seconds a background worker gets to stop; `0` means unlimited.
+    background_stop_secs: u64,
+}
+
+/// Converts a deadline in seconds, where `0` means none.
+fn deadline(secs: u64) -> Option<Duration> {
+    (secs > 0).then(|| Duration::from_secs(secs))
 }
 
 impl ServerArgs {
+    /// Returns how long the server waits for its background workers before it gives up.
+    pub(super) fn background_start_timeout(&self) -> Option<Duration> {
+        deadline(self.background_start_secs)
+    }
+
+    /// Returns how long a background worker may take to stop before it is killed.
+    pub(super) fn background_stop_timeout(&self) -> Option<Duration> {
+        deadline(self.background_stop_secs)
+    }
+
     /// Builds the original in-process worker configuration.
     pub(super) fn worker_config(&self) -> WorkerConfig {
         WorkerConfig {
@@ -230,6 +265,8 @@ pub(super) fn parse_args(
     let mut max_exec_secs: u32 = 0;
     let mut gzip = false;
     let mut apm = false;
+    let mut background_start_secs = DEFAULT_BACKGROUND_START_SECS;
+    let mut background_stop_secs = DEFAULT_BACKGROUND_STOP_SECS;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -318,6 +355,18 @@ pub(super) fn parse_args(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(max_exec_secs);
             }
+            flag @ ("--background-start-timeout" | "--background-stop-timeout") => {
+                i += 1;
+                let Some(secs) = args.get(i).and_then(|value| value.parse().ok()) else {
+                    eprintln!("error: {flag} requires a whole number of seconds");
+                    return ParsedArgs::Exit(2);
+                };
+                if flag == "--background-start-timeout" {
+                    background_start_secs = secs;
+                } else {
+                    background_stop_secs = secs;
+                }
+            }
             "--access-log" => access_log = true,
             "--gzip" => gzip = true,
             "--apm" => apm = true,
@@ -350,6 +399,8 @@ pub(super) fn parse_args(
             max_exec_secs,
             gzip,
             apm,
+            background_start_secs,
+            background_stop_secs,
         }),
         None => {
             eprintln!(
@@ -398,6 +449,31 @@ mod tests {
                 panic!("--apm must be accepted by {isolation:?}");
             };
             assert!(asked.apm);
+        }
+    }
+
+    /// Background deadlines default to 30 s and 25 s, accept 0 as "none", and refuse a value
+    /// that is not a number instead of falling back silently.
+    #[test]
+    fn background_deadlines_are_parsed_in_every_mode() {
+        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
+            let deadlines = |extra: &[&str]| {
+                let argv = [&["app", "--listen", "127.0.0.1:0"], extra].concat();
+                match parse_test_args_for(&argv, isolation) {
+                    ParsedArgs::Run(args) => {
+                        Ok((args.background_start_timeout(), args.background_stop_timeout()))
+                    }
+                    ParsedArgs::Exit(code) => Err(code),
+                }
+            };
+            let secs = |n| Some(Duration::from_secs(n));
+            assert_eq!(deadlines(&[]), Ok((secs(30), secs(25))));
+            assert_eq!(
+                deadlines(&["--background-start-timeout", "0", "--background-stop-timeout", "3"]),
+                Ok((None, secs(3)))
+            );
+            assert_eq!(deadlines(&["--background-stop-timeout", "soon"]), Err(2));
+            assert_eq!(deadlines(&["--background-start-timeout"]), Err(2));
         }
     }
 
