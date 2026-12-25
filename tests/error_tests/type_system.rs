@@ -2154,10 +2154,22 @@ fn test_static_local_not_killable() {
     expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
 }
 
-/// Global-bound locals are never killable.
+/// A `global` binding that may still be active keeps the type of its name.
 #[test]
 fn test_global_local_not_killable() {
-    expect_error("<?php $g = 1; function f() { global $g; unset($g); $g = \"x\"; } f();", "cannot reassign");
+    for body in [
+        "global $g; if ($n) { unset($g); } $g = \"x\";",
+        "global $g; unset($g); global $g; $g = \"x\";",
+        "global $g; $g = \"x\";",
+    ] {
+        expect_error(&format!("<?php $g = 1; function f($n) {{ {body} }} f(1);"), "cannot reassign");
+    }
+}
+
+/// An unconditional `unset` ends a function's `global` binding, so the name takes any type again.
+#[test]
+fn test_global_local_can_detach_and_rebind() {
+    expect_no_error("<?php $g = 1; function f() { global $g; unset($g); $g = \"x\"; echo $g; } f();");
 }
 
 /// A name ANY function-like body in the program declares `global` is never killable, wherever the

@@ -97,6 +97,13 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_output_buffer_reset(emitter);
     emit_print_r_capture_reset(emitter);
     emit_transient_pointer_reset(emitter);
+    // The request's frame is gone, but destructors that run below may still unset globals.
+    for name in &module.data.global_names {
+        let binding = super::lower_inst::global_references::main_binding_symbol(name);
+        if data.has_comm(&binding) {
+            abi::emit_store_zero_to_symbol(emitter, &binding, 0);
+        }
+    }
     if super::context::module_uses_pcntl_signal_handlers(module) {
         abi::emit_call_label(emitter, "__rt_pcntl_release_handlers");
     }
@@ -799,7 +806,8 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
     emitter.label(&skip_label);
 }
 
-/// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
+/// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell or, for a
+/// global some body binds by reference, the managed reference cell around it.
 fn emit_ordinary_global_reset(
     emitter: &mut Emitter,
     data: &DataSection,
@@ -808,7 +816,8 @@ fn emit_ordinary_global_reset(
     labels: &mut LabelGen,
     forget: bool,
 ) {
-    let ty = PhpType::Mixed;
+    // Released by heap kind, which covers both representations.
+    let ty = PhpType::Iterable;
     let skip_label = labels.next("skip_global");
     // The written marker is request state too: a name defined by one request must not appear
     // in the next request's `$GLOBALS` projection after its payload was released.

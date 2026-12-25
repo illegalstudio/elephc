@@ -61,6 +61,7 @@ pub(super) fn bind_current(
             Some(Immediate::LocalSlot(slot)), Op::IterCurrentValueRef.default_effects(), Some(span));
         ctx.mark_ref_bound_local(value_name);
         ctx.mark_local_initialized(value_name);
+        ctx.settle_global_rebinding(value_name, &foreach_ref_value_type(source), Some(span));
     } else if let Some((value, owner)) = value {
         // The store can consume an owning operand, including a boxed-to-reference conversion.
         // Give it its own lease so the published root stays valid through that instruction.

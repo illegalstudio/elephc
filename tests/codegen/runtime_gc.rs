@@ -346,6 +346,8 @@ mod counter_regions;
 mod numeric_seed_cells;
 #[path = "runtime_gc/settype_foreach.rs"]
 mod settype_foreach;
+#[path = "runtime_gc/global_references.rs"]
+mod global_references;
 #[path = "runtime_gc/static_object_exports.rs"]
 mod static_object_exports;
 #[path = "runtime_gc/var_export_owners.rs"]

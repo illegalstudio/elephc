@@ -267,12 +267,11 @@ fn lower_unset_array_access_from_key(
     if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
         if let ExprKind::StringLiteral(name) = &index.kind {
             if ctx.has_program_global_storage(name) {
-                let null = lower_null(ctx, expr);
                 if ctx.in_main {
+                    let null = lower_null(ctx, expr);
                     ctx.unset_local(name, null, Some(expr.span));
                 } else {
-                    ctx.store_program_global(name, null, Some(expr.span));
-                    ctx.clear_global_written(name, Some(expr.span));
+                    ctx.unset_program_global(name, Some(expr.span));
                 }
                 return None;
             }

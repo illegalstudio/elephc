@@ -446,6 +446,13 @@ pub(super) fn check_ref_assign(
     // `=&` always replaces the target binding. Preserve provenance only when the new source is
     // itself the same managed Mixed cell, never from a prior binding of this name.
     checker.invalidate_boxed_ref_alias_binding(target);
+    // Rebinding an alias, or a function's global, to a plain variable ends the old binding. This
+    // reads the target's reference state, so it comes before the new binding is recorded.
+    let rebinds_variable = span.identifies_a_node()
+        && matches!(&source.kind, ExprKind::Variable(source_name) if source_name != target);
+    let leaves_global = rebinds_variable && checker.function_global_is_detachable(target);
+    let leaves_alias = rebinds_variable && env.contains_key(target)
+        && checker.local_alias_is_rebindable(target);
     // Both sides of `$target =& <source>` share one cell from here on, so neither binding can
     // be killed or re-bound independently. Recorded before the per-shape checks so an aliasing
     // that fails a later validation is still treated as an alias.
@@ -456,6 +463,12 @@ pub(super) fn check_ref_assign(
     checker.ref_assign_aliased_locals.insert(target.to_string());
     checker.record_reference_alias_root(source);
     checker.record_ref_assign_alias_root(source);
+    if span.identifies_a_node() {
+        checker.decide_reference_detachment(span, target, leaves_global || leaves_alias);
+    }
+    if leaves_global {
+        checker.active_globals.remove(target);
+    }
     let result = match &source.kind {
         ExprKind::Variable(source_name) => {
             check_ref_assign_variable(checker, target, source_name, span, env)

@@ -239,6 +239,7 @@ impl Checker {
             promotable_view_denied: HashSet::new(),
             statement_position_expr: None,
             body_contains_eval: false,
+            repeated_global_names: HashSet::new(),
             reference_entry_locals: HashSet::new(),
             program_contains_eval: false,
             program_can_hydrate_objects: false,

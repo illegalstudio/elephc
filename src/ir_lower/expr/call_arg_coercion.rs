@@ -88,10 +88,45 @@ pub(super) fn lower_arg_with_signature(
     value
 }
 
+/// Records what a by-reference parameter needs from the static or global it is about to address.
+fn record_typed_static_reference(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) {
+    let place = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value.as_ref(),
+        _ => arg,
+    };
+    let ExprKind::Variable(name) = &place.kind else { return; };
+    if sig.ref_params.get(index).copied().unwrap_or(false) {
+        ctx.define_referenced_global(name, Some(arg.span));
+    }
+    if ctx.is_global_cell_local(name)
+        && sig.ref_params.get(index).copied().unwrap_or(false)
+        && index < crate::types::call_args::regular_param_count(sig)
+    {
+        if let Some((_, ty)) = sig.params.get(index).filter(|(_, ty)| matches!(ty.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::TaggedScalar))
+        {
+            // The checker refuses this first; a flow-typed value must not slip past it here.
+            ctx.refuse_typed_global_reference(name, ty, arg.span);
+        }
+        return;
+    }
+    if ctx.is_static_cell_local(name)
+        && sig.ref_params.get(index).copied().unwrap_or(false)
+        && index < crate::types::call_args::regular_param_count(sig)
+        && sig.params.get(index).is_some_and(|(_, ty)| matches!(ty.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str))
+    {
+        ctx.typed_static_cells.entry(name.clone()).or_insert(arg.span);
+    }
+}
+
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
 fn lower_signature_argument(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
 ) -> crate::ir::ValueId {
+    record_typed_static_reference(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && index < crate::types::call_args::regular_param_count(sig)
         && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
@@ -2818,6 +2853,10 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
     if param_ty.is_php_array()
         && matches!(ctx.local_type(name).codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
     {
+        if ctx.widen_static_cell_local(name) {
+            // The persistent cell itself holds the boxed array the callee writes through.
+            return Some(ctx.load_local(name, Some(arg.span)).value);
+        }
         let local = ctx.load_local(name, Some(arg.span));
         let boxed = ctx.box_value_as_mixed(local, param_ty.clone(), Some(arg.span));
         ctx.store_call_argument_local(name, boxed, param_ty.clone(), Some(arg.span));

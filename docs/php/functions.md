@@ -429,6 +429,35 @@ function test() {
 }
 ```
 
+A global can be used by reference like any other variable, both at the top level and through
+`global $x`: aliases, by-reference arguments and captures, `foreach (... as &$x)` and array
+elements such as `[&$x]` all share its value. Inside a function, `unset($x)` only drops the
+local name, while `unset($GLOBALS['x'])` removes the global and leaves its other references
+alone. `examples/shared-references/main.php` shows these cases.
+
+A global that some function declares `global` is stored as `mixed`. It therefore cannot be
+passed to a by-reference parameter declared `int`, `float`, `bool`, `string`, `?int`, `callable`
+or with a written element type (`array<int> &$a`). The compiler refuses the call ("global $x is
+stored as `mixed` and cannot back a by-reference parameter"). Untyped, `mixed`, `array`,
+class-typed, union and other nullable parameters accept it. The restriction ends once `unset($x)`
+or `$x = &$local` has always run before the call, because `$x` is then an ordinary local. Otherwise,
+pass a separate variable and assign it back:
+
+```php
+<?php
+function inc(int &$a) { $a += 2; }
+function bump() {
+    global $x;
+    $value = (int) $x;
+    inc($value);
+    $x = $value;
+}
+```
+
+For the same reason a global shared this way cannot become a reference to storage that holds a
+raw `int` or another unboxed value, such as a declared property (`$x = &$point->x`) or an
+`int &$p` parameter. Use another variable name for that reference.
+
 ## Static variables
 
 ```php
@@ -558,8 +587,8 @@ union when the callee starts, after every argument was evaluated, and anything e
 
 Known gaps against PHP for these nullable by-reference parameters:
 
-- A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
-  not receive the callee's write: the variable keeps its previous value.
+- A global that some function declares `global` cannot be passed to a `?int` by-reference
+  parameter: see [Global variables](#global-variables).
 - A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
   ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same

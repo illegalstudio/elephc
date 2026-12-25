@@ -340,9 +340,11 @@ fn lower_array_reference_assignment(
     // cell can reuse it. A concrete reference cell (a typed by-ref parameter, an interior
     // element alias) keeps the established two-step lowering instead of changing a payload
     // layout every other alias of that cell still reads with its concrete type.
+    ctx.define_referenced_global(source_name, Some(span));
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
+            || ctx.is_static_cell_local(source_name)
             || ctx.local_type(source_name).codegen_repr() == PhpType::Mixed);
     if matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source {
         lower_concrete_array_reference_bind(

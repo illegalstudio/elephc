@@ -331,6 +331,7 @@ pub(crate) struct LoweringSnapshot {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    static_cell_locals: HashSet<String>,
     /// Locals widened to a `?int &$v` parameter's inline tagged cell (see `LoweringContext`).
     tagged_ref_locals: HashSet<String>,
     reference_marker_array_locals: HashSet<String>,
@@ -667,6 +668,25 @@ pub(crate) struct LoweringContext<'m, 'f> {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Statics of this body that need a persistent reference cell (`lower_static_var`).
+    pub(crate) statics_used_by_reference: HashSet<String>,
+    /// Program globals this body binds by reference somewhere (`global_references`).
+    pub(crate) globals_used_by_reference: HashSet<String>,
+    /// Locals of this body bound to their global's reference cell. The binding dominates every
+    /// use of the name, so a snapshot restore keeps it.
+    pub(super) global_cell_locals: HashSet<String>,
+    /// Position of each variable name in main's source, for scope listings. Filled only when main
+    /// binds globals to cells early (`global_references`).
+    pub(super) main_variable_order: HashMap<String, usize>,
+    /// Statics whose persistent cell must hold a boxed payload from its declaration. Discovery
+    /// facts for `numeric_storage::lower_body`, so a snapshot restore deliberately keeps them.
+    pub(crate) boxed_static_cells: HashSet<String>,
+    /// Statics whose cell a typed scalar by-reference parameter addresses, with the first such
+    /// argument. That callee reads the raw payload, so the cell cannot be boxed. Kept across a
+    /// restore like `boxed_static_cells`.
+    pub(crate) typed_static_cells: HashMap<String, Span>,
+    /// Locals still bound to their static's persistent cell.
+    static_cell_locals: HashSet<String>,
     /// Locals widened to the inline tagged cell a `?int &$v` parameter reads. Their frame slot
     /// stays that cell for the rest of the body; a store of another storage class is refused
     /// rather than widening it behind the callee's 16-byte write.
@@ -739,7 +759,7 @@ pub(crate) struct LoweringContext<'m, 'f> {
     quiet_undefined_reads: Vec<Option<(String, Span)>>,
     eval_executed: bool,
     consuming_string_append_enabled: bool,
-    eval_scope_read_param: Option<String>,
+    pub(super) eval_scope_read_param: Option<String>,
     eval_scope_read_names: HashSet<String>,
     eval_scope_write_names: HashSet<String>,
     eval_scope_flush_names: BTreeSet<String>,
@@ -923,6 +943,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: HashMap::new(),
             fiber_start_sigs: HashMap::new(),
             ref_bound_locals: HashSet::new(),
+            statics_used_by_reference: HashSet::new(),
+            globals_used_by_reference: HashSet::new(),
+            global_cell_locals: HashSet::new(),
+            main_variable_order: HashMap::new(),
+            boxed_static_cells: HashSet::new(),
+            typed_static_cells: HashMap::new(),
+            static_cell_locals: HashSet::new(),
             tagged_ref_locals: HashSet::new(),
             reference_marker_array_locals: HashSet::new(),
             borrowed_element_ref_locals: HashSet::new(),
@@ -1024,6 +1051,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: self.reflection_arg_array_locals.clone(),
             fiber_start_sigs: self.fiber_start_sigs.clone(),
             ref_bound_locals: self.ref_bound_locals.clone(),
+            static_cell_locals: self.static_cell_locals.clone(),
             tagged_ref_locals: self.tagged_ref_locals.clone(),
             reference_marker_array_locals: self.reference_marker_array_locals.clone(),
             borrowed_element_ref_locals: self.borrowed_element_ref_locals.clone(),
@@ -1149,6 +1177,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reflection_arg_array_locals = snapshot.reflection_arg_array_locals;
         self.fiber_start_sigs = snapshot.fiber_start_sigs;
         self.ref_bound_locals = snapshot.ref_bound_locals;
+        self.static_cell_locals = snapshot.static_cell_locals;
         self.tagged_ref_locals = snapshot.tagged_ref_locals;
         self.reference_marker_array_locals = snapshot.reference_marker_array_locals;
         self.borrowed_element_ref_locals = snapshot.borrowed_element_ref_locals;
@@ -1827,7 +1856,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// PHP lists a variable at the position of its FIRST binding: reassigning it at another type,
     /// or unsetting and assigning it again, never moves it. Ending a binding gives the name a
     /// newer slot (a retype, an `unset` kill, a storage-only numeric re-bind), so the order key is
-    /// the first slot that ever carried the name rather than the one it holds now.
+    /// the first slot that ever carried the name rather than the one it holds now. Main orders by
+    /// source position instead when it bound globals to cells early (`scope_listing_key`).
     pub(crate) fn visible_local_names(&self) -> Vec<String> {
         let mut first_slots: HashMap<&str, u32> = HashMap::new();
         for local in &self.builder.function().locals {
@@ -1860,11 +1890,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     && !matches!(self.local_types.get(name), Some(PhpType::Never)))
                 .then(|| {
                     let position = first_slots.get(name.as_str()).copied();
-                    (position.unwrap_or(slot.as_raw()), name.clone())
+                    let position = position.unwrap_or(slot.as_raw());
+                    (self.scope_listing_key(name, position), name.clone())
                 })
             })
             .collect::<Vec<_>>();
-        locals.sort_by_key(|(slot, _)| *slot);
+        locals.sort_by_key(|(key, _)| *key);
         locals.into_iter().map(|(_, name)| name).collect()
     }
 
@@ -1917,6 +1948,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Clears the by-reference alias marker for a local after `unset()`.
     pub(crate) fn unmark_ref_bound_local(&mut self, name: &str) {
         self.ref_bound_locals.remove(name);
+        self.static_cell_locals.remove(name);
         self.borrowed_element_ref_locals.remove(name);
     }
 
@@ -3236,6 +3268,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 ),
             );
         }
+        // A static's narrow cell cannot hold every value PHP lets the variable take, so a store
+        // of another representation boxes the cell. A cell shared with a typed scalar parameter
+        // must stay narrow; checked integer arithmetic then narrows like any such reference.
+        if self.static_cell_locals.contains(name) {
+            let cell_type = self.ref_cell_store_type(name, &previous_type).codegen_repr();
+            let value_type = self.builder.value_php_type(value.value).codegen_repr();
+            let narrows_checked_int = cell_type == PhpType::Int
+                && value_type == PhpType::Mixed
+                && self.typed_static_cells.contains_key(name);
+            if cell_type != PhpType::Mixed && value_type != cell_type && !narrows_checked_int {
+                self.widen_static_cell_local(name);
+            }
+        }
+        if self.rebinds_main_global(name) {
+            // The store goes through the shared cell, which does not touch the marker.
+            self.mark_global_written(name, span);
+        }
+        let previous_type = self.local_type(name);
         // A declared object view can sit over a boxed reference payload. PHP validates that
         // view on entry but still permits the function body to replace the shared cell with a
         // different type. Only a physically raw object cell must reject incompatible stores.
@@ -3560,7 +3610,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the declared PHP type for an extern global visible as a variable.
-    fn extern_global_type(&self, name: &str) -> Option<PhpType> {
+    pub(super) fn extern_global_type(&self, name: &str) -> Option<PhpType> {
         self.extern_globals.get(name).cloned()
     }
 
@@ -3862,6 +3912,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     .get(&span)
                     .is_some_and(|killed| killed.contains(name))
         }) && self.local_binding_slot_is_abandonable(name);
+        if self.rebinds_main_global(name) {
+            self.unset_main_reference_global(name, span);
+            return null;
+        }
         if !self.is_ref_bound_local(name) {
             if abandons_binding {
                 self.release_and_abandon_local_binding(name, span);
@@ -3874,18 +3928,23 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .unwrap_or(LocalKind::PhpLocal);
             let clears_global = self.uses_global_storage(name, kind)
                 && !crate::superglobals::is_superglobal(name);
+            if clears_global
+                && self.extern_global_type(name).is_none()
+                && !self.append_update_cell_aliases.contains(name)
+                && !self.should_store_to_eval_scope(name)
+            {
+                self.unset_global_storage(name, span);
+                return null;
+            }
             let value = self.store_local(name, null, PhpType::Void, span);
             if clears_global {
-                self.clear_global_written(name, span);
+                self.unset_program_global(name, span);
             }
             return value;
         }
         // Reference detachment needs its own checker decision. Ordinary binding kills exclude
         // escaped references, and branch-local mapping changes cannot be applied unconditionally.
-        let detaches_reference = span.is_some_and(|span| {
-            span.identifies_a_node()
-                && self.ref_detach_sites.get(&span).is_some_and(|names| names.contains(name))
-        }) && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
+        let detaches_reference = span.is_some_and(|span| self.detaches_reference_at(name, span)) && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
             && !self.local_uses_global_storage(name)
             && !self.extern_globals.contains_key(name)
             && !self.eval_barrier_active
@@ -3917,6 +3976,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
         self.unmark_ref_bound_local(name);
         self.clear_reference_marker_array_local(name);
+        if (self.eval_reference_snapshots || self.is_global_cell_local(name)) && !detaches_reference
+            && self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
+        {
+            // Eval flushes a boxed slot by address, and the null sentinel is not a box.
+            // A later `$r = &$name` likewise promotes the slot's word as the box it should be.
+            self.emit_void(
+                Op::ZeroLocalSlot,
+                Vec::new(),
+                Some(Immediate::LocalSlot(slot)),
+                Op::ZeroLocalSlot.default_effects(),
+                span,
+            );
+        }
         if detaches_reference {
             // UnsetLocal clears promotion state, but its null sentinel is not an inert raw
             // string pointer. Zero the old storage without widening the capture's payload ABI.
@@ -3929,6 +4001,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
             self.reset_array_pointer_cursor(name);
             self.ref_cell_owner_locals.remove(name);
+            self.global_cell_locals.remove(name);
             self.initialized_slots.insert(slot);
             self.abandon_local_binding(name);
             return null;
@@ -3944,6 +4017,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         self.initialized_slots.insert(slot);
         null
+    }
+
+    /// Returns whether the checker ended the reference binding of `name` at `span`.
+    pub(super) fn detaches_reference_at(&self, name: &str, span: Span) -> bool {
+        span.identifies_a_node()
+            && self.ref_detach_sites.get(&span).is_some_and(|names| names.contains(name))
     }
 
     /// Returns whether a checker-recorded `unset` kill may abandon this name's frame slot.
@@ -4338,6 +4417,120 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.initialized_slots.insert(owner_slot);
     }
 
+    /// Returns whether `static $name` must bind the local to a persistent reference cell.
+    ///
+    /// A name this body already lowered as an ordinary local keeps the raw static storage. A
+    /// repeated declaration uses its persistent cell again, whatever the name references by then.
+    pub(crate) fn static_needs_ref_cell(&self, name: &str) -> bool {
+        self.statics_used_by_reference.contains(name)
+            && self.eval_scope_read_param.is_none()
+            && (!self.has_local_slot(name) || self.has_local_slot(&format!("{name}#static")))
+    }
+
+    /// Widens the payload of a static's persistent cell to `Mixed`, or returns false for a
+    /// local that is not bound to one.
+    ///
+    /// The name is also recorded, so the body is lowered again with the cell boxed from its
+    /// declaration: accesses lowered before this one already chose the narrower payload.
+    pub(crate) fn widen_static_cell_local(&mut self, name: &str) -> bool {
+        if !self.static_cell_locals.contains(name) {
+            return false;
+        }
+        if self.local_type(name).codegen_repr() != PhpType::Mixed {
+            self.boxed_static_cells.insert(name.to_string());
+        }
+        let slot = self.declare_local(name, PhpType::Mixed);
+        self.builder.widen_local_storage_type(slot, PhpType::Mixed);
+        self.declare_ref_cell_owner(name, PhpType::Mixed);
+        self.set_local_type(name, PhpType::Mixed);
+        true
+    }
+
+    /// Boxes the static behind a name that is about to reference a boxed value.
+    ///
+    /// Both bindings share one local slot, which then holds a `Mixed` payload for either cell.
+    fn box_static_rebound_to(&mut self, name: &str, payload: &PhpType) {
+        if payload.codegen_repr() == PhpType::Mixed && self.static_cell_locals.contains(name) {
+            self.widen_static_cell_local(name);
+        }
+    }
+
+    /// Returns whether a local is still bound to its static's persistent cell.
+    pub(crate) fn is_static_cell_local(&self, name: &str) -> bool {
+        self.static_cell_locals.contains(name)
+    }
+
+    /// Declares the hidden persistent slot that owns the reference cell of `static $name`.
+    pub(crate) fn declare_static_ref_cell(&mut self, name: &str) -> LocalSlotId {
+        self.declare_local_with_kind(
+            &format!("{name}#static"), PhpType::Pointer(None), LocalKind::StaticRefCell,
+        )
+    }
+
+    /// Stores a static's initial value in a new cell and publishes that cell persistently.
+    ///
+    /// The value is staged in a hidden local: the name itself may reference other storage.
+    pub(crate) fn publish_static_ref_cell(
+        &mut self,
+        name: &str,
+        static_slot: LocalSlotId,
+        value: LoweredValue,
+        storage_type: PhpType,
+        span: Span,
+    ) {
+        let staged = format!("{name}#static_init");
+        self.store_local(&staged, value, storage_type, Some(span));
+        self.promote_local_ref_cell(&staged, Some(span));
+        let owner = self.ref_cell_owner_slot(&staged).expect("promotion declares the cell owner");
+        let cell = self.emit_value(
+            Op::LoadLocalRefCellPtr, Vec::new(), Some(Immediate::LocalSlot(owner)),
+            PhpType::Pointer(None), Op::LoadLocalRefCellPtr.default_effects(), Some(span),
+        );
+        self.emit_void(
+            Op::InitStaticLocal, vec![cell.value], Some(Immediate::LocalSlot(static_slot)),
+            Op::InitStaticLocal.default_effects(), Some(span),
+        );
+        self.release_ref_cell_owner(&staged, Some(span));
+        self.unmark_ref_bound_local(&staged);
+    }
+
+    /// Binds a local to the cell its static owns, replacing whatever the name referenced.
+    pub(crate) fn bind_static_ref_cell(
+        &mut self,
+        name: &str,
+        static_slot: LocalSlotId,
+        storage_type: PhpType,
+        span: Span,
+    ) {
+        let slot = self.declare_local(name, storage_type.clone());
+        if storage_type.codegen_repr() == PhpType::Mixed {
+            self.builder.widen_local_storage_type(slot, PhpType::Mixed);
+        }
+        // The name can come from a reference whose payload has another type.
+        self.set_local_type(name, storage_type.clone());
+        let owner = self.declare_ref_cell_owner(name, storage_type.clone());
+        // The static's own reference keeps the cell alive while the previous lease is retired.
+        self.release_ref_cell_owner(name, Some(span));
+        let cell = self.emit_value(
+            Op::LoadStaticLocal, Vec::new(), Some(Immediate::LocalSlot(static_slot)),
+            PhpType::Pointer(None), Op::LoadStaticLocal.default_effects(), Some(span),
+        );
+        self.builder.emit_with_effects(
+            Op::PromoteLocalRefCell,
+            vec![cell.value],
+            Some(Immediate::LocalSlotPair { first: slot, second: owner }),
+            IrType::Void,
+            storage_type,
+            Ownership::NonHeap,
+            Op::PromoteLocalRefCell.default_effects(),
+            Some(span),
+        );
+        self.mark_ref_bound_local(name);
+        self.static_cell_locals.insert(name.to_string());
+        self.initialized_slots.insert(slot);
+        self.initialized_slots.insert(owner);
+    }
+
     /// Promotes a typed property's copy-in/copy-out temporary, attaching the runtime metadata
     /// that lets a callee write enforce the property's declared type before coercing.
     pub(crate) fn promote_local_property_ref_cell(
@@ -4391,6 +4584,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // The alias map is a MAY fact across branches; owner initialization is a MUST fact.
         // Promote before loading a narrowed view when an earlier alternative only declared
         // the owner, so this path publishes its cell and retires the raw value it replaces.
+        if self.widen_static_cell_local(name) {
+            return;
+        }
         let owner_needs_promotion = self.ref_cell_owner_slot(name)
             .is_some_and(|owner| !self.slot_is_initialized(owner));
         if self.is_ref_bound_local(name) && self.local_type(name).codegen_repr() == PhpType::Mixed
@@ -4434,19 +4630,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if target == source {
             return;
         }
+        self.define_referenced_global(source, span);
+        if self.is_global_cell_local(target) && !self.is_ref_bound_local(source) {
+            // The global's symbol and its bound locals can only share a boxed value.
+            self.promote_local_mixed_ref_cell(source, span);
+        }
         // A global declaration has no initialized local payload to promote. Its symbol owns
-        // the boxed value, so a function-local alias borrows that stable writable address.
+        // the reference cell, so a function-local alias takes its own lease on that cell.
         if !self.in_main && self.local_uses_global_storage(source)
             && !self.local_uses_global_storage(target)
             && self.global_alias_type(source) == PhpType::Mixed
             && !self.should_load_from_eval_scope(source)
         {
-            let global = self.intern_global_name(source);
-            let address = self.emit_value(
-                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
-                PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
-            );
-            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
+            self.adopt_global_ref_cell(target, source, span);
+            self.mark_global_written(source, span);
             return;
         }
         // An existing reference can point into an object property whose payload remains raw.
@@ -4458,6 +4655,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
         {
             self.promote_local_mixed_ref_cell(source, span);
+        }
+        // A promotion allocates the cell from the slot's storage. A slot that already holds boxes
+        // makes a boxed cell, even while the flow type of its current value is narrower.
+        let boxed_source = !self.is_ref_bound_local(source)
+            && self.local_slots.get(source).is_some_and(|slot|
+                self.builder.local_php_type(*slot).codegen_repr() == PhpType::Mixed);
+        if boxed_source {
+            self.set_local_type(source, PhpType::Mixed);
         }
         let source_ty = self.local_type(source);
         // `is_ref_bound_local` is intentionally conservative across lowered
@@ -4478,6 +4683,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             let target_owner = self.declare_ref_cell_owner(target, source_ty.clone());
             (source_owner, target_owner)
         });
+        self.box_static_rebound_to(target, &source_ty);
         self.release_replaced_local_before_ref_alias(target, span);
         let source_slot = self.declare_local(source, source_ty.clone());
         let target_slot = self.declare_local(target, source_ty.clone());
@@ -4512,6 +4718,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
             self.initialized_slots.insert(target_owner);
         }
+        self.settle_global_rebinding(target, &source_ty, span);
     }
 
     /// Binds `target` to a borrowed ref-cell pointer without acquiring allocation ownership.
@@ -4527,7 +4734,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         value_type: PhpType,
         span: Option<Span>,
     ) {
-        self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type, false, false, span);
+        self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type.clone(), false, false, span);
+        self.settle_global_rebinding(target, &value_type, span);
     }
 
     /// Retains a property cell before replacing the target, which may own the source object.
@@ -4579,6 +4787,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     ) {
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
+        self.box_static_rebound_to(target, &value_type);
         self.release_replaced_local_before_ref_alias(target, span);
         let target_slot = self.declare_local(target, value_type.clone());
         self.set_local_type(target, value_type.clone());
@@ -4612,6 +4821,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // Hidden owners start at zero but may hold a cell after a loop back-edge,
         // even before this name has been marked ref-bound during AST lowering.
         self.release_ref_cell_owner(name, span);
+        self.static_cell_locals.remove(name);
         if self.is_ref_bound_local(name) {
             return;
         }
@@ -5819,7 +6029,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     fn uses_global_storage(&self, name: &str, kind: LocalKind) -> bool {
         kind == LocalKind::GlobalAlias
             || crate::superglobals::is_superglobal(name)
-            || (self.in_main && self.all_global_var_names.contains(name))
+            || (self.in_main && self.all_global_var_names.contains(name)
+                && !self.global_cell_locals.contains(name))
     }
 
     /// Emits a store to the program-global symbol for a global alias variable.
@@ -5922,14 +6133,34 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
-    /// Clears a program global's written marker after `unset` removes the binding.    /// Clears a program global's written marker after `unset` removes the binding.
-    pub(crate) fn clear_global_written(&mut self, name: &str, span: Option<Span>) {
+    /// Lowers `unset($name)` for a name that addresses its program global directly.
+    ///
+    /// Storing null first would write it through the cell that a function's reference shares.
+    fn unset_global_storage(&mut self, name: &str, span: Option<Span>) {
+        self.clear_static_callable_local(name);
+        self.clear_reflection_class_local(name);
+        self.clear_reflection_function_local(name);
+        self.clear_reflection_property_local(name);
+        self.clear_reflection_method_local(name);
+        self.clear_reflection_arg_array_local(name);
+        self.clear_fiber_start_sig(name);
+        self.reset_array_pointer_cursor(name);
+        let global_type = self.global_alias_type(name);
+        let slot = self.declare_local(name, global_type.clone());
+        self.builder.widen_local_storage_type(slot, global_type.clone());
+        self.unset_program_global(name, span);
+        self.initialized_slots.insert(slot);
+        self.set_local_type(name, global_type);
+    }
+
+    /// Removes a program global's binding for `unset`, leaving other references to its value.
+    pub(crate) fn unset_program_global(&mut self, name: &str, span: Option<Span>) {
         let data = self.intern_global_name(name);
         self.emit_void(
-            Op::ClearGlobalWritten,
+            Op::UnsetGlobal,
             Vec::new(),
             Some(Immediate::GlobalName(data)),
-            Op::ClearGlobalWritten.default_effects(),
+            Op::UnsetGlobal.default_effects(),
             span,
         );
     }

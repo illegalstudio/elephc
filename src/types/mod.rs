@@ -81,6 +81,7 @@ pub(crate) use array_keys::{
     nonempty_array_key_stays_in_range, normalized_array_key_type,
     parse_php_string_offset_literal, static_array_key_forces_hash_storage,
 };
+pub(crate) use param_binding::typed_global_reference_message;
 pub(crate) use array_cast::{array_cast_result_type, php_cast_result_type, ArrayCast};
 pub(crate) use array_storage::{
     array_storage_conversion, binds_packed_argument_to_hash, binds_packed_reference_argument,

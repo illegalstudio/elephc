@@ -1106,6 +1106,12 @@ fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
         if !ctx.data.has_comm(&symbol) {
             continue;
         }
+        // A by-reference global's symbol owns a reference cell, released by its heap kind.
+        let ty = if ty == PhpType::Mixed && ctx.shared.global_has_reference(ctx.module, &name) {
+            PhpType::Iterable
+        } else {
+            ty
+        };
         ctx.emitter.comment(&format!("epilogue cleanup global ${}", name));
         emit_static_symbol_value_cleanup(ctx, &symbol, &ty);
         abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
@@ -1789,6 +1795,7 @@ fn zero_initialize_main_cleanup_locals(ctx: &mut FunctionContext<'_>) {
 
 /// Releases owned main locals that still hold refcounted storage at process exit.
 fn emit_main_local_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
+    super::lower_inst::global_references::withdraw_main_global_bindings(ctx);
     emit_hash_entry_ref_epilogue_cleanup(ctx);
     emit_ref_cell_owner_epilogue_cleanup(ctx);
     for (name, slot, ty, offset) in main_cleanup_locals(ctx) {
@@ -3294,6 +3301,26 @@ fn align_to_16(bytes: usize) -> usize {
     (bytes + 15) & !15
 }
 
+/// Returns whether main binds this process local to its global's reference cell at entry.
+///
+/// Such a local reads the initialized global; a value of its own would only be overwritten.
+fn local_adopts_global_ref_cell(
+    ctx: &FunctionContext<'_>, slot: crate::ir::LocalSlotId, name: &str,
+) -> bool {
+    use crate::ir::{Immediate, Op};
+    let acquired: std::collections::HashSet<_> = ctx.function.instructions.iter()
+        .filter(|inst| inst.op == Op::AcquireGlobalRefCell && matches!(inst.immediate,
+            Some(Immediate::GlobalName(data))
+                if ctx.module.data.global_names.get(data.as_raw() as usize).is_some_and(|global| global == name)))
+        .filter_map(|inst| inst.result)
+        .collect();
+    ctx.function.instructions.iter().any(|inst| {
+        inst.op == Op::AdoptRefCellPtr
+            && matches!(inst.immediate, Some(Immediate::LocalSlotPair { first, .. }) if first == slot)
+            && inst.operands.first().is_some_and(|cell| acquired.contains(cell))
+    })
+}
+
 /// Stores the OS argument count into `$argc` when the EIR main function has that local.
 fn store_argc_local_if_present(ctx: &mut FunctionContext<'_>) {
     let Some((argc_slot, argc_ty)) = ctx
@@ -3305,6 +3332,9 @@ fn store_argc_local_if_present(ctx: &mut FunctionContext<'_>) {
     else {
         return;
     };
+    if local_adopts_global_ref_cell(ctx, argc_slot, "argc") {
+        return;
+    }
     let Ok(offset) = ctx.local_offset(argc_slot) else {
         return;
     };
@@ -3329,6 +3359,9 @@ fn store_argv_local_if_present(ctx: &mut FunctionContext<'_>) {
     else {
         return;
     };
+    if local_adopts_global_ref_cell(ctx, argv_slot, "argv") {
+        return;
+    }
     let Ok(offset) = ctx.local_offset(argv_slot) else {
         return;
     };
@@ -3343,6 +3376,15 @@ fn store_argv_local_if_present(ctx: &mut FunctionContext<'_>) {
     abi::emit_store(ctx.emitter, &argv_ty, offset);
 }
 
+/// Moves a new process value into its symbol, inside a reference cell when the module needs one.
+fn publish_process_global(ctx: &mut FunctionContext<'_>, name: &str, symbol: &str) {
+    if ctx.shared.global_has_reference(ctx.module, name) {
+        super::lower_inst::global_references::publish_box_as_global_cell(ctx, symbol);
+    } else {
+        abi::emit_store_result_to_symbol(ctx.emitter, symbol, &PhpType::Mixed, false);
+    }
+}
+
 /// Initializes program-global `$argc` storage for eval or static `global $argc`.
 fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
     if !superglobal_storage_needed(ctx, "argc") {
@@ -3353,7 +3395,7 @@ fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
-    abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    publish_process_global(ctx, "argc", &symbol);
     let marker = ir_global_written_symbol("argc");
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
@@ -3370,7 +3412,7 @@ fn store_argv_global_if_needed(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("build global $argv array from OS argv");
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);
-    abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
+    publish_process_global(ctx, "argv", &symbol);
     let marker = ir_global_written_symbol("argv");
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);

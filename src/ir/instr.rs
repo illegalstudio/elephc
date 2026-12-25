@@ -1231,6 +1231,8 @@ pub enum Op {
     /// An optional third operand borrows a temporary source parking slot, which a canonical
     /// publisher clears and retires before the displaced value's destructor can execute.
     StoreRefCell,
+    /// With one operand, binds the local to that borrowed managed cell (retaining it for the
+    /// owner slot) instead of allocating one from the local's raw value.
     PromoteLocalRefCell,
     AliasLocalRefCell,
     /// Retains a nullable owner or authenticates an incoming managed by-ref parameter cell.
@@ -1246,8 +1248,11 @@ pub enum Op {
     /// Detaches the named owner's record, preserving newer fixed return-lease records.
     PopCallOperandOwner,
     LoadGlobal,
-    /// Borrows the process-lifetime boxed value slot of a named global for a local reference.
-    LoadGlobalRefCell,
+    /// Acquires an owned lease on the managed reference cell of a named global, creating it
+    /// around null when nothing assigned the global. The consumer adopts the returned pointer.
+    AcquireGlobalRefCell,
+    /// Rebinds a named global to the reference cell in operand zero.
+    BindGlobalRefCell,
     StoreGlobal,
     /// Answers whether a program global has been assigned at least once: `I64` 1 after the
     /// first store or reference binding, 0 for the zero-initialized marker. Immediate: global
@@ -1256,8 +1261,10 @@ pub enum Op {
     /// Sets a program global's written marker without replacing its value (a `global`
     /// declaration creates the symbol-table entry while leaving the payload untouched).
     MarkGlobalWritten,
-    /// Clears a program global's written marker after `unset` removes the binding.
-    ClearGlobalWritten,
+    /// Removes a program global's binding for `unset`: clears its written marker and drops the
+    /// symbol's share of the value. Other members of its reference set keep the value, and main's
+    /// own binding moves to the new, unassigned global.
+    UnsetGlobal,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1911,7 +1918,7 @@ impl Op {
             PushCallOperandOwner | PopCallOperandOwner => {
                 E::READS_LOCAL | E::READS_GLOBAL | E::WRITES_GLOBAL
             }
-            LoadGlobal | LoadGlobalRefCell | GlobalWritten
+            LoadGlobal | GlobalWritten
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
@@ -1926,9 +1933,13 @@ impl Op {
             // late-static visibility fatal before exposing the writable symbol slot.
             LoadStaticPropertyRefCell => E::READS_GLOBAL | E::MAY_THROW | E::MAY_FATAL,
             CatchBind => E::READS_GLOBAL | E::WRITES_GLOBAL,
+            AcquireGlobalRefCell => E::READS_GLOBAL | E::WRITES_GLOBAL | E::READS_HEAP
+                | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP,
+            // Replacing or detaching the symbol's occupant can run an arbitrary destructor.
+            BindGlobalRefCell | UnsetGlobal => E::all(),
             // Declared slots can reject a value with a catchable TypeError before the write.
             StoreStaticProperty | StoreReflectionStaticProperty => E::WRITES_GLOBAL | E::WRITES_LOCAL | E::MAY_THROW,
-            StoreGlobal | MarkGlobalWritten | ClearGlobalWritten
+            StoreGlobal | MarkGlobalWritten
             | StoreStaticLocal
             | InitStaticLocal
             | IncludeOnceMark
@@ -1948,7 +1959,8 @@ impl Op {
             Cast => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::ALLOC_CONCAT | E::MAY_WARN | E::MAY_FATAL
             }
-            InvokerRefArg => E::READS_LOCAL | E::ALLOC_HEAP,
+            // The marked storage is a frame slot or a program global.
+            InvokerRefArg => E::READS_LOCAL | E::READS_GLOBAL | E::ALLOC_HEAP,
             // Rewrites the (possibly split) array's slots and releases the boxed cells it replaces.
             ArrayToPointerWords => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
@@ -2312,11 +2324,12 @@ impl Op {
             PushCallOperandOwner => "push_call_operand_owner",
             PopCallOperandOwner => "pop_call_operand_owner",
             LoadGlobal => "load_global",
-            LoadGlobalRefCell => "load_global_ref_cell",
+            AcquireGlobalRefCell => "acquire_global_ref_cell",
+            BindGlobalRefCell => "bind_global_ref_cell",
             StoreGlobal => "store_global",
             GlobalWritten => "global_written",
             MarkGlobalWritten => "mark_global_written",
-            ClearGlobalWritten => "clear_global_written",
+            UnsetGlobal => "unset_global",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
