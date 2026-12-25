@@ -1128,6 +1128,23 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     };
     timings.record_since("object-cast-prelude", phase_started);
 
+    // Background workers and shared snapshots of a `--web` server. After `autoload::run`,
+    // because a worker class usually comes from an autoloaded file.
+    let ast = if web {
+        crate::progress::phase("web-runtime-contract-prelude");
+        let phase_started = Instant::now();
+        let ast = match web_prelude::runtime_contract::inject_if_used(ast, &mut prelude_inventory) {
+            Ok(injected) => injected,
+            Err(e) => {
+                return Err(PipelineFailure::compile(e));
+            }
+        };
+        timings.record_since("web-runtime-contract-prelude", phase_started);
+        ast
+    } else {
+        ast
+    };
+
     // A namespaced `--web` program gets its catch-all here, its namespaces flattened and
     // its autoloaded classes in: the injection could not wrap it across namespace blocks.
     let ast = if web && !web_application { web_prelude::wrap_resolved_catch_all(ast) } else { ast };

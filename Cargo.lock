@@ -1142,6 +1142,7 @@ dependencies = [
 name = "elephc-web"
 version = "0.1.0"
 dependencies = [
+ "elephc-memory-contract",
  "elephc-process-context",
  "flate2",
  "http",
