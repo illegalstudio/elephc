@@ -101,6 +101,20 @@ var_dump(time_nanosleep(0, 250000000));
 var_dump(time_sleep_until(microtime(true) + 0.5));
 ```
 
+`cli_set_process_title()` renames the process for `ps` and `top`, and `chroot()` confines
+it to a directory tree when it runs with the privilege to do so:
+
+```php
+<?php
+// ps now lists this process as "worker: idle".
+if (cli_set_process_title("worker: idle")) {
+    echo cli_get_process_title(), "\n"; // worker: idle
+}
+// Without the privilege, or without the directory, chroot() warns with the system's
+// reason (silenced here by @) and answers false.
+var_dump(@chroot("/srv/jail"));
+```
+
 ## The environment and the CLI superglobals
 
 `getenv()` reads the process environment live, so a `putenv()` made earlier in the
