@@ -27,7 +27,7 @@ sidebar:
 | `getmyuid()` | `getmyuid(): int\|false` | The owner of the script. php-src describes the script file it runs; a compiled program's script is its executable, the file `PHP_BINARY` names, which is stat'ed once, on the first call to any of these five functions. When that fails, the process's real user id, as in php-src |
 | `getmygid()` | `getmygid(): int\|false` | The group of the script (the executable), with the process's real group id when it cannot be stat'ed |
 | `getmyinode()` | `getmyinode(): int\|false` | The inode of the script (the executable), or `false` when it cannot be stat'ed |
-| `getlastmod()` | `getlastmod(): int\|false` | The modification time of the script (the executable) as a Unix timestamp, or `false` when it cannot be stat'ed |
+| `getlastmod()` | `getlastmod(): int\|false` | The modification time of the script (the executable) as a Unix timestamp, or `false` when it cannot be stat'ed or the time is before 1970, as in php-src |
 | `get_current_user()` | `get_current_user(): string` | The name of the script's owner from the user database (`getpwuid_r()`), or `""` when the executable cannot be stat'ed or its owner has no entry. |
 | `getrusage()` | `getrusage(int $mode = 0): array\|false` | The resource usage of the process, or of its waited-for children when `$mode` is `1`, as php-src's seventeen `ru_*` integer entries in its order. `$mode` binds by PHP's `int` rules, `TypeError`, deprecations and `declare(strict_types=1)` included |
 | `sys_getloadavg()` | `sys_getloadavg(): array\|false` | The system load averages over 1, 5 and 15 minutes as a list of three floats, or `false` when `getloadavg()` fails |
