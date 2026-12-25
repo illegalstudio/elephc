@@ -160,6 +160,12 @@ pub(super) fn lower(
         RuntimeFnId::SysGetloadavg => Some({
             crate::codegen::lower_inst::builtins::process_info::lower_sys_getloadavg(ctx, inst)
         }),
+        RuntimeFnId::TimeNanosleep => Some({
+            crate::codegen::lower_inst::builtins::time_sleep::lower_time_nanosleep(ctx, inst)
+        }),
+        RuntimeFnId::TimeSleepUntil => Some({
+            crate::codegen::lower_inst::builtins::time_sleep::lower_time_sleep_until(ctx, inst)
+        }),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),

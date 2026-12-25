@@ -588,7 +588,7 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
             return emit_boxed_builtin_int_argument(ctx, value, param, &prefix);
         }
         PhpType::TaggedScalar => {
-            emit_tagged_builtin_int_argument(ctx, param, &prefix);
+            emit_tagged_builtin_int_argument(ctx, param, &prefix, "int");
             return Ok(());
         }
         PhpType::Void if !param.strict => {
@@ -636,9 +636,15 @@ fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) {
     super::exceptions::emit_type_error(ctx, &format!("{prefix}false given"));
 }
 
-/// Binds an inline `int|null` argument: the int binds, and null takes the coercive deprecation
-/// or, under `strict_types=1`, the `TypeError`.
-fn emit_tagged_builtin_int_argument(ctx: &mut FunctionContext<'_>, param: &BuiltinScalarParam<'_>, prefix: &str) {
+/// Binds an inline `int|null` argument to a parameter of type `ty` (`int` or `float`): the int
+/// binds into the int result register, and null takes the coercive deprecation (binding 0) or,
+/// under `strict_types=1`, the `TypeError`.
+fn emit_tagged_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    param: &BuiltinScalarParam<'_>,
+    prefix: &str,
+    ty: &str,
+) {
     let null_label = ctx.next_label("builtin_int_argument_tagged_null");
     let done = ctx.next_label("builtin_int_argument_tagged_done");
     // -- an int payload binds as it is, already in the int result register --
@@ -648,7 +654,7 @@ fn emit_tagged_builtin_int_argument(ctx: &mut FunctionContext<'_>, param: &Built
     if param.strict {
         super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
     } else {
-        param.emit_null_binding(ctx, "int");
+        param.emit_null_binding(ctx, ty);
     }
     ctx.emitter.label(&done);
 }
@@ -695,6 +701,140 @@ fn emit_boxed_builtin_int_argument(
     // -- an int (or, coercively, a float or bool) keeps the weak conversion --
     ctx.emitter.label(&convert);
     super::builtins::strings::load_as_int(ctx, value, param.function)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Binds a builtin's `float` argument by PHP's parameter rules, leaving the double in the float
+/// result register.
+///
+/// An int binds in both modes, widened as PHP widens it. Under `strict_types=1` any other value
+/// but a float throws `TypeError(<prefix> . <type name> . " given")`, booleans named
+/// `true`/`false`, before anything converts it. In coercive mode a bool binds as 0.0 or 1.0, a
+/// string, raw or boxed, binds only when it is wholly numeric (leading and trailing whitespace
+/// allowed), `null` binds as 0.0 after PHP's null-argument deprecation, and a non-numeric string
+/// or an array, object, resource or closure, raw or boxed, throws.
+pub(in crate::codegen::lower_inst) fn emit_builtin_float_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+) -> Result<()> {
+    let prefix = param.refusal_prefix("float");
+    if matches!(ctx.raw_value_php_type(value)?, PhpType::Resource(_)) {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}resource given"));
+        return Ok(());
+    }
+    let given = match ctx.load_value_to_result(value)?.codegen_repr() {
+        PhpType::Float => return Ok(()),
+        PhpType::Int => {
+            emit_int_result_to_float(ctx);
+            return Ok(());
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            return emit_boxed_builtin_float_argument(ctx, value, param, &prefix);
+        }
+        PhpType::TaggedScalar => {
+            emit_tagged_builtin_int_argument(ctx, param, &prefix, "float");
+            emit_int_result_to_float(ctx);
+            return Ok(());
+        }
+        PhpType::Void if !param.strict => {
+            param.emit_null_binding(ctx, "float");
+            emit_int_result_to_float(ctx);
+            return Ok(());
+        }
+        PhpType::Bool if !param.strict => {
+            emit_int_result_to_float(ctx);
+            return Ok(());
+        }
+        PhpType::Str if !param.strict => {
+            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Float, &prefix, " given", false);
+            return Ok(());
+        }
+        PhpType::Void => "null",
+        PhpType::Str => "string",
+        PhpType::Bool => {
+            emit_strict_bool_refusal(ctx, &prefix);
+            return Ok(());
+        }
+        // A static callable reaches this guard with the types the checker refuses elsewhere.
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array",
+        PhpType::Callable | PhpType::DeclaredCallable => "Closure",
+        // An object is refused with its runtime class name; the pointer is in the result register.
+        PhpType::Object(_) => return emit_object_refusal(ctx, &prefix),
+        _ => return super::builtins::strings::load_as_float(ctx, value, param.function),
+    };
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
+    Ok(())
+}
+
+/// Binds a boxed builtin `float` argument. An int or a float binds in both modes. In coercive
+/// mode a bool binds as 0.0 or 1.0, a string through the numeric scan and null after the
+/// deprecation; every other tag, and under `strict_types=1` every tag but int and float, throws
+/// with PHP's name for the value's type.
+fn emit_boxed_builtin_float_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    prefix: &str,
+) -> Result<()> {
+    let string_label = ctx.next_label("builtin_float_argument_string");
+    let null_arg = ctx.next_label("builtin_float_argument_null_arg");
+    let int_label = ctx.next_label("builtin_float_argument_int");
+    let float_label = ctx.next_label("builtin_float_argument_float");
+    let refuse = ctx.next_label("builtin_float_argument_refuse");
+    let null_label = ctx.next_label("builtin_float_argument_null");
+    let done = ctx.next_label("builtin_float_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+    // -- dispatch on the boxed value's tag --
+    emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &int_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
+    if !param.strict {
+        super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    if !param.strict {
+        // -- coercive: a boxed string binds only when it is wholly numeric --
+        ctx.emitter.label(&string_label);
+        let (string_ptr, _) = abi::string_result_regs(ctx.emitter);
+        if string_ptr != payload {
+            ctx.emitter.instruction(&format!("mov {string_ptr}, {payload}"));   // move the unboxed string pointer into the numeric-scan input
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_str_to_number");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz x0, {refuse}"));          // a string that is not wholly numeric is refused
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rax, rax");                       // did the numeric scan accept the whole string?
+                ctx.emitter.instruction(&format!("jz {refuse}"));               // a string that is not wholly numeric is refused
+            }
+        }
+        abi::emit_jump(ctx.emitter, &done);
+        // -- coercive: null binds as 0.0 after the deprecation --
+        ctx.emitter.label(&null_arg);
+        param.emit_null_binding(ctx, "float");
+        emit_int_result_to_float(ctx);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    // -- an int (or, coercively, a bool) widens to the float parameter --
+    ctx.emitter.label(&int_label);
+    super::enums::emit_move_reg(ctx, tag, payload);
+    emit_int_result_to_float(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    // -- a float binds unchanged --
+    ctx.emitter.label(&float_label);
+    super::mixed_narrowing::emit_float_bits_to_float_result(ctx, payload);
     abi::emit_jump(ctx.emitter, &done);
     // -- anything else is refused with PHP's name for its type --
     ctx.emitter.label(&refuse);
