@@ -10,6 +10,7 @@
 use super::*;
 
 /// A short enum implementation cannot hide a type error from another satisfiable signature.
+/// An array is used because a runtime string at an `int` parameter is converted at run time.
 #[test]
 fn test_enum_selected_type_review_shortage_does_not_mask_type_error() {
     for arguments in ["badSelectedType()", "a: badSelectedType()"] {
@@ -21,10 +22,10 @@ enum FlexibleSelectedType implements SelectedType {{
 enum ShortSelectedType implements SelectedType {{
     case A; public function f(int $a, int $b): int {{ return $a + $b; }}
 }}
-function badSelectedType(): string {{ return 'no'; }}
+function badSelectedType(): array {{ return []; }}
 function invokeSelectedType(SelectedType $value): int {{ return $value->f({arguments}); }}
 echo invokeSelectedType(FlexibleSelectedType::A);
-"#), "expects int, got string");
+"#), "expects int, got array");
     }
 }
 
