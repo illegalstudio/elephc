@@ -712,3 +712,50 @@ echo $t, "\n";
         out.stderr
     );
 }
+
+/// A scalar local a loop may set to `null` through a value typed to admit it (a ternary with a
+/// `null` arm, a `?int` call, a `??` with a `null` fallback, a nullable static) reads that `null`
+/// back in the next iteration and after the loop, and keeps its entry value when the loop never
+/// runs. Only a literal `null` store was boxed, so these read `int(0)` (#2572).
+#[test]
+fn test_loop_nullable_value_store_reads_null_back() {
+    let out = compile_and_run(
+        r#"<?php
+function nullable_odd(int $i): ?int { return $i % 2 ? null : $i; }
+function nullable_arg(?int $v): ?int { return $v; }
+function ternary_store(bool $c) { $t = 5; for ($i = 0; $i < 2; $i++) { var_dump($t); $t = $c ? null : 1; } var_dump($t); }
+ternary_store(true);
+function call_store() { $t = 5; $i = 0; while ($i < 3) { var_dump($t); $t = nullable_odd($i); $i++; } var_dump($t); }
+call_store();
+function coalesce_store(?int $v) { $t = "s"; foreach ([1, 2] as $x) { $t = nullable_arg($v) ?? null; } var_dump($t); }
+coalesce_store(null);
+function never_runs(int $n) { $t = 1.5; for ($i = 0; $i < $n; $i++) { $t = nullable_odd($i); } var_dump($t); }
+never_runs(0);
+function static_store() { static $s = 5; for ($i = 0; $i < 2; $i++) { $s = nullable_odd($i + 2); } var_dump($s); }
+static_store(); static_store();
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(5)\nNULL\nNULL\nint(5)\nint(0)\nNULL\nint(2)\nNULL\nfloat(1.5)\nNULL\nNULL\n"
+    );
+}
+
+/// The boxed slot of a nullable-value store owns each string it is given, with a clean heap.
+#[test]
+fn test_loop_nullable_value_store_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function maybe_text(int $i): ?string { return $i % 2 ? null : str_repeat("x", $i + 2); }
+$s = str_repeat("ab", $argc + 1);
+for ($i = 0; $i < 4; $i++) { $s = maybe_text($i); }
+var_dump($s);
+"#,
+    );
+    assert_eq!(out.stdout, "NULL\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap summary, got: {}",
+        out.stderr
+    );
+}

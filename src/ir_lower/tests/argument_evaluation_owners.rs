@@ -63,7 +63,7 @@ function callNormalizedCast(int $key): void {
     $text = str_repeat('g', 3);
     for ($index = 0; $index < 2; $index++) {
         echo wrapNormalizedCast(trim((string)$text));
-        $text = $key == 99 ? 42 : @$values[$key];
+        $text = $key == 99 ? '42' : $values[$key];
     }
 }
 callNormalizedCast($argc + 5);

@@ -131,6 +131,22 @@ pub(crate) fn lower_gettype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
             ty
         )));
     };
+    // A container word is PHP null when it is a zero pointer or the in-band null-container
+    // sentinel: an untyped property whose default is `null` keeps the array or object slot it
+    // is later given (issue #1933).
+    if matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_)) {
+        let null_case = ctx.next_label("gettype_container_null");
+        let done = ctx.next_label("gettype_container_done");
+        let result = abi::int_result_reg(ctx.emitter);
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        ctx.load_value_to_reg(value, result)?;
+        crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, result, scratch, &null_case);
+        emit_type_name_result(ctx, type_name);
+        abi::emit_jump(ctx.emitter, &done);
+        emit_mixed_gettype_case(ctx, &null_case, b"NULL", &done);
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
     emit_type_name_result(ctx, type_name);
     store_if_result(ctx, inst)
 }

@@ -1118,7 +1118,8 @@ pub(super) fn apply_null_store_boxing(
     names
 }
 
-/// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
+/// Retypes each scalar local [`apply_null_store_boxing`] boxed as `Mixed` after the loop, so a
+/// later read loads its box.
 ///
 /// The exit keeps the body's facts, so a local whose last store in the body was `null` would be
 /// read as the constant `null` on the path that never ran the body.
@@ -1184,6 +1185,7 @@ pub(super) fn apply_loop_storage_contracts(
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
         .cloned()
         .unwrap_or_default();
+    ctx.loop_entry_boxed_scalars.clear();
     for (name, target_ty) in contracts {
         if !ctx.local_slots.contains_key(&name) {
             continue;
@@ -1194,6 +1196,20 @@ pub(super) fn apply_loop_storage_contracts(
             continue;
         }
         let target_repr = target_ty.codegen_repr();
+        // A raw scalar a loop may set to `null` (`scalar_null_store_contract`) is widened like
+        // a literal-`null` store (`apply_null_store_boxing`): the retype widens the frame slot,
+        // so the entry value is not boxed here.
+        if matches!(source_ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+            && target_repr == PhpType::Mixed
+            && ctx.local_is_plain_frame_slot(&name)
+        {
+            // An `int|float` contract (`scalar_widening_store_contract`) is lowered as the
+            // `Mixed` cell it is; the numeric closure proof reads the mark instead.
+            let numeric = target_ty.is_int_float_union();
+            ctx.set_local_type(&name, if numeric { PhpType::Mixed } else { target_ty });
+            ctx.loop_entry_boxed_scalars.insert(name, numeric);
+            continue;
+        }
         match (&source_ty, &target_repr) {
             (PhpType::Array(_), PhpType::AssocArray { .. }) => {
                 let source = ctx.load_local(&name, span);
