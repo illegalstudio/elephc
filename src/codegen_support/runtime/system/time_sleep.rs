@@ -10,7 +10,10 @@
 //! - Both follow php-src: one `nanosleep()` for `time_nanosleep()`, whose `EINTR` answers the
 //!   time left as `["seconds" => ..., "nanoseconds" => ...]`; for `time_sleep_until()`,
 //!   `gettimeofday()`, the target and the clock in nanoseconds as unsigned 64-bit values, and a
-//!   `nanosleep()` resumed with the time left after every `EINTR`.
+//!   `nanosleep()` that every `EINTR` resumes with what is left of the difference on the
+//!   monotonic clock. That loop is php-src's since php/php-src#24399, merged after PHP 8.5.10,
+//!   which resumed from `nanosleep()`'s remainder instead and so ran late by the time spent
+//!   between the interruptions and the sleeps that followed them.
 //! - The helpers report what the lowering must raise instead of raising it: a null cell for
 //!   `time_nanosleep()`'s `EINVAL` `ValueError`, and a status word for `time_sleep_until()`'s
 //!   range `ValueError` and past-time warning, so the diagnostics name the call's line.
@@ -54,17 +57,18 @@ const N_REQ: usize = 48;
 const N_REM: usize = 64;
 const NANO_FRAME: usize = N_REM + 16;
 
-// `__rt_time_sleep_until`: the target (its bits, then its nanoseconds), the clock, the
-// request and the time left.
+// `__rt_time_sleep_until`: the target (its bits, its nanoseconds, then the difference to
+// sleep), the monotonic start, the wall clock, the request and the monotonic clock.
 const U_TARGET: usize = 8;
+const U_START: usize = 16;
 const U_CLOCK: usize = 32;
 const U_REQ: usize = 48;
-const U_REM: usize = 64;
-const UNTIL_FRAME: usize = U_REM + 16;
+const U_MONOTONIC: usize = 64;
+const UNTIL_FRAME: usize = U_MONOTONIC + 16;
 
 /// Emits `__rt_time_nanosleep` and `__rt_time_sleep_until`.
 pub fn emit_time_sleep(emitter: &mut Emitter) {
-    assert!(N_REQ - 16 >= N_RESULT && U_CLOCK - 16 >= U_TARGET);
+    assert!(N_REQ - 16 >= N_RESULT && U_CLOCK - 16 >= U_START && U_START > U_TARGET);
     emit_time_nanosleep(emitter);
     emit_time_sleep_until(emitter);
 }
@@ -91,6 +95,47 @@ fn load_errno(a: &mut Asm<'_>, scratch: &str) {
     a.call(&errno);
     a.li(scratch, 0);
     a.load_le(ret, ret, scratch, 4);
+}
+
+/// Leaves the monotonic clock in nanoseconds in `into`, as php-src's `zend_hrtime()` reads it
+/// for `time_sleep_until()`: `clock_gettime(CLOCK_MONOTONIC)`, whose id is 1 on Linux and 6 on
+/// Apple targets. Clobbers the caller-saved registers.
+fn load_monotonic(a: &mut Asm<'_>, into: &str, scratch: &str, billion: &str) {
+    let clock_gettime = a.e.target.extern_symbol("clock_gettime");
+    let clock_id = if a.e.target.platform == Platform::Linux { 1 } else { 6 };
+    let x86 = a.e.target.arch == Arch::X86_64;
+    let (id, spec) = (a.arg(0), a.arg(1));
+    a.li(id, clock_id);
+    a.area(spec, U_MONOTONIC);
+    a.call(&clock_gettime);
+    a.area(scratch, U_MONOTONIC);
+    a.load_word(into, scratch, 0);
+    a.load_word(scratch, scratch, 8);
+    a.li(billion, NANOS_PER_SECOND);
+    if x86 {
+        a.e.instruction(&format!("imul {into}, {billion}"));                    // the clock's seconds in nanoseconds
+    } else {
+        a.e.instruction(&format!("mul {into}, {into}, {billion}"));             // the clock's seconds in nanoseconds
+    }
+    a.add(into, scratch);
+}
+
+/// Stores `nanos` nanoseconds in the request as seconds and nanoseconds; `billion` holds 1e9.
+/// Clobbers `nanos`, `secs` and `rest`, and on x86_64 the division's `rax` and `rdx`.
+fn store_request(a: &mut Asm<'_>, nanos: &str, billion: &str, secs: &str, rest: &str) {
+    if a.e.target.arch == Arch::X86_64 {
+        a.e.instruction(&format!("mov rax, {nanos}"));                          // the nanoseconds to sleep
+        a.e.instruction("xor edx, edx");                                        // clear the dividend's upper half
+        a.e.instruction(&format!("div {billion}"));                             // seconds in rax, nanoseconds in rdx
+        a.e.instruction(&format!("mov {secs}, rax"));                           // the seconds to sleep
+        a.e.instruction(&format!("mov {rest}, rdx"));                           // the nanoseconds left over
+    } else {
+        a.e.instruction(&format!("udiv {secs}, {nanos}, {billion}"));           // the seconds to sleep
+        a.e.instruction(&format!("msub {rest}, {secs}, {billion}, {nanos}"));   // the nanoseconds left over
+    }
+    a.area(nanos, U_REQ);
+    a.store_word(secs, nanos, 0);
+    a.store_word(rest, nanos, 8);
 }
 
 /// Emits `__rt_time_nanosleep(seconds, nanoseconds)`, which returns a fresh `Mixed` cell:
@@ -172,7 +217,7 @@ fn emit_time_sleep_until(emitter: &mut Emitter) {
     let range = a.local("range");
     a.note("-- keep the target while libc reads the clock, then read it as php-src does --");
     if x86 {
-        a.e.instruction(&format!("movq {t0}, xmm0"));                            // the target's bits
+        a.e.instruction(&format!("movq {t0}, xmm0"));                           // the target's bits
     } else {
         a.e.instruction(&format!("fmov {t0}, d0"));                             // the target's bits
     }
@@ -183,6 +228,9 @@ fn emit_time_sleep_until(emitter: &mut Emitter) {
     a.call(&gettimeofday);
     a.sign_extend(ret, 4);
     a.bri(Cond::Ne, ret, 0, "false");
+    a.note("-- the monotonic start, which every interrupted sleep measures from --");
+    load_monotonic(&mut a, t0, t1, t2);
+    a.store(t0, U_START);
 
     a.note("-- php-src's range: NaN, a negative target and one past the ceiling throw --");
     a.load(t0, U_TARGET);
@@ -248,35 +296,26 @@ fn emit_time_sleep_until(emitter: &mut Emitter) {
 
     a.note("-- sleep the difference, split in seconds and nanoseconds --");
     a.sub(t2, t0);
-    if x86 {
-        a.e.instruction(&format!("mov rax, {t2}"));                             // the nanoseconds to sleep
-        a.e.instruction("xor edx, edx");                                        // clear the dividend's upper half
-        a.e.instruction(&format!("div {t1}"));                                  // seconds in rax, nanoseconds in rdx
-        a.e.instruction(&format!("mov {t3}, rax"));                             // the seconds to sleep
-        a.e.instruction(&format!("mov {t0}, rdx"));                             // the nanoseconds left over
-    } else {
-        a.e.instruction(&format!("udiv {t3}, {t2}, {t1}"));                     // the seconds to sleep
-        a.e.instruction(&format!("msub {t0}, {t3}, {t1}, {t2}"));               // the nanoseconds left over
-    }
-    a.area(t2, U_REQ);
-    a.store_word(t3, t2, 0);
-    a.store_word(t0, t2, 8);
+    a.store(t2, U_TARGET);
+    store_request(&mut a, t2, t1, t3, t0);
     a.label("sleep");
     let (request, remaining) = (a.arg(0), a.arg(1));
     a.area(request, U_REQ);
-    a.area(remaining, U_REM);
+    a.li(remaining, 0);
     a.call(&nanosleep);
     a.sign_extend(ret, 4);
     a.bri(Cond::Eq, ret, 0, "true");
     load_errno(&mut a, t0);
     a.bri(Cond::Ne, ret, EINTR, "false");
-    a.note("-- a signal handler interrupted the sleep: sleep the time left --");
-    a.area(t0, U_REM);
-    a.area(t1, U_REQ);
-    a.load_word(t2, t0, 0);
-    a.store_word(t2, t1, 0);
-    a.load_word(t2, t0, 8);
-    a.store_word(t2, t1, 8);
+    a.note("-- a signal interrupted the sleep: sleep what the monotonic clock says is left --");
+    load_monotonic(&mut a, t0, t1, t2);
+    a.load(t1, U_START);
+    a.sub(t0, t1);
+    a.load(t2, U_TARGET);
+    a.br(Cond::Hs, t0, t2, "true");
+    a.sub(t2, t0);
+    a.li(t1, NANOS_PER_SECOND);
+    store_request(&mut a, t2, t1, t3, t0);
     a.jmp("sleep");
 
     a.label("true");
@@ -316,13 +355,43 @@ mod tests {
         }
     }
 
+    /// Verifies `time_sleep_until()`'s unsigned conversion keeps the x86_64 path for targets of
+    /// 2^63 nanoseconds and later, which no end-to-end fixture reaches (year 2262), and reads the
+    /// monotonic clock with each platform's `CLOCK_MONOTONIC` id.
+    #[test]
+    fn sleep_until_converts_unsigned_and_reads_the_monotonic_clock() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_time_sleep(&mut emitter);
+            let assembly = emitter.output();
+            let until = &assembly[assembly.find("__rt_time_sleep_until:").expect("sleep_until")..];
+            let conversion: &[&str] = if target.arch == Arch::X86_64 {
+                &["ucomisd xmm0, xmm1", "jae ", "subsd xmm0, xmm1", "btc ", "div "]
+            } else {
+                &["fcvtzu ", "udiv ", "msub "]
+            };
+            for instruction in conversion {
+                assert!(until.contains(instruction), "{name}: {instruction}");
+            }
+            assert_eq!(until.matches("clock_gettime").count(), 2, "{name}: start and resume");
+            let clock_id = if target.platform == Platform::Linux { "1" } else { "6" };
+            let load = if target.arch == Arch::X86_64 {
+                format!("mov rdi, {clock_id}")
+            } else {
+                format!("mov x0, #{clock_id}")
+            };
+            assert!(until.contains(&load), "{name}: {load}");
+        }
+    }
+
     /// Verifies every frame keeps the stack 16-byte aligned and its areas inside the frame.
     #[test]
     fn frames_keep_the_stack_aligned() {
         for frame in [NANO_FRAME, UNTIL_FRAME] {
             assert_eq!(frame % 16, 0);
         }
-        assert!(N_REM + 16 <= NANO_FRAME && U_REM + 16 <= UNTIL_FRAME);
+        assert!(N_REM + 16 <= NANO_FRAME && U_MONOTONIC + 16 <= UNTIL_FRAME);
     }
 
     /// Verifies the range ceiling is php-src's 18446744073 and survives the double conversion.

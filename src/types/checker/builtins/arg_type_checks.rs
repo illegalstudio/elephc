@@ -1,11 +1,16 @@
 //! Purpose:
-//! Static argument-type refusals for builtins whose checker hook bypasses the registry's
-//! own parameter checks.
+//! Static argument-type refusals for builtins whose checker hook or shared validator bypasses
+//! the registry's own parameter checks.
 //!
 //! Called from:
 //! - Builtin `check:` hooks (`fgetcsv`, `fputcsv`, `str_getcsv`).
+//! - Shared `validate` hooks through `reject_numeric_param_literals()` (`time_nanosleep`,
+//!   `time_sleep_until`).
 //!
 //! Key details:
+//! - `reject_numeric_param_literals()` refuses only an array or a non-numeric string literal at
+//!   an `int` or `float` parameter, and skips a call with a spread, whose arguments bind at run
+//!   time.
 //! - Arguments are resolved through the shared call-argument plan, so a named argument and a
 //!   positional one reach the same parameter, and a synthesized default is never checked.
 //! - Only statically known types are refused; mixed, unions and objects are left to the runtime.

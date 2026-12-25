@@ -83,15 +83,16 @@ pub(crate) fn lower_time_sleep_until(ctx: &mut FunctionContext<'_>, inst: &Instr
     let result = abi::int_result_reg(ctx.emitter);
     let answered = ctx.next_label("time_sleep_until_answered");
     let past = ctx.next_label("time_sleep_until_past");
+    let past_status = crate::codegen_support::runtime::SLEEP_UNTIL_PAST;
     // -- statuses 0 and 1 are the answer; 2 warns for a past target, 3 is out of range --
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, #{}", crate::codegen_support::runtime::SLEEP_UNTIL_PAST)); // is the status a plain answer?
+            ctx.emitter.instruction(&format!("cmp {result}, #{past_status}"));  // is the status a plain answer?
             ctx.emitter.instruction(&format!("b.lo {answered}"));               // false or true binds as it is
             ctx.emitter.instruction(&format!("b.eq {past}"));                   // a past target warns
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {result}, {}", crate::codegen_support::runtime::SLEEP_UNTIL_PAST)); // is the status a plain answer?
+            ctx.emitter.instruction(&format!("cmp {result}, {past_status}"));   // is the status a plain answer?
             ctx.emitter.instruction(&format!("jb {answered}"));                 // false or true binds as it is
             ctx.emitter.instruction(&format!("je {past}"));                     // a past target warns
         }
