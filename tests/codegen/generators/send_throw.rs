@@ -373,3 +373,34 @@ echo $g->getReturn();
     );
     assert_eq!(out, "one-mid,,two-end");
 }
+
+/// A `yield` whose only occurrence is the right-hand side of a destructuring expression still
+/// makes the function a generator; the value sent in is unpacked and is the expression's value.
+#[test]
+fn test_generator_yield_inside_destructuring_expression() {
+    let out = compile_and_run(
+        r#"<?php
+function rows() { return ([$a] = (yield [1])); }
+$g = rows();
+echo get_class($g), json_encode($g->current()), "\n";
+$g->send([5]);
+echo json_encode($g->valid()), json_encode($g->getReturn()), "\n";
+function pick(int $c) {
+    $r = match ($c) {
+        1 => [$x, $y] = yield 'pair',
+        default => [$x, $y] = [0, 0],
+    };
+    echo $x, "-", $y, count($r), "\n";
+}
+$p = pick(1);
+echo $p->current(), "\n";
+$p->send([7, 8]);
+class R { public function each() { return (['k' => $v] = yield 'm') ? $v : 0; } }
+$m = (new R)->each();
+echo $m->current();
+$m->send(['k' => 9]);
+echo $m->getReturn(), "\n";
+"#,
+    );
+    assert_eq!(out, "Generator[1]\nfalse[5]\npair\n7-82\nm9\n");
+}

@@ -17,6 +17,7 @@ pub(super) use runtime_write::try_parse_runtime_write;
 mod simple;
 
 pub use list::{
+    parse_destructuring_assignment_expr,
     parse_destructuring_pattern_unpack,
     starts_destructuring_pattern,
 };

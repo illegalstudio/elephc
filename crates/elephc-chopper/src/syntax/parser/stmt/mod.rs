@@ -48,7 +48,10 @@ pub(crate) use assign::{
 pub use blocks::{expect_semicolon, expect_token};
 pub(in crate::syntax::parser) use simple::try_parse_value_include;
 pub use names::{name_part_from_token, name_starts_at, parse_name, parse_unqualified_name};
-pub use assign::{parse_destructuring_pattern_unpack, starts_destructuring_pattern};
+pub use assign::{
+    parse_destructuring_assignment_expr, parse_destructuring_pattern_unpack,
+    starts_destructuring_pattern,
+};
 pub use namespace_use::token_as_import_name;
 pub use recovery::recover_to_statement_boundary;
 

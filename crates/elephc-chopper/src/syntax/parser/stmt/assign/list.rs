@@ -4,6 +4,7 @@
 //!
 //! Called from:
 //! - `crate::syntax::parser::stmt::parse_stmt()` through assignment dispatch.
+//! - `crate::syntax::parser::expr::pratt` for destructuring assignments in expression position.
 //!
 //! Key details:
 //! - Pattern validation rejects malformed destructuring before lowerers synthesize temporary access expressions.
@@ -11,7 +12,7 @@
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt};
+use crate::syntax::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
@@ -92,6 +93,65 @@ pub fn parse_destructuring_pattern_unpack(
         _ => return Err(CompileError::new(span, "Expected destructuring pattern")),
     };
     Ok(lower_list_unpack(pattern, source, span))
+}
+
+/// Parses a destructuring assignment in expression position, such as a `match` arm value:
+/// `[$a, $b] = value` or `list($a, $b) = value`.
+///
+/// Returns `None` without consuming tokens unless the pattern's closing delimiter is directly
+/// followed by `=`. The value is bound to a hidden temporary, unpacked with the statement
+/// lowering, and the expression evaluates to that value, as in PHP.
+pub fn parse_destructuring_assignment_expr(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    parse_value: impl FnOnce(&[SpannedToken], &mut usize) -> Result<Expr, CompileError>,
+) -> Option<Result<Expr, CompileError>> {
+    if !starts_destructuring_pattern(tokens, *pos) {
+        return None;
+    }
+    let bracket = tokens[*pos].0 == Token::LBracket;
+    let close_pos = if bracket {
+        find_matching_delimiter(tokens, *pos, &Token::LBracket, &Token::RBracket)
+    } else {
+        find_matching_delimiter(tokens, *pos + 1, &Token::LParen, &Token::RParen)
+    }?;
+    if !matches!(tokens.get(close_pos + 1), Some((Token::Assign, _))) {
+        return None;
+    }
+    let span = tokens[*pos].1.span;
+    let parse = || {
+        let pattern = if bracket {
+            parse_bracket_list_pattern(tokens, pos, span)?
+        } else {
+            parse_list_construct_pattern(tokens, pos, span)?
+        };
+        *pos += 1; // consume '='
+        let value = parse_value(tokens, pos)?;
+        let temp = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_list_expr_{}_{}",
+            span.line, span.col
+        ));
+        let result = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_list_expr_result_{}_{}",
+            span.line, span.col
+        ));
+        let source = Expr::new(ExprKind::Variable(temp.clone()), span);
+        let prelude = vec![
+            Stmt::new(StmtKind::Assign { name: temp, value }, span),
+            lower_list_unpack(pattern, source.clone(), span),
+        ];
+        Ok(Expr::new(
+            ExprKind::Assignment {
+                target: Box::new(Expr::new(ExprKind::Variable(result), span)),
+                value: Box::new(source),
+                result_target: None,
+                prelude,
+                conditional_value_temp: None,
+            },
+            span,
+        ))
+    };
+    Some(parse())
 }
 
 /// Returns true when the token at `pos` opens a destructuring pattern (`[` or `list(`).
