@@ -427,3 +427,46 @@ var_dump(merge(3));
     );
     assert_eq!(out, "bool(true)\nbool(true)\nstring(1) \"L\"\nfloat(1.5)\n");
 }
+
+/// Issue #1362: a `null` stored into an inferred scalar local keeps the return type nullable.
+///
+/// The local's merge kept the first store's `int`/`string`/`bool`/`float`, so a hint-less
+/// function returned that type's zero value (or the null sentinel as an `int`) instead of
+/// `NULL`. Both the branch and the straight-line shapes, and a method body, are covered.
+#[test]
+fn test_inferred_return_keeps_null_stored_into_scalar_local() {
+    let out = compile_and_run(
+        r#"<?php
+function i(bool $b) { $c = 1; if ($b) { $c = null; } return $c; }
+function s(bool $b) { $c = "a"; if ($b) { $c = null; } return $c; }
+function t(bool $b) { $c = true; if ($b) { $c = null; } return $c; }
+function f(bool $b) { $c = 1.5; if ($b) { $c = null; } return $c; }
+function line() { $c = 1; $c = null; return $c; }
+function later() { $c = null; $c = 1; $c = null; $c = 2; return $c; }
+class M { function m() { $c = 1; $c = null; return $c; } }
+var_dump(i(true), i(false), s(true), s(false), t(true), t(false), f(true), f(false));
+var_dump(line(), later(), (new M)->m(), line() === null, line() ?? "d");
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nint(1)\nNULL\nstring(1) \"a\"\nNULL\nbool(true)\nNULL\nfloat(1.5)\nNULL\nint(2)\nNULL\nbool(true)\nstring(1) \"d\"\n"
+    );
+}
+
+/// Issue #1362: the same `null` store into an array or object local returns `NULL`.
+///
+/// These shapes used to stop compilation with `runtime_call from PHP type Void` because the
+/// inferred return stayed `array<int>` / `C`.
+#[test]
+fn test_inferred_return_keeps_null_stored_into_array_or_object_local() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public $n = 1; }
+function a(bool $b) { $c = [1]; if ($b) { $c = null; } return $c; }
+function o(bool $b) { $c = new C; if ($b) { $c = null; } return $c; }
+var_dump(a(true), count(a(false)), o(true), o(false)->n);
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\nNULL\nint(1)\n");
+}
