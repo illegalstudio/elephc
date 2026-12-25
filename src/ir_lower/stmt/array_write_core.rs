@@ -334,6 +334,7 @@ fn lower_array_reference_assignment(
     incdec: Option<bool>,
     auto_viv: Option<PhpType>,
 ) {
+    ctx.create_missing_reference_source(source_name, Some(span));
     let storage = array_set_op(array_value.ir_type);
     // A hash entry's tag-11 cell must own a boxed Mixed payload. A source local that is not
     // bound yet can be promoted directly to that layout; one already sharing a boxed-Mixed

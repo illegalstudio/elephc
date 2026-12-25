@@ -1383,4 +1383,24 @@ mod promotion_initialization_tests {
             crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         }
     }
+
+    /// A local only a skipped branch assigned needs a zeroed boxed slot before its promotion.
+    ///
+    /// The slot must be boxed for the whole frame: the statements after the branch are copied
+    /// into its arms, so the arm that assigned the local shares the slot with the one that did not.
+    #[test]
+    fn conditionally_assigned_reference_sources_are_boxed_on_every_target() {
+        let source = "<?php if ($argc > 5) { $x = 1; } $r = &$x; $r = 2; echo $x;";
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let module = crate::ir_lower::tests::lower_source_at_for_target(
+                source, std::path::Path::new("main.php"), std::path::Path::new("."), Target::parse(name).unwrap(),
+            );
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+            let slot = main.locals.iter().find(|local| local.name.as_deref() == Some("x")).unwrap();
+            assert_eq!(slot.php_type.codegen_repr(), PhpType::Mixed, "{name}: $x must be able to hold null");
+            assert!(LocalSlotAnalysis::new(main).has_store(slot.id), "{name}: $x needs prologue zero initialization");
+            let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            assert!(asm.contains("promote_assigned_local"), "{name}: promotion must box the missing value");
+        }
+    }
 }

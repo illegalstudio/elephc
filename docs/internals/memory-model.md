@@ -661,6 +661,14 @@ after the body is lowered. A direct call that passes a boxed local to a `string`
 over a converted copy, so its refusal is withdrawn when that copy is still live and current at the
 call and the callee's EIR proves it only reads the parameter before running other code.
 
+PHP creates a missing variable as null when a reference to it is taken. The checker records each
+local whose reference some path reaches without an assignment (`missing_reference_locals`), and
+lowering gives that name boxed `Mixed` storage for the whole frame. The decision cannot be made at
+the reference itself: the optimizer copies the statements after a branch into its arms, so the arm
+that assigned the local and the arm that did not each promote the same slot. The prologue zeroes the
+slot, and `PromoteLocalRefCell` turns a zero word into a boxed null so later writes through any alias
+have a cell to retag.
+
 Object-owned property reference cells use heap kind `8`, with their payload type
 in header bits `8..14`. Their two payload words remain the value's low word and
 its high word or string length. Class GC descriptor tag `11` identifies these

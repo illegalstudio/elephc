@@ -100,10 +100,18 @@ impl Checker {
             ExprKind::Closure { capture_refs, .. } => {
                 for name in capture_refs {
                     self.invalidate_local_flow_narrowing(name, env);
+                    self.bind_missing_reference_source(name, env);
                 }
                 let result = self.infer_type(expr, env);
                 if result.is_ok() { self.definitely_bound_locals.extend(capture_refs.iter().cloned()); }
                 result
+            }
+            ExprKind::Reference(inner) => {
+                if let ExprKind::Variable(name) = &inner.kind {
+                    self.invalidate_local_flow_narrowing(name, env);
+                    self.bind_missing_reference_source(name, env);
+                }
+                self.infer_type(expr, env)
             }
             ExprKind::Variable(name) if self.eval_barrier_active && !env.contains_key(name) => {
                 env.insert(name.clone(), PhpType::Mixed);

@@ -36,6 +36,9 @@ fn check_reference_property_bind(
 ) -> Result<(), CompileError> {
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     checker.record_member_receiver_type(span, &obj_ty);
+    if let crate::parser::ast::ExprKind::Variable(name) = &source.kind {
+        checker.bind_missing_reference_source(name, env);
+    }
     let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
     let Some(class) = crate::types::checker::single_object_class_name(&obj_ty)
         .filter(|class| !class.trim_start_matches('\\').is_empty())

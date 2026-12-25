@@ -189,6 +189,7 @@ impl Checker {
             loop_storage_types: HashMap::new(),
             loop_storage_scope_spans: HashMap::new(),
             string_incdec_locals: HashSet::new(),
+            missing_reference_locals: HashSet::new(),
             typed_scalar_store_sites: HashMap::new(),
             strict_locals: false,
             local_conditional_depth: 0,

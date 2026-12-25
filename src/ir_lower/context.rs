@@ -585,6 +585,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// `(scope, local)` pairs a reference may create as null
+    /// (`CheckResult::missing_reference_locals`).
+    pub missing_reference_locals: &'m HashSet<(String, String)>,
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
@@ -814,6 +817,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        missing_reference_locals: &'m HashSet<(String, String)>,
         typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
@@ -894,6 +898,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            missing_reference_locals,
             typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
@@ -1658,14 +1663,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// access on the ordinary boxed-Mixed path instead, and `checked_int_sink` narrows the
     /// slot back to `I64` wherever no access can observe the float, which is what keeps an
     /// ordinary counter loop as fast as it was.
+    ///
+    /// A local that a reference may create as null is boxed the same way, whatever its stores
+    /// hold. The optimizer can copy the statements after a branch into its arms, so the arm that
+    /// assigned the local would otherwise give the shared cell a representation without null.
     fn boxed_incdec_storage_type(&self, name: &str, php_type: PhpType) -> PhpType {
         if self.is_final_mixed_local(name) {
+            return PhpType::Mixed;
+        }
+        let key = (self.loop_storage_scope.clone(), name.to_string());
+        if self.missing_reference_locals.contains(&key) {
             return PhpType::Mixed;
         }
         if !matches!(php_type.codegen_repr(), PhpType::Str) {
             return php_type;
         }
-        let key = (self.loop_storage_scope.clone(), name.to_string());
         if self.string_incdec_locals.contains(&key) {
             return PhpType::Mixed;
         }
@@ -2020,6 +2032,43 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && self.local_slots
                 .get(name)
                 .is_some_and(|slot| self.initialized_slots.contains(slot))
+    }
+
+    /// Returns whether some path reaching this point left the raw local `name` unassigned.
+    ///
+    /// Taking a reference creates such a name as null. A name some path already bound to a cell
+    /// keeps that cell's payload representation.
+    pub(crate) fn reference_source_may_be_unassigned(&self, name: &str) -> bool {
+        !self.is_ref_bound_local(name)
+            && self.local_can_own_reference_cell(name)
+            && !self.local_is_promotable_to_ref_cell(name)
+    }
+
+    /// Creates the boxed cell of a local that a reference about to be taken may create as null.
+    ///
+    /// Returns whether it emitted a promotion. A path that assigned the local keeps its value;
+    /// the promotion turns the empty slot of the other paths into a null cell.
+    pub(crate) fn create_missing_reference_source(
+        &mut self,
+        name: &str,
+        span: Option<Span>,
+    ) -> bool {
+        let key = (self.loop_storage_scope.clone(), name.to_string());
+        if !self.missing_reference_locals.contains(&key)
+            || !self.local_can_own_reference_cell(name)
+            || !(self.reference_source_may_be_unassigned(name)
+                || self.ref_cell_owner_may_be_missing(name))
+        {
+            return false;
+        }
+        self.promote_local_mixed_ref_cell(name, span);
+        true
+    }
+
+    /// Returns whether `name` has a cell owner that some path reaching this point never filled.
+    pub(crate) fn ref_cell_owner_may_be_missing(&self, name: &str) -> bool {
+        self.ref_cell_owner_slot(name)
+            .is_some_and(|owner| !self.slot_is_initialized(owner))
     }
 
     /// Returns whether type checking approved widening this exact call argument local to Mixed.
@@ -4391,8 +4440,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // The alias map is a MAY fact across branches; owner initialization is a MUST fact.
         // Promote before loading a narrowed view when an earlier alternative only declared
         // the owner, so this path publishes its cell and retires the raw value it replaces.
-        let owner_needs_promotion = self.ref_cell_owner_slot(name)
-            .is_some_and(|owner| !self.slot_is_initialized(owner));
+        let owner_needs_promotion = self.ref_cell_owner_may_be_missing(name);
         if self.is_ref_bound_local(name) && self.local_type(name).codegen_repr() == PhpType::Mixed
             && !owner_needs_promotion
         {
