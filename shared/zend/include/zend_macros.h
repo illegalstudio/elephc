@@ -1726,10 +1726,10 @@ static inline void elephc_secure_zero(void *var, size_t size) {
 
 #define zend_get_parameters_array(ht, param_count, argument_array) \
     zend_get_parameters_array_ex(param_count, argument_array)
-#define ZEND_SIGNAL_BLOCK_INTERRUPTIONS()
-#define ZEND_SIGNAL_UNBLOCK_INTERRUPTIONS()
-#define HANDLE_BLOCK_INTERRUPTIONS()
-#define HANDLE_UNBLOCK_INTERRUPTIONS()
+#define ZEND_SIGNAL_BLOCK_INTERRUPTIONS() elephc_zend_block_interruptions()
+#define ZEND_SIGNAL_UNBLOCK_INTERRUPTIONS() elephc_zend_unblock_interruptions()
+#define HANDLE_BLOCK_INTERRUPTIONS() ZEND_SIGNAL_BLOCK_INTERRUPTIONS()
+#define HANDLE_UNBLOCK_INTERRUPTIONS() ZEND_SIGNAL_UNBLOCK_INTERRUPTIONS()
 #define SIGG(v) 0
 #define php_ignore_value(x) ((void)(x))
 #define php_time() time(NULL)

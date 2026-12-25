@@ -120,17 +120,29 @@ pub unsafe extern "C" fn elephc_php_ext_ini(name: *const c_char, value: *const c
 /// request startup (RINIT), writing success into `*booted`; invoked through
 /// `elephc_zend_protected_call`.
 unsafe extern "C" fn boot_trampoline(module: *mut c_void, booted: *mut c_void) {
-    let module = module.cast::<zend_module_entry>();
-    let registered = crate::module::zend_register_internal_module(module);
-    let mut ok = false;
-    if !registered.is_null() && crate::module::zend_startup_module_ex(registered) == SUCCESS {
-        HOSTED.get().push(registered);
-        ok = request_startup(registered);
-        if ok {
-            IN_REQUEST.get().push(registered);
-        }
+    let registered = host_module(module.cast());
+    let ok = !registered.is_null() && request_startup(registered);
+    if ok {
+        IN_REQUEST.get().push(registered);
     }
     *booted.cast::<bool>() = ok;
+}
+
+/// Bailout-protected body that registers an extension module and runs its module startup only,
+/// writing success into `*started`: the server's master process is in no request.
+unsafe extern "C" fn module_start_trampoline(module: *mut c_void, started: *mut c_void) {
+    *started.cast::<bool>() = !host_module(module.cast()).is_null();
+}
+
+/// Registers `module`, runs its module startup (MINIT) and records it as hosted. NULL when either
+/// step fails.
+unsafe fn host_module(module: *mut zend_module_entry) -> *mut zend_module_entry {
+    let registered = crate::module::zend_register_internal_module(module);
+    if registered.is_null() || crate::module::zend_startup_module_ex(registered) != SUCCESS {
+        return ptr::null_mut();
+    }
+    HOSTED.get().push(registered);
+    registered
 }
 
 /// Runs `module`'s request startup (RINIT); true when it has none or it succeeded.
@@ -183,6 +195,7 @@ unsafe extern "C" fn lifecycle_trampoline(phase: *mut c_void, _unused: *mut c_vo
             crate::api::close_regular_resources();
         }
         PHASE_REQUEST_STARTUP => {
+            crate::interruptions::reset();
             for &module in HOSTED.get().clone().iter() {
                 if !request_startup(module) {
                     // php-src's `zend_activate_modules`: warn, then end the process. The module
@@ -270,13 +283,46 @@ pub unsafe extern "C" fn elephc_php_ext_exit_hook() {
 /// Registers and starts `module` (MINIT, then RINIT) the first time it is
 /// used. False, with the reason printed, when it cannot start.
 pub unsafe fn boot_module(module: *mut zend_module_entry) -> bool {
+    start_with(module, boot_trampoline)
+}
+
+/// Extensions the server's master process was given before one they require had started.
+static WAITING: Global<Vec<*mut zend_module_entry>> = Global::new(Vec::new());
+
+/// Starts `module` (MINIT) in a `--web` server's master process, before it forks its workers, as
+/// php-fpm does: the shared memory a MINIT maps (APCu's cache) is then one mapping every worker
+/// inherits. No request begins here; each worker's first request runs RINIT
+/// (`elephc_php_ext_request_startup`). An extension that requires another one waits for it; if the
+/// program never uses that one, the extension is left to its first call, which reports it. One
+/// that cannot start ends the server before it listens, with the status of a PHP fatal error.
+/// c: hidden
+#[no_mangle]
+pub unsafe extern "C" fn elephc_php_ext_start_module(module: *mut c_void) {
+    startup();
+    WAITING.get().push(module.cast());
+    while let Some(ready) =
+        WAITING.get().iter().position(|&waiting| crate::module::missing_dependency(waiting).is_none())
+    {
+        let next = WAITING.get().remove(ready);
+        if !start_with(next, module_start_trampoline) {
+            std::process::exit(255);
+        }
+    }
+}
+
+/// Runs `trampoline` on `module` inside a bailout frame unless the module already started. False,
+/// with the reason printed, when it cannot start.
+unsafe fn start_with(
+    module: *mut zend_module_entry,
+    trampoline: unsafe extern "C" fn(*mut c_void, *mut c_void),
+) -> bool {
     startup();
     if (*module).module_started != 0 {
         return true;
     }
     let mut booted = false;
     let bailed = elephc_zend_protected_call(
-        Some(boot_trampoline),
+        Some(trampoline),
         module.cast(),
         (&mut booted as *mut bool).cast(),
         &mut eg().bailout,
