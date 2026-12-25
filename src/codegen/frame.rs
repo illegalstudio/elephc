@@ -892,6 +892,15 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // The objects only a tick function's arguments or receiver keep alive are destructed after
     // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
     abi::emit_call_label(ctx.emitter, "__rt_tick_release");
+    // php-src runs every remaining object's destructor while the user error and exception
+    // handlers are still installed (`zend_objects_store_call_destructors`), marks the rest
+    // destructed, and only then frees the handlers: what only a handler keeps alive is
+    // destructed with the handlers in place, and no handler owner outlives the run.
+    if module_registers_core_handlers(ctx.module) {
+        abi::emit_call_label(ctx.emitter, "__rt_shutdown_call_destructors");
+        abi::emit_call_label(ctx.emitter, "__rt_shutdown_mark_destructed");
+        abi::emit_call_label(ctx.emitter, "__rt_core_handlers_release_all");
+    }
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);
@@ -993,6 +1002,13 @@ pub(super) fn emit_extern_callback_release_routine(emitter: &mut Emitter, data: 
     }
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
+}
+
+/// Whether the program can register a user error or exception handler, which is also when the
+/// runtime emits the handler stacks (`set_*_handler()` in the module, or eval code).
+fn module_registers_core_handlers(module: &Module) -> bool {
+    let features = &module.required_runtime_features;
+    features.handler_state || features.eval_bridge
 }
 
 /// Destroys the objects that only a reference cycle keeps alive once every root is released.
@@ -1390,6 +1406,31 @@ fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("install the compiled display_errors mode");
     abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
+    // The rest of php_error_cb's configuration: html_errors (On by default under the web
+    // SAPI), log_errors and the error_log destination, a NUL-terminated data-section path. A
+    // runtime ini_set() copy is owned by the runtime and freed before the compiled one is
+    // installed (a `--web` request start reaches here once per request).
+    ctx.emitter.comment("install the compiled html_errors, log_errors and error_log");
+    let html = crate::codegen_support::html_errors_enabled();
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(html));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_html_errors", 0);
+    let log = crate::codegen_support::log_errors_enabled();
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(log));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_log_errors", 0);
+    abi::emit_call_label(ctx.emitter, "__rt_error_log_release");
+    match crate::codegen_support::error_log_path() {
+        Some(path) => {
+            let mut bytes = path.into_bytes();
+            let len = bytes.len();
+            bytes.push(0);
+            let (label, _) = ctx.data.add_string(&bytes);
+            abi::emit_symbol_address(ctx.emitter, scratch, &label);
+            abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_error_log_ptr", 0);
+            abi::emit_load_int_immediate(ctx.emitter, scratch, len as i64);
+        }
+        None => abi::emit_load_int_immediate(ctx.emitter, scratch, 0),
+    }
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_error_log_len", 0);
 }
 
 /// Selects the CPU timer behind `max_execution_time` and arms the startup value.

@@ -187,6 +187,9 @@ pub(super) fn lower(
         RuntimeFnId::ElephcSetDisplayErrors => Some({
             crate::codegen::lower_inst::builtins::memory::lower_set_display_errors(ctx, inst)
         }),
+        RuntimeFnId::ElephcSetErrorIni => Some({
+            crate::codegen::lower_inst::builtins::memory::lower_set_error_ini(ctx, inst)
+        }),
         RuntimeFnId::ElephcSetMemoryLimit => Some({
             crate::codegen::lower_inst::builtins::memory::lower_set_memory_limit(ctx, inst)
         }),

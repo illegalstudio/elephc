@@ -14,7 +14,7 @@ use super::{
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
     HASH_UNKNOWN_ALGO_MSG, HASH_UPDATE_FINALIZED_CTX_MSG, ICONV_STRPOS_OFFSET_MSG,
     MIXED_SORT_NON_SCALAR_MSG,
-    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER, OB_FATAL_PREFIX,
+    OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER,
     OB_NTC_CREATE_FAIL, OB_START_NAME,
     OB_NTC_G_CLEAN, OB_NTC_G_END_CLEAN, OB_NTC_G_END_FLUSH, OB_NTC_G_FLUSH, OB_NTC_G_GET_CLEAN,
     OB_NTC_G_GET_FLUSH, OB_NTC_NO_CLEAN, OB_NTC_NO_END_CLEAN, OB_NTC_NO_END_FLUSH,
@@ -454,7 +454,6 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_ob_warn_bad_callback_generic", OB_WARN_BAD_CALLBACK_GENERIC),
         ("_ob_ntc_create_fail", OB_NTC_CREATE_FAIL),
         ("_ob_fatal_in_handler", OB_FATAL_IN_HANDLER),
-        ("_ob_fatal_prefix", OB_FATAL_PREFIX),
         ("_ob_start_name", OB_START_NAME),
     ] {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
@@ -543,6 +542,8 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in [("_rt_warning_prefix", "Warning: "), ("_rt_notice_prefix", "Notice: "), ("_rt_deprecated_prefix", "Deprecated: ")] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
+    // -- the live html_errors/log_errors/error_log copies and the php_error_cb line texts --
+    crate::codegen_support::runtime::error_emit::emit_error_emit_data(&mut out);
     // -- the error error_get_last() reports, and its array keys --
     for symbol in crate::codegen_support::runtime::system::LAST_ERROR_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));
@@ -614,6 +615,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // end of the common block from `__text` (a 2G heap already crosses the 4G window).
     out.push_str(".p2align 3\n.globl _stack_limit\n_stack_limit:\n    .quad 0\n");
     out.push_str(".p2align 3\n.globl _stack_limit_main\n_stack_limit_main:\n    .quad 0\n");
+    // Set once __rt_stack_overflow has moved onto its fresh shutdown stack.
+    out.push_str(&comm_directive("_stack_overflow_switched", 8, target));
     out.push_str(&comm_directive("_elephc_eval_dynamic_object_destruct_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_closure_bind_fn", 8, target));
     out.push_str(&comm_directive("_elephc_eval_wrap_callback_fn", 8, target));
@@ -759,7 +762,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // _rt_fatal_route: how __rt_stdout_write treats a runtime fatal report's bytes, derived
     // from _rt_display_errors by __rt_fatal_route_enable once the report starts: 0 ordinary
     // output layer, 1 discard (display_errors=0), 2 raw stderr (display_errors=stderr), 3 raw
-    // stderr whose next write drops the report's leading newline (then 2).
+    // stderr whose next write drops the report's leading newline (then 2), 4 capture into the
+    // error message __rt_php_error_emit renders (set by __rt_report_uncaught_exception).
     out.push_str(".globl _rt_fatal_route\n_rt_fatal_route:\n    .quad 0\n");
     // _rt_stdout_aborted: set once a stdout write fails for good (php-cli's aborted
     // connection). The checked write then drops every later byte, as php-src disables output,

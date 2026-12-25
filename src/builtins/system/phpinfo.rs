@@ -9,6 +9,8 @@
 //! - elephc binaries have no runtime extension registry, so `phpinfo()` renders the
 //!   compile-time module set. The fileinfo row is always present because the compiler
 //!   ships the extension surface on every supported target.
+//! - The `html_errors` row reads the live value through `__rt_html_errors_label`, because
+//!   `ini_set()` and the `--web` default can change it after compilation.
 //! - The `$flags` argument is accepted and evaluated. `INFO_MODULES` selects the compact
 //!   module table, zero prints only the page header, and every other value emits the complete
 //!   compile-time table (what the fileinfo compatibility corpus needs).
@@ -19,7 +21,7 @@ use crate::builtins::semantics::{
     BuiltinRuntimeFunctions, BuiltinSemantics, BuiltinTargetStrategy, BuiltinTargetSupport,
     BuiltinValidation, LoweredBuiltinValue, NormalizedBuiltinCall,
 };
-use crate::ir::{Immediate, Op};
+use crate::ir::{Immediate, Op, RuntimeCallTarget, ValueId};
 use crate::types::PhpType;
 
 builtin! {
@@ -55,22 +57,22 @@ fn lower(
         .copied()
         .and_then(|value| ctx.constant_i64(value));
     let text = crate::phpinfo_table::render(flags);
-    let data = ctx.intern_string(&text);
-    let message = ctx.emit_value(
-        Op::ConstStr,
-        Vec::new(),
-        Some(Immediate::Data(data)),
-        PhpType::Str,
-        Op::ConstStr.default_effects(),
-        Some(call.span),
-    );
-    ctx.emit_void(
-        Op::EchoValue,
-        vec![message.value],
-        None,
-        Op::EchoValue.default_effects(),
-        Some(call.span),
-    );
+    // html_errors is switchable at runtime, so its row reads the live value.
+    match crate::phpinfo_table::split_html_errors_row(&text) {
+        Some((before, after)) => {
+            echo_text(ctx, before, call);
+            let label = ctx.emit_runtime_call(
+                RuntimeCallTarget::HtmlErrorsLabel,
+                Vec::new(),
+                PhpType::Str,
+                crate::ir::Effects::READS_GLOBAL,
+                Some(call.span),
+            );
+            echo_value(ctx, label.value, call);
+            echo_text(ctx, after, call);
+        }
+        None => echo_text(ctx, &text, call),
+    }
     // The compile-time table names the loaded extensions but cannot know libcurl's runtime
     // feature bits. When the curl prelude is part of the program, append its section from the
     // same `curl_version()` answer PHP reports, so `phpinfo()` and the runtime never disagree.
@@ -90,4 +92,29 @@ fn lower(
         Op::ConstBool.default_effects(),
         Some(call.span),
     ))
+}
+
+/// Echoes one compile-time text fragment of the table.
+fn echo_text(ctx: &mut dyn BuiltinLoweringContext, text: &str, call: &NormalizedBuiltinCall<'_>) {
+    let data = ctx.intern_string(text);
+    let message = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(call.span),
+    );
+    echo_value(ctx, message.value, call);
+}
+
+/// Echoes one string value through the output layer.
+fn echo_value(ctx: &mut dyn BuiltinLoweringContext, value: ValueId, call: &NormalizedBuiltinCall<'_>) {
+    ctx.emit_void(
+        Op::EchoValue,
+        vec![value],
+        None,
+        Op::EchoValue.default_effects(),
+        Some(call.span),
+    );
 }

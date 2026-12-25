@@ -1272,6 +1272,82 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/reg") {
     assert!(r2.ends_with("plain;"), "second response body: {:?}", r2);
 }
 
+/// Sends one GET and returns whatever arrives, empty when the worker dies before it answers.
+fn http_get_lossy(addr: &str, path: &str) -> String {
+    let Ok(mut stream) = TcpStream::connect(addr) else { return String::new() };
+    let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", path, addr);
+    let _ = stream.write_all(request.as_bytes());
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+}
+
+/// Compiles a router whose `/reg` request leaves a global object `R` whose destructor, run at
+/// request end after the shutdown functions, registers shutdown functions the reset then drops
+/// through `__rt_shutdown_release`. Each destructor appends its name to `log`, because what the
+/// reset prints reaches no response. Serves `/reg` and then `/plain`, the request whose reset
+/// drops the queue, and returns the log.
+fn run_shutdown_release_router(prefix: &str, classes: &str) -> String {
+    let dir = make_test_dir(prefix);
+    let log = dir.join("release.log");
+    let src = format!(r#"<?php
+function note(string $s): void {{ file_put_contents({log:?}, $s, FILE_APPEND); }}
+{classes}
+if (($_SERVER["REQUEST_URI"] ?? "") === "/reg") {{
+    $GLOBALS['r'] = new R;
+    echo "reg;";
+}} else {{
+    echo "plain;";
+}}
+"#, log = log.display().to_string());
+    let bin = compile_web(&dir, &src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/reg");
+    assert!(r1.ends_with("reg;"), "first response body: {:?}", r1);
+    let _ = http_get_lossy(&addr, "/plain");
+    let _ = http_get_lossy(&addr, "/plain");
+    let _ = child.kill();
+    let _ = child.wait();
+    fs::read_to_string(&log).unwrap_or_default()
+}
+
+/// A shutdown function registered by the destructor of a queued shutdown function's argument,
+/// while the reset drops the queue, is released too: the release cleared the tail with the last
+/// node instead of linking the new node into the block it freed (#2802). `php -S` logs
+/// `R;A;B;`; the lost node never released `B`.
+#[test]
+fn web_shutdown_release_drops_a_shutdown_function_a_destructor_registers() {
+    let log = run_shutdown_release_router("web_shutdown_release_relink", r#"
+class B { public function __destruct() { note("B;"); } }
+class A { public function __destruct() { note("A;"); register_shutdown_function(function ($b) {}, new B); } }
+class R { public function __destruct() { note("R;"); register_shutdown_function(function ($a) {}, new A); } }
+"#);
+    assert_eq!(log, "R;A;B;");
+}
+
+/// A destructor that throws while the reset drops the shutdown queue skips neither the rest of
+/// its node nor the later nodes (#2802): the callback's captured `D` and the next node's `C` are
+/// released before the throw propagates. The leak left `D` alive.
+#[test]
+fn web_shutdown_release_finishes_the_queue_before_a_destructor_throw() {
+    let log = run_shutdown_release_router("web_shutdown_release_throw", r#"
+class C { public function __destruct() { note("C;"); } }
+class D { public function __destruct() { note("D;"); } }
+class A { public function __destruct() { note("A;"); throw new Exception("boom"); } }
+class R {
+    public function __destruct() {
+        note("R;");
+        $d = new D;
+        register_shutdown_function(function ($a) use ($d) {}, new A);
+        register_shutdown_function(function ($c) {}, new C);
+    }
+}
+"#);
+    assert!(log.starts_with("R;A;D;C;"), "release log: {:?}", log);
+}
+
 /// Verifies that "Hello World" is served as the response body.
 #[test]
 fn web_server_serves_echo_body() {
@@ -1923,10 +1999,11 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(raw_response_body(&response).contains("body"));
     // Every web binary builds its superglobals through the query engine of the mbstring
     // bridge, so `header()` takes that bridge's response path: its late warning is php's
-    // displayed diagnostic in the response body, not the legacy line on stderr.
+    // displayed diagnostic in the response body, not the legacy line on stderr. A web SAPI
+    // displays with html_errors on, like php's.
     let body = raw_response_body(&response);
     assert!(
-        body.contains("Warning: header(): Cannot modify header information - headers already sent"),
+        body.contains("<br />\n<b>Warning</b>:  header(): Cannot modify header information - headers already sent"),
         "missing late header warning: body {body:?}, stderr {diagnostics:?}"
     );
     assert!(
@@ -4272,6 +4349,9 @@ mod environment;
 
 #[path = "web/getopt.rs"]
 mod getopt;
+
+#[path = "web/html_errors.rs"]
+mod html_errors;
 
 /// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
 /// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).

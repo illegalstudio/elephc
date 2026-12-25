@@ -155,6 +155,34 @@ pub(crate) fn lower_set_display_errors(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `__elephc_set_error_ini(which, flag, text)`: calls `__rt_set_error_ini`, which
+/// publishes `html_errors` (0) or `log_errors` (1) from `flag`, or copies the `error_log`
+/// path (2) from `text`. The runtime half of `ini_set()`/`ini_restore()` for the three.
+pub(crate) fn lower_set_error_ini(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    shared::ensure_arg_count(inst, "__elephc_set_error_ini", 3)?;
+    ctx.emitter.comment("__elephc_set_error_ini()");
+    let target = ctx.emitter.target;
+    let pointer = abi::int_arg_reg_name(target, 2);
+    let length = abi::int_arg_reg_name(target, 3);
+    super::strings::load_value_as_string_to_regs(
+        ctx, expect_operand(inst, 2)?, "__elephc_set_error_ini", pointer, length,
+    )?;
+    abi::emit_push_reg(ctx.emitter, pointer);
+    abi::emit_push_reg(ctx.emitter, length);
+    ctx.load_value_to_result(expect_operand(inst, 1)?)?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), abi::int_result_reg(ctx.emitter));
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_pop_reg(ctx.emitter, length);
+    abi::emit_pop_reg(ctx.emitter, pointer);
+    abi::emit_call_label(ctx.emitter, "__rt_set_error_ini");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `__elephc_set_memory_limit(bytes)` by publishing a request that the fixed arena can
 /// honor as the allocator's live ceiling.
 ///

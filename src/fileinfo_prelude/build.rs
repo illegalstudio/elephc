@@ -459,20 +459,10 @@ fn open_basedir_guard(constructor: bool, roots: &str) -> Stmt {
     s_if(condition, body, vec![], Some(vec![confine]))
 }
 
-/// Emits one PHP warning, escaping its text when the binary renders diagnostics as HTML.
+/// Emits one PHP warning. Its `name(): ` shape makes the runtime error emitter HTML-escape it
+/// under the live `html_errors`, with php's U+FFFD substitution for invalid UTF-8, so the
+/// prelude passes the raw text whatever `html_errors` is at compile time.
 pub(super) fn warning(message: Expr) -> Stmt {
-    let message = if crate::codegen_support::html_errors_enabled() {
-        // `htmlspecialchars` with ENT_SUBSTITUTE replaces invalid UTF-8 with U+FFFD.
-        // elephc's byte-preserving helper does not validate, so do that first.
-        let checked = e_ternary(
-            e_binop(e_call("preg_match", vec![e_str("//u"), message.clone()]), BinOp::StrictEq, e_int(1)),
-            message.clone(),
-            e_call("preg_replace", vec![e_str("/[\\x80-\\xff]/"), e_str("\u{FFFD}"), message]),
-        );
-        e_call("htmlspecialchars", vec![checked])
-    } else {
-        message
-    };
     s_expr(e_call("__elephc_builtin_warning", vec![message]))
 }
 

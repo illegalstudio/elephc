@@ -135,6 +135,11 @@ const NOT_STATICALLY_ANALYZABLE: &[(&str, &str)] = &[
          registers. The signal-guard call before the hand-off is covered by \
          fiber_signal_guard_call_is_sysv_aligned",
     ),
+    (
+        "__rt_stack_overflow",
+        "moves onto its fresh shutdown stack with `mov rsp, rdx`, the 16-byte-aligned top \
+         __rt_fiber_alloc_stack returns; every other call follows an `and rsp, -16`",
+    ),
 ];
 
 /// The release chain a curl handle travels into the C bridge. These may NEVER appear in

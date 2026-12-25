@@ -3,6 +3,8 @@
 //!
 //! Called from:
 //! - AOT handler lowering, eval registration wrappers, and web request reset.
+//! - The CLI main epilogue, through `__rt_core_handlers_release_all`, after the shutdown
+//!   destructor walk (`super::shutdown_destructors`).
 //!
 //! Key details:
 //! - Active owners are detached together before any destructor or eval release runs.
@@ -19,6 +21,34 @@ pub(super) fn emit_handler_state(emitter: &mut Emitter) {
         emit_release(emitter, kind);
         emit_pop(emitter, kind);
     }
+    emit_release_all(emitter);
+}
+
+/// Emits `__rt_core_handlers_release_all`, which unwinds both handler stacks to empty at program
+/// end, as php-src's `shutdown_executor` frees the user handlers.
+///
+/// It runs after `__rt_shutdown_call_destructors` and `__rt_shutdown_mark_destructed`: every
+/// object a handler keeps alive was already destructed while both handlers were installed, and
+/// every live object is marked destructed, so this release runs no PHP code. One pass per kind,
+/// bounded by the stack depth: each pop releases the active registration and restores the one
+/// below, and a final pop releases the bottom one.
+fn emit_release_all(emitter: &mut Emitter) {
+    let label = "__rt_core_handlers_release_all";
+    emitter.blank();
+    emitter.comment("--- runtime: core_handlers_release_all ---");
+    emitter.label_global(label);
+    abi::emit_frame_prologue(emitter, 16);
+    for kind in ["error", "exception"] {
+        let next = format!("{label}_{kind}");
+        emitter.label(&next);
+        abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
+        abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_stack"), 0);
+        abi::emit_branch_if_int_result_nonzero(emitter, &next);
+        abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
+    }
+    abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_mask", 0);
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
 }
 
 /// Returns handler fields in their ABI-defined linked-node order.

@@ -23,3 +23,17 @@ if ($contents === false && $error !== null) {
 }
 error_clear_last();
 echo error_get_last() === null ? "cleared\n" : "still set\n";
+
+// Every diagnostic takes php_error_cb()'s route: with log_errors on, a log copy goes to the
+// error_log file (stderr when it is empty), and html_errors picks the display shape.
+$log = sys_get_temp_dir() . "/elephc-error-control.log";
+@unlink($log);
+ini_set("log_errors", "1");
+ini_set("error_log", $log);
+ini_set("display_errors", "0");
+trigger_error("routed <warning>", E_USER_WARNING);
+ini_restore("display_errors");
+ini_set("log_errors", "0");
+$line = trim((string) file_get_contents($log));
+echo "logged: ", substr($line, strpos($line, "] ") + 2, 30), "\n";
+unlink($log);
