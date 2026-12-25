@@ -449,9 +449,6 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let staged = reference_source
-            .and_then(|source| super::assoc_array_literals::stage_reference_literal_source(ctx, source));
-        let reference_source = staged.as_ref().or(reference_source);
         let value_expr = reference_source.unwrap_or(item);
         let value = if reference_source.is_some() {
             lower_signature_invoker_ref_arg_marker(ctx, sig, index, value_expr, false)
@@ -504,7 +501,6 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
                 item.span,
             );
         }
-        super::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
         ctx.refresh_argument_array_guard(array, item.span);
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, Some(&elem_ty), value, item.span);
     }

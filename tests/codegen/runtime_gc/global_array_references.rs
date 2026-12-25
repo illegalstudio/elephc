@@ -123,3 +123,26 @@ $c = null;
 echo "end";
 "#, "9unset|559|5|null|33|keptdend");
 }
+
+/// A superglobal shares its storage with the element too, and `unset` leaves the element alone.
+#[test]
+fn test_superglobal_reference_array_element_survives_unset() {
+    assert_clean(r#"<?php
+$_GET = ["a" => 1];
+$a = [&$_GET];
+$_GET["b"] = 2;
+$a[0]["c"] = 3;
+echo json_encode($_GET), "|";
+unset($_GET);
+echo json_encode($a), isset($_GET) ? "set" : "unset", "|";
+function local() {
+    $_POST = ["a" => 1];
+    $a = [&$_POST];
+    unset($_POST);
+    echo json_encode($a), isset($_POST) ? "set" : "unset";
+    $_POST = ["b" => 5];
+    echo json_encode($a), json_encode($_POST);
+}
+local();
+"#, r#"{"a":1,"b":2,"c":3}|[{"a":1,"b":2,"c":3}]unset|[{"a":1}]unset[{"a":1}]{"b":5}"#);
+}

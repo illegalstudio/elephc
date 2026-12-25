@@ -3872,13 +3872,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .get(name)
                 .copied()
                 .unwrap_or(LocalKind::PhpLocal);
-            let clears_global = self.uses_global_storage(name, kind)
-                && !crate::superglobals::is_superglobal(name);
-            if clears_global {
+            let uses_global = self.uses_global_storage(name, kind);
+            if uses_global {
                 self.detach_global_reference(name, span);
             }
             let value = self.store_local(name, null, PhpType::Void, span);
-            if clears_global {
+            // Superglobals have no written marker to clear.
+            if uses_global && !crate::superglobals::is_superglobal(name) {
                 self.clear_global_written(name, span);
             }
             return value;
