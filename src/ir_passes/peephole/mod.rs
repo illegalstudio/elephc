@@ -1,8 +1,8 @@
 //! Purpose:
 //! Local peephole rewrites over EIR: box/unbox cancellation, redundant
 //! `Move`/`Borrow` cleanup, scalar load/store forwarding, paired
-//! acquire/release cancellation, string-literal concat folding, and scalar
-//! box elision.
+//! acquire/release cancellation, string-literal concat folding, scalar
+//! box elision, and removal of array-operand guards over array-free values.
 //!
 //! Called from:
 //! - The fixed-point pass driver in `crate::ir_passes::driver`.
@@ -25,6 +25,7 @@ mod acquire_release;
 mod box_unbox;
 mod forward_ops;
 mod load_store;
+mod operator_guard;
 mod str_concat;
 mod tagged_box;
 
@@ -48,6 +49,7 @@ impl IrPass for Peephole {
         load_store::collect(function, &mut rewrites);
         str_concat::collect(function, data, &mut rewrites);
         tagged_box::collect(function, &mut rewrites);
+        operator_guard::collect(function, &mut rewrites);
         if rewrites.is_empty() {
             return false;
         }

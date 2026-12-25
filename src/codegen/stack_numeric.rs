@@ -305,7 +305,7 @@ impl Proof<'_> {
                 match user.op {
                     Op::Release | Op::MixedClone => user.operands.len() == 1,
                     Op::EchoValue | Op::PrintValue => output_observation(user),
-                    Op::Cast => scalar_observation(user),
+                    Op::Cast | Op::MixedOperatorGuard => scalar_observation(user),
                     Op::Acquire | Op::Borrow if transparent_owner(user) => user
                         .result
                         .is_some_and(|result| self.guarded_uses(result, seen)),
@@ -409,7 +409,8 @@ impl Proof<'_> {
                     Op::Acquire | Op::Borrow if transparent_owner(user) => user
                         .result
                         .is_some_and(|result| self.value_uses(result, producer, seen, stores)),
-                    Op::Cast | Op::ReturnBoundaryMixedToInt | Op::ScalarParamGuard => scalar_observation(user),
+                    Op::Cast | Op::ReturnBoundaryMixedToInt | Op::ScalarParamGuard
+                    | Op::MixedOperatorGuard => scalar_observation(user),
                     Op::EchoValue | Op::PrintValue => output_observation(user),
                     // The assignment copy of a selection (`$m = max($a, $b)`) only reads the
                     // cell's tag and payload into its own cell or box.
@@ -736,6 +737,9 @@ fn scalar_observation(inst: &crate::ir::Instruction) -> bool {
         // A scalar parameter/return guard reads the tag and payload (converting an int or
         // float, naming the type when refusing) and never retains or frees the cell.
         || (inst.op == Op::ScalarParamGuard && inst.operands.len() == 1)
+        // The array guard of `/`, `%` or `**` reads both tags (and an object's class id to name
+        // it) and returns for the int and float tags a numeric cell holds; it never retains it.
+        || (inst.op == Op::MixedOperatorGuard && inst.operands.len() == 2)
         || (inst.op == Op::Cast
         && matches!(
             (&inst.immediate, &inst.result_php_type),

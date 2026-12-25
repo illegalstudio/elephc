@@ -143,6 +143,8 @@ pub(super) fn op_is_value_only_consumer(op: Op) -> bool {
             | IDiv | ISDiv | ISMod
             | IPow | INeg | IBitAnd | IBitOr | IBitXor
             | IBitNot | IShl | IShrA | FAdd | FSub | FMul | FDiv | FPow | FNeg | MixedNumericBinop
+            // The array guard of `/`, `%` and `**` only reads its operands' values.
+            | MixedOperatorGuard
             // A min/max selection reads its operands' cells by value and returns a copy of the
             // winner; it never takes a source slot's address.
             | MixedMinMax

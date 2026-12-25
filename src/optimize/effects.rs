@@ -51,12 +51,13 @@ fn binary_op_may_throw(op: &BinOp, right: &Expr) -> bool {
     }
 }
 
-/// Returns whether `+`, `-` or `*` may meet an array operand, which PHP unites (`array + array`)
-/// or refuses with `TypeError: Unsupported operand types`. This pass sees no types, so any operand
-/// but a scalar literal or a scalar cast may hold an array at run time: a statically known array
-/// beside a scalar is a compile error, so the case that reaches a binary is a Mixed operand.
+/// Returns whether an arithmetic operator may meet an array operand, which PHP unites
+/// (`array + array`) or refuses with `TypeError: Unsupported operand types` (any array beside
+/// `/`, `%` or `**`, #2810). This pass sees no types, so any operand but a scalar literal or a
+/// scalar cast may hold an array at run time: a statically known array beside a scalar is a
+/// compile error, so the case that reaches a binary is a Mixed operand.
 pub(super) fn array_arithmetic_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
-    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow)
         && (may_hold_array_operand(left) || may_hold_array_operand(right))
 }
 

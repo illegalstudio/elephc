@@ -328,6 +328,10 @@ impl CounterProof {
                     // The lowering replay may already have narrowed the bound test while the
                     // slot was still integer; the range proof below keeps that test justified.
                     Op::ICmp => {}
+                    // The `/`, `%` and `**` array-operand guard only reads its operands; over a
+                    // proven integer it can never throw, and the peephole drops it once the
+                    // counter is raw.
+                    Op::MixedOperatorGuard => {}
                     // A conversion of the proven integer reads its bits without retaining the
                     // slot. `$data[] = $i % 97` casts the counter to int before `ismod`.
                     Op::Cast if observational_cast(inst) => {}

@@ -153,6 +153,31 @@ rmdir("sd");
     assert_eq!(out, "ok");
 }
 
+/// Verifies scandir() releases every entry name with its array (#2932): the AArch64 runtime
+/// persisted each name before `__rt_array_push_str` persisted it again, leaking one string per
+/// entry on macOS and linux-aarch64 while x86_64 stayed clean.
+#[test]
+fn test_scandir_entry_names_heap_debug_clean() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$d = __DIR__ . "/sd2932";
+@mkdir($d);
+touch($d . "/a");
+touch($d . "/bb");
+$a = scandir($d);
+echo count($a), "\n";
+unset($a);
+echo count(scandir($d)), "\n";
+unlink($d . "/a");
+unlink($d . "/bb");
+rmdir($d);
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "4\n4\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies glob by creating two files matching a pattern, confirming both
 /// are returned with their full paths, and cleaning up.
 #[test]

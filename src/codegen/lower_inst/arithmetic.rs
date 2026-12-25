@@ -15,7 +15,7 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Immediate, Instruction, MixedNumericOp, Op, ValueId};
+use crate::ir::{Immediate, Instruction, MixedNumericOp, Op, OperandGuardOp, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -687,6 +687,19 @@ fn lower_lent_mixed_operator(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     op: MixedNumericOp,
+    left: (ValueId, OperandCell),
+    right: (ValueId, OperandCell),
+) -> Result<()> {
+    call_with_lent_operands(ctx, mixed_numeric_helper(op), left, right)?;
+    store_if_result(ctx, inst)
+}
+
+/// Calls an operator runtime entry that only reads its two Mixed operands, lending each raw
+/// operand in a temporary stack cell of the Mixed layout; the entry's result stays in the
+/// result register.
+fn call_with_lent_operands(
+    ctx: &mut FunctionContext<'_>,
+    helper: &str,
     (lhs, left): (ValueId, OperandCell),
     (rhs, right): (ValueId, OperandCell),
 ) -> Result<()> {
@@ -714,11 +727,85 @@ fn lower_lent_mixed_operator(
         }
         _ => abi::emit_temporary_stack_address(ctx.emitter, right_reg, right_offset),
     }
-    abi::emit_call_label(ctx.emitter, mixed_numeric_helper(op));
+    abi::emit_call_label(ctx.emitter, helper);
     if staging > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, staging);
     }
-    store_if_result(ctx, inst)
+    Ok(())
+}
+
+/// Lowers the array guard of a `/`, `%` or `**`: the operator's runtime guard entry throws
+/// PHP's `TypeError: Unsupported operand types` for an array operand and otherwise returns.
+///
+/// A raw operand is lent in a stack cell, which needs no release when the guard unwinds. An
+/// operand with no lendable shape is boxed for the call, and the box is published as a call
+/// operand owner so an unwinding `TypeError` releases it; a passing guard releases it itself.
+pub(super) fn lower_mixed_operator_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let lhs = expect_operand(inst, 0)?;
+    let rhs = expect_operand(inst, 1)?;
+    let helper = match inst.immediate {
+        Some(Immediate::I64(op)) => match OperandGuardOp::from_immediate(op) {
+            Some(OperandGuardOp::Div) => "__rt_mixed_operator_guard_div",
+            Some(OperandGuardOp::Mod) => "__rt_mixed_operator_guard_mod",
+            Some(OperandGuardOp::Pow) => "__rt_mixed_operator_guard_pow",
+            None => {
+                return Err(CodegenIrError::invalid_module(format!(
+                    "{} has an unknown guarded operator {op}",
+                    inst.op.name()
+                )))
+            }
+        },
+        _ => {
+            return Err(CodegenIrError::invalid_module(format!(
+                "{} missing guarded operator immediate",
+                inst.op.name()
+            )))
+        }
+    };
+    let lhs_ty = ctx.value_php_type(lhs)?;
+    let rhs_ty = ctx.value_php_type(rhs)?;
+    if let (Some(left), Some(right)) = (operand_cell(&lhs_ty), operand_cell(&rhs_ty)) {
+        return call_with_lent_operands(ctx, helper, (lhs, left), (rhs, right));
+    }
+    // -- box the operands with no lendable shape, publishing each fresh box as an unwind owner --
+    // Frame: [0] left box, [8] right box, then one owner record per operand. A box this guard
+    // allocated is released by the record's cleanup when the TypeError unwinds past here.
+    let boxed = [!is_mixed_like(&lhs_ty), !is_mixed_like(&rhs_ty)];
+    let records = [16, 16 + abi::CALL_OPERAND_OWNER_RECORD_BYTES];
+    let frame = 16 + 2 * abi::CALL_OPERAND_OWNER_RECORD_BYTES;
+    abi::emit_reserve_temporary_stack(ctx.emitter, frame);
+    for (index, (value, ty)) in [(lhs, &lhs_ty), (rhs, &rhs_ty)].into_iter().enumerate() {
+        materialize_value_as_mixed(ctx, value, ty)?;
+        abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), index * 8);
+        if boxed[index] {
+            let owner = abi::symbol_scratch_reg(ctx.emitter).to_string();
+            abi::emit_temporary_stack_address(ctx.emitter, &owner, index * 8);
+            abi::emit_link_call_operand_owner_at_stack(ctx.emitter, &owner, false, records[index]);
+        }
+    }
+    let (left_reg, right_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1"),
+        Arch::X86_64 => ("rax", "rdi"),
+    };
+    abi::emit_load_temporary_stack_slot(ctx.emitter, left_reg, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, right_reg, 8);
+    abi::emit_call_label(ctx.emitter, helper);
+    // -- the guard passed: retire the records newest first, then release the boxes --
+    for index in [1, 0] {
+        if boxed[index] {
+            abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, records[index]);
+        }
+    }
+    for index in [0, 1] {
+        if boxed[index] {
+            decref_mixed_temp_at(ctx, index * 8);
+        }
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, frame);
+    Ok(())
 }
 
 /// Writes one raw operand to its lent stack cell; a boxed operand needs none.
