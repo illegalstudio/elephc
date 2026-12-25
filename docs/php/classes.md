@@ -889,7 +889,7 @@ Rules:
 - `new readonly class { ... }` is supported.
 
 ## Override rules
-An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. As in PHP, an instance method may append trailing optional parameters:
+An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions and same variadic shape. An inherited optional parameter must stay optional. As in PHP, a required parameter may become optional, and an instance method may append trailing optional parameters:
 
 ```php
 <?php
@@ -899,9 +899,15 @@ class Container implements PsrContainer {
 }
 function fetch(PsrContainer $c) { return $c->get("svc"); }
 echo fetch(new Container()); // svc:1
+
+interface Scaler { public function scale(int $by): int; }
+class Doubler implements Scaler {
+    public function scale(int $by = 2): int { return 10 * $by; }
+}
+echo (new Doubler())->scale(); // 20
 ```
 
-An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
+An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making a required parameter of a static or magic method optional when it is untyped or changes storage type (`int $a` to `?int $a = null`) or when the program uses `eval()`, a backtrace, or `func_get_args()` in that method, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.

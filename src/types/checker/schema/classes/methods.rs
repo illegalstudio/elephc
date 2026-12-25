@@ -330,12 +330,12 @@ fn apply_instance_method(
                 false,
                 parent_is_source,
             )?;
-            // Magic methods keep their exact parameter shape, but a narrower return still
+            // Magic methods get no parameter adapter, but a narrower return still
             // needs the boxing adapter behind the inherited slot.
             if method_key != "__construct" {
-                let may_append = method_parameter_widening(&method_key, false)
+                let may_adapt = method_parameter_widening(&method_key, false)
                     == ParameterWidening::TrailingOptional;
-                state.retire_narrower_vtable_slot(&method_key, &parent_sig, &sig, may_append);
+                state.retire_narrower_vtable_slot(&method_key, &parent_sig, &sig, may_adapt);
             }
         }
     } else if has_override_attribute(method)

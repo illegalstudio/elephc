@@ -63,11 +63,40 @@ pub(super) fn lower_user_call_args(
     // The binder decides its checks from the values; calls nested in the arguments must not
     // consume this call's request.
     let unrecorded = std::mem::take(&mut ctx.scalar_guards_unrecorded);
+    if let Some((sig, mut args)) = sig.and_then(|sig| variadic_args::forward_whole_collector(sig, args)) {
+        box_forwarded_collector(ctx, &sig, &mut args);
+        ctx.scalar_guards_unrecorded = unrecorded;
+        return lower_args_with_signature(ctx, Some(&sig), &args);
+    }
     if let Some(operands) = sig.and_then(|sig| bind_boxed_spread_args(ctx, sig, args, name, false, SpreadCallee::User)) {
         return operands;
     }
     ctx.scalar_guards_unrecorded = unrecorded;
     lower_args_with_signature(ctx, sig, args)
+}
+
+/// Boxes a forwarded collector's elements when the callee stores its variadic as `array<mixed>`.
+///
+/// The adapter only borrows the collector from its caller, so the consuming conversion gets its
+/// own reference, and the boxed copy stays published until the call returns.
+fn box_forwarded_collector(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, args: &mut [Expr]) {
+    let (Some((_, target)), Some(arg)) = (sig.params.get(args.len() - 1), args.last_mut()) else { return; };
+    let ExprKind::Variable(collector) = &arg.kind else { return; };
+    let boxed_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    if target.codegen_repr() != boxed_ty || ctx.local_type(collector).codegen_repr() == boxed_ty {
+        return;
+    }
+    let source = ctx.load_local(collector, Some(arg.span));
+    let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, source, Some(arg.span));
+    let boxed = ctx.emit_value(
+        Op::ArrayToMixed, vec![owned.value], None, boxed_ty.clone(),
+        Op::ArrayToMixed.default_effects(), Some(arg.span),
+    );
+    let temp = ctx.declare_hidden_temp(boxed_ty.clone());
+    store_value_into_temp(ctx, &temp, boxed_ty, boxed, arg.span);
+    register_owned_call_operand(ctx, ctx.local_slots[&temp], arg.span);
+    retire_slot_after_call(ctx, &temp, arg.span);
+    *arg = Expr::new(ExprKind::Variable(temp), arg.span);
 }
 
 /// Lowers unpack sources for by-value fixed signatures and compiler-owned surplus collectors.

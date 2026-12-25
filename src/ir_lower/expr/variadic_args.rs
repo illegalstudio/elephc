@@ -17,6 +17,45 @@ pub(super) fn lower_call_source_arg(ctx: &mut LoweringContext<'_, '_>, arg: &Exp
     }
 }
 
+/// Name of the local in which a method adapter receives a collector it may forward unchanged.
+pub(in crate::ir_lower) fn forwarded_collector_local() -> String {
+    crate::names::generated_local_name("__elephc_forwarded_collector")
+}
+
+/// Rewrites an adapter's `f($a, ...$collector)` into a call passing the collector itself.
+///
+/// Unpacking would rebuild the collector as a list and lose the keys of unknown named arguments.
+/// Only `crate::ir_lower::function::interface_adapters` spreads the generated local, after
+/// checking that both methods share the collector's position, storage and hidden actual count, so
+/// the collector and the count become ordinary arguments here. Omitted parameters get the
+/// callee's defaults. Returns `None` for every other call.
+pub(super) fn forward_whole_collector(
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> Option<(FunctionSig, Vec<Expr>)> {
+    let (last, supplied) = args.split_last()?;
+    let ExprKind::Spread(source) = &last.kind else { return None; };
+    if !matches!(&source.kind, ExprKind::Variable(name) if *name == forwarded_collector_local()) {
+        return None;
+    }
+    let collector = crate::types::signatures::variadic_param_index(sig)?;
+    let mut forwarded = supplied.to_vec();
+    for index in supplied.len()..collector {
+        forwarded.push(if sig.params[index].0 == crate::func_args::HIDDEN_ARGC_PARAM {
+            Expr::new(ExprKind::Variable(crate::func_args::HIDDEN_ARGC_PARAM.into()), last.span)
+        } else {
+            sig.defaults.get(index).cloned().flatten()?
+        });
+    }
+    forwarded.push((**source).clone());
+    let mut sig = sig.clone();
+    sig.variadic = None;
+    // The slot now takes the container, which the declared element type does not describe.
+    if let Some(hint) = sig.param_type_exprs.get_mut(collector) { *hint = None; }
+    if let Some(declared) = sig.declared_params.get_mut(collector) { *declared = false; }
+    Some((sig, forwarded))
+}
+
 /// Builds the variadic tail array for a named-argument call plan.
 pub(super) fn lower_named_variadic_tail_array(
     ctx: &mut LoweringContext<'_, '_>,
