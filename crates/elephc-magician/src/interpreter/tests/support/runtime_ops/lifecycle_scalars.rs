@@ -15,6 +15,10 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus> {
         self.runtime_object_identity(object)
     }
+    /// The fake runtime models no enum case as an object cell of its own.
+    fn object_is_enum_case(&mut self, _object: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        Ok(false)
+    }
     /// Returns the fake object handle as the PHP object handle: the fake runtime
     /// mints one small stable integer per object, which is the same shape PHP's
     /// handles have, so identity-comparison tests behave identically.

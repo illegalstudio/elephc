@@ -928,6 +928,9 @@ pub trait RuntimeValueOps {
     /// Returns the unboxed object payload pointer used for PHP object identity.
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
 
+    /// Reports whether an object cell is a case of a compiled or eval-declared enum.
+    fn object_is_enum_case(&mut self, object: RuntimeCellHandle) -> Result<bool, EvalStatus>;
+
     /// Returns the PHP OBJECT HANDLE — the small dense integer `spl_object_id()`
     /// reports and `var_dump()` prints as `object(C)#N`. This is deliberately not
     /// `object_identity`: that one is the storage address, which destructor
@@ -1217,6 +1220,10 @@ pub trait RuntimeValueOps {
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
+
+    /// While `skip` is set, native comparisons run no `__toString()` or error handler and rank
+    /// such an object above any string, as PHP does once an exception is pending.
+    fn set_compare_skips_to_string(&mut self, _skip: bool) {}
 
     /// Compares two normalized PHP array keys with native `SORT_REGULAR` semantics.
     fn regular_key_compare(

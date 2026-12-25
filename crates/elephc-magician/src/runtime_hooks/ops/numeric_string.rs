@@ -151,25 +151,50 @@ macro_rules! impl_numeric_string_ops {
         Self::handle(unsafe { __elephc_eval_value_concat(left.as_ptr(), right.as_ptr()) })
     }
 
-    /// Compares two boxed Mixed cells through the generated runtime wrapper.
+    /// Compares two boxed Mixed cells, routing a throwing `__toString()` through eval's catch machinery.
+    ///
+    /// PHP evaluates `a > b` as `b < a`, which shows when two containers list their entries in
+    /// different orders.
     fn compare_raw(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe {
-            __elephc_eval_value_compare(left.as_ptr(), right.as_ptr(), compare_op_tag(op))
-        })
+        let (op, left, right) = match op {
+            EvalBinOp::Gt => (EvalBinOp::Lt, right, left),
+            EvalBinOp::GtEq => (EvalBinOp::LtEq, right, left),
+            _ => (op, left, right),
+        };
+        let mut result = core::ptr::null_mut();
+        let status = unsafe {
+            __elephc_eval_value_compare_v1(
+                left.as_ptr(),
+                right.as_ptr(),
+                compare_op_tag(op),
+                &mut result,
+            )
+        };
+        self.handle_native_cleanup_status(status)?;
+        Self::handle(result)
     }
 
-    /// Computes a PHP numeric spaceship result through the generated runtime wrapper.
+    /// Publishes whether native comparisons must leave `__toString()` alone.
+    fn set_compare_skips_to_string(&mut self, skip: bool) {
+        unsafe { __elephc_eval_compare_skip_to_string(u64::from(skip)) };
+    }
+
+    /// Orders two boxed Mixed cells, routing a throwing `__toString()` through eval's catch machinery.
     fn spaceship_raw(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_spaceship(left.as_ptr(), right.as_ptr()) })
+        let mut result = core::ptr::null_mut();
+        let status =
+            unsafe { __elephc_eval_value_spaceship_v1(left.as_ptr(), right.as_ptr(), &mut result) };
+        self.handle_native_cleanup_status(status)?;
+        Self::handle(result)
     }
 
     /// Compares normalized array keys through the generated native key comparator.

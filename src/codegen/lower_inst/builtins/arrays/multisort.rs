@@ -9,6 +9,7 @@
 //! - Boxed cells and their normalized payloads each preserve copy-on-write aliases.
 //! - Runtime validation rejects unsupported layouts before interpreting their slots.
 
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
 use super::*;
 
 /// Lowers the supported two-array form of `array_multisort()`.
@@ -53,7 +54,11 @@ pub(crate) fn lower_array_multisort(
     prepare_multisort_receivers(ctx, arr1, arr2, false)?;
 
     if boxed_slots {
+        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+        super::sort_hold::emit_hold_sort_source(ctx, arr1)?;
+        super::sort_hold::emit_hold_sort_source(ctx, arr2)?;
         emit_boxed_multisort_call(ctx, arr1, arr2)?;
+        release_multisort_holds(ctx, 2);
     } else {
         emit_array_multisort_call(ctx, arr1, arr2, "__rt_array_multisort")?;
     }
@@ -70,7 +75,20 @@ fn lower_boxed_array_multisort(
     require_boxed_indexed_multisort_array(ctx, arr1)?;
     require_boxed_indexed_multisort_array(ctx, arr2)?;
     prepare_multisort_receivers(ctx, arr1, arr2, true)?;
+    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    for array in [arr1, arr2] {
+        // Both the cell and its payload, which a comparison could otherwise free or grow.
+        super::sort_hold::emit_hold_sort_source(ctx, array)?;
+        load_boxed_array_payload(ctx, array, 0)?;
+        abi::emit_reg_move(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            abi::int_arg_reg_name(ctx.emitter.target, 0),
+        );
+        super::sort_hold::emit_hold_result(ctx, &PhpType::Array(Box::new(PhpType::Mixed)));
+    }
     emit_boxed_cell_multisort_call(ctx, arr1, arr2)?;
+    release_multisort_holds(ctx, 4);
     finish_array_multisort(ctx, inst)
 }
 
@@ -219,9 +237,9 @@ fn emit_boxed_cell_multisort_call(
     arr2: ValueId,
 ) -> Result<()> {
     load_boxed_array_payload(ctx, arr1, 0)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_orderable");
     load_boxed_array_payload(ctx, arr2, 0)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_orderable");
     load_boxed_array_payload(ctx, arr1, 0)?;
     load_boxed_array_payload(ctx, arr2, 1)?;
     abi::emit_call_label(ctx.emitter, "__rt_array_multisort_boxed");
@@ -235,9 +253,9 @@ fn emit_boxed_multisort_call(
     arr2: ValueId,
 ) -> Result<()> {
     ctx.load_value_to_reg(arr1, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_orderable");
     ctx.load_value_to_reg(arr2, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_orderable");
     emit_array_multisort_call(ctx, arr1, arr2, "__rt_array_multisort_boxed")
 }
 
@@ -271,6 +289,17 @@ fn emit_array_multisort_call(
     ctx.load_value_to_reg(arr2, abi::int_arg_reg_name(ctx.emitter.target, 1))?;
     abi::emit_call_label(ctx.emitter, helper);
     Ok(())
+}
+
+/// Releases the `holds` references taken above a reserved status slot, keeping the helper's
+/// status in the integer result register.
+fn release_multisort_holds(ctx: &mut FunctionContext<'_>, holds: usize) {
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_to_sp(ctx.emitter, result, holds * EXCEPTION_GUARD_SLOT_SIZE);
+    for _ in 0..holds {
+        super::sort_hold::emit_release_sort_source(ctx);
+    }
+    abi::emit_pop_reg(ctx.emitter, result);
 }
 
 /// Converts a helper status into PHP's true result or the equal-length ValueError.

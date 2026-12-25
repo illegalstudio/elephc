@@ -525,6 +525,8 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_value_object_handle(value: *mut RuntimeCell) -> u64;
     /// Emits the supplied warning bytes through the native diagnostic path.
     pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64);
+    /// `__elephc_eval_warning` that reports a throwing error handler as status two.
+    pub(super) fn __elephc_eval_warning_v1(message_ptr: *const u8, message_len: u64) -> u64;
     /// Emits warning bytes through the native diagnostic path at the supplied source line.
     pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64);
     /// Emits a fatal diagnostic and terminates through the native runtime path.
@@ -626,17 +628,21 @@ unsafe extern "C" {
         left: *mut RuntimeCell,
         right: *mut RuntimeCell,
     ) -> *mut RuntimeCell;
-    /// Boxes the result of the selected PHP comparison operation.
-    pub(super) fn __elephc_eval_value_compare(
+    /// Publishes the boxed result of the selected PHP comparison, returning protected native status.
+    pub(super) fn __elephc_eval_value_compare_v1(
         left: *mut RuntimeCell,
         right: *mut RuntimeCell,
         op: u64,
-    ) -> *mut RuntimeCell;
-    /// Boxes the three-way PHP comparison result for the supplied operands.
-    pub(super) fn __elephc_eval_value_spaceship(
+        result: *mut *mut RuntimeCell,
+    ) -> u64;
+    /// Sets or clears the flag under which native comparisons run no `__toString()`.
+    pub(super) fn __elephc_eval_compare_skip_to_string(skip: u64);
+    /// Publishes the boxed three-way PHP comparison result, returning protected native status.
+    pub(super) fn __elephc_eval_value_spaceship_v1(
         left: *mut RuntimeCell,
         right: *mut RuntimeCell,
-    ) -> *mut RuntimeCell;
+        result: *mut *mut RuntimeCell,
+    ) -> u64;
     /// Compares normalized array keys with the compiled runtime's regular ordering.
     pub(super) fn __elephc_eval_value_regular_key_compare(
         left: *mut RuntimeCell,

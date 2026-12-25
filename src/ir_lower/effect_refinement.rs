@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::ir::{
-    Effects, Function, Immediate, Module, Op, Terminator, ValueDef, ValueId,
+    Effects, Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId, Terminator, ValueDef, ValueId,
 };
 use crate::names::php_symbol_key;
 use crate::types::{ClassInfo, PhpType};
@@ -33,6 +33,8 @@ struct RefinementContext<'a> {
     parameters: &'a HashMap<String, Vec<CallParameter>>,
     /// True when the runtime eval bridge can register subclasses absent from `classes`.
     has_dynamic_class_barrier: bool,
+    /// True when a comparison can run a `__toString()` that is not a built-in intrinsic.
+    string_callbacks: bool,
 }
 
 /// Caller-visible parameter facts needed to model backend call-boundary coercions.
@@ -44,6 +46,7 @@ struct CallParameter {
 /// Refines every eligible instruction from whole-module callable and class metadata.
 pub(super) fn refine_module(module: &mut Module) {
     let has_dynamic_class_barrier = module.required_runtime_features.eval_bridge;
+    let string_callbacks = module.compares_through_user_string_conversion();
     let mut summaries = all_functions(module)
         .map(|function| (callable_key(&function.name), Effects::PURE))
         .collect::<HashMap<_, _>>();
@@ -70,6 +73,7 @@ pub(super) fn refine_module(module: &mut Module) {
             summaries: &summaries,
             parameters: &parameters,
             has_dynamic_class_barrier,
+            string_callbacks,
         };
         let next = all_functions(module)
             .map(|function| {
@@ -98,6 +102,7 @@ pub(super) fn refine_module(module: &mut Module) {
         summaries: &summaries,
         parameters: &parameters,
         has_dynamic_class_barrier,
+        string_callbacks,
     };
     for function in &mut module.functions {
         refine_function(function, &context);
@@ -220,6 +225,38 @@ fn refined_instruction_effects(
             .is_none_or(|value| matches!(value.php_type, PhpType::Float | PhpType::Mixed | PhpType::Union(_))) => {
             instruction.effects | Effects::MAY_WARN
         }
+        Op::LooseEq | Op::LooseNotEq | Op::PhpRelCmp | Op::Spaceship => {
+            // A tagged operand proven to hold only an int or a float cannot be an object.
+            let [left, right] = [0, 1].map(|index| instruction.operands.get(index)
+                .and_then(|&operand| function.value(operand).map(|value| (operand, value)))
+                .map_or(PhpType::Mixed, |(operand, value)| {
+                    let ty = value.php_type.clone();
+                    if ty.codegen_repr() == PhpType::Mixed
+                        && crate::ir_passes::numeric_domain::inputs(function, &[operand])
+                    {
+                        PhpType::Float
+                    } else {
+                        ty
+                    }
+                }));
+            let effects = instruction.op.conversion_free_comparison_effects(&left, &right);
+            if compares_object_with_string(function, instruction) {
+                effects | string_callback_effects(context)
+            } else {
+                effects
+            }
+        }
+        Op::MixedMinMax if compares_object_with_string(function, instruction) => {
+            instruction.effects | string_callback_effects(context)
+        }
+        // The boxed searches compare every element with the shared loose-equality helper.
+        Op::RuntimeCall if matches!(instruction.immediate,
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
+                RuntimeFnId::InArray | RuntimeFnId::ArraySearch))))
+            && context.string_callbacks =>
+        {
+            instruction.effects | string_callback_effects(context)
+        }
         Op::Call => {
             direct_call_effects(function, instruction, context).unwrap_or(instruction.effects)
         }
@@ -254,6 +291,36 @@ fn refined_instruction_effects(
         }
         _ => instruction.effects,
     }
+}
+
+/// Returns whether a comparison may meet an object beside a string, at any nesting depth.
+fn compares_object_with_string(function: &Function, instruction: &crate::ir::Instruction) -> bool {
+    let types = instruction.operands.iter()
+        .map(|&operand| function.value(operand).map_or(PhpType::Mixed, |value| value.php_type.clone()))
+        .collect::<Vec<_>>();
+    types.iter().enumerate().any(|(index, left)| types[index + 1..].iter()
+        .any(|right| crate::ir::may_reach_object_string_comparison(left, right)))
+}
+
+/// Unions the effects of every `__toString()` a comparison with a string can reach.
+///
+/// Built-in bodies such as `Exception::__toString()` only build a string; the closed world
+/// supplies a summary for each program body. Eval code can declare more classes.
+fn string_callback_effects(context: &RefinementContext<'_>) -> Effects {
+    if context.has_dynamic_class_barrier {
+        return Effects::all();
+    }
+    let mut effects = Effects::ALLOC_HEAP | Effects::REFCOUNT_OP;
+    if !context.string_callbacks {
+        return effects;
+    }
+    for class in context.classes.values() {
+        if let Some(implementation) = class.method_impl_classes.get("__tostring") {
+            effects |= context.summaries.get(&callable_key(&format!("{implementation}::__tostring")))
+                .copied().unwrap_or(Effects::MAY_THROW);
+        }
+    }
+    effects
 }
 
 /// Resolves a direct user-function call through the function-name data pool.
@@ -734,6 +801,7 @@ mod tests {
             summaries: &summaries,
             parameters: &parameters,
             has_dynamic_class_barrier: false,
+            string_callbacks: false,
         };
         for mode in [PropertyFetchMode::Read, PropertyFetchMode::Probe] {
             let mut instruction = dynamic_prop_get(Some(mode));
@@ -778,7 +846,7 @@ mod tests {
             let classes = HashMap::new(); let summaries = HashMap::new();
             let parameters = HashMap::new();
             let context = RefinementContext { data: &data, classes: &classes, summaries: &summaries,
-                parameters: &parameters, has_dynamic_class_barrier: false };
+                parameters: &parameters, has_dynamic_class_barrier: false, string_callbacks: false };
             let store = function.instructions.iter().find(|inst| inst.op == Op::PropSet).unwrap();
             let effects = refined_instruction_effects(&function, store, &context);
             assert_eq!(effects, if php_type == PhpType::Mixed { Op::PropSet.default_effects() }

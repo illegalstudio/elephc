@@ -8,6 +8,7 @@
 //! - The outer cell is separated and published before its packed/hash payload is mutated.
 //! - Pop/shift return an independently owned Mixed value; key sorts preserve key/value ownership.
 
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use super::*;
 
 /// Separates the caller's boxed cell, publishes it, then removes the selected edge value.
@@ -190,6 +191,8 @@ pub(super) fn lower_boxed_array_sort(
     name: &str,
 ) -> Result<()> {
     prepare_boxed_array_receiver(ctx, array, name)?;
+    // A comparison can overwrite the variable: keep the cell alive until it is written below.
+    super::sort_hold::emit_hold_sort_source(ctx, array)?;
     let hash_path = ctx.next_label("boxed_sort_hash");
     let indexed_path = ctx.next_label("boxed_sort_indexed");
     let done = ctx.next_label("boxed_sort_done");
@@ -232,22 +235,27 @@ pub(super) fn lower_boxed_array_sort(
     // The promotion installs a unique hash in the cell; reload it because the link sorter
     // answers a boolean and the dense rebuild replaces the table with a fresh allocation.
     load_boxed_hash_payload(ctx, array)?;
+    // Held too, so a write through the variable splits this table instead of growing it.
+    let hash_ty = PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    };
+    super::sort_hold::emit_hold_result(ctx, &hash_ty);
+    load_boxed_hash_payload(ctx, array)?;
     if ctx.emitter.target.arch == Arch::X86_64 {
         ctx.emitter.instruction("mov rdi, rax");                                // the value-sort guard reads its table from the first argument register
     }
-    abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_scalars");
+    abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_orderable");
     load_boxed_hash_payload(ctx, array)?;
     if ctx.emitter.target.arch == Arch::X86_64 {
         ctx.emitter.instruction("mov rdi, rax");                                // the link sorter reads its table from the first argument register
     }
     abi::emit_call_label(ctx.emitter, helper);
-    load_boxed_hash_payload(ctx, array)?;
-    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    install_boxed_array_payload(ctx, array, 5)?;
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
-    store_if_result(ctx, inst)?;
+    // Renumbered in the table itself, which stays the cell's payload unless a comparison
+    // replaced it.
+    super::sort_hold::emit_load_held(ctx);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense_in_place");
+    super::sort_hold::emit_release_sort_source(ctx);
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&indexed_path);
@@ -263,13 +271,16 @@ pub(super) fn lower_boxed_array_sort(
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     abi::emit_push_reg(ctx.emitter, result);
     install_boxed_array_payload(ctx, array, 4)?;
-    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    super::sort_hold::emit_hold_result(ctx, &PhpType::Array(Box::new(PhpType::Mixed)));
+    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, EXCEPTION_GUARD_OWNER_OFFSET);
     super::sort_dispatch::emit_mixed_slot_sort(ctx, name)?;
+    super::sort_hold::emit_release_sort_source(ctx);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
-    store_if_result(ctx, inst)?;
     ctx.emitter.label(&done);
-    Ok(())
+    super::sort_hold::emit_release_sort_source(ctx);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    store_if_result(ctx, inst)
 }
 
 /// Promotes the published unique cell to hash storage and relinks keys without moving values.

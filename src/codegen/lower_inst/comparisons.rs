@@ -586,7 +586,8 @@ fn emit_mixed_numeric_object_compare(
         }
     }
     ctx.emitter.label(&checked);
-    let kind = i64::from(*numeric_ty == PhpType::Float);
+    // Bit 8 asks the helper for the notice a comparison raises, where a cast warns.
+    let kind = 0x100 | i64::from(*numeric_ty == PhpType::Float);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #10");                             // callable descriptors use the fixed Closure spelling
@@ -993,11 +994,12 @@ pub(super) fn lower_spaceship(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
     if needs_runtime_ordering_compare(&lhs_ty)
+        || crate::ir::may_reach_object_string_comparison(&lhs_ty, &rhs_ty)
         || needs_runtime_ordering_compare(&rhs_ty)
         || is_string_ordering_pair(&lhs_ty, &rhs_ty)
         || has_nullable_pointer_operand(ctx, lhs, rhs)?
     {
-        emit_runtime_ordering_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty)?;
+        emit_runtime_ordering_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty, false)?;
         return store_if_result(ctx, inst);
     }
     let uses_float_compare = lhs_ty == PhpType::Float || rhs_ty == PhpType::Float;
@@ -1038,8 +1040,15 @@ pub(super) fn lower_php_rel_cmp(
             lhs_ty, rhs_ty
         )));
     }
-    emit_runtime_ordering_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty)?;
-    emit_runtime_relational_result(ctx, super::expect_cmp_predicate(inst)?)?;
+    // PHP evaluates `a > b` as `b < a`. The direction shows when two containers visit their
+    // entries in different orders, because the first entry that differs decides.
+    let (reversed, predicate) = match super::expect_cmp_predicate(inst)? {
+        crate::ir::CmpPredicate::Sgt => (true, crate::ir::CmpPredicate::Slt),
+        crate::ir::CmpPredicate::Sge => (true, crate::ir::CmpPredicate::Sle),
+        predicate => (false, predicate),
+    };
+    emit_runtime_ordering_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty, reversed)?;
+    emit_runtime_relational_result(ctx, predicate)?;
     store_if_result(ctx, inst)
 }
 
@@ -1065,23 +1074,65 @@ fn is_string_ordering_pair(lhs_ty: &PhpType, rhs_ty: &PhpType) -> bool {
 /// Leaves the normalized ordering result in the integer result register and an IEEE
 /// unordered flag in the secondary scratch register. Spaceship ignores the flag; relational
 /// consumers use it to map every NaN predicate to `false` as PHP requires.
+///
+/// An object compared with a string may run a user `__toString()`. That code can throw, or
+/// replace the variable the other operand was read from, so both boxes are then owned by this
+/// frame and registered for exceptional cleanup. Ordering two containers can do the same for
+/// nested values, and throws on a cyclic structure. `reversed` orders the right operand against
+/// the left one.
 fn emit_runtime_ordering_compare(
     ctx: &mut FunctionContext<'_>,
     lhs: ValueId,
     lhs_ty: &PhpType,
     rhs: ValueId,
     rhs_ty: &PhpType,
+    reversed: bool,
 ) -> Result<()> {
     // A one-word scalar (or an inline `?int`) already IS its runtime triple: boxing it into a
     // heap cell only to unbox it again cost two allocations per comparison in a hot loop.
     let left_direct = direct_ordering_scalar(ctx, lhs, lhs_ty)?;
     let right_direct = direct_ordering_scalar(ctx, rhs, rhs_ty)?;
-    let left_box_temp = !is_mixed_like(lhs_ty) && left_direct.is_none();
-    let right_box_temp = !is_mixed_like(rhs_ty) && right_direct.is_none();
+    let runs_callback = crate::ir::may_reach_object_string_comparison(lhs_ty, rhs_ty)
+        && (ctx.module.compares_through_user_string_conversion()
+            || crate::ir::is_static_container(lhs_ty)
+            || crate::ir::is_static_container(rhs_ty));
+    let left_box_temp = left_direct.is_none() && (runs_callback || !is_mixed_like(lhs_ty));
+    let right_box_temp = right_direct.is_none() && (runs_callback || !is_mixed_like(rhs_ty));
+    let guard_size = crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
+    let guards = usize::from(runs_callback && left_box_temp)
+        + usize::from(runs_callback && right_box_temp);
+    let guard_bytes = guards * guard_size;
+    // A `__toString()` may rewrite the global or reference an operand was read from.
+    let (left_storage, right_storage) = if runs_callback {
+        (mixed_loose::mixed_storage(ctx, lhs, lhs_ty)?, mixed_loose::mixed_storage(ctx, rhs, rhs_ty)?)
+    } else {
+        (None, None)
+    };
+    let (first_storage, second_storage) = if reversed {
+        (right_storage, left_storage)
+    } else {
+        (left_storage, right_storage)
+    };
+    let stored = first_storage.is_some() || second_storage.is_some();
+    let comparator = if stored { "__rt_php_compare_refs" } else { "__rt_php_compare" };
+    abi::emit_reserve_temporary_stack(ctx.emitter, guard_bytes);
     stage_ordering_operand(ctx, lhs, lhs_ty, left_direct.is_some())?;
+    if runs_callback && is_mixed_like(lhs_ty) {
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if runs_callback && left_box_temp {
+        super::callable_guards::guard_saved_owner(ctx.emitter, 16, 0);
+    }
     stage_ordering_operand(ctx, rhs, rhs_ty, right_direct.is_some())?;
+    if runs_callback && is_mixed_like(rhs_ty) {
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if runs_callback && right_box_temp {
+        let record = 32 + usize::from(left_box_temp) * guard_size;
+        super::callable_guards::guard_saved_owner(ctx.emitter, record, 0);
+    }
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1089,26 +1140,46 @@ fn emit_runtime_ordering_compare(
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
             load_ordering_triple(ctx, rhs, right_direct.as_ref(), "x0", 32)?;
-            ctx.emitter.instruction("mov x3, x0");                              // pass the right runtime tag to PHP ordering
-            ctx.emitter.instruction("mov x4, x1");                              // pass the right low payload word to PHP ordering
-            ctx.emitter.instruction("mov x5, x2");                              // pass the right high payload word to PHP ordering
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
-            abi::emit_call_label(ctx.emitter, "__rt_php_compare");
+            let left = if reversed {
+                ["x3", "x4", "x5"]
+            } else {
+                ctx.emitter.instruction("mov x3, x0");                          // pass the right runtime tag to PHP ordering
+                ctx.emitter.instruction("mov x4, x1");                          // pass the right low payload word to PHP ordering
+                ctx.emitter.instruction("mov x5, x2");                          // pass the right high payload word to PHP ordering
+                ["x0", "x1", "x2"]
+            };
+            for (register, offset) in left.into_iter().zip([16, 0, 8]) {
+                abi::emit_load_temporary_stack_slot(ctx.emitter, register, offset);
+            }
+            if stored {
+                mixed_loose::materialize_storage_or_null(ctx, first_storage.as_ref(), "x6")?;
+                mixed_loose::materialize_storage_or_null(ctx, second_storage.as_ref(), "x7")?;
+            }
+            abi::emit_call_label(ctx.emitter, comparator);
         }
         Arch::X86_64 => {
             load_ordering_triple(ctx, lhs, left_direct.as_ref(), "rax", 16)?;
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_push_reg_pair(ctx.emitter, "rdi", "rdx");
             load_ordering_triple(ctx, rhs, right_direct.as_ref(), "rax", 32)?;
-            ctx.emitter.instruction("mov rcx, rax");                            // pass the right runtime tag to PHP ordering
-            ctx.emitter.instruction("mov r8, rdi");                             // pass the right low payload word to PHP ordering
-            ctx.emitter.instruction("mov r9, rdx");                             // pass the right high payload word to PHP ordering
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 16);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 0);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", 8);
-            abi::emit_call_label(ctx.emitter, "__rt_php_compare");
+            let left = if reversed {
+                ctx.emitter.instruction("mov rsi, rdi");                        // order the right low payload word first
+                ctx.emitter.instruction("mov rdi, rax");                        // order the right runtime tag first
+                ["rcx", "r8", "r9"]
+            } else {
+                ctx.emitter.instruction("mov rcx, rax");                        // pass the right runtime tag to PHP ordering
+                ctx.emitter.instruction("mov r8, rdi");                         // pass the right low payload word to PHP ordering
+                ctx.emitter.instruction("mov r9, rdx");                         // pass the right high payload word to PHP ordering
+                ["rdi", "rsi", "rdx"]
+            };
+            for (register, offset) in left.into_iter().zip([16, 0, 8]) {
+                abi::emit_load_temporary_stack_slot(ctx.emitter, register, offset);
+            }
+            if stored {
+                mixed_loose::materialize_storage_or_null(ctx, first_storage.as_ref(), "r10")?;
+                mixed_loose::materialize_storage_or_null(ctx, second_storage.as_ref(), "r11")?;
+            }
+            abi::emit_call_label(ctx.emitter, comparator);
         }
     }
 
@@ -1118,14 +1189,21 @@ fn emit_runtime_ordering_compare(
         Arch::X86_64 => abi::emit_push_reg(ctx.emitter, "rdx"),
     }
     if left_box_temp {
+        if runs_callback {
+            super::callable_guards::unguard_saved_owner(ctx.emitter, 96);
+        }
         decref_mixed_temp_at(ctx, 80);
     }
     if right_box_temp {
+        if runs_callback {
+            let record = 96 + usize::from(left_box_temp) * guard_size;
+            super::callable_guards::unguard_saved_owner(ctx.emitter, record);
+        }
         decref_mixed_temp_at(ctx, 64);
     }
     abi::emit_pop_reg(ctx.emitter, abi::secondary_scratch_reg(ctx.emitter));
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_release_temporary_stack(ctx.emitter, 64);
+    abi::emit_release_temporary_stack(ctx.emitter, 64 + guard_bytes);
     Ok(())
 }
 

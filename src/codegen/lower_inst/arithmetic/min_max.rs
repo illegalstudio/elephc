@@ -20,20 +20,27 @@
 //! - Operands are only read. A boxed operand is passed as its cell pointer; a raw integer,
 //!   float or bool is written to a temporary stack cell with the Mixed tag/payload layout, so
 //!   lending it to the helper allocates nothing.
+//! - An object beside a string runs a user `__toString()`, which may throw or replace the
+//!   variable a box came from. Boxed operands are then retained and registered for exceptional
+//!   cleanup until the winner has been copied.
 
 use crate::codegen::abi;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
-use crate::ir::{Immediate, Instruction, MinMaxRule, ValueId};
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
+use crate::ir::{may_reach_object_string_comparison, Immediate, Instruction, MinMaxRule, ValueId};
 use crate::types::PhpType;
 
+use super::super::callable_guards;
 use super::{stack_cell, store_if_result};
 
 /// Bytes of the helper's pointer-array entry for one operand.
 const POINTER_BYTES: usize = 8;
 /// Bytes of the temporary Mixed-shaped cell reserved for one raw scalar operand.
 const CELL_BYTES: usize = 24;
+/// Bytes that saving the result register adds below the staging area.
+const PUSHED_BYTES: usize = 16;
 
 /// Lowers one `min()`/`max()` selection into a frame cell or an owned heap cell.
 pub(in crate::codegen::lower_inst) fn lower_mixed_min_max(
@@ -47,11 +54,23 @@ pub(in crate::codegen::lower_inst) fn lower_mixed_min_max(
     }
     // Staging area: the pointer array the helper walks, then one temporary cell per operand.
     let count = inst.operands.len();
+    let runs_callback = cell.is_none() && may_run_string_conversion(ctx, inst)?;
     let cells_base = count * POINTER_BYTES;
-    let staging = (cells_base + count * CELL_BYTES + 15) & !15;
+    let guards_base = (cells_base + count * CELL_BYTES + 15) & !15;
+    let staging = guards_base + if runs_callback { count * EXCEPTION_GUARD_SLOT_SIZE } else { 0 };
+    let mut retained = Vec::new();
     abi::emit_reserve_temporary_stack(ctx.emitter, staging);
     for (index, &operand) in inst.operands.iter().enumerate() {
-        stage_operand(ctx, operand, index * POINTER_BYTES, cells_base + index * CELL_BYTES)?;
+        let pointer_slot = index * POINTER_BYTES;
+        let boxed = stage_operand(ctx, operand, pointer_slot, cells_base + index * CELL_BYTES)?;
+        if runs_callback && boxed {
+            let record = guards_base + index * EXCEPTION_GUARD_SLOT_SIZE;
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, pointer_slot);
+            abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+            callable_guards::guard_saved_owner(ctx.emitter, record, pointer_slot);
+            retained.push((pointer_slot, record));
+        }
     }
     let (cells, count_reg, rule_reg) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x0", "x1", "x2"),
@@ -61,6 +80,13 @@ pub(in crate::codegen::lower_inst) fn lower_mixed_min_max(
     abi::emit_load_int_immediate(ctx.emitter, count_reg, count as i64);
     abi::emit_load_int_immediate(ctx.emitter, rule_reg, rule.immediate());
     abi::emit_call_label(ctx.emitter, "__rt_mixed_min_max_select");
+    if runs_callback {
+        // An owned heap copy is valid for every consumer, including one that reads a guarded cell.
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
+        release_retained(ctx, &retained);
+        abi::emit_release_temporary_stack(ctx.emitter, staging);
+        return store_if_result(ctx, inst);
+    }
     if let Some(offset) = cell {
         // The winner may be a temporary cell, so it is read before the staging area goes.
         return stack_cell::store_selected(ctx, inst, offset, staging);
@@ -74,7 +100,36 @@ pub(in crate::codegen::lower_inst) fn lower_mixed_min_max(
     store_if_result(ctx, inst)
 }
 
-/// Stores the pointer to one operand's Mixed-shaped cell in its pointer-array entry.
+/// Returns whether one comparison of the selection may run a user `__toString()`.
+fn may_run_string_conversion(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
+    if !ctx.module.compares_through_user_string_conversion() {
+        return Ok(false);
+    }
+    let types = inst
+        .operands
+        .iter()
+        .map(|&operand| ctx.value_php_type(operand))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(types.iter().enumerate().any(|(index, left)| {
+        types[index + 1..].iter().any(|right| may_reach_object_string_comparison(left, right))
+    }))
+}
+
+/// Ends the exceptional ownership of the retained operand boxes and releases them, keeping the
+/// boxed result. Each entry holds the operand's pointer slot and its guard record.
+fn release_retained(ctx: &mut FunctionContext<'_>, retained: &[(usize, usize)]) {
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result);
+    for &(pointer_slot, record) in retained {
+        callable_guards::unguard_saved_owner(ctx.emitter, PUSHED_BYTES + record);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result, PUSHED_BYTES + pointer_slot);
+        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    }
+    abi::emit_pop_reg(ctx.emitter, result);
+}
+
+/// Stores the pointer to one operand's Mixed-shaped cell in its pointer-array entry, and returns
+/// whether that cell is the operand's own box.
 ///
 /// A boxed operand already is such a cell. A raw scalar gets the temporary cell at
 /// `cell_base` (`[tag][payload][0]`), which stays valid until the staging area is released.
@@ -83,7 +138,7 @@ fn stage_operand(
     value: ValueId,
     pointer_slot: usize,
     cell_base: usize,
-) -> Result<()> {
+) -> Result<bool> {
     let result = abi::int_result_reg(ctx.emitter);
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let tag = match ctx.load_value_to_result(value)?.codegen_repr() {
@@ -114,7 +169,7 @@ fn stage_operand(
     }
     abi::emit_temporary_stack_address(ctx.emitter, scratch, pointer_slot);
     abi::emit_store_to_address(ctx.emitter, result, scratch, 0);
-    Ok(())
+    Ok(tag.is_none())
 }
 
 /// Returns the selection rule attached to the EIR instruction.

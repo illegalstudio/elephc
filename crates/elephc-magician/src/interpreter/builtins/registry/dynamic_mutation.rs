@@ -14,6 +14,7 @@
 
 use super::super::super::*;
 use super::super::*;
+use crate::interpreter::builtins::array::EvalSorted;
 
 /// Dispatches dynamic builtin calls that must preserve by-reference caller targets.
 pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
@@ -40,7 +41,7 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
             eval_dynamic_array_sort_call(name, evaluated_args, context, values)?
         }
         "uasort" | "uksort" | "usort" => {
-            eval_dynamic_user_sort_call(name, evaluated_args, context, values)?
+            eval_dynamic_user_sort_call(name, evaluated_args, None, context, values)?
         }
         "preg_match" => eval_dynamic_preg_match_call(evaluated_args, context, values)?,
         "preg_match_all" => eval_dynamic_preg_match_all_call(evaluated_args, context, values)?,
@@ -271,7 +272,7 @@ fn eval_dynamic_array_pointer_call(
 }
 
 /// Evaluates a dynamic standard array sort call against a writable array.
-fn eval_dynamic_array_sort_call(
+pub(in crate::interpreter) fn eval_dynamic_array_sort_call(
     name: &str,
     evaluated_args: &[EvaluatedCallArg],
     context: &mut ElephcEvalContext,
@@ -291,16 +292,17 @@ fn eval_dynamic_array_sort_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement = eval_array_sort_replacement(name, array.value, flags, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    let replacement = eval_array_sort_replacement(name, array.value, flags, context, values)?;
+    eval_write_direct_ref_target(target, replacement.array, context, values, None)?;
+    EvalSorted::rethrow(replacement.threw)?;
+    values.bool_value(true).map(Some)
 }
 
 /// Evaluates a dynamic user-comparator sort call against a writable array.
-fn eval_dynamic_user_sort_call(
+pub(in crate::interpreter) fn eval_dynamic_user_sort_call(
     name: &str,
     evaluated_args: &[EvaluatedCallArg],
+    lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
@@ -311,11 +313,12 @@ fn eval_dynamic_user_sort_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement =
-        eval_user_sort_replacement(name, array.value, callback.value, context, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    let replacement = eval_user_sort_replacement(
+        name, array.value, callback.value, lexical_scope, context, values,
+    )?;
+    eval_write_direct_ref_target(target, replacement.array, context, values, None)?;
+    EvalSorted::rethrow(replacement.threw)?;
+    values.bool_value(true).map(Some)
 }
 
 /// Evaluates a dynamic `preg_match()` call when `$matches` is a writable lvalue.

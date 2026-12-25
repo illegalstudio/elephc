@@ -1,12 +1,14 @@
 //! Purpose:
 //! Emits `__rt_mixed_array_loose_eq`, the runtime implementation of PHP's `==`
 //! between two arrays: equal element counts, and for every key of the left array a
-//! matching key in the right array whose value is loosely equal.
+//! matching key in the right array whose value is loosely equal. The same walk emits
+//! `__rt_mixed_array_order`, PHP's `<=>` between two arrays: the array with fewer elements is
+//! smaller, else the first left key whose values differ decides.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via
 //!   `crate::codegen_support::runtime::compare`.
-//! - `__rt_mixed_loose_eq` once both operands unbox to an array-like tag.
+//! - `__rt_mixed_loose_eq` and `__rt_php_compare` once both operands have an array-like tag.
 //!
 //! Key details:
 //! - PHP's `==` on arrays is ORDER-INDEPENDENT (unlike `===`): the walk enumerates
@@ -25,19 +27,21 @@
 //! - Operand cells that wrap another Mixed cell (tag 7) are peeled on entry, because the
 //!   count and read helpers only recognize a container tag on the cell they are handed.
 
+use super::Walk;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-/// Emits `__rt_mixed_array_loose_eq` for the active target.
+/// Emits `__rt_mixed_array_loose_eq` and `__rt_mixed_array_order` for the active target.
 ///
 /// Input: AArch64 `x0`/`x1` = the two boxed array cells, `x2` = recursion depth;
-/// x86_64 `rdi`/`rsi`/`rdx`. Output: `x0` / `rax` = 1 when loosely equal. Both
-/// operands stay borrowed.
-pub fn emit_mixed_array_loose_eq(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_mixed_array_loose_eq_x86_64(emitter);
-        return;
+/// x86_64 `rdi`/`rsi`/`rdx`. Output in `x0` / `rax`: 1 when loosely equal, or for the ordering
+/// one of the [`Walk`] codes. Both operands stay borrowed.
+pub fn emit_mixed_array_walks(emitter: &mut Emitter) {
+    for walk in [Walk::Equality, Walk::Ordering] {
+        match emitter.target.arch {
+            Arch::AArch64 => emit_mixed_array_walk_aarch64(emitter, walk),
+            Arch::X86_64 => emit_mixed_array_walk_x86_64(emitter, walk),
+        }
     }
-    emit_mixed_array_loose_eq_aarch64(emitter);
 }
 
 /// Emits the AArch64 array comparison walker.
@@ -48,11 +52,12 @@ pub fn emit_mixed_array_loose_eq(emitter: &mut Emitter) {
 /// `[sp,#72]`/`[sp,#80]` the current key pair, `[sp,#88]`/`[sp,#96]` the two owned
 /// value cells, `[sp,#104]` the comparison result, `[sp,#112]` saved `x29`/`x30`,
 /// and `[sp,#128]`/`[sp,#160]` owned-cell exception guards.
-fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
+fn emit_mixed_array_walk_aarch64(emitter: &mut Emitter, walk: Walk) {
+    let p = walk.array_prefix();
     emitter.blank();
-    emitter.comment("--- runtime: mixed_array_loose_eq ---");
-    emitter.label_global("__rt_mixed_array_loose_eq");
-    emit_peel_nested_mixed_operands(emitter);
+    emitter.comment(&format!("--- runtime: {} ---", walk.array_symbol().trim_start_matches("__rt_")));
+    emitter.label_global(walk.array_symbol());
+    emit_peel_nested_mixed_operands(emitter, p);
 
     emitter.instruction("sub sp, sp, #192");                                    // allocate the array comparison frame
     emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
@@ -65,8 +70,8 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_count");                                 // count the right array's elements
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left element count
     emitter.instruction("cmp x9, x0");                                          // PHP requires both arrays to hold the same number of entries
-    emitter.instruction("b.ne __rt_male_false");                                // different sizes are never loosely equal
-    emitter.instruction("cbz x9, __rt_male_true");                              // two empty arrays are loosely equal
+    emitter.instruction(&format!("b.ne {p}_sizes"));                            // different sizes already decide the comparison
+    emitter.instruction(&format!("cbz x9, {p}_true"));                          // two empty arrays are loosely equal
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed array operand
     emitter.instruction("bl __rt_mixed_unbox");                                 // left cell -> x0=tag, x1=payload pointer
@@ -80,63 +85,63 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x11, [sp, #48]");                                  // save the initial index/cursor
     emitter.instruction("ldr x9, [sp, #56]");                                   // reload the left container tag
     emitter.instruction("cmp x9, #4");                                          // is the left container an indexed array?
-    emitter.instruction("b.ne __rt_male_hash_loop");                            // hashes enumerate through the iterator protocol
+    emitter.instruction(&format!("b.ne {p}_hash_loop"));                        // hashes enumerate through the iterator protocol
 
     // -- indexed arrays are the list 0..count-1, so keys come from the index --
-    emitter.label("__rt_male_indexed_loop");
+    emitter.label(&format!("{p}_indexed_loop"));
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload the current element index
     emitter.instruction("ldr x12, [sp, #24]");                                  // reload the shared element count
     emitter.instruction("cmp x11, x12");                                        // has every element been compared?
-    emitter.instruction("b.ge __rt_male_true");                                 // every key matched loosely
+    emitter.instruction(&format!("b.ge {p}_true"));                             // every key matched loosely
     emitter.instruction("str x11, [sp, #72]");                                  // the element index is the PHP key
     emitter.instruction("mov x13, #-1");                                        // key_hi = -1 marks an integer key
     emitter.instruction("str x13, [sp, #80]");                                  // save the integer-key marker
-    emitter.instruction("b __rt_male_entry");                                   // compare this key against the right array
+    emitter.instruction(&format!("b {p}_entry"));                               // compare this key against the right array
 
-    emitter.label("__rt_male_indexed_next");
+    emitter.label(&format!("{p}_indexed_next"));
     emitter.instruction("ldr x11, [sp, #48]");                                  // reload the current element index
     emitter.instruction("add x11, x11, #1");                                    // advance to the next list slot
     emitter.instruction("str x11, [sp, #48]");                                  // save the advanced element index
-    emitter.instruction("b __rt_male_indexed_loop");                            // keep walking the list
+    emitter.instruction(&format!("b {p}_indexed_loop"));                        // keep walking the list
 
     // -- hashes enumerate in insertion order through the shared cursor protocol --
-    emitter.label("__rt_male_hash_loop");
+    emitter.label(&format!("{p}_hash_loop"));
     emitter.instruction("ldr x0, [sp, #64]");                                   // reload the left hash payload pointer
     emitter.instruction("ldr x1, [sp, #48]");                                   // reload the iteration cursor
     emitter.instruction("bl __rt_hash_iter_next_value");                        // x0=next cursor, x1=key pointer, x2=key length
     emitter.instruction("cmp x0, #-1");                                         // has the walk consumed every entry?
-    emitter.instruction("b.eq __rt_male_true");                                 // every key matched loosely
+    emitter.instruction(&format!("b.eq {p}_true"));                             // every key matched loosely
     emitter.instruction("str x0, [sp, #48]");                                   // save the next iteration cursor
     emitter.instruction("str x1, [sp, #72]");                                   // save the current key low word
     emitter.instruction("str x2, [sp, #80]");                                   // save the current key high word
-    emitter.instruction("b __rt_male_entry");                                   // compare this key against the right array
+    emitter.instruction(&format!("b {p}_entry"));                               // compare this key against the right array
 
-    emitter.label("__rt_male_hash_next");
-    emitter.instruction("b __rt_male_hash_loop");                               // keep walking the hash in insertion order
+    emitter.label(&format!("{p}_hash_next"));
+    emitter.instruction(&format!("b {p}_hash_loop"));                           // keep walking the hash in insertion order
 
     // -- one key: it must exist on the right and hold a loosely equal value --
-    emitter.label("__rt_male_entry");
+    emitter.label(&format!("{p}_entry"));
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the right container tag
     emitter.instruction("cmp x9, #4");                                          // is the right container an indexed array?
-    emitter.instruction("b.ne __rt_male_entry_hash_lookup");                    // hashes answer key presence themselves
+    emitter.instruction(&format!("b.ne {p}_entry_hash_lookup"));                // hashes answer key presence themselves
     emitter.instruction("ldr x13, [sp, #80]");                                  // reload the current key high word
     emitter.instruction("cmp x13, #-1");                                        // is the key an integer key?
-    emitter.instruction("b.ne __rt_male_false");                                // a string key cannot exist in a list
+    emitter.instruction(&format!("b.ne {p}_false"));                            // a string key cannot exist in a list
     emitter.instruction("ldr x13, [sp, #72]");                                  // reload the current key low word
     emitter.instruction("cmp x13, #0");                                         // is the integer key non-negative?
-    emitter.instruction("b.lt __rt_male_false");                                // a negative key is outside every list
+    emitter.instruction(&format!("b.lt {p}_false"));                            // a negative key is outside every list
     emitter.instruction("ldr x12, [sp, #24]");                                  // reload the shared element count
     emitter.instruction("cmp x13, x12");                                        // is the integer key inside the list bounds?
-    emitter.instruction("b.ge __rt_male_false");                                // an out-of-range key is absent
-    emitter.instruction("b __rt_male_entry_compare");                           // the key exists, compare the values
-    emitter.label("__rt_male_entry_hash_lookup");
+    emitter.instruction(&format!("b.ge {p}_false"));                            // an out-of-range key is absent
+    emitter.instruction(&format!("b {p}_entry_compare"));                       // the key exists, compare the values
+    emitter.label(&format!("{p}_entry_hash_lookup"));
     emitter.instruction("ldr x0, [sp, #40]");                                   // reload the right hash payload pointer
     emitter.instruction("ldr x1, [sp, #72]");                                   // reload the current key low word
     emitter.instruction("ldr x2, [sp, #80]");                                   // reload the current key high word
     emitter.instruction("bl __rt_hash_get");                                    // probe the right hash for this key
-    emitter.instruction("cbz x0, __rt_male_false");                             // a key missing on the right ends the comparison
+    emitter.instruction(&format!("cbz x0, {p}_false"));                         // a key missing on the right ends the comparison
 
-    emitter.label("__rt_male_entry_compare");
+    emitter.label(&format!("{p}_entry_compare"));
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the left boxed array operand
     emitter.instruction("ldr x1, [sp, #72]");                                   // reload the current key low word
     emitter.instruction("ldr x2, [sp, #80]");                                   // reload the current key high word
@@ -154,7 +159,7 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #88]");                                   // reload the left value cell
     emitter.instruction("ldr x1, [sp, #96]");                                   // reload the right value cell
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the current recursion depth
-    emitter.instruction("bl __rt_mixed_loose_eq_d");                            // compare the two element values loosely
+    abi::emit_call_label(emitter, walk.value_symbol()); // compare the two element values
     emitter.instruction("str x0, [sp, #104]");                                  // save the element comparison result
     abi::emit_unguard_owned_at_stack(emitter, 128);
     emitter.instruction("ldr x0, [sp, #88]");                                   // reload the owned left value cell
@@ -163,23 +168,17 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #96]");                                   // reload the owned right value cell
     emitter.instruction("bl __rt_decref_mixed");                                // release the right element copy
     emitter.instruction("ldr x0, [sp, #104]");                                  // reload the element comparison result
-    emitter.instruction("cbz x0, __rt_male_false");                             // one differing element ends the comparison
+    walk.emit_leave_on_difference(emitter, p);
     emitter.instruction("ldr x9, [sp, #56]");                                   // reload the left container tag
     emitter.instruction("cmp x9, #4");                                          // did this entry come from the list walk?
-    emitter.instruction("b.eq __rt_male_indexed_next");                         // resume the list walk
-    emitter.instruction("b __rt_male_hash_next");                               // resume the hash walk
+    emitter.instruction(&format!("b.eq {p}_indexed_next"));                     // resume the list walk
+    emitter.instruction(&format!("b {p}_hash_next"));                           // resume the hash walk
 
-    emitter.label("__rt_male_true");
-    emitter.instruction("mov x0, #1");                                          // report that the two arrays are loosely equal
-    emitter.instruction("b __rt_male_done");                                    // return the true result
-
-    emitter.label("__rt_male_false");
-    emitter.instruction("mov x0, #0");                                          // report that the two arrays differ
-
-    emitter.label("__rt_male_done");
+    walk.emit_results(emitter, p);
+    emitter.label(&format!("{p}_done"));
     emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #192");                                    // release the array comparison frame
-    emitter.instruction("ret");                                                 // return the array loose-equality boolean
+    emitter.instruction("ret");                                                 // return the comparison result
 }
 
 /// Replaces each operand cell that wraps another Mixed cell (tag 7) with the cell it wraps.
@@ -192,35 +191,35 @@ fn emit_mixed_array_loose_eq_aarch64(emitter: &mut Emitter) {
 /// The walker is only entered once `__rt_mixed_loose_eq` unboxed both operands to array tags, so
 /// every chain ends at a concrete array cell and no wrapper holds a null pointer. Only the
 /// operand registers are rewritten; the cells stay borrowed.
-fn emit_peel_nested_mixed_operands(emitter: &mut Emitter) {
+fn emit_peel_nested_mixed_operands(emitter: &mut Emitter, p: &str) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.label("__rt_male_peel_left");
+            emitter.label(&format!("{p}_peel_left"));
             emitter.instruction("ldr x9, [x0]");                                // inspect the left operand cell tag
             emitter.instruction("cmp x9, #7");                                  // does the left cell wrap another Mixed cell?
-            emitter.instruction("b.ne __rt_male_peel_right");                   // a concrete left cell is ready for the walk
+            emitter.instruction(&format!("b.ne {p}_peel_right"));               // a concrete left cell is ready for the walk
             emitter.instruction("ldr x0, [x0, #8]");                            // follow the wrapped left cell pointer
-            emitter.instruction("b __rt_male_peel_left");                       // keep peeling nested left wrappers
-            emitter.label("__rt_male_peel_right");
+            emitter.instruction(&format!("b {p}_peel_left"));                   // keep peeling nested left wrappers
+            emitter.label(&format!("{p}_peel_right"));
             emitter.instruction("ldr x9, [x1]");                                // inspect the right operand cell tag
             emitter.instruction("cmp x9, #7");                                  // does the right cell wrap another Mixed cell?
-            emitter.instruction("b.ne __rt_male_peeled");                       // a concrete right cell is ready for the walk
+            emitter.instruction(&format!("b.ne {p}_peeled"));                   // a concrete right cell is ready for the walk
             emitter.instruction("ldr x1, [x1, #8]");                            // follow the wrapped right cell pointer
-            emitter.instruction("b __rt_male_peel_right");                      // keep peeling nested right wrappers
-            emitter.label("__rt_male_peeled");
+            emitter.instruction(&format!("b {p}_peel_right"));                  // keep peeling nested right wrappers
+            emitter.label(&format!("{p}_peeled"));
         }
         Arch::X86_64 => {
-            emitter.label("__rt_male_peel_left");
+            emitter.label(&format!("{p}_peel_left"));
             emitter.instruction("cmp QWORD PTR [rdi], 7");                      // does the left cell wrap another Mixed cell?
-            emitter.instruction("jne __rt_male_peel_right");                    // a concrete left cell is ready for the walk
+            emitter.instruction(&format!("jne {p}_peel_right"));                // a concrete left cell is ready for the walk
             emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                // follow the wrapped left cell pointer
-            emitter.instruction("jmp __rt_male_peel_left");                     // keep peeling nested left wrappers
-            emitter.label("__rt_male_peel_right");
+            emitter.instruction(&format!("jmp {p}_peel_left"));                 // keep peeling nested left wrappers
+            emitter.label(&format!("{p}_peel_right"));
             emitter.instruction("cmp QWORD PTR [rsi], 7");                      // does the right cell wrap another Mixed cell?
-            emitter.instruction("jne __rt_male_peeled");                        // a concrete right cell is ready for the walk
+            emitter.instruction(&format!("jne {p}_peeled"));                    // a concrete right cell is ready for the walk
             emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                // follow the wrapped right cell pointer
-            emitter.instruction("jmp __rt_male_peel_right");                    // keep peeling nested right wrappers
-            emitter.label("__rt_male_peeled");
+            emitter.instruction(&format!("jmp {p}_peel_right"));                // keep peeling nested right wrappers
+            emitter.label(&format!("{p}_peeled"));
         }
     }
 }
@@ -233,11 +232,12 @@ fn emit_peel_nested_mixed_operands(emitter: &mut Emitter) {
 /// payload, `[rbp-80]`/`[rbp-88]` the current key pair, `[rbp-96]`/`[rbp-104]` the
 /// two owned value cells, `[rbp-112]` the comparison result; the bottom 64 bytes
 /// hold two owned-cell exception guards.
-fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
+fn emit_mixed_array_walk_x86_64(emitter: &mut Emitter, walk: Walk) {
+    let p = walk.array_prefix();
     emitter.blank();
-    emitter.comment("--- runtime: mixed_array_loose_eq ---");
-    emitter.label_global("__rt_mixed_array_loose_eq");
-    emit_peel_nested_mixed_operands(emitter);
+    emitter.comment(&format!("--- runtime: {} ---", walk.array_symbol().trim_start_matches("__rt_")));
+    emitter.label_global(walk.array_symbol());
+    emit_peel_nested_mixed_operands(emitter, p);
 
     emitter.instruction("push rbp");                                            // save the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the array comparison frame pointer
@@ -252,9 +252,9 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mixed_count"); // count the right array's elements
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left element count
     emitter.instruction("cmp r10, rax");                                        // PHP requires both arrays to hold the same number of entries
-    emitter.instruction("jne __rt_male_false");                                 // different sizes are never loosely equal
+    emitter.instruction(&format!("jne {p}_sizes"));                             // different sizes already decide the comparison
     emitter.instruction("test r10, r10");                                       // are both arrays empty?
-    emitter.instruction("jz __rt_male_true");                                   // two empty arrays are loosely equal
+    emitter.instruction(&format!("jz {p}_true"));                               // two empty arrays are loosely equal
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the left cell for unboxing
     abi::emit_call_label(emitter, "__rt_mixed_unbox"); // left cell -> rax=tag, rdi=payload pointer
@@ -266,59 +266,59 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // save the right container payload pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // the index/cursor starts at the first entry
     emitter.instruction("cmp QWORD PTR [rbp - 64], 4");                         // is the left container an indexed array?
-    emitter.instruction("jne __rt_male_hash_loop");                             // hashes enumerate through the iterator protocol
+    emitter.instruction(&format!("jne {p}_hash_loop"));                         // hashes enumerate through the iterator protocol
 
     // -- indexed arrays are the list 0..count-1, so keys come from the index --
-    emitter.label("__rt_male_indexed_loop");
+    emitter.label(&format!("{p}_indexed_loop"));
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the current element index
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // has every element been compared?
-    emitter.instruction("jge __rt_male_true");                                  // every key matched loosely
+    emitter.instruction(&format!("jge {p}_true"));                              // every key matched loosely
     emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // the element index is the PHP key
     emitter.instruction("mov QWORD PTR [rbp - 88], -1");                        // key_hi = -1 marks an integer key
-    emitter.instruction("jmp __rt_male_entry");                                 // compare this key against the right array
+    emitter.instruction(&format!("jmp {p}_entry"));                             // compare this key against the right array
 
-    emitter.label("__rt_male_indexed_next");
+    emitter.label(&format!("{p}_indexed_next"));
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the current element index
     emitter.instruction("add r10, 1");                                          // advance to the next list slot
     emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save the advanced element index
-    emitter.instruction("jmp __rt_male_indexed_loop");                          // keep walking the list
+    emitter.instruction(&format!("jmp {p}_indexed_loop"));                      // keep walking the list
 
     // -- hashes enumerate in insertion order through the shared cursor protocol --
-    emitter.label("__rt_male_hash_loop");
+    emitter.label(&format!("{p}_hash_loop"));
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the left hash payload pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // reload the iteration cursor
     abi::emit_call_label(emitter, "__rt_hash_iter_next_value"); // rax=next cursor, rdi=key pointer, rdx=key length
     emitter.instruction("cmp rax, -1");                                         // has the walk consumed every entry?
-    emitter.instruction("je __rt_male_true");                                   // every key matched loosely
+    emitter.instruction(&format!("je {p}_true"));                               // every key matched loosely
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the next iteration cursor
     emitter.instruction("mov QWORD PTR [rbp - 80], rdi");                       // save the current key low word
     emitter.instruction("mov QWORD PTR [rbp - 88], rdx");                       // save the current key high word
-    emitter.instruction("jmp __rt_male_entry");                                 // compare this key against the right array
+    emitter.instruction(&format!("jmp {p}_entry"));                             // compare this key against the right array
 
-    emitter.label("__rt_male_hash_next");
-    emitter.instruction("jmp __rt_male_hash_loop");                             // keep walking the hash in insertion order
+    emitter.label(&format!("{p}_hash_next"));
+    emitter.instruction(&format!("jmp {p}_hash_loop"));                         // keep walking the hash in insertion order
 
     // -- one key: it must exist on the right and hold a loosely equal value --
-    emitter.label("__rt_male_entry");
+    emitter.label(&format!("{p}_entry"));
     emitter.instruction("cmp QWORD PTR [rbp - 40], 4");                         // is the right container an indexed array?
-    emitter.instruction("jne __rt_male_entry_hash_lookup");                     // hashes answer key presence themselves
+    emitter.instruction(&format!("jne {p}_entry_hash_lookup"));                 // hashes answer key presence themselves
     emitter.instruction("cmp QWORD PTR [rbp - 88], -1");                        // is the key an integer key?
-    emitter.instruction("jne __rt_male_false");                                 // a string key cannot exist in a list
+    emitter.instruction(&format!("jne {p}_false"));                             // a string key cannot exist in a list
     emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // reload the current key low word
     emitter.instruction("cmp r10, 0");                                          // is the integer key non-negative?
-    emitter.instruction("jl __rt_male_false");                                  // a negative key is outside every list
+    emitter.instruction(&format!("jl {p}_false"));                              // a negative key is outside every list
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // is the integer key inside the list bounds?
-    emitter.instruction("jge __rt_male_false");                                 // an out-of-range key is absent
-    emitter.instruction("jmp __rt_male_entry_compare");                         // the key exists, compare the values
-    emitter.label("__rt_male_entry_hash_lookup");
+    emitter.instruction(&format!("jge {p}_false"));                             // an out-of-range key is absent
+    emitter.instruction(&format!("jmp {p}_entry_compare"));                     // the key exists, compare the values
+    emitter.label(&format!("{p}_entry_hash_lookup"));
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the right hash payload pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 80]");                       // reload the current key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // reload the current key high word
     abi::emit_call_label(emitter, "__rt_hash_get"); // probe the right hash for this key
     emitter.instruction("test rax, rax");                                       // did the right hash contain this key?
-    emitter.instruction("jz __rt_male_false");                                  // a key missing on the right ends the comparison
+    emitter.instruction(&format!("jz {p}_false"));                              // a key missing on the right ends the comparison
 
-    emitter.label("__rt_male_entry_compare");
+    emitter.label(&format!("{p}_entry_compare"));
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the left boxed array operand
     emitter.instruction("mov rsi, QWORD PTR [rbp - 80]");                       // reload the current key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 88]");                       // reload the current key high word
@@ -336,7 +336,7 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 96]");                       // reload the left value cell
     emitter.instruction("mov rsi, QWORD PTR [rbp - 104]");                      // reload the right value cell
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the current recursion depth
-    abi::emit_call_label(emitter, "__rt_mixed_loose_eq_d"); // compare the two element values loosely
+    abi::emit_call_label(emitter, walk.value_symbol()); // compare the two element values
     emitter.instruction("mov QWORD PTR [rbp - 112], rax");                      // save the element comparison result
     abi::emit_unguard_owned_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the owned left value cell
@@ -344,21 +344,15 @@ fn emit_mixed_array_loose_eq_x86_64(emitter: &mut Emitter) {
     abi::emit_unguard_owned_at_stack(emitter, 32);
     emitter.instruction("mov rax, QWORD PTR [rbp - 104]");                      // reload the owned right value cell
     abi::emit_call_label(emitter, "__rt_decref_mixed"); // release the right element copy
-    emitter.instruction("cmp QWORD PTR [rbp - 112], 0");                        // did the two element values compare equal?
-    emitter.instruction("je __rt_male_false");                                  // one differing element ends the comparison
+    emitter.instruction("mov rax, QWORD PTR [rbp - 112]");                      // reload the element comparison result
+    walk.emit_leave_on_difference(emitter, p);
     emitter.instruction("cmp QWORD PTR [rbp - 64], 4");                         // did this entry come from the list walk?
-    emitter.instruction("je __rt_male_indexed_next");                           // resume the list walk
-    emitter.instruction("jmp __rt_male_hash_next");                             // resume the hash walk
+    emitter.instruction(&format!("je {p}_indexed_next"));                       // resume the list walk
+    emitter.instruction(&format!("jmp {p}_hash_next"));                         // resume the hash walk
 
-    emitter.label("__rt_male_true");
-    emitter.instruction("mov rax, 1");                                          // report that the two arrays are loosely equal
-    emitter.instruction("jmp __rt_male_done");                                  // return the true result
-
-    emitter.label("__rt_male_false");
-    emitter.instruction("xor rax, rax");                                        // report that the two arrays differ
-
-    emitter.label("__rt_male_done");
+    walk.emit_results(emitter, p);
+    emitter.label(&format!("{p}_done"));
     emitter.instruction("add rsp, 176");                                        // release the array comparison frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the array loose-equality boolean
+    emitter.instruction("ret");                                                 // return the comparison result
 }

@@ -1,5 +1,6 @@
 //! Purpose:
-//! Emits `__rt_hash_reindex_dense`, which rebuilds a sorted hash with keys `0..n-1`.
+//! Emits `__rt_hash_reindex_dense`, which rebuilds a sorted hash with keys `0..n-1`, and
+//! `__rt_hash_reindex_dense_in_place`, which does it without changing the table's address.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` through the array runtime catalog.
@@ -15,13 +16,75 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
-/// Emits the helper for the active target.
+/// Emits both helpers for the active target.
 pub fn emit_hash_reindex_dense(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_hash_reindex_dense_linux_x86_64(emitter);
+        emit_in_place_x86_64(emitter);
         return;
     }
     emit_hash_reindex_dense_aarch64(emitter);
+    emit_in_place_aarch64(emitter);
+}
+
+/// Header words describing a table's contents: count, capacity, value type, head, tail, entry
+/// storage and next integer key. The pin count at offset 48 belongs to the address instead.
+const CONTENT_OFFSETS: [usize; 7] = [0, 8, 16, 24, 32, 40, 56];
+
+/// Emits the AArch64 in-place renumbering: rebuild, trade contents with the emptied source,
+/// and release the shell that now holds the source's old storage.
+///
+/// Input and output `x0`: the table, which every holder of it then sees renumbered.
+fn emit_in_place_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: hash_reindex_dense_in_place ---");
+    emitter.label_global("__rt_hash_reindex_dense_in_place");
+    emitter.instruction("cbz x0, __rt_hash_reindex_in_place_done");             // a null table has no keys to renumber
+    emitter.instruction("sub sp, sp, #32");                                     // reserve both table pointers and linkage
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // preserve frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the renumbering frame
+    emitter.instruction("str x0, [sp, #0]");                                    // keep the table being renumbered
+    abi::emit_call_label(emitter, "__rt_hash_reindex_dense");                   // move every entry into a dense table
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the emptied table
+    for offset in CONTENT_OFFSETS {
+        emitter.instruction(&format!("ldr x10, [x9, #{offset}]"));              // read the emptied table's header word
+        emitter.instruction(&format!("ldr x11, [x0, #{offset}]"));              // read the dense table's header word
+        emitter.instruction(&format!("str x11, [x9, #{offset}]"));              // give the original address the dense contents
+        emitter.instruction(&format!("str x10, [x0, #{offset}]"));              // leave the empty contents in the shell
+    }
+    abi::emit_call_label(emitter, "__rt_decref_hash");                          // release the shell and the old entry storage
+    emitter.instruction("ldr x0, [sp, #0]");                                    // return the table at its original address
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the renumbering frame
+    emitter.label("__rt_hash_reindex_in_place_done");
+    emitter.instruction("ret");                                                 // return the renumbered table
+}
+
+/// Emits the x86_64 in-place renumbering with the same contract, taking the table in `rax`.
+fn emit_in_place_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: hash_reindex_dense_in_place ---");
+    emitter.label_global("__rt_hash_reindex_dense_in_place");
+    emitter.instruction("test rax, rax");                                       // a null table has no keys to renumber
+    emitter.instruction("jz __rt_hash_reindex_in_place_done");                  // return it unchanged
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the renumbering frame
+    emitter.instruction("sub rsp, 16");                                         // reserve an aligned table slot
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the table being renumbered
+    abi::emit_call_label(emitter, "__rt_hash_reindex_dense");                   // move every entry into a dense table
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the emptied table
+    for offset in CONTENT_OFFSETS {
+        emitter.instruction(&format!("mov r8, QWORD PTR [r10 + {offset}]"));    // read the emptied table's header word
+        emitter.instruction(&format!("mov r9, QWORD PTR [rax + {offset}]"));    // read the dense table's header word
+        emitter.instruction(&format!("mov QWORD PTR [r10 + {offset}], r9"));    // give the original address the dense contents
+        emitter.instruction(&format!("mov QWORD PTR [rax + {offset}], r8"));    // leave the empty contents in the shell
+    }
+    abi::emit_call_label(emitter, "__rt_decref_hash");                          // release the shell and the old entry storage
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the table at its original address
+    emitter.instruction("add rsp, 16");                                         // release the table slot
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.label("__rt_hash_reindex_in_place_done");
+    emitter.instruction("ret");                                                 // return the renumbered table
 }
 
 /// Emits the AArch64 helper: iterate the sorted chain, insert under dense integer keys, then

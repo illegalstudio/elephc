@@ -8,6 +8,8 @@
 //! - Concrete adaptation boxes have balanced normal and exception cleanup.
 //! - A numeric conversion warning may replace the box held by a reference cell.
 //!   The runtime receives its storage address and reloads it after the callback.
+//! - An object compared with a string may run a user `__toString()`, so borrowed boxes are
+//!   retained for that call.
 
 use super::{decref_mixed_temp_at, is_mixed_like, materialize_value_as_mixed};
 use crate::codegen::{abi, platform::Arch, CodegenIrError, Result};
@@ -21,7 +23,8 @@ use crate::types::PhpType;
 ///
 /// Concrete operands are boxed into temporary `Mixed` cells first (the same
 /// protocol `emit_mixed_strict_compare` uses) and released afterwards; operands
-/// that already are `Mixed` are passed straight through and stay borrowed.
+/// that already are `Mixed` are passed straight through and stay borrowed, unless a user
+/// `__toString()` may run during the comparison: then this frame retains them as well.
 pub(super) fn emit_mixed_loose_compare(
     ctx: &mut FunctionContext<'_>,
     lhs: ValueId,
@@ -30,33 +33,43 @@ pub(super) fn emit_mixed_loose_compare(
     rhs_ty: &PhpType,
     is_equal: bool,
 ) -> Result<()> {
-    let left_ref = mixed_ref_cell_slot(ctx, lhs, lhs_ty)?;
-    let right_ref = mixed_ref_cell_slot(ctx, rhs, rhs_ty)?;
+    let left_ref = mixed_storage(ctx, lhs, lhs_ty)?;
+    let right_ref = mixed_storage(ctx, rhs, rhs_ty)?;
     let comparator = if left_ref.is_some() || right_ref.is_some() {
         "__rt_mixed_loose_eq_refs"
     } else {
         "__rt_mixed_loose_eq"
     };
-    let left_box_temp = !is_mixed_like(lhs_ty);
-    let right_box_temp = !is_mixed_like(rhs_ty);
+    // A `__toString()` may replace the variable a borrowed box came from, so keep both alive.
+    let runs_callback = crate::ir::may_reach_object_string_comparison(lhs_ty, rhs_ty)
+        && ctx.module.compares_through_user_string_conversion();
+    let left_box_temp = runs_callback || !is_mixed_like(lhs_ty);
+    let right_box_temp = runs_callback || !is_mixed_like(rhs_ty);
     let guard_size = crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
     let guard_bytes = (usize::from(left_box_temp) + usize::from(right_box_temp)) * guard_size;
     abi::emit_reserve_temporary_stack(ctx.emitter, guard_bytes);
     materialize_value_as_mixed(ctx, lhs, lhs_ty)?;
+    if runs_callback && is_mixed_like(lhs_ty) {
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     if left_box_temp {
         super::super::callable_guards::guard_saved_owner(ctx.emitter, 16, 0);
     }
     materialize_value_as_mixed(ctx, rhs, rhs_ty)?;
+    if runs_callback && is_mixed_like(rhs_ty) {
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     if right_box_temp {
         let record = 32 + usize::from(left_box_temp) * guard_size;
         super::super::callable_guards::guard_saved_owner(ctx.emitter, record, 0);
     }
     if left_ref.is_some() || right_ref.is_some() {
-        materialize_ref_cell_or_null(ctx, left_ref)?;
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        materialize_ref_cell_or_null(ctx, right_ref)?;
+        let result = abi::int_result_reg(ctx.emitter);
+        materialize_storage_or_null(ctx, left_ref.as_ref(), result)?;
+        abi::emit_push_reg(ctx.emitter, result);
+        materialize_storage_or_null(ctx, right_ref.as_ref(), result)?;
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 abi::emit_reg_move(ctx.emitter, "x3", "x0");
@@ -101,12 +114,19 @@ pub(super) fn emit_mixed_loose_compare(
     Ok(())
 }
 
-/// Finds reference storage that contains a boxed Mixed pointer, following ownership-only views.
-fn mixed_ref_cell_slot(
+/// Storage a user `__toString()` can rewrite, holding a boxed Mixed pointer.
+pub(super) enum MixedStorage {
+    RefCell(LocalSlotId),
+    Global(String),
+}
+
+/// Finds the reference cell or global variable an operand was read from, following
+/// ownership-only views.
+pub(super) fn mixed_storage(
     ctx: &FunctionContext<'_>,
     mut value: ValueId,
     ty: &PhpType,
-) -> Result<Option<LocalSlotId>> {
+) -> Result<Option<MixedStorage>> {
     if !is_mixed_like(ty) {
         return Ok(None);
     }
@@ -121,26 +141,33 @@ fn mixed_ref_cell_slot(
             value = source;
             continue;
         }
+        if inst.op == Op::LoadGlobal {
+            let Some(Immediate::GlobalName(data)) = inst.immediate else {
+                return Err(CodegenIrError::invalid_module("comparison global load has no name"));
+            };
+            let symbol = crate::names::ir_global_symbol(ctx.global_name_data(data)?);
+            return Ok(Some(MixedStorage::Global(symbol)));
+        }
         if inst.op != Op::LoadRefCell {
             return Ok(None);
         }
         let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
             return Err(CodegenIrError::invalid_module("comparison ref-cell load has no local slot"));
         };
-        return Ok(is_mixed_like(&ctx.local_mixed_box_type(slot)?).then_some(slot));
+        return Ok(is_mixed_like(&ctx.local_mixed_box_type(slot)?).then_some(MixedStorage::RefCell(slot)));
     }
 }
 
-/// Materializes a stable reference storage address, or zero for a value operand.
-fn materialize_ref_cell_or_null(
+/// Leaves a stable storage address, or zero for a value operand, in `register`.
+pub(super) fn materialize_storage_or_null(
     ctx: &mut FunctionContext<'_>,
-    slot: Option<LocalSlotId>,
+    storage: Option<&MixedStorage>,
+    register: &str,
 ) -> Result<()> {
-    let result = abi::int_result_reg(ctx.emitter);
-    if let Some(slot) = slot {
-        ctx.materialize_local_storage_address(slot, result)?;
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    match storage {
+        Some(MixedStorage::RefCell(slot)) => ctx.materialize_local_storage_address(*slot, register)?,
+        Some(MixedStorage::Global(symbol)) => abi::emit_symbol_address(ctx.emitter, register, symbol),
+        None => abi::emit_load_int_immediate(ctx.emitter, register, 0),
     }
     Ok(())
 }

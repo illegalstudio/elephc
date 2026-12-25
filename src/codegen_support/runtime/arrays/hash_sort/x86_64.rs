@@ -29,11 +29,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
 /// into the same register before the engine sees it.
 fn emit_entry_points(emitter: &mut Emitter) {
     for (label, mode, description) in super::value_entry_points() {
-        emitter.blank();
-        emitter.comment(&format!("--- runtime: {} ({}) ---", label, description));
-        emitter.label_global(label);
-        emitter.instruction(&format!("mov esi, {}", mode));                     // select the sort mode
-        emitter.instruction("jmp __rt_hash_sort_links");                        // enter the shared relinking engine
+        super::emit_user_sort_entry(emitter, label, mode | super::MODE_STAGED, description);
     }
     for (label, mode, description) in super::key_entry_points() {
         emitter.blank();
@@ -105,10 +101,10 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 
 /// Emits the bottom-up merge sort over a hash table's order links.
 ///
-/// Native comparators relink each entry as it is selected, with no allocation. A user
-/// comparator can throw or read the table mid-pass, so it records each pass's order in the
-/// buffer its entry passes in the third argument, and publishes the links only once the pass
-/// is complete. The entry owns and frees that buffer.
+/// Key comparisons relink each entry as it is selected, with no allocation. A value comparison
+/// or a user comparator can throw or read the table mid-pass, so those sorts record each pass's
+/// order in the buffer their entry passes in the third argument, and publish the links only once
+/// the pass is complete. The entry owns and frees that buffer.
 ///
 /// Input `rdi` is the table and `rsi` is the mode. A user comparator's entry also passes its
 /// order buffer in `rdx` and, for a mixed-key `uksort()`, the address of its two in-flight box
@@ -141,10 +137,10 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the entries-region base
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save direction and key/value mode bits
     emitter.instruction("mov QWORD PTR [rbp - 32], 1");                         // seed the first pass with one-entry runs
-    emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // native comparators relink in place, with no order buffer
-    emitter.instruction("test rsi, 4");                                         // bit 2 selects a user comparator
-    emitter.instruction("jz __rt_hsort_pass");                                  // only user code can throw or read the table mid-pass
-    emitter.instruction("mov QWORD PTR [rbp - 104], rdx");                      // the user entry owns the order buffer and frees it, even on a throw
+    emitter.instruction("mov QWORD PTR [rbp - 104], 0");                        // key sorts relink in place, with no order buffer
+    emitter.instruction(&format!("test rsi, {}", super::MODE_USER_KEY | super::MODE_STAGED)); // does this sort stage its passes?
+    emitter.instruction("jz __rt_hsort_pass");                                  // a key comparison neither throws nor reads the table
+    emitter.instruction("mov QWORD PTR [rbp - 104], rdx");                      // the staged entry owns the order buffer and frees it on a throw
 
     emitter.label("__rt_hsort_pass");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer
@@ -381,7 +377,7 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // pass the right runtime tag
     emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // pass the right low payload word
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // pass the right high payload word
-    emitter.instruction("call __rt_php_compare");                               // apply PHP's general value comparison table
+    emitter.instruction("call __rt_php_sort_compare");                          // apply PHP's sorting order
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // value comparison is complete
     emitter.label("__rt_hsort_cmp_nat");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the left integer value

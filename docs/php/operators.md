@@ -185,11 +185,58 @@ $b->x = 2;
 var_dump($a == $b);   // false
 ```
 
+**Objects and strings.** An object whose class has `__toString()` is converted and
+compared as a string with `==`, `!=`, `<`, `<=`, `>`, `>=` and `<=>`, including the
+numeric-string rule above. An exception thrown by `__toString()` propagates. An object
+without `__toString()` is never equal to a string and orders after it.
+
+```php
+<?php
+class Version {
+    public function __construct(private string $text) {}
+    public function __toString(): string { return $this->text; }
+}
+var_dump(new Version("1.10") == "1.1");   // true  — both are numeric strings
+var_dump(new Version("beta") < "rc");     // true
+var_dump("rc" <=> new Version("beta"));   // 1
+var_dump(new stdClass() == "beta");       // false
+var_dump(new stdClass() > "beta");        // true
+```
+
 Like PHP, `==` over a cyclic object graph throws `Error: Nesting level too deep -
 recursive dependency?`, and a `==` or `===` that nests deeper than the native
 stack allows throws `Error: Maximum call stack size reached during comparison`.
 Both are ordinary catchable errors. Arrays nested a few thousand levels deep
 compare normally.
+
+### Ordering arrays and objects
+
+`<`, `<=`, `>`, `>=` and `<=>` follow PHP between two arrays and between two objects, in compiled
+code and in `eval()`.
+
+```php
+var_dump([1, 2] < [1, 3]);      // true  — same size, so the first differing element decides
+var_dump([9] < [1, 1]);         // true  — the smaller array is smaller
+var_dump(new Point(1, 5) > new Point(1, 4));   // true — properties compare in declaration order
+```
+
+Arrays compare their size first, then their elements by key in the order of the left operand.
+Objects of one class compare their properties the same way. A pair PHP cannot compare (a key
+missing on one side, objects of different classes, an enum case beside anything but itself or
+`null`) answers `1` for `<=>` and `false` for the four relational operators. A cyclic graph throws
+`Error: Nesting level too deep - recursive dependency?`. An object compared with a number counts
+as `1` and raises PHP's notice (`Object of class C could not be converted to int`). Code whose
+operands are statically typed as an object and a number is still refused at compile time.
+
+The array ordering builtins of `eval()` (`sort()`, `rsort()`, `asort()`, `arsort()`, `usort()`,
+`uasort()`, `uksort()`, `natsort()`, `natcasesort()`, `ksort()`, `krsort()`) use this comparison
+or the given callback with PHP's sorting algorithm, so they accept arrays that mix numbers,
+strings, arrays and objects. When a comparison throws, `eval()` finishes the sort without running
+user code again, stores the result and then lets the exception through, as PHP does. Compiled
+`sort()` and `rsort()` stop at the exception instead: the array keeps all its elements, in an order
+that can differ from PHP's. Compiled `sort()` and `rsort()` also order object and array elements,
+except elements typed as closures. The `$flags` argument is implemented by `ksort()` and
+`krsort()` only.
 
 `===` and `!==` perform PHP-compatible deep structural comparison for indexed,
 associative, nested, and heterogeneous arrays. Keys, values, value types, and

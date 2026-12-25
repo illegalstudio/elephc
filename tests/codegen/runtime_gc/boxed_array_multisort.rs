@@ -195,10 +195,10 @@ unset($primary, $secondary, $primaryAlias, $secondaryAlias);
     assert_eq!(compile_and_run_tagged(source), expected);
 }
 
-/// Boxed containers are rejected by the scalar-only comparator instead of comparing cell pointers.
+/// Boxed nested arrays are ordered by their contents, and the second column follows.
 #[test]
-fn test_core_boxed_array_multisort_rejects_non_scalar_elements() {
-    let error = compile_and_run_expect_failure(
+fn test_core_boxed_array_multisort_orders_nested_arrays() {
+    let out = compile_and_run(
         r#"<?php
 function sortRows(array &$primary, array &$secondary): void {
     array_multisort($primary, $secondary);
@@ -206,10 +206,8 @@ function sortRows(array &$primary, array &$secondary): void {
 $primary = [[2], [1]];
 $secondary = ["b", "a"];
 sortRows($primary, $secondary);
+echo json_encode($primary), implode(",", $secondary);
 "#,
     );
-    assert!(
-        error.contains("sorting Mixed arrays containing non-scalar values is not supported"),
-        "{error}"
-    );
+    assert_eq!(out, "[[1],[2]]a,b");
 }

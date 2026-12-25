@@ -256,9 +256,13 @@ pub(super) fn lower_dynamic_switch_dispatch(
                     let pins = crate::ir_lower::expr::pin_in_flight_owners(
                         ctx, &[subject.value, case_value.value], case_expr.span,
                     );
+                    let effects = Op::LooseEq.loose_comparison_effects(
+                        &ctx.builder.value_php_type(subject.value),
+                        &ctx.builder.value_php_type(case_value.value),
+                    );
                     let result = ctx.emit_value(
                         Op::LooseEq, vec![subject.value, case_value.value], None,
-                        PhpType::Bool, Op::LooseEq.default_effects(), Some(case_expr.span),
+                        PhpType::Bool, effects, Some(case_expr.span),
                     );
                     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, case_expr.span);
                     result

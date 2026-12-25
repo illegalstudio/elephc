@@ -198,6 +198,18 @@ pub struct Module {
     pub clone_override_applicators: Vec<CloneOverrideApplicator>,
 }
 
+/// Returns whether a class of the program supplies its own `__toString()` body.
+///
+/// The bodies built-in classes inherit from the runtime (`Exception::__toString()`) only build
+/// a string, so they neither throw nor change program state.
+pub(crate) fn classes_declare_string_conversion(classes: &HashMap<String, ClassInfo>) -> bool {
+    classes.values().any(|class| {
+        class.method_impl_classes.get("__tostring").is_some_and(|implementation| {
+            classes.get(implementation).is_none_or(|owner| !owner.is_internal)
+        })
+    })
+}
+
 impl Module {
     /// Returns the class tree a constructorless allocation is restricted to, if any.
     ///
@@ -400,6 +412,12 @@ impl Module {
             || self
                 .function_bodies()
                 .any(Function::keeps_backtrace_argument_snapshot)
+    }
+
+    /// Returns whether comparing an object with a string can run PHP code of this program.
+    pub(crate) fn compares_through_user_string_conversion(&self) -> bool {
+        self.required_runtime_features.eval_bridge
+            || classes_declare_string_conversion(&self.class_infos)
     }
 
     /// Returns whether a backtrace or generated diagnostic observes the physical PHP call chain.

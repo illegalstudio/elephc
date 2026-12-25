@@ -1825,6 +1825,70 @@ pub fn scalar_param_guard_reads_receiver(encoded: &str) -> bool {
         .is_some_and(|(_, table)| table.split('\u{1d}').next() == Some("o"))
 }
 
+/// Returns whether a value of one operand type may be an object while the other is a string,
+/// the pair PHP compares through the object's `__toString()`.
+pub(crate) fn may_compare_object_with_string(left: &PhpType, right: &PhpType) -> bool {
+    /// Tests the value kinds a static type admits, looking through unions.
+    fn admits(ty: &PhpType, kind: fn(&PhpType) -> bool) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().any(|member| admits(member, kind)),
+            PhpType::Mixed => true,
+            _ => kind(ty),
+        }
+    }
+    let object = |ty: &PhpType| admits(ty, |ty| matches!(ty, PhpType::Object(_) | PhpType::Iterable));
+    let string = |ty: &PhpType| admits(ty, |ty| matches!(ty, PhpType::Str));
+    (object(left) && string(right)) || (string(left) && object(right))
+}
+
+/// Returns whether a value of one operand type may be an object while the other is a number,
+/// the pair PHP orders with an "could not be converted" notice.
+pub(crate) fn may_compare_object_with_number(left: &PhpType, right: &PhpType) -> bool {
+    /// Tests the value kinds a static type admits, looking through unions.
+    fn admits(ty: &PhpType, kind: fn(&PhpType) -> bool) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().any(|member| admits(member, kind)),
+            PhpType::Mixed => true,
+            _ => kind(ty),
+        }
+    }
+    let object = |ty: &PhpType| {
+        admits(ty, |ty| matches!(ty, PhpType::Object(_) | PhpType::Iterable | PhpType::Callable))
+    };
+    let number = |ty: &PhpType| admits(ty, |ty| matches!(ty, PhpType::Int | PhpType::Float));
+    (object(left) && number(right)) || (number(left) && object(right))
+}
+
+/// Returns whether a loose comparison may meet an object beside a string, directly or while it
+/// walks the elements of two arrays or the properties of two objects.
+pub(crate) fn may_reach_object_string_comparison(left: &PhpType, right: &PhpType) -> bool {
+    may_compare_object_with_string(left, right) || may_compare_containers(left, right)
+}
+
+/// Returns whether a loose comparison may walk two arrays or two objects. Such a walk throws an
+/// `Error` when the structure is cyclic or nests deeper than the native stack.
+pub(crate) fn may_compare_containers(left: &PhpType, right: &PhpType) -> bool {
+    /// Tests for a type whose values hold further PHP values.
+    fn container(ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().any(container),
+            PhpType::Mixed | PhpType::Object(_) | PhpType::Array(_)
+            | PhpType::AssocArray { .. } | PhpType::Iterable => true,
+            _ => false,
+        }
+    }
+    container(left) && container(right)
+}
+
+/// Returns whether a static type is an object or an array, without looking through `mixed`.
+pub(crate) fn is_static_container(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Union(members) => members.iter().any(is_static_container),
+        PhpType::Object(_) | PhpType::Array(_) | PhpType::AssocArray { .. } => true,
+        _ => false,
+    }
+}
+
 impl Op {
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
@@ -2117,12 +2181,13 @@ impl Op {
                 | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_THROW | E::MAY_FATAL | E::MAY_DEOPT,
             SplRuntimeCall | DynamicObjectNew | DynamicObjectNewMixed
             | StaticMethodCall
-            | MixedNumericBinop | PhpRelCmp | Spaceship => {
+            | MixedNumericBinop => {
                 E::READS_HEAP | E::MAY_DEOPT
             }
             InstanceOfDynamic => E::READS_HEAP | E::MAY_THROW | E::MAY_DEOPT,
-            // Object/number conversion can invoke an arbitrary PHP warning handler.
-            LooseEq | LooseNotEq => E::READS_HEAP | E::MAY_DEOPT | E::MAY_WARN | E::MAY_THROW,
+            // An object compared with a string runs its `__toString()`, which is arbitrary PHP
+            // code. `loose_comparison_effects` narrows this when the operand types exclude it.
+            LooseEq | LooseNotEq | PhpRelCmp | Spaceship => E::all(),
             // `++`/`--` on a string reads the operand's payload, may write the shared
             // concat scratch while building the carried result, and always allocates the
             // boxed Mixed cell the new value is returned in.
@@ -2221,6 +2286,35 @@ impl Op {
         }
     }
 
+    /// Returns the effects of a loose comparison (`==`, `!=`, an ordering or `<=>`) of two
+    /// operand types, assuming the program declares a `__toString()` with visible effects.
+    ///
+    /// Only an object beside a string, at the top level or inside two containers, runs that
+    /// method. Every other pair reads the heap, and
+    /// `==`/`!=` may also hand an object-to-number warning to an arbitrary PHP handler.
+    pub fn loose_comparison_effects(self, left: &PhpType, right: &PhpType) -> Effects {
+        if may_reach_object_string_comparison(left, right) {
+            self.default_effects()
+        } else {
+            self.conversion_free_comparison_effects(left, right)
+        }
+    }
+
+    /// Returns the effects of a loose comparison that cannot run a `__toString()`.
+    pub fn conversion_free_comparison_effects(self, left: &PhpType, right: &PhpType) -> Effects {
+        let effects = Effects::READS_HEAP | Effects::MAY_DEOPT;
+        if matches!(self, Op::LooseEq | Op::LooseNotEq) {
+            effects | Effects::MAY_WARN | Effects::MAY_THROW
+        } else if may_compare_object_with_number(left, right) {
+            // The notice can reach an error handler, as the loose-equality warning does.
+            effects | Effects::MAY_WARN | Effects::MAY_THROW
+        } else if may_compare_containers(left, right) {
+            effects | Effects::MAY_THROW
+        } else {
+            effects
+        }
+    }
+
     /// Returns the exact effects of a `prop_get` or `prop_set` on a `packed class` record.
     ///
     /// The read is a single load from the record. The write is a single store of a scalar the
@@ -2246,6 +2340,8 @@ impl Op {
     /// `ir_lower::expr::arithmetic_effects()` drops that bit when the right operand is a literal
     /// that rules the error out, so `$x << 3` and `$x / 2` stay removable, hoistable, and
     /// CSE-able exactly as they were before the guards existed.
+    /// Loose comparisons default to the effects of a `__toString()` callback, which
+    /// `loose_comparison_effects()` drops for operand types that cannot reach one.
     /// Element stores also refine their callback-capable defaults when container, key and
     /// replacement types prove that no marker, PHP coercion or destructor can be reached.
     /// Runtime-selected callable, function-variant and eval targets keep their defaults:
@@ -2259,6 +2355,11 @@ impl Op {
                 | Op::FDiv
                 | Op::IShl
                 | Op::IShrA
+                | Op::LooseEq
+                | Op::LooseNotEq
+                | Op::PhpRelCmp
+                | Op::Spaceship
+                | Op::MixedMinMax
                 | Op::Call
                 | Op::ArraySet
                 | Op::HashSet

@@ -960,25 +960,34 @@ foreach ($a as $v) { echo var_export($v, true), ","; }
     assert_eq!(mixed, "2,'9',10,");
 }
 
-/// Verifies Mixed sorting rejects nested arrays instead of silently treating them as equal.
-///
-/// `__rt_php_compare` currently implements full PHP ordering only for scalars and
-/// null. The sort guard must inspect the whole array before mutation so even a
-/// single unsupported value produces an explicit runtime diagnostic.
+/// Verifies Mixed sorting orders nested arrays by PHP's array comparison.
 #[test]
-fn sort_rejects_runtime_typed_non_scalar_elements() {
-    let error = compile_and_run_expect_failure(
+fn sort_orders_runtime_typed_nested_arrays() {
+    let out = compile_and_run(
         r#"<?php
-$decoded = json_decode("[[2],[1],[]]", true);
+$decoded = json_decode("[[2],[1,5],[1],[]]", true);
 $values = [];
 foreach ($decoded as $value) {
     $values[] = $value;
 }
 sort($values);
+echo json_encode($values);
+"#,
+    );
+    assert_eq!(out, "[[],[1],[2],[1,5]]");
+}
+
+/// Verifies Mixed sorting still refuses a resource, which the shared ordering cannot rank.
+#[test]
+fn sort_rejects_runtime_typed_resources() {
+    let error = compile_and_run_expect_failure(
+        r#"<?php
+$values = [fopen("php://memory", "r"), 1];
+sort($values);
 "#,
     );
     assert!(
-        error.contains("sorting Mixed arrays containing non-scalar values is not supported"),
+        error.contains("sorting arrays containing resources is not supported"),
         "unexpected runtime diagnostic: {error}"
     );
 }

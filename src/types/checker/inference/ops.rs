@@ -168,7 +168,9 @@ impl Checker {
                 // `__rt_php_compare`'s two-string leg already implements. Rejecting them
                 // made the ordinary character-range idiom (`$c >= '0' && $c <= '9'`) a
                 // compile error and pushed callers onto `ord()` (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = orders_as_strings(&lt, &rt)
+                    || orders_containers(&lt, &rt)
+                    || orders_object_with_string(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -208,7 +210,9 @@ impl Checker {
                 // `<=>` is the same ordering as `<` and `>`, only reported as -1/0/1, so it
                 // accepts the same two-string pair rather than leaving `"a" <=> "b"` a
                 // compile error while `"a" < "b"` works (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = orders_as_strings(&lt, &rt)
+                    || orders_containers(&lt, &rt)
+                    || orders_object_with_string(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -1759,6 +1763,63 @@ fn orders_as_strings(lt: &PhpType, rt: &PhpType) -> bool {
         (lt, rt),
         (PhpType::Str, PhpType::Str) | (PhpType::Str, PhpType::Mixed) | (PhpType::Mixed, PhpType::Str)
     )
+}
+
+/// Returns `true` when an ordering comparison may meet two arrays or two objects, which PHP
+/// orders by their size and then by the first entry that differs.
+///
+/// Each side must be able to hold a container, and at least one must declare it; a union may
+/// add the scalar and null members `__rt_php_compare` resolves by run-time kind.
+fn orders_containers(lt: &PhpType, rt: &PhpType) -> bool {
+    /// Accepts the value kinds the runtime ordering table compares.
+    fn orderable(ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().all(orderable),
+            PhpType::Object(_) | PhpType::Str | PhpType::Mixed | PhpType::Int | PhpType::Float
+            | PhpType::Bool | PhpType::False | PhpType::Void => true,
+            _ => is_array_operand_type(ty),
+        }
+    }
+    /// Tests for a declared array or object alternative.
+    fn declared(ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().any(declared),
+            _ => matches!(ty, PhpType::Object(_)) || is_array_operand_type(ty),
+        }
+    }
+    orderable(lt) && orderable(rt)
+        && (declared(lt) || declared(rt))
+        && crate::ir::may_compare_containers(lt, rt)
+}
+
+/// Returns `true` when an ordering comparison may meet an object beside a string, which PHP
+/// orders by the object's `__toString()` (an object without that method is the greater side).
+///
+/// One side must be able to hold an object and the other a string; a union may add only
+/// scalar and null members, which `__rt_php_compare` resolves by run-time kind.
+fn orders_object_with_string(lt: &PhpType, rt: &PhpType) -> bool {
+    /// Tests every value kind of a type, looking through nested unions.
+    fn all(ty: &PhpType, accepts: fn(&PhpType) -> bool) -> bool {
+        match ty {
+            PhpType::Union(members) => members.iter().all(|member| all(member, accepts)),
+            _ => accepts(ty),
+        }
+    }
+    /// Accepts the value kinds the runtime ordering table compares.
+    fn orderable(ty: &PhpType) -> bool {
+        matches!(ty, PhpType::Object(_) | PhpType::Str | PhpType::Mixed | PhpType::Int
+            | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Void)
+    }
+    /// Tests for a declared object alternative; `mixed` alone does not opt a pair in.
+    fn has_object(ty: &PhpType) -> bool {
+        !all(ty, |ty| !matches!(ty, PhpType::Object(_)))
+    }
+    /// Tests for an alternative that can hold a string.
+    fn has_string(ty: &PhpType) -> bool {
+        !all(ty, |ty| !matches!(ty, PhpType::Str | PhpType::Mixed))
+    }
+    all(lt, orderable) && all(rt, orderable)
+        && ((has_object(lt) && has_string(rt)) || (has_string(lt) && has_object(rt)))
 }
 
 /// Returns `true` if `ty` is a valid operand type for arithmetic operators (`+ - * / % **`).
