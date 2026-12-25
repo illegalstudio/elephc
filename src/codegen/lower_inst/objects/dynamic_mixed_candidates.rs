@@ -605,6 +605,11 @@ fn constructor_is_compiler_only(declaring: &str) -> bool {
             | "ftp\\connection" | "curlhandle" | "curlmultihandle" | "curlsharehandle"
             | "curlsharepersistenthandle" | "pgsql\\connection" | "pgsql\\result"
             | "pgsql\\lob" | "pdostatement" | "pdorow" | "gdimage" | "tidynode"
+            // IntlBreakIterator exposes a public zero-parameter constructor only to throw
+            // PHP's "Call to private IntlBreakIterator::__construct()" Error. Refusing
+            // surplus arguments inline would report ArgumentCountError and clear the Intl
+            // error state instead of running that guard.
+            | "intlbreakiterator"
     )
 }
 
@@ -669,8 +674,25 @@ fn surplus_argument_refusal(
     }
     (
         DynamicNewRefusalKind::ArgumentCount,
-        too_many_arguments_message(declaring, arg_count, regular, exact),
+        too_many_arguments_message(
+            php_visible_constructor_owner(declaring),
+            arg_count,
+            regular,
+            exact,
+        ),
     )
+}
+
+/// The class PHP names as the constructor's owner in arity diagnostics.
+///
+/// PDOException and mysqli_sql_exception have no PHP-visible constructor of their own:
+/// PHP inherits Exception::__construct(), so `new $c(...)` with surplus arguments reports
+/// `Exception::__construct() expects ...`, not the prelude adapter's class name.
+fn php_visible_constructor_owner(declaring: &str) -> &str {
+    match php_symbol_key(declaring.trim_start_matches('\\')).as_str() {
+        "pdoexception" | "mysqli_sql_exception" => "Exception",
+        _ => declaring,
+    }
 }
 
 /// php's wording for a builtin constructor the site passes too many arguments to.

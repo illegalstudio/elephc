@@ -297,6 +297,31 @@ echo "after=", intl_get_error_code(), "\n";
     );
 }
 
+/// Verifies `new $c(1)` targeting IntlBreakIterator reaches the guard-only constructor's
+/// private-constructor Error and keeps the preceding Intl error state, as PHP 8.5 does.
+#[test]
+fn test_review_dynamic_new_intl_break_iterator_reports_private_constructor_error() {
+    if skip_without_intl("test_review_dynamic_new_intl_break_iterator_reports_private_constructor_error") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(1); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+numfmt_create("en_US", -1);
+echo intl_get_error_code() === 0 ? "before=zero\n" : "before=error\n";
+f("IntlBreakIterator");
+echo intl_get_error_code() === 0 ? "after=zero\n" : "after=error\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "before=error\n\
+         Error: Call to private IntlBreakIterator::__construct() from global scope\n\
+         after=error\n"
+    );
+}
+
 /// Verifies `MessageFormatter`'s prelude constructor reports PHP's exact arity for surplus
 /// arguments from `new $c(...)` instead of reading its adapter defaults as optional parameters.
 #[test]
