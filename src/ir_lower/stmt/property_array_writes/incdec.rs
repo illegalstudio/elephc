@@ -32,6 +32,21 @@ pub(super) fn ordinary(
     // The update reads the element first; PHP rejects a null receiver before that read.
     runtime_receivers::reject_null_receiver(ctx, receiver, property, span);
     runtime_receivers::guard_readwrite(ctx, receiver, property, span);
+    with_mixed_property_fetched_for_update(ctx, receiver, property, span, |ctx| {
+        ordinary_fetched(ctx, receiver, property, index, key, increment, results, span);
+    }, |ctx| {
+        if results.is_some() {
+            let null = lower_expr(ctx, &Expr::new(ExprKind::Null, span));
+            publish_value_incdec(ctx, results, null, null, span);
+        }
+    });
+}
+
+/// Steps the element once the property holds a container the update may read.
+fn ordinary_fetched(
+    ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, property: &str,
+    index: LoweredValue, key: &Expr, increment: bool, results: Option<ValueIncDecLocals<'_>>, span: Span,
+) {
     let ty = ctx.builder.value_php_type(receiver.value);
     let borrowed = ctx.emit_value(Op::Borrow, vec![receiver.value], None, ty.clone(),
         Op::Borrow.default_effects(), Some(span));

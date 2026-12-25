@@ -45,6 +45,15 @@ fn ordinary_compound(
     // The update reads the element first; PHP rejects a null receiver before that read.
     runtime_receivers::reject_null_receiver(ctx, object, property, span);
     runtime_receivers::guard_readwrite(ctx, object, property, span);
+    with_mixed_property_fetched_for_update(ctx, object, property, span,
+        |ctx| compound_fetched(ctx, object, property, index, value, op, key, span, diagnosed), |_| {});
+}
+
+/// Reads, computes and stores the element once the property holds a container it may read.
+fn compound_fetched(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, index: LoweredValue,
+    value: LoweredValue, op: &BinOp, key: &Expr, span: Span, diagnosed: bool,
+) {
     let ty = ctx.builder.value_php_type(object.value);
     let borrowed = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,
         Op::Borrow.default_effects(), Some(span));

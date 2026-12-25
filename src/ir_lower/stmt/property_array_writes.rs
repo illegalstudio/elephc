@@ -247,7 +247,8 @@ fn reads_property_array_element(read: &Expr, object: &Expr, property: &str, inde
 /// Rejects a null receiver before a prelude statement reads the element `target` names, the
 /// first step of an expression `++`/`--` or compound update of `$receiver->p[k]`.
 ///
-/// PHP fetches the property for read-write there and throws before any read. The parser binds
+/// PHP fetches the property for read-write there and throws before any read; the same fetch
+/// converts `false` in a `mixed` property and rejects its scalars. The parser binds
 /// a computed receiver to a variable and replays a side-effect-free one, so the receiver is a
 /// variable or an element of array storage (`$nodes[5]`); both are probed.
 pub(crate) fn reject_null_receiver_before_element_read(
@@ -268,6 +269,16 @@ pub(crate) fn reject_null_receiver_before_element_read(
         // The probe reports PHP's one `Undefined array key` warning for a missed element.
         let probe = crate::ir_lower::expr::lower_expr(ctx, object);
         runtime_receivers::reject_null_receiver_probe(ctx, probe, property, span);
+    }
+    let mut root = object.as_ref();
+    while let ExprKind::PropertyAccess { object, .. } = &root.kind { root = object; }
+    if matches!(root.kind, ExprKind::Variable(_) | ExprKind::This)
+        && static_receiver_storage(ctx, array) == Some(PhpType::Mixed)
+    {
+        let object = lower_expr(ctx, object);
+        let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
+        with_mixed_property_fetched_for_update(ctx, receiver.value, property, span, |_| {}, |_| {});
+        receiver.finish(ctx, span);
     }
 }
 
@@ -376,7 +387,10 @@ pub(super) fn lower_property_array_assign_with_update(
     let index_expression = index;
     let delayed_incdec = match update {
         PropertyElementUpdate::IncDec(increment) if (ctx.classes.contains_key("SimpleXMLElement")
-            || runtime_receivers::may_need_guard(ctx, property, PropertyDimensionFetchMode::ReadWrite))
+            || runtime_receivers::may_need_guard(ctx, property, PropertyDimensionFetchMode::ReadWrite)
+            || static_receiver_storage(ctx, &Expr::new(ExprKind::PropertyAccess {
+                object: Box::new(object.clone()), property: property.into(),
+            }, span)) == Some(PhpType::Mixed))
             && !known_buffer_property(ctx, object, property) => Some(increment),
         _ => None,
     };
@@ -980,20 +994,12 @@ fn lower_php_array_property_write(
     span: Span,
     key_already_diagnosed: bool,
 ) {
-    let data = ctx.intern_string(property);
     // A `mixed` property may hold a scalar or `false`, which the boxed writers reject or
     // convert as PHP does instead of dropping the write.
     let mixed = object_property_type(ctx, object.value, property)
         .is_some_and(|ty| ty == PhpType::Mixed);
-    let array = ctx.emit_value(
-        Op::PropGetForWrite,
-        vec![object.value],
-        Some(Immediate::Data(data)),
-        if mixed { PhpType::Mixed } else { PhpType::php_array() },
-        Op::PropGetForWrite.default_effects(),
-        Some(span),
-    );
-    ctx.builder.set_value_ownership(array.value, Ownership::Borrowed);
+    let storage = if mixed { PhpType::Mixed } else { PhpType::php_array() };
+    let array = fetch_property_for_write(ctx, object, property, storage, span);
     if mixed {
         let Some(index) = index else {
             lower_mixed_property_append(ctx, array, value, span);
@@ -1027,13 +1033,76 @@ fn lower_php_array_property_write(
     }
 }
 
+/// Borrows a declared property's writable container.
+fn fetch_property_for_write(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, storage: PhpType, span: Span,
+) -> LoweredValue {
+    let data = ctx.intern_string(property);
+    let array = ctx.emit_value(
+        Op::PropGetForWrite,
+        vec![object.value], Some(Immediate::Data(data)), storage,
+        Op::PropGetForWrite.default_effects(),
+        Some(span),
+    );
+    ctx.builder.set_value_ownership(array.value, Ownership::Borrowed);
+    array
+}
+
+/// Runs `update` after PHP's write fetch of an unhooked `mixed` property, so `false` converts and
+/// scalars throw before the element read. When the deprecation handler replaced the property, PHP
+/// drops the update: `detached` runs instead. Other properties run `update` directly.
+fn with_mixed_property_fetched_for_update(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, span: Span,
+    update: impl FnOnce(&mut LoweringContext<'_, '_>), detached: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
+    let ty = ctx.builder.value_php_type(object.value);
+    let hooked = crate::ir_lower::expr::singular_object_class(&ty)
+        .and_then(|(class, _)| ctx.classes.get(class.trim_start_matches('\\')))
+        .and_then(|info| info.property_hooks.get(property))
+        .is_some_and(|hooks| hooks.any());
+    if hooked || object_property_type(ctx, object.value, property) != Some(PhpType::Mixed) {
+        update(ctx);
+        return;
+    }
+    let array = fetch_property_for_write(ctx, object, property, PhpType::Mixed, span);
+    // The callback may release the property's box: keep one owner across it.
+    let (array, owner) = super::nested_array_writes::root_static_update_receiver(ctx, array, span);
+    let attached = super::static_false_parent::normalize_for_update(ctx, array, span);
+    let initialized = ctx.initialized_slots_snapshot();
+    let run = ctx.builder.create_named_block("property.update.attached", Vec::new());
+    let skip = ctx.builder.create_named_block("property.update.detached", Vec::new());
+    let done = ctx.builder.create_named_block("property.update.done", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: attached.value, then_target: run, then_args: Vec::new(),
+        else_target: skip, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(run);
+    if super::nested_write_guards::guard_scalar_write_parent(ctx, array, span) {
+        update(ctx);
+        branch_to(ctx, done);
+    }
+    ctx.builder.position_at_end(skip);
+    ctx.restore_initialized_slots(initialized.clone());
+    detached(ctx);
+    branch_to(ctx, done);
+    ctx.builder.position_at_end(done);
+    ctx.restore_initialized_slots(initialized);
+    if let Some(owner) = owner {
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
+    }
+}
+
 /// Appends to a `mixed` property after rejecting scalars and converting `false`.
+///
+/// The property's box is rooted first: the deprecation handler may replace the property and
+/// release it, and the append then lands in the detached box.
 fn lower_mixed_property_append(
     ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue, span: Span,
 ) {
     if !super::nested_write_guards::guard_array_push_parent(ctx, array, value, &[], span) {
         return;
     }
+    let (array, owner) = super::nested_array_writes::root_static_update_receiver(ctx, array, span);
     let append = |ctx: &mut LoweringContext<'_, '_>| {
         ctx.emit_void(Op::MixedArrayAppend, vec![array.value, value.value], None,
             Op::MixedArrayAppend.default_effects(), Some(span));
@@ -1044,6 +1113,9 @@ fn lower_mixed_property_append(
     let pending = super::nested_false_errors::capture(ctx, array, span);
     super::nested_false_errors::handle_pending(ctx, pending, None, span, append);
     append(ctx);
+    if let Some(owner) = owner {
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
+    }
 }
 
 /// Mutates an erased array-or-Traversable property and publishes any COW replacement.
