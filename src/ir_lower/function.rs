@@ -1741,6 +1741,7 @@ pub(crate) fn lower_closure_function(
         parent,
         source_is_generator,
         collector.boxed,
+        by_ref_return,
     );
     signature.by_ref_return = by_ref_return;
     lower_closure_function_with_signature(
@@ -1796,6 +1797,7 @@ pub(crate) fn lower_closure_function_with_context(
         parent,
         source_is_generator,
         collector.boxed,
+        by_ref_return,
     );
     signature.by_ref_return = by_ref_return;
     if let Some(contextual_return_type) = contextual_return_type {
@@ -2885,6 +2887,7 @@ fn closure_signature_from_ast(
     ctx: &LoweringContext<'_, '_>,
     source_is_generator: bool,
     boxed_collector: bool,
+    by_ref_return: bool,
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
@@ -2909,10 +2912,22 @@ fn closure_signature_from_ast(
         {
             body_params[index].1 = PhpType::php_array();
         }
+        // `Closure::bind()` can give the closure a receiver of an unrelated class, whose members
+        // hold other types, while this signature stays the one built here. What it returns
+        // through `$this` is therefore typed as a runtime-shaped receiver's. A by-reference
+        // return aliases the property slot itself, so it keeps the enclosing class's slot type.
+        let mut return_captures = captures.to_vec();
+        if !by_ref_return {
+            for (name, ty, _) in &mut return_captures {
+                if name == "this" {
+                    *ty = PhpType::Mixed;
+                }
+            }
+        }
         if let Some(return_ty) =
             direct_closure_return_type(
                 body,
-                captures,
+                &return_captures,
                 &body_params,
                 ctx,
             )
@@ -2956,8 +2971,8 @@ fn join_closure_return_arms(left: PhpType, right: PhpType) -> PhpType {
 /// metadata first. A bare `return $x` where `$x` is a parameter must adopt the parameter's
 /// declared type (e.g. `mixed`) rather than falling back to the syntactic integer default,
 /// which would otherwise coerce a boxed Mixed argument to an integer on return. A
-/// `return $obj->prop` where `$obj` is a captured/parameter object of a known class adopts
-/// the property's declared type, so a `fn &() => $o->items` closure returns the array type
+/// `return $obj->prop` where `$obj` is an object of a known class adopts the property's
+/// declared type, so a `fn &() => $o->items` closure returns the array type
 /// rather than the syntactic integer default. An array literal built out of those same
 /// variables and scoped constants resolves its element/value slots the same way (see
 /// `direct_closure_return_array_type`). A call resolves through the same metadata ordinary
@@ -3071,6 +3086,15 @@ fn direct_closure_return_expr_type(
         ExprKind::ArrayAccess { array, .. } => {
             return direct_closure_return_element_type(array, captures, params, ctx);
         }
+        ExprKind::PropertyAccess { object, property } => {
+            return direct_closure_return_property_type(object, property, captures, params, ctx);
+        }
+        ExprKind::Cast { target: CastType::Array, expr: source } => {
+            // An unrecorded source is dispatched on its runtime tag, so it is a boxed array:
+            // the syntactic fallback typed `(array) $r` as `array<int>` whatever `$r` holds.
+            return recorded_closure_operand_type(source, captures, params, ctx)
+                .map_or_else(PhpType::php_array, |ty| crate::types::array_cast_result_type(&ty));
+        }
         _ => {}
     }
     // An array literal returned directly is stamped with this inferred type and its elements
@@ -3140,84 +3164,80 @@ fn direct_closure_return_expr_type(
             return plan.result_type(op);
         }
     }
-    if let ExprKind::PropertyAccess { object, property } = &expr.kind {
-        let receiver_name = match &object.kind {
-            ExprKind::Variable(name) => Some(name.as_str()),
-            ExprKind::This => Some("this"),
-            _ => None,
-        };
-        if let Some(receiver_name) = receiver_name {
-            let receiver_ty = captures
-                .iter()
-                .find(|(capture_name, _, _)| capture_name == receiver_name)
-                .map(|(_, ty, _)| ty)
-                .or_else(|| {
-                    params
-                        .iter()
-                        .find(|(param_name, _)| param_name == receiver_name)
-                        .map(|(_, ty)| ty)
-                });
-            match receiver_ty {
-                Some(PhpType::Object(class)) => {
-                    if let Some(info) = ctx.classes.get(class.trim_start_matches('\\')) {
-                        if let Some((_, ty)) =
-                            info.properties.iter().find(|(name, _)| name == property)
-                        {
-                            return ty.clone();
-                        }
-                    }
-                    if receiver_name == "this" {
-                        // A method-defined closure may later be rebound to an unrelated class.
-                        // Its signature keeps the enclosing `$this` type so ordinary known
-                        // properties remain precise, but a property absent from that class is
-                        // resolved against the eventual bound receiver and must stay boxed.
-                        return PhpType::Mixed;
-                    }
-                }
-                Some(receiver_ty) if receiver_ty.codegen_repr() == PhpType::Mixed => {
-                    // A runtime-shaped receiver makes the property runtime-shaped too. Falling
-                    // through to syntactic inference stamps an otherwise unknown property read
-                    // as `int`; a later scoped `Closure::bind` clone can then find a string slot
-                    // correctly but coerce that string through the stale integer signature.
-                    return PhpType::Mixed;
-                }
-                _ => {}
-            }
-        }
-    }
     crate::types::checker::infer_expr_type_syntactic(expr)
 }
 
 /// Returns the type of an element read of `array` returned directly from a closure.
 ///
 /// `return $r["b"];` took the syntactic `Int` default, so a string or float element came back
-/// cast to int. The element is typed from its receiver when the receiver's type comes from
-/// recorded metadata: a capture or parameter, a property, a call, or a nested read of one.
-/// Every other receiver (a cast, a literal, an array union, a merge) may carry an `array<int>`
-/// that is only a syntactic guess, and reading its real element as a raw integer returned a
-/// string's address, so those reads are a boxed `Mixed`, which holds any element.
+/// cast to int. A receiver whose type is not recorded yields a boxed `Mixed`, which holds any
+/// element (see `recorded_closure_operand_type`).
 fn direct_closure_return_element_type(
     array: &crate::parser::ast::Expr,
     captures: &[(String, PhpType, bool)],
     params: &[(String, PhpType)],
     ctx: &LoweringContext<'_, '_>,
 ) -> PhpType {
-    match &array.kind {
+    recorded_closure_operand_type(array, captures, params, ctx)
+        .and_then(|ty| crate::ir_lower::expr::element_read_type_of_receiver(ctx, &ty))
+        .unwrap_or(PhpType::Mixed)
+}
+
+/// Returns the type of a `$property` read of `object` returned directly from a closure.
+///
+/// Only a slot of a class or record the receiver is recorded to be has a type of its own. Every
+/// other read is a boxed `Mixed`: a runtime-shaped or nullable receiver, a dynamic or `__get()`
+/// property, and any property of a `$this` that may be rebound. The syntactic `Int` default used
+/// for those before coerced a string property to `0`.
+fn direct_closure_return_property_type(
+    object: &crate::parser::ast::Expr,
+    property: &str,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> PhpType {
+    recorded_closure_operand_type(object, captures, params, ctx)
+        .and_then(|ty| {
+            crate::ir_lower::expr::property_read_type_of_receiver(ctx, &ty, property)
+        })
+        .unwrap_or(PhpType::Mixed)
+}
+
+/// Returns the type of the receiver or cast source `operand` of a directly returned closure
+/// expression when recorded metadata names it, or `None` when it would only be a guess.
+///
+/// Recorded types come from a capture or parameter, a property, a call, or a read of one.
+/// Every other operand (a cast, a literal, an array union, a merge) may carry an `array<int>`
+/// that is only a syntactic guess, and reading its real element as a raw integer returned a
+/// string's address, so callers must box what they derive from it.
+fn recorded_closure_operand_type(
+    operand: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> Option<PhpType> {
+    let named = |name: &str| {
+        captures
+            .iter()
+            .find(|(capture_name, _, _)| capture_name == name)
+            .map(|(_, ty, _)| ty)
+            .or_else(|| params.iter().find(|(param_name, _)| param_name == name).map(|(_, ty)| ty))
+            .cloned()
+    };
+    match &operand.kind {
         ExprKind::ErrorSuppress(inner) => {
-            direct_closure_return_element_type(inner, captures, params, ctx)
+            recorded_closure_operand_type(inner, captures, params, ctx)
         }
-        ExprKind::Variable(_)
-        | ExprKind::ArrayAccess { .. }
+        ExprKind::Variable(name) => named(name),
+        ExprKind::This => named("this"),
+        ExprKind::ArrayAccess { .. }
         | ExprKind::PropertyAccess { .. }
-        | ExprKind::This
         | ExprKind::FunctionCall { .. }
         | ExprKind::MethodCall { .. }
         | ExprKind::StaticMethodCall { .. } => {
-            let receiver_ty = direct_closure_return_expr_type(array, captures, params, ctx);
-            crate::ir_lower::expr::element_read_type_of_receiver(ctx, &receiver_ty)
-                .unwrap_or(PhpType::Mixed)
+            Some(direct_closure_return_expr_type(operand, captures, params, ctx))
         }
-        _ => PhpType::Mixed,
+        _ => None,
     }
 }
 

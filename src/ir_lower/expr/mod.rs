@@ -352,7 +352,7 @@ pub(crate) use string_concat::string_value_needs_persistence;
 pub(crate) use string_concat::persist_pending_string;
 pub(super) use assoc_array_literals::{
     array_access_expr_value_type_for_ir, element_read_type_of_receiver, method_call_expr_type_for_ir,
-    property_access_expr_type_for_ir,
+    property_access_expr_type_for_ir, property_read_type_of_receiver,
 };
 pub(super) use call_return_types::call_return_type;
 pub(super) use scalar_param_guards::install_param_decl_lines;
