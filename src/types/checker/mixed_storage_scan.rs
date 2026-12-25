@@ -117,6 +117,9 @@ struct Facts {
     /// Every local that receives `$local[$key] = &$source` in this body, recorded into
     /// [`Checker::reference_entry_locals`]. A closure body gets its own scan, like `contains_eval`.
     reference_entry_receivers: HashSet<String>,
+    /// Every local written as a bare `&$local` anywhere in this body (`[&$j]`, `f(&$j)` forms
+    /// that reach the scan), recorded into [`Checker::reference_taken_locals`].
+    reference_targets: HashSet<String>,
     /// Every guard region opened while walking this body, indexed by the id stored in
     /// [`AssignSite::guard_region`]. Kept after the region closes: transparency is decided later,
     /// once all of the region's assignments are known.
@@ -173,6 +176,7 @@ impl Checker {
         self.body_contains_eval = facts.contains_eval;
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
+        self.reference_taken_locals = std::mem::take(&mut facts.reference_targets);
 
         // This visit RE-DECIDES every assignment site in this body, so a decision a SUPERSEDED
         // walk recorded for one of them is dropped first. The checker walks a body more than
@@ -1138,7 +1142,12 @@ fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
                 collect_expr(checker, value, depth + 1, facts);
             }
         },
-        ExprKind::Reference(inner) => collect_expr(checker, inner, depth, facts),
+        ExprKind::Reference(inner) => {
+            if let ExprKind::Variable(name) = &inner.kind {
+                facts.reference_targets.insert(name.clone());
+            }
+            collect_expr(checker, inner, depth, facts)
+        }
         // An expression-form assignment yields the stored value to its enclosing expression, so
         // re-binding it to boxed storage has no single well-defined result to hand back.
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
