@@ -33,7 +33,12 @@ builtin! {
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let ty1 = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty1, false);
-    if !matches!(ty1, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    // A `mixed` first argument (e.g. an untyped method result) defers the array check to
+    // runtime, like php-src: only a statically known non-array is a compile error.
+    if !matches!(
+        ty1,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
+    ) {
         return Err(CompileError::new(
             cx.span,
             &format!("{}() first argument must be array", cx.name),

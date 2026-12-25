@@ -117,6 +117,12 @@ macro_rules! xml_contract {
 
 /// The `ext/xml` and `ext/xmlwriter` function contracts, in PHP's stub order.
 pub(crate) static CONTRACTS: &[BuiltinContract] = &[
+    xml_contract!("dom_import_simplexml", Dom, PreludeProvided,
+        [param!("node", Object)],
+        TypeSpec::Mixed, "Imports a SimpleXML element as a DOM node."),
+    xml_contract!("dom\\import_simplexml", Dom, PreludeProvided,
+        [param!("node", Object)],
+        TypeSpec::Mixed, "Imports a SimpleXML element as a DOM node (namespaced alias)."),
     xml_contract!("simplexml_import_dom", Simplexml, PreludeProvided,
         [param!("node", Object), param!("class_name", ?Str = DefaultSpec::Str("SimpleXMLElement"))],
         TypeSpec::Mixed, "Imports a DOM node as a SimpleXML element."),
@@ -130,6 +136,24 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
          param!("options", Int = DefaultSpec::Int(0)), param!("namespace_or_prefix", Str = DefaultSpec::Str("")),
          param!("is_prefix", Bool = DefaultSpec::Bool(false))],
         TypeSpec::Mixed, "Parses XML bytes into a SimpleXML element."),
+    // -- ext/libxml --
+    xml_contract!("libxml_use_internal_errors", Libxml, PreludeProvided,
+        [param!("use_errors", ?Bool = DefaultSpec::Null)],
+        TypeSpec::Bool, "Collects libxml errors in a list instead of raising warnings; returns the previous mode."),
+    xml_contract!("libxml_get_errors", Libxml, PreludeProvided, [],
+        TypeSpec::Array, "Returns the collected libxml errors as LibXMLError objects."),
+    xml_contract!("libxml_get_last_error", Libxml, PreludeProvided, [],
+        TypeSpec::Mixed, "Returns the last libxml error, or false when there is none."),
+    xml_contract!("libxml_clear_errors", Libxml, PreludeProvided, [],
+        TypeSpec::Void, "Clears the collected libxml errors and the last error."),
+    xml_contract!("libxml_set_external_entity_loader", Libxml, PreludeProvided,
+        [param!("loader", ?Callable = DefaultSpec::Null)],
+        TypeSpec::Nullable(&TypeSpec::Callable), "Sets the external entity loader callback; returns the previous one, or null."),
+    xml_contract!("libxml_get_external_entity_loader", Libxml, PreludeProvided, [],
+        TypeSpec::Nullable(&TypeSpec::Callable), "Returns the current external entity loader callback, or null."),
+    xml_contract!("libxml_set_streams_context", Libxml, PreludeProvided,
+        [param!("context", Mixed)],
+        TypeSpec::Void, "Sets the streams context used when loading external entities."),
     // -- ext/xml --
     xml_contract!(
         "xml_parser_create", Xml, PreludeProvided,

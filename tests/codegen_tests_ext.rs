@@ -105,6 +105,11 @@ mod codegen {
     mod intl_review_fixes;
     mod simplexml;
     mod simplexml_php_src;
+    mod dom_php_src;
+    mod libxml_errors;
+    mod libxml_php_src;
+    mod php_src_corpus;
+    mod php_tags;
     mod tidy_php_src;
     mod tidy;
     mod zip_php_src;

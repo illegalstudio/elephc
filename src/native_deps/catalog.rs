@@ -411,7 +411,7 @@ const LIBXML2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         body_limit: 16 * 1024 * 1024,
         mirrors: &[],
     },
-    recipe_revision: 11,
+    recipe_revision: 12,
     dependencies: &[],
     supported_targets: TARGETS,
     ordered_link_outputs: LIBXML2_ARCHIVES,
@@ -1096,7 +1096,7 @@ mod tests {
         assert!(version.retained_headers.contains(&"include/libxml/xmlversion.h"));
         assert!(version.retained_headers.contains(&"include/libxml/xmlwriter.h"));
         assert!(version.retained_headers.iter().all(|header| header.starts_with("include/libxml/") && header.ends_with(".h")));
-        assert_eq!(version.recipe_revision, 11);
+        assert_eq!(version.recipe_revision, 12);
         assert!(version.dependencies.is_empty());
         assert_eq!(version.supported_targets, TARGETS);
     }

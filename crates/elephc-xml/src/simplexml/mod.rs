@@ -27,14 +27,22 @@ use std::rc::{Rc, Weak};
 use ffi::Node;
 
 /// Owns a libxml2 document; weak indexes never keep retired native storage alive.
+///
+/// A document viewed through `simplexml_import_dom()` belongs to the DOM engine: `owner`
+/// keeps that engine's document alive and the native tree is never freed from here.
 struct Document {
     raw: Node,
     detached: RefCell<HashMap<Node, Weak<RetiredSubtree>>>,
     pins: RefCell<HashMap<Node, Weak<NodePin>>>,
+    owner: Option<Rc<crate::dom::DomDocument>>,
 }
 impl Drop for Document {
     /// Releases the attached document after all independently retired owners have died.
-    fn drop(&mut self) { unsafe { ffi::doc_free(self.raw); } }
+    fn drop(&mut self) {
+        if self.owner.is_none() {
+            unsafe { ffi::doc_free(self.raw); }
+        }
+    }
 }
 
 /// Owns one parentless clone until exposed pins take responsibility for its storage.
@@ -349,6 +357,15 @@ unsafe fn parse_file(filename: *const c_char, options: i64, namespace: impl AsRe
     diagnostics::capture(messages);
     from_document(raw, namespace, prefix)
 }
+
+/// Clears the pending diagnostic text before a DOM parse, sharing SimpleXML's warning channel.
+pub(crate) fn diagnostics_reset() { diagnostics::reset(); }
+
+/// Hands a DOM parse's shim diagnostics to the shared warning channel (`elephc_xml_sx_diagnostics`).
+pub(crate) unsafe fn diagnostics_capture(raw: *mut c_char) { diagnostics::capture(raw); }
+
+/// Sets a document's declared encoding (`new DOMDocument('1.0', 'UTF-8')`).
+pub(crate) unsafe fn set_document_encoding(doc: Node, encoding: *const c_char) { ffi::set_encoding(doc, encoding); }
 
 /// Adopts every parsed document, including recovery results without a root element.
 fn from_document(raw: Node, namespace: impl AsRef<[u8]>, prefix: bool) -> Option<View> {

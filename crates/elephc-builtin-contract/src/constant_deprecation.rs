@@ -85,6 +85,7 @@ static GLOBAL_CONSTANT_DEPRECATIONS: &[(&str, ConstantDeprecation)] = &[
     global("ASSERT_WARNING", "Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
     global("CURLOPT_BINARYTRANSFER", "Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2", PhpVersion::Php84),
     global("DATE_RFC7231", "Constant DATE_RFC7231 is deprecated since 8.5, as this format ignores the associated timezone and always uses GMT", PhpVersion::Php85),
+    global("DOM_PHP_ERR", "Constant DOM_PHP_ERR is deprecated since 8.4, as it is no longer used", PhpVersion::Php84),
     global("E_STRICT", "Constant E_STRICT is deprecated since 8.4, the error level was removed", PhpVersion::Php84),
     global("FILE_BINARY", "Constant FILE_BINARY is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
     global("FILE_TEXT", "Constant FILE_TEXT is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
