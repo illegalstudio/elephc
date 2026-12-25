@@ -537,6 +537,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     }
     zero_initialize_main_cleanup_locals(ctx);
     initialize_nullable_scalar_locals(ctx);
+    zero_initialize_conditionally_bound_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -625,6 +626,7 @@ pub(super) fn emit_function_prologue_with_label(
     }
     zero_initialize_function_cleanup_locals(ctx);
     initialize_nullable_scalar_locals(ctx);
+    zero_initialize_conditionally_bound_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -1186,6 +1188,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     capture_concat_base(ctx);
     zero_initialize_main_cleanup_locals(ctx);
     initialize_nullable_scalar_locals(ctx);
+    zero_initialize_conditionally_bound_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -1844,6 +1847,28 @@ fn main_cleanup_locals(ctx: &FunctionContext<'_>) -> Vec<(String, LocalSlotId, P
         .collect::<Vec<_>>();
     locals.sort_by_key(|(_, _, _, offset)| *offset);
     locals
+}
+
+/// Zero-initializes heap-typed locals that only a reference binding can fill.
+///
+/// `if ($c) { $x = &$y; } var_dump($x ?? null);` never stores into the slot of `$x`, so the
+/// cleanup lists above leave it out, yet the path that skips the binding reads its raw word.
+fn zero_initialize_conditionally_bound_locals(ctx: &mut FunctionContext<'_>) {
+    let slots = ctx.function.locals.iter()
+        .filter(|local| local.kind == LocalKind::PhpLocal
+            && ctx.has_dynamic_ref_cell_state(local.id)
+            && !ctx.local_slot_has_store(local.id)
+            && !local_slot_is_parameter(ctx.function, local.id))
+        .map(|local| (local.id, local.php_type.codegen_repr()))
+        .filter(|(_, ty)| cleanup_tracked_codegen_type(ty))
+        .collect::<Vec<_>>();
+    for (slot, ty) in slots {
+        let offset = ctx.local_offset(slot).expect("declared conditionally bound frame slot");
+        abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        if ty == PhpType::Str {
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 8);
+        }
+    }
 }
 
 /// Zero-initializes hidden ref-cell owner slots before any fallback promotion can run.

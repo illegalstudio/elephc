@@ -124,8 +124,15 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
+    ctx.conditional_references = super::conditional_references::ConditionalReferences::scan(body);
     let checkpoint = ctx.snapshot();
+    let refusals = super::diagnostics::mark();
     lower_stmts(ctx, body);
+    super::conditional_references::relower_boxed(ctx, refusals, |ctx| {
+        ctx.restore(checkpoint.clone());
+        super::conditional_references::box_parameters(ctx);
+        lower_stmts(ctx, body);
+    });
     let scalar_force = loop_carried(ctx);
     let sites = ctx.numeric_closure_sites.clone();
     let tracked = ctx.numeric_tracked_locals.clone();

@@ -17,6 +17,7 @@ mod clone_overrides;
 mod closure_param_hints;
 mod keyed_variadic_closures;
 mod closure_scopes;
+mod conditional_references;
 mod context;
 mod diagnostics;
 mod effect_refinement;

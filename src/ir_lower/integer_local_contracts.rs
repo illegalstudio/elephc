@@ -3,6 +3,7 @@
 //!
 //! Called from:
 //! - `numeric_storage::lower_body` before speculative lowering and replay.
+//! - `conditional_references::ConditionalReferences::scan` through `visit_statements`.
 //!
 //! Key details:
 //! - Conditional declarations keep subsequent writes on their existing dynamic path.
@@ -16,12 +17,21 @@ use crate::parser::ast::{Stmt, StmtKind};
 /// Collects names whose declaration may be skipped, repeated or bypassed by an exception.
 pub(super) fn conditional_declarations(body: &[Stmt]) -> HashSet<String> {
     let mut names = HashSet::new();
+    visit_statements(body, |stmt, conditional| {
+        if let (StmtKind::TypedAssign { name, .. }, true) = (&stmt.kind, conditional) {
+            names.insert(name.clone());
+        }
+    });
+    names
+}
+
+/// Calls `visit` for every statement of this body, in no particular order, with whether some path
+/// skips it. Nested function-like bodies are not entered.
+pub(super) fn visit_statements<'a>(body: &'a [Stmt], mut visit: impl FnMut(&'a Stmt, bool)) {
     let mut pending: Vec<_> = body.iter().map(|stmt| (stmt, false)).collect();
     while let Some((stmt, conditional)) = pending.pop() {
+        visit(stmt, conditional);
         match &stmt.kind {
-            StmtKind::TypedAssign { name, .. } => {
-                if conditional { names.insert(name.clone()); }
-            }
             StmtKind::Synthetic(body) | StmtKind::NamespaceBlock { body, .. } => {
                 pending.extend(body.iter().map(|stmt| (stmt, conditional)));
             }
@@ -66,7 +76,8 @@ pub(super) fn conditional_declarations(body: &[Stmt]) -> HashSet<String> {
                     pending.extend(body.iter().map(|stmt| (stmt, true)));
                 }
             }
-            StmtKind::Echo(_) | StmtKind::Assign { .. } | StmtKind::RefAssign { .. }
+            StmtKind::Echo(_) | StmtKind::Assign { .. } | StmtKind::TypedAssign { .. }
+            | StmtKind::RefAssign { .. }
             | StmtKind::ArrayAssign { .. } | StmtKind::NestedArrayAssign { .. }
             | StmtKind::ArrayPush { .. } | StmtKind::Include { .. }
             | StmtKind::IncludeOnceMark { .. } | StmtKind::Throw(_) | StmtKind::Break(_)
@@ -84,5 +95,4 @@ pub(super) fn conditional_declarations(body: &[Stmt]) -> HashSet<String> {
             | StmtKind::ExternGlobalDecl { .. } => {}
         }
     }
-    names
 }

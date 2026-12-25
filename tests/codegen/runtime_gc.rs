@@ -66,6 +66,7 @@ mod basics;
 mod branch_conditions;
 #[path = "runtime_gc/conditional_assignment_owners.rs"]
 mod conditional_assignment_owners;
+mod conditional_reference_bindings;
 #[path = "runtime_gc/receiver_parameter_owners.rs"]
 mod receiver_parameter_owners;
 mod guarded_interface_mutations;

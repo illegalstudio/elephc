@@ -760,6 +760,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
     pub(crate) conditional_local_declarations: HashSet<String>,
+    /// Which names some path binds with `=&` to a raw scalar cell while another does not.
+    pub(crate) conditional_references: super::conditional_references::ConditionalReferences,
     /// When set, loop facts reuse `numeric_closure_sites` instead of seeding
     /// another proof from the now-Mixed slots.
     pub(crate) numeric_proof_sealed: bool,
@@ -979,6 +981,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             final_mixed_locals: HashMap::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
+            conditional_references: Default::default(),
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
@@ -1626,9 +1629,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Applies a replay constraint only to its original binding, including before the first store.
     pub(crate) fn is_final_mixed_local(&self, name: &str) -> bool {
-        self.final_mixed_locals.get(name).is_some_and(|bindings| {
-            bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
-        })
+        self.conditional_references.is_boxed(name)
+            || self.final_mixed_locals.get(name).is_some_and(|bindings| {
+                bindings.contains(&self.local_binding_ordinal(name, self.local_slots.get(name).copied()))
+            })
     }
 
     /// Returns whether the current binding of `name` is a counter with a proven integer seed.
@@ -2596,6 +2600,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             return parameter.php_type.clone();
         }
+        if let Some(cell) = self.conditional_references.boxed_cell_type(variable) {
+            return cell.clone();
+        }
         if let Some(owner) = self.ref_cell_owner_slot(variable) {
             if let Some(slot) = self.local_slots.get(variable).copied() {
                 let local_type = self.builder.local_php_type(slot);
@@ -2777,7 +2784,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
         }
         let slot = self.declare_local(name, php_type.clone());
-        let is_ref_bound = self.is_ref_bound_local(name) && !uses_global && kind == LocalKind::PhpLocal;
+        // A read before the binding of a boxed name can still meet the cell of an earlier iteration.
+        let is_ref_bound = (self.is_ref_bound_local(name) || self.conditional_references.is_boxed(name))
+            && !uses_global && kind == LocalKind::PhpLocal;
         let op = match (is_ref_bound, uses_global, kind) {
             (true, _, _) if !mutation && php_type.codegen_repr() == PhpType::Mixed
                 && self.ref_cell_store_type(name, &self.builder.local_php_type(slot))
@@ -2882,7 +2891,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // in every scope. Ordinary globals remain boxed Mixed cells.
         if uses_global {
             self.global_alias_type(name)
-        } else if self.is_final_mixed_local(name) && !self.is_ref_bound_local(name) {
+        } else if self.conditional_references.is_boxed(name)
+            || (self.is_final_mixed_local(name) && !self.is_ref_bound_local(name))
+        {
             // Replay fixed the final representation. Preserve its actual runtime tag
             // instead of truncating a promoted float to the entry integer type.
             PhpType::Mixed
@@ -3185,6 +3196,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.clear_reflection_method_local(name);
         self.clear_reflection_arg_array_local(name);
         self.clear_fiber_start_sig(name);
+        self.record_conditional_value(name, value);
         if let Some(extern_type) = self.extern_global_type(name) {
             let release_source_after_store = self.value_is_owning_temporary(value);
             self.store_extern_global_name(name, value, span);
@@ -3915,8 +3927,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             Op::UnsetLocal.default_effects(),
             span,
         );
-        self.unmark_ref_bound_local(name);
+        self.conditional_references.record_value(name, &PhpType::Void);
+        let keeps_boxed_slot = !detaches_reference && self.conditional_references.is_boxed(name);
+        if !keeps_boxed_slot {
+            self.unmark_ref_bound_local(name);
+        }
         self.clear_reference_marker_array_local(name);
+        if keeps_boxed_slot {
+            // Reads of a boxed slot follow its word. Zero is the null such a read understands.
+            self.emit_void(
+                Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+                Op::ZeroLocalSlot.default_effects(), span,
+            );
+        }
         if detaches_reference {
             // UnsetLocal clears promotion state, but its null sentinel is not an inert raw
             // string pointer. Zero the old storage without widening the capture's payload ABI.
@@ -4317,6 +4340,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Emits an idempotent promotion of an initialized local into an owned fallback ref-cell.
     pub(crate) fn promote_local_ref_cell(&mut self, name: &str, span: Option<Span>) {
+        self.conditional_references.record_own_cell(name);
         let slot = self.declare_local(name, self.local_type(name));
         let fallback_ty = self.builder.local_php_type(slot);
         let owner_slot = self.declare_ref_cell_owner(name, fallback_ty.clone());
@@ -4429,6 +4453,36 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
     }
 
+    /// Records that `target` is about to join a cell of type `cell`.
+    fn record_conditional_binding(&mut self, target: &str, cell: &PhpType) {
+        let held = self.local_slots.get(target)
+            .filter(|slot| self.initialized_slots.contains(slot))
+            .map(|_| self.local_type(target));
+        self.conditional_references.record_binding(target, cell, held.as_ref());
+    }
+
+    /// Records the type an assignment gives a conditionally bound `name`.
+    ///
+    /// Checked integer arithmetic is an `int` here: only an overflow makes it a float, and a raw
+    /// slot already handled that before this analysis.
+    fn record_conditional_value(&mut self, name: &str, value: LoweredValue) {
+        if !self.conditional_references.tracks(name) {
+            return;
+        }
+        let ty = if super::numeric_storage::is_checked_int_seed(self, value.value) {
+            PhpType::Int
+        } else {
+            self.builder.value_php_type(value.value)
+        };
+        self.conditional_references.record_value(name, &ty);
+    }
+
+    /// Sets the type the reads of `target` have once it joins a cell of type `cell`.
+    fn set_bound_local_type(&mut self, target: &str, cell: PhpType) {
+        let boxed = self.conditional_references.is_boxed(target);
+        self.set_local_type(target, if boxed { PhpType::Mixed } else { cell });
+    }
+
     /// Binds one local name to the same ref-cell pointer as another local.
     pub(crate) fn alias_local_ref_cell(&mut self, target: &str, source: &str, span: Option<Span>) {
         if target == source {
@@ -4472,6 +4526,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.clear_reflection_method_local(target);
         self.clear_reflection_arg_array_local(target);
         self.clear_fiber_start_sig(target);
+        self.record_conditional_binding(target, &source_ty);
         // Declare the owner before retirement so the first syntactic binding also
         // releases an alias left by a previous execution of this loop body.
         let owner_pair = self.ref_cell_owner_slot(source).map(|source_owner| {
@@ -4481,7 +4536,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.release_replaced_local_before_ref_alias(target, span);
         let source_slot = self.declare_local(source, source_ty.clone());
         let target_slot = self.declare_local(target, source_ty.clone());
-        self.set_local_type(target, source_ty.clone());
+        self.set_bound_local_type(target, source_ty.clone());
         self.builder.emit_with_effects(
             Op::AliasLocalRefCell,
             Vec::new(),
@@ -4579,9 +4634,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     ) {
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
+        self.record_conditional_binding(target, &value_type);
         self.release_replaced_local_before_ref_alias(target, span);
         let target_slot = self.declare_local(target, value_type.clone());
-        self.set_local_type(target, value_type.clone());
+        self.set_bound_local_type(target, value_type.clone());
         let immediate = if owns_cell {
             let owner = self.declare_ref_cell_owner(target, value_type.clone());
             self.initialized_slots.insert(owner);
@@ -4612,13 +4668,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // Hidden owners start at zero but may hold a cell after a loop back-edge,
         // even before this name has been marked ref-bound during AST lowering.
         self.release_ref_cell_owner(name, span);
-        if self.is_ref_bound_local(name) {
-            return;
-        }
         let Some(slot) = self.local_slots.get(name).copied() else {
             return;
         };
-        if !self.initialized_slots.contains(&slot) {
+        let bound = self.is_ref_bound_local(name);
+        if self.conditional_references.is_boxed(name) || (!bound && !self.loop_stack.is_empty()) {
+            // Another path or an earlier iteration may have bound the name. The payload of that
+            // cell belongs to every name that shares it, so only a value the slot itself owns is
+            // retired, which the backend decides at run time.
+            self.emit_void(
+                Op::ReleaseRawLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+                Op::ReleaseRawLocalSlot.default_effects(), span,
+            );
+            return;
+        }
+        if bound || !self.initialized_slots.contains(&slot) {
             return;
         }
         // Retire the slot itself, avoiding a cleanup load whose representation may later widen.
