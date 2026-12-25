@@ -182,7 +182,7 @@ fn emit_runtime_callable_invoker_named(
 }
 
 /// Returns the scalar-parameter checks a user callable's invoker performs, emitting the shared
-/// numeric helpers the first time an `int`/`float` parameter needs them.
+/// numeric helpers the first time an `int`/`float` parameter or union member needs them.
 ///
 /// Builtin and extern descriptors (`php_return_status == false`) never check: PHP only
 /// deprecates `null` for builtins, and externs bind through the C ABI.
@@ -197,13 +197,20 @@ fn invoker_scalar_guards(
         return None;
     }
     let guarded = (0..sig.params.len())
-        .filter_map(|index| crate::types::param_binding::runtime_scalar_guard_param(sig, index))
+        .filter_map(|index| crate::types::param_binding::descriptor_scalar_param(sig, index))
         .collect::<Vec<_>>();
     if guarded.is_empty() {
         return None;
     }
     super::emit_invoker_refuse_argument_helper(ctx);
-    if !strict_only && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float)) {
+    // The routine a union shares contains its coercive conversions even when only strict
+    // callers are checked.
+    if guarded.iter().any(|ty| match ty {
+        PhpType::Union(members) => {
+            members.iter().any(|member| matches!(member, PhpType::Int | PhpType::Float))
+        }
+        ty => !strict_only && matches!(ty, PhpType::Int | PhpType::Float),
+    }) {
         super::scalar_param_guard::emit_invoker_numeric_param_helpers(ctx);
     }
     Some(crate::codegen::runtime_callable_invoker::InvokerScalarGuards {

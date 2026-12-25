@@ -45,13 +45,27 @@ pub(super) fn coerce(
     }
     if let (Some(parameter), Some(guards)) = (ctx.scalar_parameter.clone(), ctx.scalar_guards.clone()) {
         if matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-            && target_ty.is_some_and(|ty| ty.codegen_repr() == parameter.declared)
+            && target_ty.is_some_and(|ty| ty.codegen_repr() == parameter.declared.codegen_repr())
         {
-            // A boxed argument bound to a declared scalar is checked (and, for int/float,
-            // converted) before the lenient cast below could accept null, arrays or objects.
+            // A boxed argument bound to a declared scalar is checked (and, for int/float and
+            // unions, converted) before the lenient cast below could accept null, arrays or
+            // objects. A union held as a Mixed cell comes back as a new owner.
             if let Some(converted) = super::scalar_param_args::emit_guard(emitter, ctx, data, &guards, &parameter) {
-                return (converted, false);
+                let owned = converted == PhpType::Mixed;
+                return (converted, owned);
             }
+        }
+    }
+    if *source_ty == PhpType::Int && ctx.binds_boxed_scalar_union(target_ty) {
+        // PHP turns an integer default of a `?float` parameter into a float at compile time.
+        let widens = ctx.scalar_parameter.as_ref().is_some_and(|parameter| {
+            matches!(&parameter.declared, PhpType::Union(members)
+                if members.contains(&PhpType::Float) && !members.contains(&PhpType::Int))
+        });
+        if widens {
+            abi::emit_int_result_to_float_result(emitter);
+            super::emit_box_current_value_as_mixed(emitter, &PhpType::Float);
+            return (PhpType::Mixed, true);
         }
     }
     if source_ty.codegen_repr() == PhpType::Mixed

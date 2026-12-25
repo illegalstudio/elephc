@@ -375,6 +375,8 @@ mod consuming_reference_cow;
 mod magic_call_argument_owners;
 #[path = "runtime_gc/formatter_argument_owners.rs"]
 mod formatter_argument_owners;
+#[path = "runtime_gc/callable_union_binding.rs"]
+mod callable_union_binding;
 #[path = "runtime_gc/scalar_argument_binding.rs"]
 mod scalar_argument_binding;
 #[path = "runtime_gc/variadic_runtime_unpack.rs"]

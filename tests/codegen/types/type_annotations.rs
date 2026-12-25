@@ -14,7 +14,7 @@ use super::*;
 #[test]
 fn test_example_union_types_compiles_and_runs() {
     let out = compile_and_run(include_str!("../../../examples/union-types/main.php"));
-    assert_eq!(out, "41:string:ready:3:hi:none\n");
+    assert_eq!(out, "41:string:ready:3:hi:none\ninteger 5\ndouble 2.5\ninteger 7\n");
 }
 
 /// Verifies a function with a typed `array` parameter accepts an array literal and `count()` works at runtime.
