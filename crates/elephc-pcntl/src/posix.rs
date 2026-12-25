@@ -98,6 +98,12 @@ pub extern "C" fn elephc_posix_geteuid() -> i64 {
     i64::from(unsafe { libc::geteuid() })
 }
 
+/// Returns the effective group id of the calling process.
+#[no_mangle]
+pub extern "C" fn elephc_posix_getegid() -> i64 {
+    i64::from(unsafe { libc::getegid() })
+}
+
 /// Returns the process group id of the calling process.
 #[no_mangle]
 pub extern "C" fn elephc_posix_getpgrp() -> i64 {
@@ -248,6 +254,7 @@ mod tests {
     #[test]
     fn identity_queries_match_libc() {
         assert_eq!(elephc_posix_geteuid(), i64::from(unsafe { libc::geteuid() }));
+        assert_eq!(elephc_posix_getegid(), i64::from(unsafe { libc::getegid() }));
         assert_eq!(elephc_posix_getpgrp(), i64::from(unsafe { libc::getpgrp() }));
     }
 
