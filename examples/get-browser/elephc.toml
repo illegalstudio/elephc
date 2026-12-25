@@ -1,0 +1,4 @@
+# The browscap file get_browser() reads when the program starts. The path is relative to the
+# working directory, so run the program from this directory.
+[ini]
+browscap = "browscap.ini"

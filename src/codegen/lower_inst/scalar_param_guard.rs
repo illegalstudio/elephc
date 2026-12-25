@@ -848,7 +848,56 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_string_argument(
     param: &BuiltinScalarParam<'_>,
     owner_slot: usize,
 ) -> Result<()> {
-    let prefix = param.refusal_prefix("string");
+    emit_typed_string_argument(ctx, inst, value, param, owner_slot, "string")
+}
+
+/// Binds a builtin's `?string` argument by PHP's parameter rules: `null`, statically, boxed or
+/// tagged, branches to `null_label` in both modes; any other value binds as
+/// [`emit_builtin_string_argument`] binds a `string`, its refusals naming the type `?string`,
+/// and falls through with the text in the string result registers.
+pub(in crate::codegen::lower_inst) fn emit_builtin_nullable_string_argument(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    owner_slot: usize,
+    null_label: &str,
+) -> Result<()> {
+    let scratch = abi::temp_int_reg(ctx.emitter.target);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
+    abi::emit_store_to_sp(ctx.emitter, scratch, owner_slot);
+    match ctx.raw_value_php_type(value)?.codegen_repr() {
+        PhpType::Void | PhpType::Never => {
+            abi::emit_jump(ctx.emitter, null_label);
+            return Ok(());
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            // -- a null cell pointer or a boxed null is php's null --
+            ctx.load_value_to_result(value)?;
+            emit_branch_if_null_cell(ctx, null_label);
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            let tag = abi::int_result_reg(ctx.emitter);
+            super::enums::emit_mixed_tag_branch(ctx, tag, 8, null_label);
+        }
+        PhpType::TaggedScalar => {
+            ctx.load_value_to_result(value)?;
+            crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, null_label);
+        }
+        _ => {}
+    }
+    emit_typed_string_argument(ctx, inst, value, param, owner_slot, "?string")
+}
+
+/// Binds a `string`-like builtin argument, naming the parameter type `ty` in its refusals.
+fn emit_typed_string_argument(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    owner_slot: usize,
+    ty: &str,
+) -> Result<()> {
+    let prefix = param.refusal_prefix(ty);
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     abi::emit_load_int_immediate(ctx.emitter, scratch, 0);

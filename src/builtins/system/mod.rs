@@ -104,6 +104,7 @@ pub mod gc_enable;
 pub mod gc_enabled;
 pub mod gc_mem_caches;
 pub mod gc_status;
+pub mod get_browser;
 pub mod get_cfg_var;
 pub mod get_defined_constants;
 pub mod get_defined_functions;

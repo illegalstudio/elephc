@@ -30,6 +30,9 @@ mod mbstring;
 #[path = "cdylib/apm.rs"]
 mod apm;
 
+#[path = "cdylib/browscap.rs"]
+mod browscap;
+
 #[path = "cdylib/callee_saved.rs"]
 mod callee_saved;
 

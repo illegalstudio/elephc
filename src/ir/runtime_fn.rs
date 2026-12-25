@@ -1022,6 +1022,9 @@ pub enum RuntimeFnId {
     ShowSource,
     /// `php_strip_whitespace()`: the file's source without comments and with folded whitespace.
     PhpStripWhitespace,
+    /// `get_browser()`: the capabilities of a user agent from the browscap file loaded at
+    /// startup, boxed as an object, an array or `false`.
+    GetBrowser,
     /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
     /// array it builds, or `false`.
     ParseIniString,
@@ -1599,6 +1602,17 @@ impl RuntimeFnId {
                     *type_expr = None;
                 }
             }
+            // `get_browser()` boxes its `object|array|false`, and its wrapper binds `?string`
+            // and `bool` itself, as the highlighters' do.
+            RuntimeFnId::GetBrowser => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
             // wrappers bind the three arguments themselves, left to right and by the caller's
             // `strict_types`, as `set_time_limit()`'s does below.
@@ -1659,6 +1673,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::GetBrowser
         )
     }
 
@@ -1680,6 +1695,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::GetBrowser
         )
     }
 
@@ -2463,7 +2479,7 @@ impl RuntimeFnId {
             // `BLOCKING_IO` is the monitored wait of the network and database operations.
             // The highlighters write output, through output callbacks that may throw, read a
             // file the same way, and warn; `highlight_string()` moves `error_reporting` while
-            // it runs.
+            // it runs. `get_browser()` reads the table loaded at startup and warns.
             RuntimeFnId::Tempnam
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::ParseIniString
@@ -2471,7 +2487,8 @@ impl RuntimeFnId {
             | RuntimeFnId::HighlightString
             | RuntimeFnId::HighlightFile
             | RuntimeFnId::ShowSource
-            | RuntimeFnId::PhpStripWhitespace => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::PhpStripWhitespace
+            | RuntimeFnId::GetBrowser => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2664,6 +2681,8 @@ impl RuntimeFnId {
             | RuntimeFnId::HighlightFile
             | RuntimeFnId::ShowSource
             | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
+            // The browscap table is in memory: the file was read at startup.
+            RuntimeFnId::GetBrowser => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -3157,6 +3176,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::GetBrowser
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3241,14 +3261,16 @@ impl RuntimeFnId {
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
             // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
-            // highlighters), so a dynamically selected source of any type fits.
+            // highlighters, the `?string` and `bool` of `get_browser()`), so a dynamically
+            // selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::ParseIniString
             | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
             | RuntimeFnId::HighlightFile
             | RuntimeFnId::ShowSource
-            | RuntimeFnId::PhpStripWhitespace => true,
+            | RuntimeFnId::PhpStripWhitespace
+            | RuntimeFnId::GetBrowser => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
@@ -3883,6 +3905,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                // `get_browser()` boxes a new object or array of copied strings, or `false`.
+                | RuntimeFnId::GetBrowser
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -4857,6 +4881,7 @@ impl RuntimeFnId {
             RuntimeFnId::HighlightFile => "highlight_file",
             RuntimeFnId::ShowSource => "show_source",
             RuntimeFnId::PhpStripWhitespace => "php_strip_whitespace",
+            RuntimeFnId::GetBrowser => "get_browser",
             RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",

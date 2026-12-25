@@ -44,6 +44,8 @@ use super::local_analysis::LocalSlotAnalysis;
 use super::stack_guard;
 use super::value_placement::{self, ValuePlacement};
 
+mod browscap;
+pub(super) use browscap::emit_library_startup;
 mod destructor_cleanup;
 mod return_epilogues;
 mod gc_owners;
@@ -528,6 +530,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_instr_init(ctx);
     emit_display_errors_configuration(ctx);
     emit_time_limit_configuration(ctx);
+    browscap::emit_browscap_startup(ctx, false);
     // The assertion directives start at the program's startup values (`--ini`, `elephc.toml`).
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
@@ -1689,6 +1692,8 @@ pub(super) fn emit_web_entry_stub(
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
     // Once in the master, like php_module_startup(): every forked worker inherits it.
     crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
+    // php-src's MINIT reads the browscap file once: every worker inherits the table.
+    browscap::emit_browscap_startup(ctx, true);
     // `--heap-debug` turns on its validation the same way: once, here in the master, so every
     // forked worker inherits it. `emit_main_prologue` does this for a CLI program, but a `--web`
     // build never runs that prologue, so the flag stayed 0 and `--heap-debug` did nothing.

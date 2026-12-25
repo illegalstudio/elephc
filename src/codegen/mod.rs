@@ -546,7 +546,9 @@ fn finalize_user_asm(
     if emit.is_library() {
         let mut sorted_exports: Vec<&ExportedFunction> = exported_functions.values().collect();
         sorted_exports.sort_by(|a, b| a.c_name.cmp(&b.c_name));
-        let startup = module.mbstring_startup.as_ref().map(|_| "__rt_mbstring_startup_status");
+        // The mbstring startup check, chained with the browscap table's load when the library
+        // configures one: a library has no main to run them.
+        let startup = frame::emit_library_startup(&mut emitter, &mut data, module.mbstring_startup.is_some());
         if emit == Emit::Phpext {
             crate::codegen::cdylib::emit_phpext_exports(
                 &mut emitter,

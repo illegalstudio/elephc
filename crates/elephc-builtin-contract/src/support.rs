@@ -362,6 +362,7 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "error_get_last",
     "escapeshellarg",
     "escapeshellcmd",
+    "get_browser",
     "get_cfg_var",
     "get_html_translation_table",
     "get_include_path",
