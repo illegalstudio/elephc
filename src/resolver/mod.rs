@@ -22,6 +22,7 @@ mod engine_includes;
 mod exprs;
 mod files;
 mod function_variants;
+mod hoist_value_includes;
 /// Read by the checker, which must compare a CALL SITE name against a variant declaration.
 mod include_once;
 pub(crate) use include_once::include_once_label;

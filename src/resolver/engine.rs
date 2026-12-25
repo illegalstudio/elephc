@@ -20,6 +20,7 @@ use super::engine_includes::{
     discard_first_include_return, expand_value_include, resolve_include_stmt,
     IncludeValueCapture,
 };
+use super::hoist_value_includes::hoist_stmt_include_values;
 use super::include_path::fold_include_path;
 use super::state::{
     is_define_call_name, namespace_string, normalize_defined_constant_name,
@@ -81,7 +82,7 @@ fn try_expand_value_include(
         StmtKind::Assign { name, .. } => IncludeValueCapture::Assign(name.clone()),
         _ => IncludeValueCapture::Return,
     };
-    let expanded = expand_value_include(
+    let (expanded, _tmp) = expand_value_include(
         stmt.span,
         path,
         *once,
@@ -124,6 +125,19 @@ pub(super) fn resolve_stmts(
             result.extend(expanded);
             continue;
         }
+
+        // Hoist any remaining IncludeValue nodes (StaticPropertyAssign, PropertyAssign,
+        // nested expression contexts like call arguments or binary operands) into prelude
+        // statements emitted before this statement.
+        let (hoisted_prelude, stmt) = hoist_stmt_include_values(
+            stmt,
+            base_dir,
+            declared_once,
+            include_chain,
+            state,
+            function_variants,
+        )?;
+        result.extend(hoisted_prelude);
 
         let stmt = resolve_stmt_exprs(
             stmt,

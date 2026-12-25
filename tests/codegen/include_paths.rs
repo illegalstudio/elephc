@@ -659,3 +659,120 @@ fn test_profile_dead_version_branches_do_not_load_their_includes() {
     );
     assert_eq!(out, "picked-ok|tier-ok");
 }
+
+/// Regression: `self::$prop = include 'file.php';` (StaticPropertyAssign with an
+/// IncludeValue) must be expanded by the resolver. Previously only direct
+/// `Assign`/`Return` values were handled, so this panicked in downstream passes
+/// with `ExprKind::IncludeValue must be expanded by the resolver`.
+///
+/// This is the exact shape from composer's `InstalledVersions.php`:
+/// `self::$installed = include __DIR__ . '/installed.php';`
+#[test]
+fn test_static_property_assign_with_include_value() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                class Config {
+                    public static $data = null;
+                    public static function load() {
+                        self::$data = include 'data.php';
+                    }
+                }
+                Config::load();
+                echo Config::$data;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'static-include-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "static-include-ok");
+}
+
+/// Regression: `$obj->prop = include 'file.php';` (PropertyAssign with an
+/// IncludeValue) must be expanded by the resolver, same as the StaticPropertyAssign
+/// case above.
+#[test]
+fn test_property_assign_with_include_value() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                class Holder {
+                    public $value = null;
+                }
+                $h = new Holder();
+                $h->value = include 'data.php';
+                echo $h->value;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'prop-include-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "prop-include-ok");
+}
+
+/// Regression: `include` nested inside a function call argument must be hoisted
+/// and expanded by the resolver, not passed through to downstream passes.
+#[test]
+fn test_include_value_nested_in_call_arg() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                function wrap($v) { return "[$v]"; }
+                echo wrap(include 'data.php');
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'nested-arg';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "[nested-arg]");
+}
+
+/// Regression: `include` nested inside a binary operation must be hoisted
+/// and expanded by the resolver.
+#[test]
+fn test_include_value_nested_in_binary_op() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                $result = 'prefix-' . include 'data.php' . '-suffix';
+                echo $result;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'middle';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "prefix-middle-suffix");
+}
+
+/// Regression: `include` nested inside a ternary expression must be hoisted
+/// and expanded by the resolver.
+#[test]
+fn test_include_value_nested_in_ternary() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                $flag = true;
+                $result = $flag ? include 'data.php' : 'fallback';
+                echo $result;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'ternary-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "ternary-ok");
+}

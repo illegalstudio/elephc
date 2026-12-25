@@ -34,6 +34,10 @@ pub(super) enum IncludeValueCapture {
     Assign(String),
     /// `return require X;` — return the include's value from the enclosing function.
     Return,
+    /// Nested expression context (e.g. `self::$x = include F;`, `foo(include F);`) —
+    /// leave the value in the hidden temporary; the caller replaces the `IncludeValue`
+    /// node with a `Variable` reference to the returned temporary name.
+    Temp,
 }
 
 /// Resolves a single include/require statement by parsing the target file,
@@ -369,6 +373,10 @@ pub(super) fn is_composer_autoloader_entry(path: &Path) -> bool {
 /// THAT file too: `confine_nested_returns` wraps the body in `do { … } while (false)` and turns each
 /// such `return E` into an assignment to the temporary plus a `break` out to the wrapper, and a bare
 /// `return;` yields NULL.
+///
+/// Returns the expanded statements together with the hidden temporary name holding the include's
+/// value, so callers using `IncludeValueCapture::Temp` can substitute a `Variable` reference for
+/// the original `IncludeValue` node.
 pub(super) fn expand_value_include(
     span: Span,
     path: &Expr,
@@ -380,7 +388,7 @@ pub(super) fn expand_value_include(
     include_chain: &mut Vec<PathBuf>,
     state: &mut ResolveState,
     function_variants: &FunctionVariantRegistry,
-) -> Result<Vec<Stmt>, CompileError> {
+) -> Result<(Vec<Stmt>, String), CompileError> {
     let tmp = format!(
         "__elephc_inc_{}",
         VALUE_INCLUDE_COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -432,7 +440,7 @@ pub(super) fn expand_value_include(
         }
     }
 
-    let value = Expr::new(ExprKind::Variable(tmp), span);
+    let value = Expr::new(ExprKind::Variable(tmp.clone()), span);
     match capture {
         IncludeValueCapture::Assign(name) => {
             out.push(Stmt::new(StmtKind::Assign { name, value }, span));
@@ -440,8 +448,12 @@ pub(super) fn expand_value_include(
         IncludeValueCapture::Return => {
             out.push(Stmt::new(StmtKind::Return(Some(value)), span));
         }
+        IncludeValueCapture::Temp => {
+            // Value stays in the hidden temporary; the caller substitutes a
+            // Variable reference for the IncludeValue node.
+        }
     }
-    Ok(out)
+    Ok((out, tmp))
 }
 
 /// Stops a STATEMENT-position include at its first top-level `return`, discarding the value.
