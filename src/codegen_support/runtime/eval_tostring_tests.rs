@@ -24,12 +24,13 @@ const TARGETS: [(&str, &str); 5] = [
 const PROBE: &str = "__elephc_eval_dynamic_object_has_to_string";
 const TABLE: &str = "_class_tostring_ptrs";
 
-/// Emits the three helpers that dispatch on the table, one assembly text each.
+/// Emits the four helpers that dispatch on the table, one assembly text each.
 fn emit_helpers(target: Target, eval_bridge: bool) -> Vec<(&'static str, String)> {
-    let emitters: [(&'static str, fn(&mut Emitter, bool)); 3] = [
+    let emitters: [(&'static str, fn(&mut Emitter, bool)); 4] = [
         ("mixed_cast_string", arrays::emit_mixed_cast_string),
         ("sprintf_mixed_casts", strings::emit_sprintf_mixed_casts),
         ("unserialize", system::emit_unserialize),
+        ("assertions", system::emit_assertions),
     ];
     emitters
         .into_iter()
