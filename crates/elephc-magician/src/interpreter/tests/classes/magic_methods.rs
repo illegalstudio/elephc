@@ -450,6 +450,29 @@ return $box->accepts($box);"#,
     );
 }
 
+/// Verifies loose comparisons convert an object compared with a string, and that an object
+/// without `__toString()` is unequal without raising an error.
+#[test]
+fn execute_program_loosely_compares_eval_objects_with_strings() {
+    let program = parse_fragment(
+        br#"class EvalLooseBox { public function __toString() { return "box"; } }
+class EvalLoosePlain {}
+$box = new EvalLooseBox(); $plain = new EvalLoosePlain();
+echo $box == "box" ? 1 : 0, "box" == $box ? 1 : 0, "bag" == $box ? 1 : 0, $box != "box" ? 1 : 0, ":";
+echo $plain == "box" ? 1 : 0, "box" != $plain ? 1 : 0, $box === "box" ? 1 : 0, ":";
+echo in_array("box", [$plain, $box]) ? 1 : 0, in_array($box, ["bag", "box"]) ? 1 : 0;
+echo in_array("box", [$box], true) ? 1 : 0, array_search("box", [$plain, $box]), ":";
+switch ($box) { case "bag": echo "no"; break; case "box": echo "case"; break; default: echo "none"; }"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "1100:010:1101:case");
+}
+
 /// Verifies eval objects without `__toString()` fail in PHP string contexts.
 #[test]
 fn execute_program_rejects_eval_object_string_context_without_tostring() {

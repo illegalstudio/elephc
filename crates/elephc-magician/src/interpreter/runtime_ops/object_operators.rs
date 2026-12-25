@@ -231,7 +231,7 @@ pub(in crate::interpreter) fn json_method(
 }
 
 /// Compares values and materializes either a signed integer or a PHP boolean result.
-pub(super) fn comparison(
+pub(in crate::interpreter) fn comparison(
     values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,
     left: RuntimeCellHandle, right: RuntimeCellHandle,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {

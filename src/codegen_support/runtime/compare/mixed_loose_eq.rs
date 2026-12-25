@@ -25,6 +25,8 @@
 //!   with id 5 equals `5`, `5.0` and `"5abc"`, as in PHP.
 //! - An enum case against an int or float is false with no conversion warning: PHP
 //!   enums are not comparable, unlike ordinary objects, which convert to `1`.
+//! - An object against a string converts through its `__toString()` and compares as a string;
+//!   without that method it is unequal, with no conversion error (see `object_string_retry`).
 //! - Internal object adapters run before the ordinary PHP comparison table, including
 //!   bool/null conversion; unordered adapter results never mean equality.
 
@@ -32,6 +34,7 @@ use super::MAX_LOOSE_EQ_DEPTH;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 mod object_numeric_retry;
+mod object_string_retry;
 
 /// Emits `__rt_mixed_loose_eq` / `__rt_mixed_loose_eq_d` for the active target.
 ///
@@ -246,8 +249,10 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
     emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_right");                      // compare the number against 1
+    emitter.instruction("cmp x10, #1");                                         // is the right operand a string?
+    emitter.instruction("b.eq __rt_mle_object_string_right");                   // compare it with the object's own string form
     emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
@@ -257,12 +262,18 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
     emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_left");                       // compare the number against 1
+    emitter.instruction("cmp x9, #1");                                          // is the left operand a string?
+    emitter.instruction("b.eq __rt_mle_object_string_left");                    // compare it with the object's own string form
     emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("b __rt_mle_done");                                     // return the converted object comparison result
+
+    // -- PHP compares an object with a string through __toString() --
+    object_string_retry::emit_compare_object_as_string(emitter, true);
+    object_string_retry::emit_compare_object_as_string(emitter, false);
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");
@@ -591,8 +602,10 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
     emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
     emitter.instruction("je __rt_mle_object_one_right");                        // compare the number against 1
+    emitter.instruction("cmp r11, 1");                                          // is the right operand a string?
+    emitter.instruction("je __rt_mle_object_string_right");                     // compare it with the object's own string form
     emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
@@ -602,12 +615,18 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
     emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
     emitter.instruction("je __rt_mle_object_one_left");                         // compare the number against 1
+    emitter.instruction("cmp r10, 1");                                          // is the left operand a string?
+    emitter.instruction("je __rt_mle_object_string_left");                      // compare it with the object's own string form
     emitter.instruction("cmp r10, 2");                                          // is the left operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("jmp __rt_mle_done");                                   // return the converted object comparison result
+
+    // -- PHP compares an object with a string through __toString() --
+    object_string_retry::emit_compare_object_as_string(emitter, true);
+    object_string_retry::emit_compare_object_as_string(emitter, false);
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");

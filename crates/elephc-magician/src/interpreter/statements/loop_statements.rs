@@ -60,7 +60,8 @@ pub(in crate::interpreter) fn execute_switch_stmt(
             continue;
         };
         let condition = eval_expr(condition, context, scope, values)?;
-        let matches = values.compare(EvalBinOp::LooseEq, subject, condition)?;
+        let matches =
+            eval_loose_compare_result(EvalBinOp::LooseEq, subject, condition, context, values)?;
         if values.truthy(matches)? {
             matched_index = Some(index);
             break;
