@@ -47,6 +47,7 @@ pub(super) fn static_sort_callback_binding(
             ctx,
             label,
             &param_types,
+            &return_ty,
             visible_arg_types,
             owner,
         )?;
@@ -184,7 +185,14 @@ fn builtin_sort_callback_binding(
         strict_php,
     )?;
     let (label, env_source) =
-        adapt_direct_callback_visible_args(ctx, label, &param_types, Some(visible_arg_types), owner)?;
+        adapt_direct_callback_visible_args(
+            ctx,
+            label,
+            &param_types,
+            &return_ty,
+            Some(visible_arg_types),
+            owner,
+        )?;
     Ok(Some(StaticSortCallbackBinding {
         label,
         env_source,
@@ -197,10 +205,12 @@ fn builtin_sort_callback_binding(
 /// The adapter is emitted inline through `emit_callback_wrapper()`, whose `label_global()`
 /// needs a real symbol name and opens the adapter's own ELF text section, so the caller's
 /// section is reopened after it and the rest of the caller does not continue inside it.
+/// It frees the strings it converts, unless `target_return_type` could point into one of them.
 pub(super) fn adapt_direct_callback_visible_args(
     ctx: &mut FunctionContext<'_>,
     target_label: String,
     target_param_types: &[PhpType],
+    target_return_type: &PhpType,
     visible_arg_types: Option<&[PhpType]>,
     owner: &str,
 ) -> Result<(String, Option<StaticCallbackEnvSource>)> {
@@ -235,6 +245,7 @@ pub(super) fn adapt_direct_callback_visible_args(
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: None,
+        direct_return_type: Some(target_return_type.clone()),
         invocation_scope_class_id: ctx.callable_callback_scope(),
     };
     // Out of line, not spliced into the caller: see `Emitter::begin_out_of_line`.
