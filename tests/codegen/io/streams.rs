@@ -1375,6 +1375,34 @@ fclose($m);
     assert_eq!(out, "abc=C3=A9=0A=3D");
 }
 
+/// Without `$params`, convert.quoted-printable-encode keeps space and tab literal like PHP.
+#[test]
+fn test_quoted_printable_encode_keeps_space_and_tab_without_params() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("qp_in.txt", "a b\r\nc=d\x00\xff\tz\n");
+$h = fopen("qp_in.txt", "r");
+stream_filter_append($h, "convert.quoted-printable-encode");
+var_dump(stream_get_contents($h));
+fclose($h);
+$m = fopen("php://memory", "r+");
+stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_WRITE);
+fwrite($m, " \t=");
+rewind($m);
+var_dump(fread($m, 64));
+fclose($m);
+$f = fopen("php://filter/read=convert.quoted-printable-encode/resource=qp_in.txt", "r");
+var_dump(stream_get_contents($f));
+fclose($f);
+unlink("qp_in.txt");
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(25) \"a b=0D=0Ac=3Dd=00=FF\tz=0A\"\nstring(5) \" \t=3D\"\nstring(25) \"a b=0D=0Ac=3Dd=00=FF\tz=0A\"\n"
+    );
+}
+
 /// A chunk-final space or tab is escaped as =20/=09 without reading past the chunk.
 #[test]
 fn test_quoted_printable_encode_chunk_boundary_space_and_tab() {
@@ -1399,6 +1427,34 @@ foreach ([" " => " \n", "\t" => "\t\n"] as $tail => $line_break) {
         out,
         "18|4141414141414141414141414141413d3230\n18|4141414141414141414141414141413d3039\n"
     );
+}
+
+/// A write filter attached with `$params` reaches the encoder: its id must not match one of the
+/// ids `__rt_fwrite` hands to the bzip2, zlib or iconv helpers, which are null when unused.
+#[test]
+fn test_quoted_printable_encode_write_filter_with_params() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([[], ["line-break-chars" => " \n", "line-length" => 100000000]] as $params) {
+    $m = fopen("php://memory", "r+");
+    stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_WRITE, $params);
+    fwrite($m, "a=\xc3\xa9");
+    rewind($m);
+    echo fread($m, 64), "\n";
+    fclose($m);
+}
+$m = fopen("php://memory", "r+");
+stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_WRITE, [
+    "line-break-chars" => " \n",
+    "line-length" => 100000000,
+]);
+fwrite($m, str_repeat("A", 15) . " ");
+rewind($m);
+echo fread($m, 64);
+fclose($m);
+"#,
+    );
+    assert_eq!(out, "a=3D=C3=A9\na=3D=C3=A9\nAAAAAAAAAAAAAAA=20");
 }
 
 /// Verifies compiled PHP output for stream filter base64 decode decompacts.
