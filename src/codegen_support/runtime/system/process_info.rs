@@ -12,8 +12,12 @@
 //! - php-src's script is the file it runs; a compiled program's is its executable. php-src
 //!   stats the script's path, so the helper stats the executable's path too, the one
 //!   `PHP_BINARY` reports: Linux reads the `/proc/self/exe` link, Apple targets ask dyld
-//!   (`_NSGetExecutablePath()`). Reading the link rather than stating it also keeps the answer
-//!   right under qemu's user-mode emulation, which resolves only the link to the guest program.
+//!   (`_NSGetExecutablePath()`) and canonicalize its answer with `realpath()`, since dyld may
+//!   answer the relative path the program was started with. Reading the link rather than
+//!   stating it also keeps the answer right under qemu's user-mode emulation, which resolves
+//!   only the link to the guest program.
+//! - Every frame size is a multiple of 16, so libc and the runtime helpers are called with
+//!   an aligned stack.
 //! - `__rt_script_stat` stats once per process and keeps the answer, as php-src's
 //!   `php_statpage()` keeps it for the request. When the stat fails it records the process's
 //!   `getuid()` and `getgid()` with an inode and a time of -1, as php-src does, so
@@ -84,11 +88,13 @@ const RUSAGE_ENTRIES: [(&str, usize, bool); 17] = [
     ("ru_stime.tv_sec", 16, false),
 ];
 
-// `__rt_script_stat`: the dyld capacity word, then the stat buffer, then the path.
+// `__rt_script_stat`: the dyld capacity word, then the stat buffer, the path, and the
+// canonical path `realpath()` writes on Apple targets.
 const S_CAPACITY: usize = 8;
 const S_STAT: usize = 160;
 const S_PATH: usize = S_STAT + PATH_CAPACITY;
-const STAT_FRAME: usize = S_PATH + 16;
+const S_REAL: usize = S_PATH + PATH_CAPACITY;
+const STAT_FRAME: usize = S_REAL + 16;
 
 // `__rt_script_identity`.
 const I_WHICH: usize = 8;
@@ -107,7 +113,7 @@ const USER_FRAME: usize = U_PASSWD + 16;
 // `__rt_getrusage` and `__rt_sys_getloadavg`: the hash, the boxed result, the C buffer.
 const R_HASH: usize = 8;
 const R_RESULT: usize = 16;
-const R_USAGE: usize = 168;
+const R_USAGE: usize = 176;
 const RUSAGE_FRAME: usize = R_USAGE + 16;
 const L_LOADS: usize = 48;
 const LOAD_FRAME: usize = L_LOADS + 16;
@@ -184,6 +190,17 @@ fn emit_script_stat(emitter: &mut Emitter) {
         a.call(&dyld);
         a.sign_extend(ret, 4);
         a.bri(Cond::Ne, ret, 0, "failed");
+        a.note("-- canonicalize it as PHP_BINARY does, keeping dyld's path when that fails --");
+        let realpath = a.e.target.extern_symbol("realpath");
+        let (path, resolved) = (a.arg(0), a.arg(1));
+        a.area(path, S_PATH);
+        a.area(resolved, S_REAL);
+        a.call(&realpath);
+        a.bri(Cond::Ne, ret, 0, "resolved");
+        a.area(ret, S_PATH);
+        a.label("resolved");
+        let path = a.arg(0);
+        a.mov(path, ret);
     } else {
         a.note("-- read the procfs link to the executable and terminate the path --");
         let readlink = a.e.target.extern_symbol("readlink");
@@ -196,9 +213,10 @@ fn emit_script_stat(emitter: &mut Emitter) {
         a.area(t0, S_PATH);
         a.li(t1, 0);
         a.strb(t1, t0, ret);
+        let path = a.arg(0);
+        a.area(path, S_PATH);
     }
-    let (path, buffer) = (a.arg(0), a.arg(1));
-    a.area(path, S_PATH);
+    let buffer = a.arg(1);
     a.area(buffer, S_STAT);
     a.call(&stat);
     a.sign_extend(ret, 4);
@@ -509,6 +527,7 @@ mod tests {
             }
             let apple = target.platform == Platform::MacOS;
             assert_eq!(assembly.contains("_NSGetExecutablePath"), apple, "{name}");
+            assert_eq!(assembly.contains("realpath"), apple, "{name}");
             assert_eq!(assembly.contains("readlink") && assembly.contains(PROC_EXE), !apple, "{name}");
         }
     }
@@ -522,6 +541,28 @@ mod tests {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
             assert_eq!(offsets(name), (8, 16, 20, 48), "{name}");
         }
+    }
+
+    /// Verifies every frame keeps the stack 16-byte aligned for the libc and runtime calls
+    /// it makes, and that each C buffer fits below the slots that precede it. The
+    /// `getrusage()` frame used to be 184 bytes, which left the stack 8 bytes off.
+    #[test]
+    fn frames_keep_the_stack_aligned() {
+        for (name, size) in [
+            ("stat", STAT_FRAME),
+            ("identity", IDENTITY_FRAME),
+            ("user", USER_FRAME),
+            ("rusage", RUSAGE_FRAME),
+            ("loadavg", LOAD_FRAME),
+        ] {
+            assert_eq!(size % 16, 0, "{name} frame is {size} bytes");
+        }
+        // `struct stat` is at most 144 bytes, `struct rusage` 144 and the averages 24.
+        assert!(S_STAT - 144 >= S_CAPACITY);
+        assert!(S_PATH - PATH_CAPACITY >= S_STAT && S_REAL - PATH_CAPACITY >= S_PATH);
+        assert!(R_USAGE - 144 >= R_RESULT);
+        assert!(L_LOADS - 24 >= R_RESULT);
+        assert!(U_PASSWD - 80 >= U_TEXT_LEN);
     }
 
     /// Verifies the keys keep php-src's order and every field fits `struct rusage`.

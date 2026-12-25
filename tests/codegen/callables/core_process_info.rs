@@ -38,8 +38,30 @@ var_dump($g() === get_current_user());
     assert_eq!(out, "bool(true)\n".repeat(10));
 }
 
+/// Verifies the identity still describes the executable when the program was started by a
+/// relative path and changed directory before its first identity call, as `PHP_BINARY`
+/// does: the stat uses the executable's canonical path (dyld then `realpath()` on Apple
+/// targets, the procfs link on Linux), not a path relative to the working directory.
+#[test]
+fn test_core_process_info_script_identity_survives_relative_start_and_chdir() {
+    let out = compile_and_run(
+        r##"<?php
+if (($argv[1] ?? "") === "child") {
+    chdir("/");
+    var_dump(getmyinode() === fileinode(PHP_BINARY), getlastmod() === filemtime(PHP_BINARY));
+    var_dump(getmyuid() === fileowner(PHP_BINARY), is_int(getmyinode()));
+    exit(0);
+}
+echo shell_exec("cd " . escapeshellarg(dirname(PHP_BINARY)) . " && ./" . escapeshellarg(basename(PHP_BINARY)) . " child");
+"##,
+    );
+    assert_eq!(out, "bool(true)\n".repeat(4));
+}
+
 /// Verifies `getrusage()` answers php-src's seventeen integer entries in php-src's order for
-/// the process and for its children, with microseconds below one million.
+/// the process and for its children, with microseconds below one million. Linux splits the
+/// CPU time between user and system by sampling ticks, so a short process can report no
+/// user time; the check reads their sum.
 #[test]
 fn test_core_process_info_getrusage_follows_php_src() {
     let out = compile_and_run(
@@ -52,7 +74,8 @@ foreach ([getrusage(), getrusage(1), getrusage(mode: 0)] as $usage) {
     var_dump($valid, $usage["ru_utime.tv_usec"] < 1000000, $usage["ru_stime.tv_usec"] < 1000000);
 }
 $usage = getrusage();
-var_dump($usage["ru_maxrss"] > 0, $usage["ru_utime.tv_sec"] * 1000000 + $usage["ru_utime.tv_usec"] > 0);
+$cpu = ($usage["ru_utime.tv_sec"] + $usage["ru_stime.tv_sec"]) * 1000000 + $usage["ru_utime.tv_usec"] + $usage["ru_stime.tv_usec"];
+var_dump($usage["ru_maxrss"] > 0, $cpu > 0);
 "##,
     );
     let keys = "ru_oublock,ru_inblock,ru_msgsnd,ru_msgrcv,ru_maxrss,ru_ixrss,ru_idrss,ru_minflt,ru_majflt,\
