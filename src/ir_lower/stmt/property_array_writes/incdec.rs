@@ -37,7 +37,10 @@ pub(super) fn ordinary(
     }, |ctx| {
         if results.is_some() {
             let null = lower_expr(ctx, &Expr::new(ExprKind::Null, span));
-            publish_value_incdec(ctx, results, null, null, span);
+            let null = ctx.box_value_as_mixed(null, PhpType::Mixed, Some(span));
+            let lent = borrow_step_result(ctx, null, span);
+            publish_value_incdec(ctx, results, lent, lent, span);
+            crate::ir_lower::ownership::release_if_owned(ctx, null, Some(span));
         }
     });
 }

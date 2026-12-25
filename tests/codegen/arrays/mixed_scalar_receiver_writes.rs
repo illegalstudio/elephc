@@ -105,9 +105,7 @@ set_error_handler(function(int $level, string $message) use (&$mode, &$o) {
 });
 foreach (['log', 'reassign', 'throw', 'throw-key'] as $m) {
     foreach (['append', 'compound', 'increment', 'set'] as $op) {
-        $mode = 'log';
-        $o = new P();
-        $mode = $m;
+        $mode = 'log'; $o = new P(); $mode = $m;
         try {
             if ($op === 'append') { $o->p[] = str_repeat('x', 3); }
             elseif ($op === 'compound') { $o->p["a"] += 5; }
@@ -117,10 +115,9 @@ foreach (['log', 'reassign', 'throw', 'throw-key'] as $m) {
         echo $m, ' ', $op, ' ', json_encode($o->p), "\n";
     }
 }
-$mode = 'log';
-$o = new P();
+$mode = 'log'; $o = new P();
 $x = ($o->p["a"] += 5);
-echo $x, json_encode($o->p), "\n";
+echo $x, ':', $o->p["a"]++, ':', ++$o->p["a"], json_encode($o->p), "\n";
 $q = new Q();
 $q->in->p["b"] .= 'z';
 echo json_encode($q->in->p), "\n";
@@ -141,7 +138,7 @@ restore_error_handler();
 {conv}conv|throw set {{\"a\":5}}\n\
 {conv}throw-key append [\"xxx\"]\n{conv}{key}key|throw-key compound []\n\
 {conv}{key}key|throw-key increment []\n{conv}throw-key set {{\"a\":5}}\n\
-{conv}{key}5{{\"a\":5}}\n{conv}2:Undefined array key \"b\"|{{\"b\":\"z\"}}\n\
+{conv}{key}5:5:7{{\"a\":7}}\n{conv}2:Undefined array key \"b\"|{{\"b\":\"z\"}}\n\
 Cannot use a scalar value as an array\nCannot use a scalar value as an array\n"
     );
     assert_eq!(out.stdout, expected);

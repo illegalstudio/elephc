@@ -1081,12 +1081,14 @@ fn with_mixed_property_fetched_for_update(
         update(ctx);
         branch_to(ctx, done);
     }
+    let updated = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(skip);
-    ctx.restore_initialized_slots(initialized.clone());
+    ctx.restore_initialized_slots(initialized);
     detached(ctx);
     branch_to(ctx, done);
     ctx.builder.position_at_end(done);
-    ctx.restore_initialized_slots(initialized);
+    let skipped = ctx.initialized_slots_snapshot();
+    ctx.restore_initialized_slots(updated.intersection(&skipped).copied().collect());
     if let Some(owner) = owner {
         crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
     }
