@@ -55,11 +55,11 @@ const STATE_UNKNOWN: i64 = 0;
 const STATE_FOUND: i64 = 1;
 const STATE_FAILED: i64 = 2;
 
-const TAG_INT: i64 = 0;
+pub(super) const TAG_INT: i64 = 0;
 const TAG_FLOAT: i64 = 2;
-const TAG_BOOL: i64 = 3;
+pub(super) const TAG_BOOL: i64 = 3;
 const TAG_HASH: i64 = 5;
-const HASH_VALUE_MIXED: i64 = 7;
+pub(super) const HASH_VALUE_MIXED: i64 = 7;
 
 /// `ERANGE`, the `getpwuid_r()` answer for a buffer too small, on Linux and Darwin alike.
 const ERANGE: i64 = 34;
@@ -425,7 +425,7 @@ fn emit_getrusage(emitter: &mut Emitter) {
     a.jmp("done");
 
     a.label("false");
-    box_false(&mut a);
+    box_bool(&mut a, false);
     a.label("done");
     abi::emit_frame_restore(a.e, RUSAGE_FRAME);
     abi::emit_return(a.e);
@@ -470,7 +470,7 @@ fn emit_sys_getloadavg(emitter: &mut Emitter) {
     a.jmp("done");
 
     a.label("false");
-    box_false(&mut a);
+    box_bool(&mut a, false);
     a.label("done");
     abi::emit_frame_restore(a.e, LOAD_FRAME);
     abi::emit_return(a.e);
@@ -478,7 +478,7 @@ fn emit_sys_getloadavg(emitter: &mut Emitter) {
 
 /// Boxes the hash in slot `hash` into a fresh `Mixed` cell left in the result register; the
 /// box takes its own reference, so the builder's is dropped.
-fn box_hash(a: &mut Asm<'_>, hash: usize, result: usize) {
+pub(super) fn box_hash(a: &mut Asm<'_>, hash: usize, result: usize) {
     let [tag, low, high] = a.boxed;
     let ret = a.ret;
     a.load(low, hash);
@@ -491,10 +491,10 @@ fn box_hash(a: &mut Asm<'_>, hash: usize, result: usize) {
     a.load(ret, result);
 }
 
-/// Boxes `false` into a fresh `Mixed` cell left in the result register.
-fn box_false(a: &mut Asm<'_>) {
+/// Boxes `value` into a fresh `Mixed` cell left in the result register.
+pub(super) fn box_bool(a: &mut Asm<'_>, value: bool) {
     let [tag, low, high] = a.boxed;
-    a.li(low, 0);
+    a.li(low, i64::from(value));
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
     a.call("__rt_mixed_from_value");
