@@ -564,11 +564,51 @@ fn test_sprintf_result_larger_than_buffer_reports_runtime_error() {
 }
 
 /// A format string that consumes more arguments than were supplied must stop instead of
-/// reading past the pushed argument records on the caller's stack.
+/// reading past the pushed argument records on the caller's stack, and an uncaught error
+/// carries PHP's `ArgumentCountError` message.
 #[test]
 fn test_sprintf_missing_argument_reports_runtime_error() {
     let err = compile_and_run_expect_failure(r#"<?php $f = "%s%s"; echo sprintf($f, "a");"#);
-    assert!(err.contains("too few arguments"), "{err}");
+    assert!(
+        err.contains("Uncaught ArgumentCountError: 3 arguments are required, 2 given"),
+        "{err}"
+    );
+}
+
+/// Regression for #2132: a missing `printf`-family argument raises a catchable error with
+/// PHP's wording. The count names the highest argument the whole format needs, counts the
+/// leading non-value arguments (`fprintf()` has two), and the array forms raise `ValueError`.
+#[test]
+fn test_sprintf_missing_argument_is_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+try { $x = sprintf("%s %s", "a"); echo "no error: $x\n"; }
+catch (ArgumentCountError $e) { echo "caught: ", $e->getMessage(), "\n"; }
+try { sprintf('%s %4$s %s', "a"); }
+catch (ArgumentCountError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { printf("[%d %d]", 1); }
+catch (ArgumentCountError $e) { echo "printf: ", $e->getMessage(), "\n"; }
+try { fprintf(STDOUT, "%s %s", "a"); }
+catch (ArgumentCountError $e) { echo "fprintf: ", $e->getMessage(), "\n"; }
+try { vsprintf("%s %s", ["a"]); }
+catch (ValueError $e) { echo "vsprintf: ", $e->getMessage(), "\n"; }
+try { vprintf("%s", []); }
+catch (ValueError $e) { echo "vprintf: ", $e->getMessage(), "\n"; }
+echo sprintf("%s-%s", "x", "y"), "\n";
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "caught: 3 arguments are required, 2 given\n\
+         ArgumentCountError: 5 arguments are required, 2 given\n\
+         printf: 3 arguments are required, 2 given\n\
+         fprintf: 4 arguments are required, 3 given\n\
+         vsprintf: The arguments array must contain 2 items, 1 given\n\
+         vprintf: The arguments array must contain 1 items, 0 given\n\
+         x-y\n\
+         end\n"
+    );
 }
 
 /// Conversion characters PHP does not define must never be forwarded to libc `snprintf`

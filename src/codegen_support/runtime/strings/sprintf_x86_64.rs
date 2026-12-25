@@ -26,7 +26,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::{
-    SPRINTF_ARGCOUNT_MSG, SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG,
+    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG,
 };
 
 use super::sprintf::CONV_SCRATCH_CAP;
@@ -38,6 +38,9 @@ use super::sprintf::CONV_SCRATCH_CAP;
 /// - `rsi`: optional persistent eval context for eval-declared `__toString()` dispatch
 /// - `rax`: format string pointer
 /// - `rdx`: format string byte length
+/// - `rcx`: arguments the PHP function takes before its values (`1` for `sprintf()`/`printf()`,
+///   `2` for `fprintf()`, `0` for the `vsprintf()` array forms); only read to word the error
+///   raised when the format references a missing argument
 /// - caller stack above the return address: `rdi` records of 16 bytes, `[payload, tag]`
 ///
 /// # Register contract on exit
@@ -73,6 +76,8 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     //   [rbp-120]            = one-past-the-end address of _concat_buf
     //   [rbp-680]            = optional eval context
     //   [rbp-688]            = formatter-owned temporary string
+    //   [rbp-696]            = highest missing argument index (-1 while none is missing)
+    //   [rbp-704]            = leading-argument count from `rcx` (missing-argument wording)
     //   [rbp-160 .. rbp-129] = mini C format string built by this helper
     //   [rbp-672 .. rbp-161] = snprintf conversion scratch (CONV_SCRATCH_CAP bytes)
 
@@ -83,7 +88,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve the remaining-format-length register
     emitter.instruction("push r14");                                            // preserve the sequential-argument-index register
     emitter.instruction("push r15");                                            // preserve the argument-record base register
-    emitter.instruction("sub rsp, 648");                                        // reserve parse slots, conversion scratch, and formatter state
+    emitter.instruction("sub rsp, 664");                                        // reserve parse slots, conversion scratch, and formatter state
     emitter.instruction("mov r12, rax");                                        // format cursor
     emitter.instruction("mov r13, rdx");                                        // remaining format bytes
     emitter.instruction("xor r14d, r14d");                                      // next sequential argument index
@@ -91,6 +96,8 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], rdi");                       // remember how many records the caller pushed
     emitter.instruction("mov QWORD PTR [rbp - 680], rsi");                      // preserve optional eval context for Stringable dispatch
     emitter.instruction("mov QWORD PTR [rbp - 688], 0");                        // no formatter-owned temporary string is live
+    emitter.instruction("mov QWORD PTR [rbp - 696], -1");                       // no referenced argument is missing yet
+    emitter.instruction("mov QWORD PTR [rbp - 704], rcx");                      // remember the leading-argument count for the error wording
     abi::emit_symbol_address(emitter, "r10", "_concat_off");
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // current concat-buffer write offset
     abi::emit_symbol_address(emitter, "rcx", "_concat_buf");
@@ -150,6 +157,13 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     // DONE: publish the result and discard the caller's argument records
     // ================================================================
     emitter.label("__rt_sprintf_done_x64");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 696]");                      // highest missing argument index, if any
+    emitter.instruction("test rdi, rdi");                                       // did the format reference a missing argument?
+    emitter.instruction("js __rt_sprintf_publish_x64");                         // no → publish the result
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // supplied argument record count
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 704]");                      // leading-argument count selects the wording
+    emitter.instruction("call __rt_sprintf_argcount_throw");                    // raise PHP's catchable error; never returns
+    emitter.label("__rt_sprintf_publish_x64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // result pointer inside the concat buffer
     emitter.instruction("mov rdx, rbx");                                        // current write cursor
     emitter.instruction("sub rdx, rax");                                        // result byte length
@@ -159,7 +173,7 @@ pub(super) fn emit_sprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r10], rbx");                            // publish the exact new write offset without double-counting
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // packed argument record count
     emitter.instruction("shl rcx, 4");                                          // records are 16 bytes each
-    emitter.instruction("add rsp, 648");                                        // release local buffers and formatter state
+    emitter.instruction("add rsp, 664");                                        // release local buffers and formatter state
     emitter.instruction("pop r15");                                             // restore the argument-record base register
     emitter.instruction("pop r14");                                             // restore the sequential-argument-index register
     emitter.instruction("pop r13");                                             // restore the remaining-format-length register
@@ -328,10 +342,12 @@ fn emit_spec_parser(emitter: &mut Emitter) {
 }
 
 /// Emits the x86_64 argument fetch: resolves the sequential or explicit `N$` argument index,
-/// rejects out-of-range indices, and loads the 16-byte record into `r10`/`r11`.
+/// records out-of-range indices, and loads the 16-byte record into `r10`/`r11`.
 ///
 /// The range check is what keeps the helper from reading the caller's stack past the pushed
-/// records when a format string requests more arguments than were supplied.
+/// records when a format string requests more arguments than were supplied. Like PHP, a
+/// missing argument skips its conversion and only raises once the whole format is scanned,
+/// so the error can name the highest argument the format needs.
 fn emit_argument_fetch(emitter: &mut Emitter) {
     emitter.label("__rt_sprintf_arg_x64");
     emitter.instruction("mov r9, QWORD PTR [rbp - 112]");                       // parsed argument number (0 = sequential)
@@ -344,12 +360,19 @@ fn emit_argument_fetch(emitter: &mut Emitter) {
     emitter.instruction("add r14, 1");                                          // advance the sequential cursor
     emitter.label("__rt_sprintf_arg_have_x64");
     emitter.instruction("cmp r9, QWORD PTR [rbp - 64]");                        // is the index within the supplied records?
-    emitter.instruction("jae __rt_sprintf_afatal_x64");                         // no → controlled fatal instead of a stack read
+    emitter.instruction("jae __rt_sprintf_amiss_x64");                          // no → record it instead of reading the stack
     emitter.instruction("shl r9, 4");                                           // records are 16 bytes each
     emitter.instruction("lea r9, [r15 + r9]");                                  // address of the selected record
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // record payload word
     emitter.instruction("mov r11, QWORD PTR [r9 + 8]");                         // record tag word (tag | length << 8)
     emitter.instruction("movzx r8d, BYTE PTR [rbp - 104]");                     // reload the conversion character
+    emitter.instruction("jmp __rt_sprintf_dispatch_x64");                       // convert the fetched record
+    emitter.label("__rt_sprintf_amiss_x64");
+    emitter.instruction("cmp r9, QWORD PTR [rbp - 696]");                       // above the highest missing index so far?
+    emitter.instruction("jle __rt_sprintf_loop_x64");                           // no → skip this conversion
+    emitter.instruction("mov QWORD PTR [rbp - 696], r9");                       // remember the new highest missing index
+    emitter.instruction("jmp __rt_sprintf_loop_x64");                           // skip this conversion
+    emitter.label("__rt_sprintf_dispatch_x64");
 }
 
 /// Emits the x86_64 conversion dispatch. Only the conversion characters PHP defines are
@@ -913,13 +936,12 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_sprintf_loop_x64");                           // scan the next format byte
 }
 
-/// Emits the x86_64 controlled-fatal exits for invalid widths/specifiers/argument counts,
+/// Emits the x86_64 controlled-fatal exits for invalid widths/specifiers,
 /// concat overflow, and non-stringable boxed values. Each writes a PHP-shaped diagnostic
 /// to stderr and exits with PHP's fatal-error status (255).
 fn emit_fatal_paths(emitter: &mut Emitter) {
     emit_fatal(emitter, "__rt_sprintf_wfatal_x64", "_sprintf_width_msg", SPRINTF_WIDTH_MSG.len());
     emit_fatal(emitter, "__rt_sprintf_ofatal_x64", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_afatal_x64", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG.len());
     emit_fatal(emitter, "__rt_sprintf_sfatal_x64", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
 }
 

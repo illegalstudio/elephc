@@ -31,9 +31,10 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::runtime::data::{
-    SPRINTF_ARGCOUNT_MSG, SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG,
+    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG,
 };
 
+use super::sprintf_argcount::emit_sprintf_argcount_throw;
 use super::sprintf_x86_64::emit_sprintf_linux_x86_64;
 
 /// Byte capacity of the shared `_concat_buf` result arena declared in
@@ -53,6 +54,9 @@ pub(super) const CONV_SCRATCH_CAP: u32 = 512;
 /// - `x1`: format string pointer
 /// - `x2`: format string byte length
 /// - `x3`: optional persistent eval context for eval-declared `__toString()` dispatch
+/// - `x4`: arguments the PHP function takes before its values (`1` for `sprintf()`/`printf()`,
+///   `2` for `fprintf()`, `0` for the `vsprintf()` array forms); only read to word the error
+///   raised when the format references a missing argument
 /// - `[sp]` of the caller: `x0` records of 16 bytes, `[payload, tag]`, first argument lowest
 ///
 /// # Output (AArch64)
@@ -74,6 +78,7 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     let cap = emitter.concat_capacity;
     if emitter.target.arch == Arch::X86_64 {
         emit_sprintf_linux_x86_64(emitter);
+        emit_sprintf_argcount_throw(emitter);
         return;
     }
 
@@ -81,7 +86,7 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     emitter.comment("--- runtime: sprintf ---");
     emitter.label_global("__rt_sprintf");
 
-    // Frame layout (704 bytes). Every stp/ldp offset stays inside the ±504 scaled
+    // Frame layout (720 bytes). Every stp/ldp offset stays inside the ±504 scaled
     // immediate range, so the saved register pairs live at the bottom of the frame:
     //   sp+0..7     = first variadic slot for snprintf (Apple AArch64 needs it at sp)
     //   sp+8..15    = saved x27 (optional eval context)
@@ -97,8 +102,10 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     //   sp+152..159 = padding
     //   sp+160..191 = mini C format string built by this helper (never copied from input)
     //   sp+192..703 = snprintf conversion scratch (CONV_SCRATCH_CAP bytes)
+    //   sp+704..711 = highest missing argument index (-1 while none is missing)
+    //   sp+712..719 = leading-argument count from `x4` (missing-argument wording)
 
-    emitter.instruction("sub sp, sp, #704");                                    // allocate the sprintf helper frame
+    emitter.instruction("sub sp, sp, #720");                                    // allocate the sprintf helper frame
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // set frame pointer
 
@@ -115,7 +122,10 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     emitter.instruction("mov x26, x0");                                         // packed argument record count
     emitter.instruction("mov x27, x3");                                         // optional eval context for dynamic Stringable dispatch
     emitter.instruction("mov x21, #0");                                         // next sequential argument index
-    emitter.instruction("add x22, sp, #704");                                   // argument record base (just past this frame)
+    emitter.instruction("add x22, sp, #720");                                   // argument record base (just past this frame)
+    emitter.instruction("mov x9, #-1");                                         // no referenced argument is missing yet
+    emitter.instruction("str x9, [sp, #704]");                                  // initialize the highest missing argument index
+    emitter.instruction("str x4, [sp, #712]");                                  // remember the leading-argument count for the error wording
 
     // -- set up the concat_buf destination and its hard write limit --
     abi::emit_symbol_address(emitter, "x25", "_concat_off");
@@ -172,6 +182,12 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     // DONE: publish the result and pop the caller's argument records
     // ================================================================
     emitter.label("__rt_sprintf_done");
+    emitter.instruction("ldr x0, [sp, #704]");                                  // highest missing argument index, if any
+    emitter.instruction("tbnz x0, #63, __rt_sprintf_publish");                  // none missing → publish the result
+    emitter.instruction("mov x1, x26");                                         // supplied argument record count
+    emitter.instruction("ldr x2, [sp, #712]");                                  // leading-argument count selects the wording
+    emitter.instruction("bl __rt_sprintf_argcount_throw");                      // raise PHP's catchable error; never returns
+    emitter.label("__rt_sprintf_publish");
     emitter.instruction("mov x1, x24");                                         // result pointer inside the concat buffer
     emitter.instruction("sub x2, x23, x24");                                    // result byte length
 
@@ -191,11 +207,12 @@ pub fn emit_sprintf(emitter: &mut Emitter) {
     emitter.instruction("ldp x25, x26, [sp, #80]");                             // restore x25, x26
     emitter.instruction("ldr x27, [sp, #8]");                                   // restore the caller's eval-context register
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #704");                                    // release the sprintf helper frame
+    emitter.instruction("add sp, sp, #720");                                    // release the sprintf helper frame
     emitter.instruction("add sp, sp, x0");                                      // pop the caller's packed argument records
     emitter.instruction("ret");                                                 // return the formatted string in x1/x2
 
     emit_fatal_paths(emitter);
+    emit_sprintf_argcount_throw(emitter);
 }
 
 /// Emits an AArch64 decimal-number scanner used for the argument number, the field width,
@@ -370,12 +387,20 @@ fn emit_argument_fetch(emitter: &mut Emitter) {
     emitter.instruction("add x21, x21, #1");                                    // advance the sequential cursor
     emitter.label("__rt_sprintf_arg_have");
     emitter.instruction("cmp x9, x26");                                         // is the index within the supplied records?
-    emitter.instruction("b.hs __rt_sprintf_afatal");                            // no → controlled fatal instead of a stack read
+    emitter.instruction("b.hs __rt_sprintf_amiss");                             // no → record it instead of reading the stack
     emitter.instruction("lsl x10, x9, #4");                                     // records are 16 bytes each
     emitter.instruction("add x10, x22, x10");                                   // address of the selected record
     emitter.instruction("ldr x3, [x10]");                                       // record payload word
     emitter.instruction("ldr x4, [x10, #8]");                                   // record tag word (tag | length << 8)
     emitter.instruction("ldrb w12, [sp, #128]");                                // reload the conversion character
+    emitter.instruction("b __rt_sprintf_dispatch");                             // convert the fetched record
+    emitter.label("__rt_sprintf_amiss");
+    emitter.instruction("ldr x10, [sp, #704]");                                 // highest missing argument index so far
+    emitter.instruction("cmp x9, x10");                                         // is this index above it?
+    emitter.instruction("b.le __rt_sprintf_loop");                              // no → skip this conversion
+    emitter.instruction("str x9, [sp, #704]");                                  // remember the new highest missing index
+    emitter.instruction("b __rt_sprintf_loop");                                 // skip this conversion
+    emitter.label("__rt_sprintf_dispatch");
 }
 
 /// Emits the AArch64 conversion dispatch. Only the conversion characters PHP defines are
@@ -897,13 +922,12 @@ fn emit_pad_and_copy(emitter: &mut Emitter) {
     emitter.instruction("b __rt_sprintf_loop");                                 // scan the next format byte
 }
 
-/// Emits the AArch64 controlled-fatal exits for invalid widths/specifiers/argument counts,
+/// Emits the AArch64 controlled-fatal exits for invalid widths/specifiers,
 /// concat overflow. Each writes a PHP-shaped diagnostic
 /// to stderr and exits with PHP's fatal-error status (255).
 fn emit_fatal_paths(emitter: &mut Emitter) {
     emit_fatal(emitter, "__rt_sprintf_wfatal", "_sprintf_width_msg", SPRINTF_WIDTH_MSG.len());
     emit_fatal(emitter, "__rt_sprintf_ofatal", "_sprintf_overflow_msg", SPRINTF_OVERFLOW_MSG.len());
-    emit_fatal(emitter, "__rt_sprintf_afatal", "_sprintf_argcount_msg", SPRINTF_ARGCOUNT_MSG.len());
     emit_fatal(emitter, "__rt_sprintf_sfatal", "_sprintf_unknown_spec_msg", SPRINTF_UNKNOWN_SPEC_MSG.len());
 }
 
@@ -972,14 +996,14 @@ mod tests {
         assert!(arm.contains("b.hs __rt_sprintf_ofatal"), "{arm}");
         assert!(arm.contains("lsr x9, x5, #31"), "{arm}");
         assert!(arm.contains("cbnz x9, __rt_sprintf_wfatal"), "{arm}");
-        assert!(arm.contains("b.hs __rt_sprintf_afatal"), "{arm}");
+        assert!(arm.contains("b.hs __rt_sprintf_amiss"), "{arm}");
 
         let x64 = sprintf_asm(Target::new(Platform::Linux, Arch::X86_64));
         assert!(x64.contains("ja __rt_sprintf_ofatal_x64"), "{x64}");
         assert!(x64.contains("jae __rt_sprintf_ofatal_x64"), "{x64}");
         assert!(x64.contains("shr rcx, 31"), "{x64}");
         assert!(x64.contains("jnz __rt_sprintf_wfatal_x64"), "{x64}");
-        assert!(x64.contains("jae __rt_sprintf_afatal_x64"), "{x64}");
+        assert!(x64.contains("jae __rt_sprintf_amiss_x64"), "{x64}");
     }
 
     /// A dynamic object/resource string may already live in `_concat_buf`. Both lowerings
