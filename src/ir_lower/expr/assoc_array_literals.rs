@@ -648,6 +648,11 @@ fn record_class_of_expr(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<St
         }
         _ => None,
     }?;
+    record_class_of_type(ctx, &ty)
+}
+
+/// Returns the packed or extern class whose record a value of type `ty` addresses, if any.
+fn record_class_of_type(ctx: &LoweringContext<'_, '_>, ty: &PhpType) -> Option<String> {
     let class_name = match ty.codegen_repr() {
         PhpType::Pointer(Some(class_name)) | PhpType::Packed(class_name) => class_name,
         _ => return None,
@@ -682,29 +687,78 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
     object: &Expr,
     property: &str,
 ) -> Option<PhpType> {
-    // A packed or extern record field reads as its value type: a nested packed record as the
-    // address of the embedded record (`ptr<T>` to the checker), a pointer field as its pointer,
-    // and a scalar field as `int` (every integer width), `float` (`f32` too), `bool` or, for an
-    // extern struct, `string`. The syntactic fallback answers `int` for every property read,
-    // which truncated a float field in a literal or a merge, stored its raw bits under the int
-    // tag in an associative literal, and read a string field as `0`.
     if let Some(record) = record_class_of_expr(ctx, object) {
-        if let Some(info) = ctx.packed_classes.get(&record) {
-            let field = info.fields.iter().find(|field| field.name == property)?;
-            return match field.php_type.codegen_repr() {
-                PhpType::Packed(inner) => Some(PhpType::Pointer(Some(inner))),
-                value_ty => Some(value_ty),
-            };
-        }
-        return ctx
-            .extern_classes
-            .get(&record)?
-            .fields
-            .iter()
-            .find(|field| field.name == property)
-            .map(|field| field.php_type.codegen_repr());
+        return record_field_type_for_ir(ctx, &record, property);
     }
     let class_name = instance_callable_object_class(ctx, object)?;
+    class_property_type_for_ir(ctx, &class_name, property)
+        .map(|ty| normalize_value_php_type(ty.codegen_repr()))
+}
+
+/// Returns the PHP type a read of `property` yields from a receiver of type `receiver_ty`, or
+/// `None` when that type does not name a property slot of a known type.
+///
+/// The counterpart of `element_read_type_of_receiver` for `return $x->...;` closures
+/// (`crate::ir_lower::function`), which type the receiver from the closure's captures and
+/// parameters. A nullable receiver answers `None`, because the read yields `null` for a null one,
+/// and so does a slot private to another class, whose name reads the dynamic properties here.
+/// The slot type keeps its logical form: a `resource` slot must not turn into its integer id.
+pub(in crate::ir_lower) fn property_read_type_of_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    receiver_ty: &PhpType,
+    property: &str,
+) -> Option<PhpType> {
+    if let Some(record) = record_class_of_type(ctx, receiver_ty) {
+        return record_field_type_for_ir(ctx, &record, property);
+    }
+    match singular_object_class(receiver_ty)? {
+        (class_name, false)
+            if !property_name_is_dynamic_in_scope(
+                ctx,
+                class_name.trim_start_matches('\\'),
+                property,
+            ) =>
+        {
+            class_property_type_for_ir(ctx, class_name, property)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the value type a field read of the packed or extern record class `record` yields.
+///
+/// A nested packed record reads as the address of the embedded record (`ptr<T>` to the checker),
+/// a pointer field as its pointer, and a scalar field as `int` (every integer width), `float`
+/// (`f32` too), `bool` or, for an extern struct, `string`. The syntactic fallback answers `int`
+/// for every property read, which truncated a float field in a literal or a merge, stored its raw
+/// bits under the int tag in an associative literal, and read a string field as `0`.
+fn record_field_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    record: &str,
+    property: &str,
+) -> Option<PhpType> {
+    if let Some(info) = ctx.packed_classes.get(record) {
+        let field = info.fields.iter().find(|field| field.name == property)?;
+        return match field.php_type.codegen_repr() {
+            PhpType::Packed(inner) => Some(PhpType::Pointer(Some(inner))),
+            value_ty => Some(value_ty),
+        };
+    }
+    ctx.extern_classes
+        .get(record)?
+        .fields
+        .iter()
+        .find(|field| field.name == property)
+        .map(|field| field.php_type.codegen_repr())
+}
+
+/// Returns the type of the slot `$property` names on an instance of `class_name`, or `None` when
+/// the class declares no such slot.
+fn class_property_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<PhpType> {
     let normalized = class_name.trim_start_matches('\\');
     if is_builtin_stdclass_name(normalized) {
         return Some(PhpType::Mixed);
@@ -724,7 +778,7 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
     let index = scoped_property_index(ctx, normalized, property)
         .or_else(|| class_info.visible_property_index(property));
     if let Some((_, ty)) = index.and_then(|index| class_info.properties.get(index)) {
-        return Some(normalize_value_php_type(ty.codegen_repr()));
+        return Some(normalize_value_php_type(ty.clone()));
     }
     // A magic getter's result is whatever `__get()` returns. Without this fallback a property
     // read inside a literal fell back to the syntactic `int` stamp, which cast a CData/object
