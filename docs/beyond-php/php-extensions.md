@@ -248,6 +248,16 @@ but cannot be called yet: it throws an `Error` saying why.
   `--web` program (`PHP_SAPI`, `sapi_module.name`, `sapi_cli_is_cli()`), as
   `php_sapi_name()` answers. Resources still open when a request ends are
   closed then, and persistent resources at program exit, as in PHP.
+- **A request ends in PHP's order**, at a program's exit and between two
+  requests of a `--web` worker: RSHUTDOWN, then its resources close (newest
+  first), then the request's extension objects are released, static properties
+  return to their declared defaults, the INI directives it changed at run time
+  go back to their configured values, the post-deactivate hooks run, and the
+  request memory it did not free (`emalloc` and friends, strings, arrays,
+  objects) is freed. An allocation, a static value or an `ini_set`-style change
+  therefore never reaches the next request. What an extension allocates in
+  MINIT or persistently (`pemalloc(…, 1)`) is kept. As in PHP, a block from
+  `emalloc` must be released with `efree`, never with C's `free`.
 - **Integrations with other extensions are compiled out.** Elephc does not
   host `session`, `pcre`, streams or output buffering, so an optional
   integration guarded by `HAVE_PHP_SESSION` and the like (msgpack's and

@@ -28,6 +28,7 @@ __attribute__((noreturn)) void elephc_zend_unsupported(const char *what);
 void *zend_string_init(const char *str, size_t len, _Bool persistent);
 size_t zend_write(const char *str, size_t len);
 void smart_str_appendl_ex(void *dest, const char *str, size_t len, _Bool persistent);
+char *estrndup(const char *s, size_t length);
 void smart_string_appendl_ex(void *dest, const char *str, size_t len, _Bool persistent);
 
 /* E_ERROR | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR | E_PARSE */
@@ -36,8 +37,8 @@ void smart_string_appendl_ex(void *dest, const char *str, size_t len, _Bool pers
 
 /* ------------------------------------------------------------ formatting */
 
-/* Formats into a malloc'd buffer (emalloc is malloc), NUL-terminated, at most
- * `max_len` bytes when it is non-zero, as spprintf() does. */
+/* Formats into a plain malloc'd buffer, NUL-terminated, at most `max_len` bytes when it is
+ * non-zero. Internal: every caller here releases it with free(). */
 static char *elephc_vformat(size_t max_len, size_t *out_len, const char *format, va_list args) {
     va_list copy;
     va_copy(copy, args);
@@ -62,7 +63,10 @@ static char *elephc_vformat(size_t max_len, size_t *out_len, const char *format,
 
 size_t zend_vspprintf(char **pbuf, size_t max_len, const char *format, va_list ap) {
     size_t len;
-    *pbuf = elephc_vformat(max_len, &len, format, ap);
+    char *buffer = elephc_vformat(max_len, &len, format, ap);
+    /* The caller owns an emalloc'd copy, so one it never frees goes with its request. */
+    *pbuf = estrndup(buffer, len);
+    free(buffer);
     return len;
 }
 

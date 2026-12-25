@@ -243,7 +243,9 @@ pub unsafe extern "C" fn zend_elephc_zval_dup(target: *mut zval, source: *const 
 /// value's own reference moves into it.
 #[no_mangle]
 pub unsafe extern "C" fn zend_elephc_new_reference(value: *const zval) -> *mut zend_reference {
-    let reference = alloc_struct::<zend_reference>();
+    // php-src's `emalloc`: a reference nobody released goes with its request.
+    let reference =
+        crate::alloc::record_unless_persistent(alloc_struct::<zend_reference>().cast(), false).cast::<zend_reference>();
     (*reference).gc.refcount = 1;
     (*reference).gc.u.type_info = GC_REFERENCE;
     if value.is_null() {

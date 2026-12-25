@@ -87,7 +87,8 @@ pub unsafe extern "C" fn zend_object_std_init(object: *mut zend_object, ce: *mut
 #[no_mangle]
 pub unsafe extern "C" fn zend_objects_new(ce: *mut zend_class_entry) -> *mut zend_object {
     let size = (std::mem::size_of::<zend_object>() as isize + properties_size(ce)).max(std::mem::size_of::<zend_object>() as isize - 16);
-    let object = alloc(size as usize).cast::<zend_object>();
+    // php-src's `emalloc`: an object nobody released goes with its request.
+    let object = crate::alloc::record_unless_persistent(alloc(size as usize), false).cast::<zend_object>();
     zend_object_std_init(object, ce);
     object
 }

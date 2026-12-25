@@ -92,7 +92,7 @@ fn add_and_list_report_the_surface() {
     let list = Command::new(elephc()).current_dir(&dir).args(["extension", "list"]).output().unwrap();
     assert_success(&list, "extension list");
     let text = String::from_utf8_lossy(&list.stdout);
-    assert!(text.contains("elephc_demo 1.2.3 — 33 functions, 8 classes, 3 constants"), "{text}");
+    assert!(text.contains("elephc_demo 1.2.3 — 36 functions, 8 classes, 3 constants"), "{text}");
     assert!(text.contains("not callable yet: demo_inspect()"), "{text}");
     assert!(!text.contains("demo_apply()"), "callables are passed: {text}");
     let manifest = fs::read_to_string(dir.join("elephc.toml")).unwrap();
@@ -700,33 +700,46 @@ echo $child->tag(), " | ", $child->describe(), "\n";
 /// Compiles `source` in `dir`, runs it with `ELEPHC_DEMO_TRACE` set, and returns the lines the
 /// extension traced on stderr (`RINIT`, `RSHUTDOWN`, `MSHUTDOWN`) with the program's exit status.
 fn run_traced(dir: &Path, source: &str) -> (Vec<String>, Option<i32>, String) {
+    run_traced_with(dir, source, &[])
+}
+
+/// `run_traced` with extra environment variables for the program.
+fn run_traced_with(dir: &Path, source: &str, env: &[(&str, &str)]) -> (Vec<String>, Option<i32>, String) {
     let main = dir.join("main.php");
     fs::write(&main, source).unwrap();
     let compile = Command::new(elephc()).arg("build").current_dir(dir).arg(&main).output().expect("run elephc");
     assert_success(&compile, "compile");
-    let run = Command::new(dir.join("main")).env("ELEPHC_DEMO_TRACE", "1").output().expect("run the program");
+    let run = Command::new(dir.join("main")).env("ELEPHC_DEMO_TRACE", "1").envs(env.iter().copied()).output().expect("run the program");
     let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
     let traced = stderr.lines().filter_map(|line| line.strip_prefix("elephc_demo: ")).map(str::to_string).collect();
     (traced, run.status.code(), String::from_utf8_lossy(&run.stdout).into_owned())
 }
 
 /// The extension's request and module lifecycle ends the way php-cli's does: request shutdown
-/// (RSHUTDOWN) and then module shutdown (MSHUTDOWN), after the output is flushed, on a normal end
-/// and on `exit()` alike, and never for a program that uses no extension function.
+/// (RSHUTDOWN), then post-deactivation once the request's resources and INI changes are undone
+/// (the greeting a script changed is back to its configured value), then module shutdown
+/// (MSHUTDOWN), after the output is flushed, on a normal end and on `exit()` alike, and never for a
+/// program that uses no extension function.
 #[test]
 fn the_extension_is_shut_down_when_the_program_ends() {
     let dir = project("lifecycle");
     let (traced, status, stdout) = run_traced(&dir, "<?php\necho demo_add(1, 2), \"\\n\";\n");
     assert_eq!((status, stdout.as_str()), (Some(0), "3\n"));
-    assert_eq!(traced, ["RINIT", "RSHUTDOWN", "MSHUTDOWN"]);
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN Hello", "POST_DEACTIVATE Hello", "MSHUTDOWN"]);
 
     let (traced, status, stdout) = run_traced(&dir, "<?php\necho demo_add(1, 2), \"\\n\";\nexit(3);\n");
     assert_eq!((status, stdout.as_str()), (Some(3), "3\n"));
-    assert_eq!(traced, ["RINIT", "RSHUTDOWN", "MSHUTDOWN"]);
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN Hello", "POST_DEACTIVATE Hello", "MSHUTDOWN"]);
 
     let (traced, status, _) = run_traced(&dir, "<?php\nfunction fail() { throw new RuntimeException('x'); }\necho demo_add(1, 2), \"\\n\";\nfail();\n");
     assert_eq!(status, Some(255));
-    assert_eq!(traced, ["RINIT", "RSHUTDOWN", "MSHUTDOWN"]);
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN Hello", "POST_DEACTIVATE Hello", "MSHUTDOWN"]);
+
+    let (traced, status, stdout) =
+        run_traced(&dir, "<?php\nvar_dump(demo_set_greeting('Hi'));\necho demo_greet('a'), \"\\n\";\n");
+    assert_eq!((status, stdout.as_str()), (Some(0), "bool(true)\nHi, a.\n"));
+    // The request's change holds through its RSHUTDOWN and is undone before post-deactivation.
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN Hi", "POST_DEACTIVATE Hello", "MSHUTDOWN"]);
 
     let (traced, status, stdout) = run_traced(&dir, "<?php\necho \"no extension call\\n\";\n");
     assert_eq!((status, stdout.as_str()), (Some(0), "no extension call\n"));
@@ -797,6 +810,46 @@ fn http_body(address: &str) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or(response)
+}
+
+/// A runtime INI change lasts one request (#2105) and each request is torn down in php-src's order
+/// (#2104): every request of a `--web` worker sees the configured greeting even though the
+/// previous one changed it, and between requests the worker runs RSHUTDOWN, then
+/// post-deactivation with the greeting already restored, then the next RINIT.
+#[test]
+fn a_runtime_ini_change_does_not_cross_web_requests() {
+    use std::os::unix::process::CommandExt;
+    let dir = project("web-ini");
+    let main = dir.join("main.php");
+    fs::write(&main, "<?php\necho demo_greet('a');\ndemo_set_greeting('Hi');\necho ' ', demo_greet('b');\n").unwrap();
+    let compile = Command::new(elephc()).arg("build").current_dir(&dir).arg("--web").arg(&main).output().expect("run elephc");
+    assert_success(&compile, "compile --web");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let address = format!("127.0.0.1:{port}");
+    let stderr = fs::File::create(dir.join("server.err")).unwrap();
+    let server = ServerGroup(
+        Command::new(dir.join("main"))
+            .args(["--listen", &address, "--workers", "1"])
+            .env("ELEPHC_DEMO_TRACE", "1")
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("spawn the web server"),
+    );
+    server.wait_until_listening(&address);
+    let bodies: Vec<String> = (0..3).map(|_| http_body(&address).trim().to_string()).collect();
+    drop(server);
+    let output = fs::read_to_string(dir.join("server.err")).unwrap();
+    let traced: Vec<&str> = output.lines().filter_map(|line| line.strip_prefix("elephc_demo: ")).collect();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(bodies, ["Hello, a. Hi, b.", "Hello, a. Hi, b.", "Hello, a. Hi, b."]);
+    assert_eq!(
+        &traced[..7],
+        ["RINIT", "RSHUTDOWN Hi", "POST_DEACTIVATE Hello", "RINIT", "RSHUTDOWN Hi", "POST_DEACTIVATE Hello", "RINIT"],
+        "{output}"
+    );
 }
 
 /// A `--web` worker serves one request after another in one process, but an extension's request
@@ -877,6 +930,73 @@ fn a_failed_request_startup_ends_the_web_worker() {
     let traced: Vec<&str> = output.lines().filter_map(|line| line.strip_prefix("elephc_demo: ")).collect();
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(first, "1");
-    assert_eq!(traced, ["RINIT", "RSHUTDOWN", "RINIT failed"], "{output}");
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN Hello", "POST_DEACTIVATE Hello", "RINIT failed"], "{output}");
     assert!(output.contains("request_startup() for elephc_demo module failed"), "{output}");
+}
+
+/// A request's resources close after RSHUTDOWN and before post-deactivation, newest first, while
+/// the request state their destructor reads is still there (#2104), and a fatal error in
+/// RSHUTDOWN cancels none of the deactivation: resources still close, the INI change is still
+/// undone, post-deactivation and MSHUTDOWN still run, and the process ends with status 255, as
+/// php-cli's `php_request_shutdown` runs each phase in its own `zend_try`.
+#[test]
+fn request_deactivation_closes_resources_and_survives_a_fatal_rshutdown() {
+    let dir = project("deactivation");
+    let source = "<?php\ndemo_open_handle('h1');\ndemo_open_handle('h2');\nvar_dump(demo_set_greeting('Hi'));\necho demo_banner(), \"\\n\";\n";
+    let expected = ["RINIT", "RSHUTDOWN Hi", "CLOSE h2 alive=1", "CLOSE h1 alive=1", "POST_DEACTIVATE Hello", "MSHUTDOWN"];
+    let (traced, status, stdout) = run_traced(&dir, source);
+    assert_eq!((status, stdout.as_str()), (Some(0), "bool(true)\npersistent banner\n"));
+    assert_eq!(traced, expected);
+    let (traced, status, stdout) = run_traced_with(&dir, source, &[("ELEPHC_DEMO_FAIL_RSHUTDOWN", "1")]);
+    assert_eq!((status, stdout.as_str()), (Some(255), "bool(true)\npersistent banner\n"));
+    assert_eq!(traced, expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Between `--web` requests the worker deactivates each request as php-src does: the request's
+/// resources close before post-deactivation, a persistent allocation MINIT made survives every
+/// request heap sweep, and an engine object only a PHP cycle holds is freed once with its request.
+/// The cycle is collected before request shutdown: its wrapper's destructor uses the hosting
+/// tables, and running it after they were released crashed the worker on ARM64.
+#[test]
+fn web_requests_free_their_resources_and_leaked_objects() {
+    use std::os::unix::process::CommandExt;
+    let dir = project("web-deactivation");
+    let main = dir.join("main.php");
+    fs::write(
+        &main,
+        "<?php\ndemo_open_handle('w');\necho demo_banner(), ' ', demo_counters_freed();\n$o = new stdClass;\n$o->self = $o;\n$o->counter = new DemoCounter(1);\n",
+    )
+    .unwrap();
+    let compile = Command::new(elephc()).arg("build").current_dir(&dir).arg("--web").arg(&main).output().expect("run elephc");
+    assert_success(&compile, "compile --web");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let address = format!("127.0.0.1:{port}");
+    let stderr = fs::File::create(dir.join("server.err")).unwrap();
+    let server = ServerGroup(
+        Command::new(dir.join("main"))
+            .args(["--listen", &address, "--workers", "1"])
+            .env("ELEPHC_DEMO_TRACE", "1")
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("spawn the web server"),
+    );
+    server.wait_until_listening(&address);
+    let bodies: Vec<String> = (0..3).map(|_| http_body(&address).trim().to_string()).collect();
+    drop(server);
+    let output = fs::read_to_string(dir.join("server.err")).unwrap();
+    let traced: Vec<&str> = output.lines().filter_map(|line| line.strip_prefix("elephc_demo: ")).collect();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(bodies, ["persistent banner 0", "persistent banner 1", "persistent banner 2"], "{output}");
+    assert_eq!(
+        &traced[..11],
+        [
+            "RINIT", "FREE counter 1", "RSHUTDOWN Hello", "CLOSE w alive=1", "POST_DEACTIVATE Hello",
+            "RINIT", "FREE counter 1", "RSHUTDOWN Hello", "CLOSE w alive=1", "POST_DEACTIVATE Hello", "RINIT",
+        ],
+        "{output}"
+    );
 }
