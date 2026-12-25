@@ -8,6 +8,8 @@
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
 //! - A source without a static list type keeps the concrete list it was lowered as; anything
 //!   else at the variadic boundary is boxed for the runtime slice (`spread_temp_type`).
+//! - A method adapter's forwarded tail (`func_args::forwarded_tail_local`) binds no parameter:
+//!   the parameters it leaves unbound take the callee's defaults.
 
 use super::*;
 use crate::names::NameKind;
@@ -74,11 +76,14 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
+    let forwarded_tail = matches!(&inner.kind, ExprKind::Variable(name)
+        if *name == crate::func_args::forwarded_tail_local());
     let known_spread_type = indexed_spread_source_type(ctx, inner);
     let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
         .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
     if known_spread_type.is_none()
         && !converts
+        && !forwarded_tail
         && !(sig.variadic.is_some() && spread_idx >= regular_param_count)
     {
         return None;
@@ -157,7 +162,9 @@ pub(super) fn lower_positional_spread_args_with_signature(
             check_bound_operands_before_default(ctx, sig, &mut operands, args[spread_idx].span);
         }
         let expr = if let Some(default) = default {
-            if element_idx < required_len {
+            if forwarded_tail {
+                default.clone()
+            } else if element_idx < required_len {
                 spread_element_expr_for_ir(
                     &spread_expr,
                     element_idx,
@@ -189,12 +196,15 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
 
     if sig.variadic.is_some() {
-        let tail_offset = regular_param_count.saturating_sub(spread_idx);
-        let actual_count = positional_spread_actual_count_expr(
-            &spread_expr,
-            spread_idx,
-            args[spread_idx].span,
-        );
+        let tail_offset = if forwarded_tail { 0 } else { regular_param_count.saturating_sub(spread_idx) };
+        let actual_count = if forwarded_tail {
+            Expr::new(
+                ExprKind::Variable(crate::func_args::HIDDEN_ARGC_PARAM.to_string()),
+                args[spread_idx].span,
+            )
+        } else {
+            positional_spread_actual_count_expr(&spread_expr, spread_idx, args[spread_idx].span)
+        };
         if crate::func_args::sig_has_hidden_argc_param(sig) {
             operands.push(lower_expr(ctx, &actual_count).value);
         }

@@ -687,6 +687,7 @@ fn infer_object_or_array_callable_runtime_return(
     let Some((receiver, method)) = callable_array_parts(callback) else {
         return Ok(None);
     };
+    checker.record_method_return_reader(&php_symbol_key(method));
     if let Some(receiver) = static_callable_receiver(checker, receiver, callback.span)? {
         return infer_static_method_callable_runtime_return(checker, &receiver, method, callback)
             .map(Some);
@@ -705,6 +706,9 @@ fn infer_callable_target_runtime_return(
     callback: &Expr,
     env: &TypeEnv,
 ) -> Result<PhpType, CompileError> {
+    if let CallableTarget::Method { method, .. } | CallableTarget::StaticMethod { method, .. } = target {
+        checker.record_method_return_reader(&php_symbol_key(method));
+    }
     match target {
         CallableTarget::Method { object, method } => {
             let receiver_ty = checker.infer_type(object, env)?;

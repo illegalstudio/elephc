@@ -664,7 +664,7 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    check_methods_and_their_readers(checker, &methods_to_check, &mut errors)?;
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);
@@ -697,6 +697,63 @@ fn check_types_pass(
     }
 
     Ok(final_global_env)
+}
+
+/// Rounds [`check_methods_and_their_readers`] may spend. Returns only widen towards `mixed`, so
+/// a program settles in one or two; the bound stops functions and methods that keep changing
+/// each other's inferred return.
+const MAX_METHOD_READER_ROUNDS: usize = 8;
+
+/// Checks every method body, then walks again the functions that read a method result whose
+/// inferred type changed, until neither side changes the other.
+///
+/// Functions are resolved before the method pass infers undeclared returns, and a method may in
+/// turn return what such a function returns. A walked function can also widen a property or a
+/// method parameter without changing its own return, so any class change asks for another round,
+/// and a property that became boxed walks every function again: reads record no reader.
+/// Only the last round's method errors and the errors of functions whose latest walk failed are
+/// reported: an earlier round checked bodies against returns that were still provisional.
+fn check_methods_and_their_readers(
+    checker: &mut Checker,
+    methods_to_check: &[FlattenedClass],
+    errors: &mut Vec<CompileError>,
+) -> Result<(), CompileError> {
+    let mut previous = checker.inferred_method_returns();
+    let mut unboxed = checker.unboxed_scalar_properties();
+    let mut reader_errors = std::collections::BTreeMap::<String, CompileError>::new();
+    for _ in 0..MAX_METHOD_READER_ROUNDS {
+        let mut round_errors = Vec::new();
+        checker.type_check_methods_until_stable(methods_to_check, &mut round_errors)?;
+        let current = checker.inferred_method_returns();
+        let property_boxed = !unboxed.is_subset(&checker.unboxed_scalar_properties());
+        if current == previous && !property_boxed {
+            errors.extend(round_errors);
+            errors.extend(reader_errors.into_values().flat_map(|error| error.flatten()));
+            return Ok(());
+        }
+        let function_returns = |checker: &Checker| -> HashMap<String, crate::types::PhpType> {
+            checker
+                .functions
+                .iter()
+                .map(|(name, sig)| (name.clone(), sig.return_type.clone()))
+                .collect()
+        };
+        let returns_before = function_returns(checker);
+        let classes_before = checker.classes.clone();
+        unboxed = checker.unboxed_scalar_properties();
+        checker.refresh_readers_of_changed_methods(&previous, property_boxed, &mut reader_errors);
+        // The walks above inferred returns afresh, so a pass-through function only dynamic
+        // callers reach needs its `mixed` return back.
+        checker.widen_dynamic_only_passthrough_returns();
+        if function_returns(checker) == returns_before && checker.classes == classes_before {
+            errors.extend(round_errors);
+            errors.extend(reader_errors.into_values().flat_map(|error| error.flatten()));
+            return Ok(());
+        }
+        previous = current;
+    }
+    errors.extend(reader_errors.into_values().flat_map(|error| error.flatten()));
+    checker.type_check_methods_until_stable(methods_to_check, errors)
 }
 
 /// Prints every class the checker registered, with its id, when `ELEPHC_CLASS_INVENTORY=1`.

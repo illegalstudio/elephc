@@ -718,6 +718,49 @@ impl Checker {
         }
     }
 
+    /// Joins two object types an untyped parameter receives, or returns `None` when either type
+    /// is not a named object and [`Self::union_param_type`] decides alone.
+    ///
+    /// The body reads one type for every call, so it must describe each argument: the more
+    /// general of two related types, and `mixed` for unrelated classes. Keeping the first class
+    /// made `$o->n()` answer that class's return type for an object of the other one. Two
+    /// throwables keep the first type, which `Fiber::throw()` and `Generator::throw()` need.
+    pub(crate) fn join_object_param_types(&self, a: &PhpType, b: &PhpType) -> Option<PhpType> {
+        let (PhpType::Object(left), PhpType::Object(right)) = (a, b) else {
+            return None;
+        };
+        if left.is_empty() || self.object_is_a(right, left) {
+            return Some(a.clone());
+        }
+        if right.is_empty() || self.object_is_a(left, right) {
+            return Some(b.clone());
+        }
+        let throwable = |name: &str| self.object_type_implements_interface(name, "Throwable");
+        if throwable(left) && throwable(right) {
+            return Some(a.clone());
+        }
+        Some(PhpType::Mixed)
+    }
+
+    /// Returns the object join of every argument of a method call with the parameter it binds.
+    ///
+    /// Computed before the signature is borrowed for specialization; `None` entries are joined
+    /// by [`Self::union_param_type`].
+    pub(crate) fn object_param_joins(
+        &self,
+        sig: Option<&crate::types::FunctionSig>,
+        arg_types: &[PhpType],
+    ) -> Vec<Option<PhpType>> {
+        let Some(sig) = sig else {
+            return Vec::new();
+        };
+        sig.params
+            .iter()
+            .zip(arg_types)
+            .map(|((_, param), arg)| self.join_object_param_types(param, arg))
+            .collect()
+    }
+
     /// Joins one indexed/associative array payload position without discarding container shape.
     fn union_array_payload_type(left: &PhpType, right: &PhpType) -> PhpType {
         if left == right || left.codegen_repr() == right.codegen_repr() {
