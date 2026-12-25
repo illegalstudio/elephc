@@ -317,6 +317,26 @@ f("MessageFormatter");
     );
 }
 
+/// Verifies Collator's hidden `func_num_args()` collector is not read as a visible variadic,
+/// so a surplus dynamic-new reports PHP's exact arity.
+#[test]
+fn test_review_dynamic_new_surplus_collator_reports_exact_arity() {
+    if skip_without_intl("test_review_dynamic_new_surplus_collator_reports_exact_arity") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("en_US", "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("Collator");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: Collator::__construct() expects exactly 1 argument, 2 given\n"
+    );
+}
+
 /// Verifies an IntlListFormatter arity refusal preserves the preceding Intl error state.
 #[test]
 fn test_review_dynamic_new_intl_list_formatter_preserves_error_state() {

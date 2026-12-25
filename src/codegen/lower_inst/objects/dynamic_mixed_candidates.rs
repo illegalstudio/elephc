@@ -135,6 +135,15 @@ fn constructor_accepts_surplus_arguments(constructor: &crate::types::FunctionSig
         && !crate::func_args::sig_collects_surplus_args(constructor)
 }
 
+/// Returns true when the constructor has a PHP-visible variadic parameter.
+///
+/// A compiler-added hidden collector (for `func_num_args()` or backtrace snapshots) is not
+/// visible to PHP and does not make the constructor variadic for arity wording.
+fn constructor_has_visible_variadic(constructor: &crate::types::FunctionSig) -> bool {
+    constructor.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(constructor)
+}
+
 /// Returns true when a builtin constructor must refuse this site's surplus arguments.
 pub(super) fn constructor_rejects_surplus_arguments(
     classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
@@ -159,8 +168,13 @@ pub(super) fn constructor_rejects_surplus_arguments(
 
 /// Returns true when a prelude constructor implements its own PHP-visible surplus handling.
 fn constructor_handles_own_surplus_arguments(declaring: &str) -> bool {
+    // ErrorException::__construct() throws its own ArgumentCountError guard in a real constructor
+    // frame; refusing it inline in the caller would erase that frame from an uncaught trace.
     // IntlGregorianCalendar::__construct() emits its own deprecation and "Too many arguments" error.
-    php_symbol_key(declaring.trim_start_matches('\\')) == "intlgregoriancalendar"
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "errorexception" | "intlgregoriancalendar"
+    )
 }
 
 /// Classes a `new $c(...)` can NAME but cannot CONSTRUCT at this site's arity, with php's message.
@@ -256,7 +270,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                     line,
                     arg_count,
                     required,
-                    required == regular && constructor.variadic.is_none(),
+                    required == regular && !constructor_has_visible_variadic(constructor),
                 ),
                 kind: DynamicNewRefusalKind::ArgumentCount,
                 resets_intl_error: constructor_resets_intl_error(declaring),
@@ -275,7 +289,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                 declaring,
                 required,
                 regular,
-                constructor.variadic.is_some(),
+                constructor_has_visible_variadic(constructor),
             );
             let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
             refusals.push(DynamicNewRefusal {
@@ -450,7 +464,7 @@ pub(super) fn dynamic_new_constrained_refusals(
                     line,
                     arg_count,
                     required,
-                    required == regular && constructor.variadic.is_none(),
+                    required == regular && !constructor_has_visible_variadic(constructor),
                 ),
                 kind: DynamicNewRefusalKind::ArgumentCount,
                 resets_intl_error: constructor_resets_intl_error(declaring),
@@ -467,7 +481,7 @@ pub(super) fn dynamic_new_constrained_refusals(
                 declaring,
                 required,
                 regular,
-                constructor.variadic.is_some(),
+                constructor_has_visible_variadic(constructor),
             );
             let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
             refusals.push(DynamicNewRefusal {

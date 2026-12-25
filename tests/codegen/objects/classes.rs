@@ -1960,6 +1960,27 @@ t(fn() => d3("MyDate"));
     );
 }
 
+/// ErrorException refuses surplus dynamic-new arguments inside its own constructor frame,
+/// so an uncaught failure keeps that frame and its arguments in the stack trace.
+#[test]
+fn test_dynamic_new_surplus_error_exception_preserves_constructor_frame() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+function e7(string $c) { return new $c("m", 3, 1, null, null, null, "extra"); }
+e7("ErrorException");
+"#,
+    );
+    assert!(
+        err.contains(
+            "Fatal error: Uncaught ArgumentCountError: \
+             ErrorException::__construct() expects at most 6 arguments, 7 given"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("ErrorException->__construct("), "{err}");
+    assert!(err.contains("'extra'"), "{err}");
+}
+
 /// A late-static factory under an ErrorException subclass keeps its arity refusal arm.
 #[test]
 fn test_dynamic_new_constrained_factory_reports_builtin_surplus_arity() {
