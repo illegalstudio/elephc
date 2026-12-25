@@ -123,7 +123,7 @@ pub(super) fn eval_static_member_context_owns_class(
 }
 
 /// Returns whether a static member receiver exists in eval metadata or generated metadata.
-pub(super) fn eval_runtime_class_like_exists(
+pub(in crate::interpreter) fn eval_runtime_class_like_exists(
     class_name: &str,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,

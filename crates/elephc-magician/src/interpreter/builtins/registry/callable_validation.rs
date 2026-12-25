@@ -399,8 +399,25 @@ fn eval_validate_call_user_func_native_static_method(
             || context
                 .native_static_method_signature(class_name, method_name)
                 .is_some()
-            || !values.class_exists(class_name)?
         {
+            return Ok(());
+        }
+        // The static dispatcher answers for these before it looks a class up.
+        let interpreter_class = ["Closure", "PropertyHookType", "ReflectionMethod"]
+            .iter()
+            .any(|name| class_name.trim_start_matches('\\').eq_ignore_ascii_case(name));
+        if interpreter_class {
+            return Ok(());
+        }
+        if !eval_runtime_class_like_exists(class_name, context, values)? {
+            return eval_invalid_callback_type_error(
+                error,
+                &format!("class \"{}\" not found", class_name.trim_start_matches('\\')),
+                context,
+                values,
+            );
+        }
+        if !values.class_exists(class_name)? {
             return Ok(());
         }
         return eval_call_user_func_missing_method_type_error(

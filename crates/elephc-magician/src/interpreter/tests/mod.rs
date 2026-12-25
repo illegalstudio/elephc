@@ -72,6 +72,7 @@ mod control_flow;
 mod core;
 mod dynamic_calls;
 mod early_binding;
+mod engine_errors;
 mod enums;
 mod expressions;
 mod fragment_constructs;

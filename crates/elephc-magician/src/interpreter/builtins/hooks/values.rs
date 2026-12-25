@@ -563,7 +563,9 @@ impl EvalValuesHook {
                     _ => Err(EvalStatus::RuntimeFatal),
                 }
             }
-            Self::Intdiv => two_args(evaluated_args, values, eval_intdiv_result),
+            Self::Intdiv => two_args(evaluated_args, values, |left, right, values| {
+                eval_intdiv_result(left, right, context, values)
+            }),
             Self::JsonDecode => eval_json_decode_values_result(evaluated_args, context, values),
             Self::JsonEncode => eval_json_encode_values_result(evaluated_args, context, values),
             Self::JsonLastError => {
@@ -635,7 +637,7 @@ impl EvalValuesHook {
             },
             Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
-            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
+            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, context, values),
             Self::PregReplaceCallback => {
                 eval_preg_replace_callback_values_result(
                     evaluated_args,
@@ -657,7 +659,7 @@ impl EvalValuesHook {
                 }
                 eval_preg_last_error_msg_result(values)
             }
-            Self::PregSplit => eval_preg_split_values_result(evaluated_args, values),
+            Self::PregSplit => eval_preg_split_values_result(evaluated_args, context, values),
             Self::BufferFree => eval_buffer_free_values_result(evaluated_args, values),
             Self::BufferLen => eval_buffer_len_values_result(evaluated_args, values),
             Self::BufferNew => eval_buffer_new_values_result(evaluated_args, values),
